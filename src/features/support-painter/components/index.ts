@@ -12,8 +12,9 @@ export { PlacementStackRail, type PlacementStackRailProps } from './PlacementSta
 export { PlacementStackEditorPane, type PlacementStackEditorPaneProps } from './PlacementStackEditorPane';
 export { PlacementStackModal, type PlacementStackModalProps } from './PlacementStackModal';
 export { CandidateDiagnosticsBar, type CandidateDiagnosticsBarProps } from './CandidateDiagnosticsBar';
-export { RoiListItem, type RoiListItemProps } from './RoiListItem';
+export { RoiListItem, formatStackSummaryTooltip, type RoiListItemProps } from './RoiListItem';
 export { RoiListTab, type RoiListTabProps } from './RoiListTab';
+export { RoiManagerModal } from './RoiManagerModal';
 export { ContextualEntityInfoHUD } from './ContextualEntityInfoHUD';
 export { EyedropperLoupeHUD } from './EyedropperLoupeHUD';
 export { SupportPainterPanel } from './SupportPainterPanel';

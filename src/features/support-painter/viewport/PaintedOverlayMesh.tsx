@@ -23,11 +23,17 @@ import {
   type HoverBufferPool,
 } from './overlayBufferPool';
 import { createRoiMetallicMaterial, setOverlayMaterialSide, setOverlayMaterialTime } from './overlayShaders';
-import { getPainterHoverSeq, getPainterHoverSnapshot, useOverhangPromoteMode } from './viewportHoverState';
+import {
+  getOverhangHighlightPulse, getOverhangHighlightPulseSeq, getPainterHoverSeq, getPainterHoverSnapshot,
+  setOverhangHighlightPulse, useOverhangPromoteMode,
+} from './viewportHoverState';
 
 const EMPTY_REGIONS: readonly PaintRegion[] = [];
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
 const NO_STENCIL_USER_DATA = { noStencil: true } as const;
+const PULSE_COLOR_BASE = new THREE.Color('#FFA500');
+const PULSE_COLOR_PEAK = new THREE.Color('#FFF3C4');
+const PULSE_DURATION_MS = 1300;
 
 export interface PaintedOverlayMeshProps {
   modelId: string;
@@ -56,6 +62,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const activeSlots = useSupportPainterStore((s) => s.slots);
   const slotsByModel = useSupportPainterStore((s) => s.slotsByModel);
   const activeModelRegionId = useSupportPainterStore((s) => s.activeRegionId);
+  const selectedRegionIds = useSupportPainterStore((s) => s.selectedRegionIds);
   const activeRegionIdByModel = useSupportPainterStore((s) => s.activeRegionIdByModel);
   const activeModelSlotId = useSupportPainterStore((s) => s.activeSlotId);
   const activeSlotIdByModel = useSupportPainterStore((s) => s.activeSlotIdByModel);
@@ -66,24 +73,33 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const regions = currentModelId === modelId ? activeRegions : (regionsByModel.get(modelId) ?? EMPTY_REGIONS);
   const slots = currentModelId === modelId ? activeSlots : (slotsByModel.get(modelId) ?? DEFAULT_COLOR_SLOTS);
   const activeRegionId = currentModelId === modelId ? activeModelRegionId : (activeRegionIdByModel.get(modelId) ?? null);
+  const selectedRegionIdSet = useMemo(
+    () => (currentModelId === modelId && selectedRegionIds.length > 0 ? new Set(selectedRegionIds) : undefined),
+    [currentModelId, modelId, selectedRegionIds],
+  );
   const activeSlotId = currentModelId === modelId ? activeModelSlotId : (activeSlotIdByModel.get(modelId) ?? 1);
 
   const overlayMeshRef = useRef<THREE.Mesh>(null);
   const hoverMeshRef = useRef<THREE.Mesh>(null);
   const overhangMeshRef = useRef<THREE.Mesh>(null);
+  const overhangPulseMeshRef = useRef<THREE.Mesh>(null);
   const hoverMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const overhangMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const overhangPulseMatRef = useRef<THREE.MeshBasicMaterial>(null);
 
   const arenaRef = useRef<OverlayBufferArena | null>(null);
   const hoverPoolRef = useRef<HoverBufferPool | null>(null);
+  const overhangPulsePoolRef = useRef<HoverBufferPool | null>(null);
   const overhangGeomRef = useRef<THREE.BufferGeometry | null>(null);
   const lastHoverSeqRef = useRef<number>(-1);
   const lastHoverGeomRef = useRef<THREE.BufferGeometry | null>(null);
+  const lastPulseSeqRef = useRef<number>(-1);
+  const lastPulseGeomRef = useRef<THREE.BufferGeometry | null>(null);
   const needsSyncRef = useRef<boolean>(true);
   const needsFullRebuildRef = useRef<boolean>(true);
   const lastSyncedTreeRef = useRef<OverlayTreeManager | null>(null);
   const lastSyncedGeomRef = useRef<THREE.BufferGeometry | null>(null);
-  const styleParamsRef = useRef({ regions, slots, activeRegionId, isPainterActive, isolation });
+  const styleParamsRef = useRef({ regions, slots, activeRegionId, selectedRegionIdSet, isPainterActive, isolation });
 
   const planes = getSceneClipPlanes();
   const treeFaceCount = useMemo(
@@ -96,6 +112,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   useEffect(() => () => {
     disposeOverlayBufferArena(arenaRef.current); arenaRef.current = null;
     disposeHoverBufferPool(hoverPoolRef.current); hoverPoolRef.current = null;
+    disposeHoverBufferPool(overhangPulsePoolRef.current); overhangPulsePoolRef.current = null;
     disposeSharedPositionGeometry(overhangGeomRef.current); overhangGeomRef.current = null;
   }, []);
 
@@ -133,26 +150,29 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
 
   // 2. Schedule full arena rebuild when styling, visibility, isolation, or model geometry changes
   useEffect(() => {
-    styleParamsRef.current = { regions, slots, activeRegionId, isPainterActive, isolation };
+    styleParamsRef.current = { regions, slots, activeRegionId, selectedRegionIdSet, isPainterActive, isolation };
     needsFullRebuildRef.current = true;
     needsSyncRef.current = true;
     if (!effectiveVisible) {
       if (arenaRef.current) clearOverlayBufferArena(arenaRef.current);
       if (overlayMeshRef.current) overlayMeshRef.current.visible = false;
     }
-  }, [activeRegionId, effectiveVisible, geometry, isPainterActive, isolation, modelId, regions, slots]);
+  }, [activeRegionId, effectiveVisible, geometry, isPainterActive, isolation, modelId, regions, selectedRegionIdSet, slots]);
 
   // 2b. Schedule incremental dirty-face arena flush when tree version advances
   useEffect(() => {
     needsSyncRef.current = true;
   }, [overlayVersion]);
 
-  // 3. Reset imperative hover sync when visibility/activity/geometry changes
+  // 3. Reset imperative hover/pulse sync when visibility/activity/geometry changes
   useEffect(() => {
     lastHoverSeqRef.current = -1;
+    lastPulseSeqRef.current = -1;
     if (!effectiveVisible || !isPainterActive) {
       if (hoverPoolRef.current) hoverPoolRef.current.geometry.setDrawRange(0, 0);
       if (hoverMeshRef.current) hoverMeshRef.current.visible = false;
+      if (overhangPulsePoolRef.current) overhangPulsePoolRef.current.geometry.setDrawRange(0, 0);
+      if (overhangPulseMeshRef.current) overhangPulseMeshRef.current.visible = false;
     }
   }, [effectiveVisible, geometry, isPainterActive]);
 
@@ -166,6 +186,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
       setOverlayMaterialSide(overlayMeshRef.current?.material, nextSide);
       setOverlayMaterialSide(hoverMatRef.current ?? undefined, nextSide);
       setOverlayMaterialSide(overhangMatRef.current ?? undefined, nextSide);
+      setOverlayMaterialSide(overhangPulseMatRef.current ?? undefined, nextSide);
     };
     applySide();
     return subscribeSceneClip(applySide);
@@ -192,7 +213,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
         const vertCount = syncOverlayBufferArena({
           arena: arenaRef.current, baseGeometry: geometry, treeManager,
           regions: p.regions, slots: p.slots, activeRegionId: p.activeRegionId,
-          isPainterActive: p.isPainterActive, isolation: p.isolation, forceFullRebuild: forceFull,
+          selectedRegionIds: p.selectedRegionIdSet, isPainterActive: p.isPainterActive, isolation: p.isolation, forceFullRebuild: forceFull,
         });
         lastSyncedTreeRef.current = treeManager;
         lastSyncedGeomRef.current = geometry;
@@ -219,31 +240,54 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
         } else {
           if (!hoverPoolRef.current) hoverPoolRef.current = createHoverBufferPool(3072);
           const idxCount = populateHoverPool(hoverPoolRef.current, geometry, hoverState.faceIds);
-          if (hoverMesh) {
-            hoverMesh.geometry = hoverPoolRef.current.geometry;
-            hoverMesh.visible = idxCount > 0;
-          }
+          if (hoverMesh) { hoverMesh.geometry = hoverPoolRef.current.geometry; hoverMesh.visible = idxCount > 0; }
         }
+      }
+    }
+
+    // Imperatively sync overhang hover/click pulse (works even when full-model showOverhangs is OFF)
+    const pulseSeq = getOverhangHighlightPulseSeq();
+    const pulse = getOverhangHighlightPulse(modelId);
+    const pulseMesh = overhangPulseMeshRef.current;
+    if (pulseSeq !== lastPulseSeqRef.current || lastPulseGeomRef.current !== geometry) {
+      lastPulseSeqRef.current = pulseSeq;
+      lastPulseGeomRef.current = geometry;
+      if (!pulse || pulse.faceIds.length === 0) {
+        if (overhangPulsePoolRef.current) overhangPulsePoolRef.current.geometry.setDrawRange(0, 0);
+        if (pulseMesh) pulseMesh.visible = false;
+      } else {
+        if (!overhangPulsePoolRef.current) overhangPulsePoolRef.current = createHoverBufferPool(3072);
+        const idxCount = populateHoverPool(overhangPulsePoolRef.current, geometry, pulse.faceIds);
+        if (pulseMesh) { pulseMesh.geometry = overhangPulsePoolRef.current.geometry; pulseMesh.visible = idxCount > 0; }
+      }
+    }
+    if (pulse && pulseMesh?.visible && overhangPulseMatRef.current) {
+      const elapsed = Math.max(0, performance.now() - pulse.startedAtMs);
+      if (pulse.mode === 'pulse' && elapsed >= PULSE_DURATION_MS) {
+        setOverhangHighlightPulse(null);
+        pulseMesh.visible = false;
+      } else {
+        const wave = pulse.mode === 'pulse'
+          ? 0.5 + 0.5 * Math.sin((elapsed / PULSE_DURATION_MS) * 2.5 * Math.PI * 2 - Math.PI / 2)
+          : 0.5 + 0.5 * Math.sin((elapsed / 1000) * Math.PI * 2.5);
+        const damping = pulse.mode === 'pulse' ? 1 - (elapsed / PULSE_DURATION_MS) * 0.65 : 1;
+        overhangPulseMatRef.current.opacity = (0.24 + 0.46 * wave) * damping;
+        overhangPulseMatRef.current.color.copy(PULSE_COLOR_BASE).lerp(PULSE_COLOR_PEAK, wave);
       }
     }
 
     // Gate uTime updates: only advance when an animated visual is actually visible
     const mesh = overlayMeshRef.current;
-    if (mesh && mesh.visible) {
+    if (mesh?.visible) {
       const hasAnimatedVisual =
-        (isPainterActive && (activeRegionId !== null || (isolation.isIsolated && isolation.isolatedRegionId !== null))) ||
-        Boolean(hoverMeshRef.current?.visible) ||
-        Boolean(overhangMeshRef.current?.visible);
-      if (hasAnimatedVisual) {
-        setOverlayMaterialTime(mesh.material, frameState.clock.getElapsedTime());
-      }
+        (isPainterActive && (activeRegionId !== null || Boolean(selectedRegionIdSet?.size) || (isolation.isIsolated && isolation.isolatedRegionId !== null))) ||
+        Boolean(hoverMeshRef.current?.visible) || Boolean(overhangMeshRef.current?.visible);
+      if (hasAnimatedVisual) setOverlayMaterialTime(mesh.material, frameState.clock.getElapsedTime());
     }
   });
 
   const activeSlot = slots.find((s) => s.id === activeSlotId);
-  const hoverColor = overhangPromoteMode
-    ? '#FFA500'
-    : (brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
+  const hoverColor = overhangPromoteMode ? '#FFA500' : (brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
 
   return (
     <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
@@ -254,6 +298,9 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
         <meshBasicMaterial ref={hoverMatRef} color={hoverColor} transparent opacity={0.35} side={initialSide} depthWrite={false} clippingPlanes={planes} polygonOffset polygonOffsetFactor={-0.75} polygonOffsetUnits={-0.75} />
       </mesh>
       <mesh ref={overlayMeshRef} material={metallicMaterial} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA} />
+      <mesh ref={overhangPulseMeshRef} renderOrder={1002} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
+        <meshBasicMaterial ref={overhangPulseMatRef} color="#FFA500" transparent opacity={0.45} side={initialSide} depthWrite={false} clippingPlanes={planes} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />
+      </mesh>
     </group>
   );
 };

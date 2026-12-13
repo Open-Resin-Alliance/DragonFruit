@@ -32,10 +32,18 @@ export interface HudScreenPos {
   y: number;
 }
 
+export interface OverhangHighlightPulseState {
+  modelId: string;
+  faceIds: readonly number[];
+  mode: 'hover' | 'pulse';
+  startedAtMs: number;
+}
+
 export interface ViewportTransientSnapshot {
   lasso: LassoPreviewState | null;
   roiListFocusSeq: number;
   stackModal: PlacementStackModalState;
+  roiManagerModalOpen: boolean;
   newSeamLock: boolean;
   ephemeralEraseHeld: boolean;
   overhangPromoteMode: boolean;
@@ -49,6 +57,7 @@ let snapshot: ViewportTransientSnapshot = {
   lasso: null,
   roiListFocusSeq: 0,
   stackModal: DEFAULT_STACK_MODAL,
+  roiManagerModalOpen: false,
   newSeamLock: false,
   ephemeralEraseHeld: false,
   overhangPromoteMode: false,
@@ -60,6 +69,10 @@ const listeners = new Set<() => void>();
 let painterHover: PainterHoverState | null = null;
 let painterHoverSeq = 0;
 const hoverListeners = new Set<() => void>();
+
+// Imperative overhang highlight pulse channel (200ms hover / click burst)
+let overhangHighlightPulse: OverhangHighlightPulseState | null = null;
+let overhangHighlightPulseSeq = 0;
 
 // Imperative 60 Hz HUD screen position channel (DOM-ref translate3d only)
 let hudScreenPos: HudScreenPos = { x: 0, y: 0 };
@@ -160,6 +173,22 @@ export function setPainterHoverState(next: PainterHoverState | null): void {
   hoverListeners.forEach((listener) => listener());
 }
 
+export function getOverhangHighlightPulse(modelId?: string): OverhangHighlightPulseState | null {
+  if (!overhangHighlightPulse) return null;
+  if (modelId !== undefined && overhangHighlightPulse.modelId !== modelId) return null;
+  return overhangHighlightPulse;
+}
+
+export function getOverhangHighlightPulseSeq(): number { return overhangHighlightPulseSeq; }
+
+export function setOverhangHighlightPulse(
+  next: (Omit<OverhangHighlightPulseState, 'startedAtMs'> & { startedAtMs?: number }) | null,
+): void {
+  if (next === null && overhangHighlightPulse === null) return;
+  overhangHighlightPulse = next ? { ...next, startedAtMs: next.startedAtMs ?? performance.now() } : null;
+  overhangHighlightPulseSeq += 1;
+}
+
 // --- Imperative HUD screen position channel ---
 
 export function getPainterHudScreenPos(): HudScreenPos {
@@ -197,8 +226,8 @@ export function requestRoiListFocus(): void {
 }
 
 export function resetTransientPainterModes(): void {
-  if (!snapshot.stackModal.open && !snapshot.overhangPromoteMode && !snapshot.ephemeralEraseHeld) return;
-  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL, overhangPromoteMode: false, ephemeralEraseHeld: false };
+  if (!snapshot.stackModal.open && !snapshot.roiManagerModalOpen && !snapshot.overhangPromoteMode && !snapshot.ephemeralEraseHeld) return;
+  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL, roiManagerModalOpen: false, overhangPromoteMode: false, ephemeralEraseHeld: false };
   emit();
 }
 
@@ -215,6 +244,18 @@ export function openPlacementStackModal(
 export function closePlacementStackModal(): void {
   if (!snapshot.stackModal.open) return;
   snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL };
+  emit();
+}
+
+export function openRoiManagerModal(): void {
+  if (snapshot.roiManagerModalOpen) return;
+  snapshot = { ...snapshot, roiManagerModalOpen: true };
+  emit();
+}
+
+export function closeRoiManagerModal(): void {
+  if (!snapshot.roiManagerModalOpen) return;
+  snapshot = { ...snapshot, roiManagerModalOpen: false };
   emit();
 }
 
@@ -269,6 +310,9 @@ export function clearViewportTransientState(modelId?: string): void {
   if (painterHover !== null && (modelId === undefined || painterHover.modelId === modelId)) {
     setPainterHoverState(null);
   }
+  if (overhangHighlightPulse !== null && (modelId === undefined || overhangHighlightPulse.modelId === modelId)) {
+    setOverhangHighlightPulse(null);
+  }
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
   const clearErase = snapshot.ephemeralEraseHeld;
   const clearPromote = snapshot.overhangPromoteMode;
@@ -288,6 +332,7 @@ const selectAnyLasso = (s: ViewportTransientSnapshot) => s.lasso;
 const selectHasAnyLasso = (s: ViewportTransientSnapshot) => s.lasso !== null;
 const selectRoiListFocusSeq = (s: ViewportTransientSnapshot) => s.roiListFocusSeq;
 const selectStackModal = (s: ViewportTransientSnapshot) => s.stackModal;
+const selectRoiManagerModalOpen = (s: ViewportTransientSnapshot) => s.roiManagerModalOpen;
 const selectNewSeamLock = (s: ViewportTransientSnapshot) => s.newSeamLock;
 const selectEphemeralEraseHeld = (s: ViewportTransientSnapshot) => s.ephemeralEraseHeld;
 const selectOverhangPromoteMode = (s: ViewportTransientSnapshot) => s.overhangPromoteMode;
@@ -316,6 +361,7 @@ export function useHasAnyLassoPreview(): boolean {
 export function useRoiListFocusSeq(): number { return useTransientSelector(selectRoiListFocusSeq); }
 export function usePlacementStackModal(): PlacementStackModalState { return useTransientSelector(selectStackModal); }
 export function usePlacementStackModalState(): PlacementStackModalState { return useTransientSelector(selectStackModal); }
+export function useRoiManagerModalOpen(): boolean { return useTransientSelector(selectRoiManagerModalOpen); }
 export function useNewSeamLock(): boolean { return useTransientSelector(selectNewSeamLock); }
 export function useEphemeralEraseHeld(): boolean { return useTransientSelector(selectEphemeralEraseHeld); }
 export function useOverhangPromoteMode(): boolean { return useTransientSelector(selectOverhangPromoteMode); }

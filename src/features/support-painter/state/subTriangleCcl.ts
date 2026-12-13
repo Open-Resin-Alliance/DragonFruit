@@ -319,10 +319,10 @@ export function runSubTriangleCCL(
 /** Computes world-space area, centroid, and bounding radius for a connected component. */
 export function computeComponentMetrics(
   comp: CclComponent, leaves: readonly CclLeafMeta[], mesh: THREE.Mesh,
-): Pick<PaintRegion, 'faceIds' | 'subTriangleCount' | 'surfaceAreaMm2' | 'worldCenter' | 'boundingRadiusMm'> {
+): Pick<PaintRegion, 'faceIds' | 'subTriangleCount' | 'surfaceAreaMm2' | 'worldCenter' | 'boundingRadiusMm' | 'minZ'> {
   const geom = mesh.geometry;
   const posAttr = geom?.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
-  if (!geom || !posAttr) return { faceIds: comp.faceIds, subTriangleCount: comp.leafIndices.length, surfaceAreaMm2: 0 };
+  if (!geom || !posAttr) return { faceIds: comp.faceIds, subTriangleCount: comp.leafIndices.length, surfaceAreaMm2: 0, minZ: 0 };
 
   const idxAttr = geom.index;
   const idxArr = idxAttr?.array;
@@ -385,5 +385,6 @@ export function computeComponentMetrics(
     ? [wCx / totalArea, wCy / totalArea, wCz / totalArea]
     : validCount > 0 ? [rawCx / validCount, rawCy / validCount, rawCz / validCount] : [0, 0, 0];
   const boundingRadiusMm = validCount > 0 ? 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) : 0;
-  return { faceIds: comp.faceIds, subTriangleCount: comp.leafIndices.length, surfaceAreaMm2: totalArea, worldCenter: center, boundingRadiusMm };
+  const resolvedMinZ = validCount > 0 && Number.isFinite(minZ) ? minZ : 0;
+  return { faceIds: comp.faceIds, subTriangleCount: comp.leafIndices.length, surfaceAreaMm2: totalArea, worldCenter: center, boundingRadiusMm, minZ: resolvedMinZ };
 }

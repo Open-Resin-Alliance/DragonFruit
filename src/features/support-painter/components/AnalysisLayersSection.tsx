@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { ChevronDown, ChevronRight, Crosshair, Eye, EyeOff, Plus, Radar, Sparkles, Wand2 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
@@ -19,7 +19,9 @@ import {
   type OverhangComponent,
 } from '../state/islandPromotion';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
-import { setOverhangPromoteMode, useOverhangPromoteMode } from '../viewport/viewportHoverState';
+import {
+  getOverhangHighlightPulse, setOverhangHighlightPulse, setOverhangPromoteMode, useOverhangPromoteMode,
+} from '../viewport/viewportHoverState';
 import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
@@ -35,8 +37,23 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
   const snapshot = useIslandAnalysisSnapshot(currentModelId);
   const overhangPromoteMode = useOverhangPromoteMode();
   const [patchesOpen, setPatchesOpen] = useState(false);
+  const [activeOverhangKey, setActiveOverhangKey] = useState<string | null>(null);
   const minimaIdxRef = useRef(0);
   const voxelIdxRef = useRef(0);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => {
+    clearHoverTimer();
+    const cur = getOverhangHighlightPulse(currentModelId ?? undefined);
+    if (cur?.mode === 'hover') setOverhangHighlightPulse(null);
+  }, [currentModelId]);
 
   const viewportCtx = currentModelId ? getPainterViewportContext(currentModelId) : null;
   const mesh = viewportCtx?.mesh ?? (currentModelId ? getModelMesh(currentModelId) : null);
@@ -45,6 +62,16 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
     if (!mesh || !snapshot || snapshot.overhangIslands.length === 0) return null;
     return getOrBuildOverhangComponentIndex(mesh.geometry, snapshot.overhangIslands, mesh.matrixWorld);
   }, [mesh, snapshot]);
+
+  const allOverhangFaceIds = useMemo(() => {
+    if (!overhangIndex || overhangIndex.components.length === 0) return [] as number[];
+    const ids: number[] = [];
+    for (let i = 0; i < overhangIndex.components.length; i++) {
+      const fids = overhangIndex.components[i].faceIds;
+      for (let j = 0; j < fids.length; j++) ids.push(fids[j]);
+    }
+    return ids;
+  }, [overhangIndex]);
 
   const isUnscanned = !snapshot || (
     !snapshot.hasScanned &&
@@ -110,6 +137,28 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
   const overhangCount = overhangIndex ? overhangIndex.components.length : snapshot.tableStats.overhangTotal;
   const canPromoteUncovered = Boolean(currentModelId && mesh && overhangIndex && overhangIndex.components.length > 0);
   const components = overhangIndex?.components ?? [];
+
+  const handleOverhangPointerEnter = (faceIds: readonly number[]) => {
+    clearHoverTimer();
+    if (!currentModelId || faceIds.length === 0) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setOverhangHighlightPulse({ modelId: currentModelId, faceIds, mode: 'hover' });
+    }, 200);
+  };
+
+  const handleOverhangPointerLeave = () => {
+    clearHoverTimer();
+    const cur = getOverhangHighlightPulse(currentModelId ?? undefined);
+    if (cur?.mode === 'hover') setOverhangHighlightPulse(null);
+  };
+
+  const handleOverhangRowClick = (key: string, faceIds: readonly number[]) => {
+    clearHoverTimer();
+    if (!currentModelId || faceIds.length === 0) return;
+    setActiveOverhangKey(key);
+    setOverhangHighlightPulse({ modelId: currentModelId, faceIds, mode: 'pulse' });
+  };
 
   return (
     <div
@@ -182,8 +231,14 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
       {/* Row 7c: Overhangs */}
       <div
         data-testid="analysis-row-overhangs"
-        className="flex flex-col gap-1 rounded border px-1.5 py-1 text-[10.5px]"
-        style={{ background: 'var(--surface-0)', borderColor: overhangPromoteMode ? 'var(--accent)' : 'var(--border-subtle)' }}
+        onPointerEnter={() => handleOverhangPointerEnter(allOverhangFaceIds)}
+        onPointerLeave={handleOverhangPointerLeave}
+        onClick={() => handleOverhangRowClick('all', allOverhangFaceIds)}
+        className="flex flex-col gap-1 rounded border px-1.5 py-1 text-[10.5px] cursor-pointer"
+        style={{
+          background: 'var(--surface-0)',
+          borderColor: overhangPromoteMode || activeOverhangKey === 'all' ? 'var(--accent)' : 'var(--border-subtle)',
+        }}
       >
         <div className="flex items-center justify-between gap-1">
           <button type="button" data-testid="overhang-patches-expand-btn" aria-expanded={patchesOpen} onClick={() => setPatchesOpen((v) => !v)} className="flex items-center gap-1 min-w-0 text-left">
@@ -196,33 +251,44 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            <button type="button" data-testid="analysis-overhangs-visible-btn" aria-pressed={snapshot.showOverhangs} aria-label={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} title={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} onClick={() => snapshot.setShowOverhangs(!snapshot.showOverhangs)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showOverhangs)}>
+            <button type="button" data-testid="analysis-overhangs-visible-btn" aria-pressed={snapshot.showOverhangs} aria-label={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} title={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} onClick={(e) => { e.stopPropagation(); snapshot.setShowOverhangs(!snapshot.showOverhangs); }} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showOverhangs)}>
               {snapshot.showOverhangs ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
             </button>
-            <button type="button" data-testid="overhang-promote-mode-btn" aria-pressed={overhangPromoteMode} onClick={handleTogglePromoteMode} className="inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] font-medium gap-0.5 transition-colors" style={painterLitChipStyle(overhangPromoteMode)}>
+            <button type="button" data-testid="overhang-promote-mode-btn" aria-pressed={overhangPromoteMode} onClick={(e) => { e.stopPropagation(); handleTogglePromoteMode(); }} className="inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] font-medium gap-0.5 transition-colors" style={painterLitChipStyle(overhangPromoteMode)}>
               <Wand2 className="w-2.5 h-2.5" /><Trans>Promote</Trans>
             </button>
           </div>
         </div>
 
-        <Button variant="secondary" size="xs" data-testid="overhang-promote-uncovered-btn" disabled={!canPromoteUncovered} onClick={handlePromoteUncovered} className="!h-6 w-full text-[10px] gap-1">
+        <Button variant="secondary" size="xs" data-testid="overhang-promote-uncovered-btn" disabled={!canPromoteUncovered} onClick={(e) => { e.stopPropagation(); handlePromoteUncovered(); }} className="!h-6 w-full text-[10px] gap-1">
           <Sparkles className="w-3 h-3" style={{ color: 'var(--accent)' }} /><Trans>Promote Uncovered</Trans>
         </Button>
 
         {patchesOpen && (
-          <div data-testid="overhang-patches-list" className="flex flex-col gap-1 pt-1 border-t max-h-36 overflow-y-auto custom-scrollbar" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div data-testid="overhang-patches-list" onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1 pt-1 border-t max-h-36 overflow-y-auto custom-scrollbar" style={{ borderColor: 'var(--border-subtle)' }}>
             {components.length === 0 ? (
               <span className="text-[10px] py-1 text-center" style={{ color: 'var(--text-muted)' }}><Trans>No overhang patches detected.</Trans></span>
             ) : (
               components.map((comp, idx) => (
-                <div key={comp.id} data-testid={`overhang-patch-row-${comp.id}`} className="flex items-center justify-between gap-1 rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--surface-1)' }}>
+                <div
+                  key={comp.id}
+                  data-testid={`overhang-patch-row-${comp.id}`}
+                  onPointerEnter={(e) => { e.stopPropagation(); handleOverhangPointerEnter(comp.faceIds); }}
+                  onPointerLeave={(e) => { e.stopPropagation(); handleOverhangPointerLeave(); }}
+                  onClick={(e) => { e.stopPropagation(); handleOverhangRowClick(`patch-${comp.id}`, comp.faceIds); }}
+                  className="flex items-center justify-between gap-1 rounded border px-1.5 py-0.5 text-[10px] cursor-pointer"
+                  style={{
+                    background: 'var(--surface-1)',
+                    borderColor: activeOverhangKey === `patch-${comp.id}` ? 'var(--accent)' : 'transparent',
+                  }}
+                >
                   <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}>{formatPatchLabel(idx + 1, _)}</span>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="font-mono tabular-nums text-[9.5px]" style={{ color: 'var(--text-muted)' }}>{fmt.quantity(comp.areaMm2, 1, 'mm2')}</span>
-                    <IconButton variant="ghost" size="xs" data-testid={`overhang-patch-focus-${comp.id}`} aria-label={_(msg`Focus overhang patch`)} title={_(msg`Focus overhang patch`)} onClick={() => focusOverhangComponent(comp)}>
+                    <IconButton variant="ghost" size="xs" data-testid={`overhang-patch-focus-${comp.id}`} aria-label={_(msg`Focus overhang patch`)} title={_(msg`Focus overhang patch`)} onClick={(e) => { e.stopPropagation(); focusOverhangComponent(comp); }}>
                       <Crosshair className="w-3 h-3" />
                     </IconButton>
-                    <IconButton variant="ghost" size="xs" data-testid={`overhang-patch-promote-${comp.id}`} aria-label={_(msg`Promote overhang patch to paint`)} title={_(msg`Promote overhang patch to paint`)} disabled={!currentModelId || !mesh} onClick={() => { if (currentModelId && mesh) promoteOverhangComponent({ modelId: currentModelId, mesh, component: comp }); }}>
+                    <IconButton variant="ghost" size="xs" data-testid={`overhang-patch-promote-${comp.id}`} aria-label={_(msg`Promote overhang patch to paint`)} title={_(msg`Promote overhang patch to paint`)} disabled={!currentModelId || !mesh} onClick={(e) => { e.stopPropagation(); if (currentModelId && mesh) promoteOverhangComponent({ modelId: currentModelId, mesh, component: comp }); }}>
                       <Plus className="w-3 h-3" style={{ color: 'var(--accent)' }} />
                     </IconButton>
                   </div>

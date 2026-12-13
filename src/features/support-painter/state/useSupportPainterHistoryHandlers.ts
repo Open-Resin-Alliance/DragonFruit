@@ -83,6 +83,8 @@ export function registerSupportPainterHistoryHandlers(): () => void {
           ? {
               regions: restoredRegions,
               activeRegionId: resolvedActiveRegionId,
+              selectedRegionIds: resolvedActiveRegionId ? [resolvedActiveRegionId] : [],
+              selectionAnchorRegionId: resolvedActiveRegionId,
             }
           : {}),
         overlayVersion: prev.overlayVersion + 1,

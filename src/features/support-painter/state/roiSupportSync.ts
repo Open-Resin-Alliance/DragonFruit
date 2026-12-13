@@ -21,6 +21,7 @@ import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } 
 export const SUPPORT_PAINTER_STROKE_ACTION = 'SUPPORT_PAINTER_STROKE' as const;
 export const SUPPORT_PAINTER_STROKE_MSG = msg`Support Paint Stroke`;
 export const SUPPORT_PAINTER_REMOVE_REGION_MSG = msg`Remove Painted Region`;
+export const SUPPORT_PAINTER_REMOVE_REGIONS_MSG = msg`Remove Painted Regions`;
 export const SUPPORT_PAINTER_CLEAR_ALL_MSG = msg`Clear Painted Regions`;
 export const SUPPORT_PAINTER_CLEAR_SLOT_MSG = msg`Clear Slot Paint`;
 
@@ -70,25 +71,32 @@ export interface CompoundDeleteResult {
 }
 
 /**
- * Pure coordinator for deleting a single ROI and its linked supports, returning
- * updated regions plus the compound undo payload.
+ * Pure coordinator for deleting one or more ROIs and their linked supports in a
+ * single atomic compound undo step.
  */
-export function computeRemoveRegionWithSupports(
+export function computeRemoveRegionsWithSupports(
   modelId: string,
-  regionId: string,
+  regionIds: readonly string[],
   currentRegions: readonly PaintRegion[],
   currentActiveRegionId: string | null,
   tree: OverlayTreeManager | undefined,
 ): CompoundDeleteResult | null {
-  if (!currentRegions.some((r) => r.id === regionId)) return null;
+  const existing = new Set(currentRegions.map((r) => r.id));
+  const validIds = Array.from(new Set(regionIds.filter((id) => existing.has(id))));
+  if (validIds.length === 0) return null;
+  const validSet = new Set(validIds);
   const beforeTree = tree ? tree.serialize() : '';
   const beforeRegions = serializePaintRegions(currentRegions);
 
-  tree?.clearRegion(regionId);
-  tree?.notify();
-  const nextRegions = clonePaintRegions(currentRegions.filter((r) => r.id !== regionId));
-  const nextActiveRegionId = currentActiveRegionId === regionId ? (nextRegions[0]?.id ?? null) : currentActiveRegionId;
-  const { supportReplace } = purgeRoiSupportsWithSnapshot([regionId]);
+  if (tree) {
+    for (let i = 0; i < validIds.length; i++) tree.clearRegion(validIds[i]);
+    tree.notify();
+  }
+  const nextRegions = clonePaintRegions(currentRegions.filter((r) => !validSet.has(r.id)));
+  const nextActiveRegionId = currentActiveRegionId && !validSet.has(currentActiveRegionId)
+    ? currentActiveRegionId
+    : (nextRegions[0]?.id ?? null);
+  const { supportReplace } = purgeRoiSupportsWithSnapshot(validIds);
 
   return {
     nextRegions,
@@ -104,6 +112,16 @@ export function computeRemoveRegionWithSupports(
       ...(supportReplace ? { supportReplace } : {}),
     },
   };
+}
+
+export function computeRemoveRegionWithSupports(
+  modelId: string,
+  regionId: string,
+  currentRegions: readonly PaintRegion[],
+  currentActiveRegionId: string | null,
+  tree: OverlayTreeManager | undefined,
+): CompoundDeleteResult | null {
+  return computeRemoveRegionsWithSupports(modelId, [regionId], currentRegions, currentActiveRegionId, tree);
 }
 
 export interface PerModelMapsSlice {
@@ -163,6 +181,8 @@ export function buildModelSwitchState(s: PerModelMapsSlice, nextId: string | nul
     failedCandidates = [...(failedCandidatesByModel.get(nextId) ?? [])];
     const savedReg = activeRegionIdByModel.get(nextId) ?? null;
     proj.activeRegionId = savedReg && proj.regions.some((r) => r.id === savedReg) ? savedReg : (proj.regions[0]?.id ?? null);
+    proj.selectedRegionIds = proj.activeRegionId ? [proj.activeRegionId] : [];
+    proj.selectionAnchorRegionId = proj.activeRegionId;
     activeRegionIdByModel = mSet(activeRegionIdByModel, nextId, proj.activeRegionId);
     const savedSlot = activeSlotIdByModel.get(nextId);
     proj.activeSlotId = savedSlot !== undefined && isColorSlotIndex(savedSlot) ? savedSlot : 1;
@@ -261,7 +281,7 @@ export function buildRestoreModelDataPatch(
     slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
     slotConfigsByModel: mSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
     activeRegionIdByModel: mSet(s.activeRegionIdByModel, modelId, activeRegionId),
-    ...(s.currentModelId === modelId ? { regions, slots, slotConfigs, activeRegionId } : {}),
+    ...(s.currentModelId === modelId ? { regions, slots, slotConfigs, activeRegionId, selectedRegionIds: activeRegionId ? [activeRegionId] : [], selectionAnchorRegionId: activeRegionId } : {}),
     overlayVersion: s.overlayVersion + 1,
   };
 }

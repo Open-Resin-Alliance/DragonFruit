@@ -16,13 +16,14 @@ import {
 import type { ImportPresetsResult, SavedPainterPipelinePreset } from './presetLibrary';
 import {
   SUPPORT_PAINTER_CLEAR_ALL_MSG, SUPPORT_PAINTER_CLEAR_SLOT_MSG, SUPPORT_PAINTER_REMOVE_REGION_MSG,
-  buildApplyDraftSlotConfigsPatch, buildClearModelDataPatch, buildCommitSlotConfigOpsPatch,
-  buildModelSwitchState, buildRestoreFromVoxlPatch, buildRestoreModelDataPatch, buildSnapshotModelData,
-  computeClearAllPaintWithSupports, computeClearSlotPaintWithSupports, computeRemoveRegionWithSupports,
-  createInitialPainterStoreFields, pushPainterHistoryEntry,
+  SUPPORT_PAINTER_REMOVE_REGIONS_MSG, buildApplyDraftSlotConfigsPatch, buildClearModelDataPatch,
+  buildCommitSlotConfigOpsPatch, buildModelSwitchState, buildRestoreFromVoxlPatch, buildRestoreModelDataPatch,
+  buildSnapshotModelData, computeClearAllPaintWithSupports, computeClearSlotPaintWithSupports,
+  computeRemoveRegionsWithSupports, createInitialPainterStoreFields, pushPainterHistoryEntry,
 } from './roiSupportSync';
 import {
-  cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs, createRegionUuid,
+  cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs,
+  computeNextRegionSelection, createRegionUuid, pruneRegionSelection,
 } from './serialization';
 import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
 import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
@@ -43,6 +44,8 @@ export interface SupportPainterStoreState {
   activePresetBrushId: PresetBrushId | null;
   activeBrushName: string | null;
   activeRegionId: string | null;
+  selectedRegionIds: string[];
+  selectionAnchorRegionId: string | null;
   brush: BrushSettings;
   slots: ColorSlot[];
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
@@ -68,6 +71,8 @@ export interface SupportPainterStoreState {
   setActiveSlotId: (slotId: ColorSlotIndex) => void;
   selectPresetBrush: (presetBrushId: PresetBrushId) => void;
   setActiveRegionId: (regionId: string | null) => void;
+  selectRegion: (regionId: string, opts?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; orderedIds?: readonly string[] }) => void;
+  setSelectedRegionIds: (ids: readonly string[]) => void;
   updateBrush: (patch: Partial<BrushSettings>) => void;
   updateSlot: (slotId: ColorSlotIndex, patch: Partial<ColorSlot>) => void;
   setEntityHud: (hud: EntityHUDState | null) => void;
@@ -80,6 +85,7 @@ export interface SupportPainterStoreState {
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
   removeRegionWithSupports: (regionId: string, modelId?: string) => void;
+  removeRegionsWithSupports: (regionIds: readonly string[], modelId?: string) => void;
   clearSlotPaintWithSupports: (slotId: ColorSlotIndex, modelId?: string) => void;
   clearAllPaintWithSupports: (modelId?: string) => void;
   bumpOverlayVersion: () => void;
@@ -150,10 +156,20 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
   }),
   selectPresetBrush: (presetBrushId) => set((s) => buildSelectPresetBrushPatch(s, presetBrushId)),
   setActiveRegionId: (activeRegionId) => set((s) =>
-    s.activeRegionId === activeRegionId && (!s.currentModelId || (s.activeRegionIdByModel.get(s.currentModelId) ?? null) === activeRegionId)
+    s.activeRegionId === activeRegionId && s.selectedRegionIds.length === (activeRegionId ? 1 : 0) && (!activeRegionId || s.selectedRegionIds[0] === activeRegionId) && (!s.currentModelId || (s.activeRegionIdByModel.get(s.currentModelId) ?? null) === activeRegionId)
       ? s
-      : { activeRegionId, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel },
+      : { activeRegionId, selectedRegionIds: activeRegionId ? [activeRegionId] : [], selectionAnchorRegionId: activeRegionId, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel },
   ),
+  selectRegion: (regionId, opts) => set((s) => {
+    const next = computeNextRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, regionId, opts ?? {}, opts?.orderedIds ?? s.regions.map((r) => r.id));
+    return { ...next, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, next.activeRegionId) : s.activeRegionIdByModel };
+  }),
+  setSelectedRegionIds: (ids) => set((s) => {
+    const valid = new Set(s.regions.map((r) => r.id));
+    const selectedRegionIds = Array.from(new Set(ids.filter((id) => valid.has(id))));
+    const activeRegionId = selectedRegionIds[selectedRegionIds.length - 1] ?? null;
+    return { selectedRegionIds, activeRegionId, selectionAnchorRegionId: selectedRegionIds[0] ?? null, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel };
+  }),
   updateBrush: (patch) => set((s) => ({ brush: { ...s.brush, ...patch } })),
   updateSlot: (slotId, patch) => set((s) => {
     const slots = s.slots.map((slot) => (slot.id === slotId ? { ...slot, ...patch } : slot));
@@ -180,7 +196,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     return {
       regionsByModel: targetId ? mapSet(s.regionsByModel, targetId, clonePaintRegions(nextRegions)) : s.regionsByModel,
       activeRegionIdByModel: targetId ? mapSet(s.activeRegionIdByModel, targetId, cloned.id) : s.activeRegionIdByModel,
-      ...(isCurrent ? { regions: nextRegions, activeRegionId: cloned.id } : {}),
+      ...(isCurrent ? { regions: nextRegions, activeRegionId: cloned.id, selectedRegionIds: [cloned.id], selectionAnchorRegionId: cloned.id } : {}),
       overlayVersion: s.overlayVersion + 1,
     };
   }),
@@ -199,32 +215,27 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     return {
       regionsByModel: mapSet(s.regionsByModel, modelId, clonePaintRegions(nextRegions)),
       activeRegionIdByModel: mapSet(s.activeRegionIdByModel, modelId, nextActiveRegionId),
-      ...(isCurrent ? { regions: clonePaintRegions(nextRegions), activeRegionId: nextActiveRegionId } : {}),
+      ...(isCurrent ? { regions: clonePaintRegions(nextRegions), activeRegionId: nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, nextRegions, nextActiveRegionId) } : {}),
       overlayVersion: s.overlayVersion + 1,
     };
   }),
   setRegionFaceIds: (regionId, faceIds) => get().updateRegion(regionId, { faceIds: new Set(faceIds) }),
   reassignRegionSlot: (regionId, nextSlotId) => get().updateRegion(regionId, { slotId: nextSlotId }),
 
-  removeRegionWithSupports: (regionId, modelId) => {
-    const s = get();
-    const targetId = modelId ?? s.currentModelId;
+  removeRegionWithSupports: (regionId, modelId) => get().removeRegionsWithSupports([regionId], modelId),
+  removeRegionsWithSupports: (regionIds, modelId) => {
+    const s = get(), targetId = modelId ?? s.currentModelId;
     if (!targetId) return;
     const isCurrent = s.currentModelId === targetId;
-    const res = computeRemoveRegionWithSupports(
-      targetId, regionId,
-      isCurrent ? s.regions : (s.regionsByModel.get(targetId) ?? []),
-      isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(targetId) ?? null),
-      s.overlayTreesByModel.get(targetId),
-    );
+    const res = computeRemoveRegionsWithSupports(targetId, regionIds, isCurrent ? s.regions : (s.regionsByModel.get(targetId) ?? []), isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(targetId) ?? null), s.overlayTreesByModel.get(targetId));
     if (!res) return;
     set({
       regionsByModel: mapSet(s.regionsByModel, targetId, clonePaintRegions(res.nextRegions)),
       activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, res.nextActiveRegionId),
-      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId } : {}),
+      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, res.nextRegions, res.nextActiveRegionId) } : {}),
       overlayVersion: s.overlayVersion + 1,
     });
-    pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_REMOVE_REGION_MSG);
+    pushPainterHistoryEntry(res.historyPayload, regionIds.length > 1 ? SUPPORT_PAINTER_REMOVE_REGIONS_MSG : SUPPORT_PAINTER_REMOVE_REGION_MSG);
   },
 
   clearSlotPaintWithSupports: (slotId, modelId) => {
@@ -243,7 +254,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     set({
       regionsByModel: mapSet(s.regionsByModel, targetId, clonePaintRegions(res.nextRegions)),
       activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, res.nextActiveRegionId),
-      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId } : {}),
+      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, res.nextRegions, res.nextActiveRegionId) } : {}),
       overlayVersion: s.overlayVersion + 1,
     });
     pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_CLEAR_SLOT_MSG);
@@ -266,7 +277,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, null),
       pipelineResultsByModel: mapSet(s.pipelineResultsByModel, targetId, null),
       failedCandidatesByModel: mapSet(s.failedCandidatesByModel, targetId, []),
-      ...(isCurrent ? { regions: [], activeRegionId: null, lastPipelineResult: null, failedCandidates: [], activeFailureIndex: null, isolatedStage: null } : {}),
+      ...(isCurrent ? { regions: [], activeRegionId: null, selectedRegionIds: [], selectionAnchorRegionId: null, lastPipelineResult: null, failedCandidates: [], activeFailureIndex: null, isolatedStage: null } : {}),
       overlayVersion: s.overlayVersion + 1,
     });
     pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_CLEAR_ALL_MSG);

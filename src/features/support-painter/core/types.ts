@@ -95,6 +95,7 @@ export interface PaintRegion {
   meanOverhangDeg?: number;
   worldCenter?: [number, number, number];
   boundingRadiusMm?: number;
+  minZ?: number;
   seedFaceId?: number;
   createdAt: number;
 }

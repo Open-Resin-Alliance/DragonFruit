@@ -17,6 +17,7 @@ import { EyedropperLoupeHUD } from './EyedropperLoupeHUD';
 import { PlacementStackModal } from './PlacementStackModal';
 import { PresetBrushBar } from './PresetBrushBar';
 import { RoiListTab } from './RoiListTab';
+import { RoiManagerModal } from './RoiManagerModal';
 
 export const SupportPainterPanel: React.FC = () => {
   const [expanded, setExpanded] = useFloatingPanelCollapse(true, { autoCollapse: false });
@@ -34,6 +35,7 @@ export const SupportPainterPanel: React.FC = () => {
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
   const activePresetBrushId = useSupportPainterStore((s) => s.activePresetBrushId);
   const activeRegionId = useSupportPainterStore((s) => s.activeRegionId);
+  const selectedRegionIds = useSupportPainterStore((s) => s.selectedRegionIds);
   const brush = useSupportPainterStore((s) => s.brush);
   const slots = useSupportPainterStore((s) => s.slots);
   const slotConfigs = useSupportPainterStore((s) => s.slotConfigs);
@@ -46,12 +48,12 @@ export const SupportPainterPanel: React.FC = () => {
 
   const setActiveSlotId = useSupportPainterStore((s) => s.setActiveSlotId);
   const selectPresetBrush = useSupportPainterStore((s) => s.selectPresetBrush);
-  const setActiveRegionId = useSupportPainterStore((s) => s.setActiveRegionId);
+  const selectRegion = useSupportPainterStore((s) => s.selectRegion);
   const updateBrush = useSupportPainterStore((s) => s.updateBrush);
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
   const reassignRegionSlot = useSupportPainterStore((s) => s.reassignRegionSlot);
-  const removeRegionWithSupports = useSupportPainterStore((s) => s.removeRegionWithSupports);
+  const removeRegionsWithSupports = useSupportPainterStore((s) => s.removeRegionsWithSupports);
   const clearSlotPaintWithSupports = useSupportPainterStore((s) => s.clearSlotPaintWithSupports);
   const clearAllPaintWithSupports = useSupportPainterStore((s) => s.clearAllPaintWithSupports);
   const setIsolation = useSupportPainterStore((s) => s.setIsolation);
@@ -134,14 +136,16 @@ export const SupportPainterPanel: React.FC = () => {
                   currentModelId={currentModelId}
                   regions={regions}
                   slots={slots}
+                  slotConfigs={slotConfigs}
                   activeRegionId={activeRegionId}
+                  selectedRegionIds={selectedRegionIds}
                   activeSlotId={activeSlotId}
                   isolation={isolation}
                   lastPipelineResult={lastPipelineResult}
-                  onSelectRegion={setActiveRegionId}
+                  onSelectRegion={selectRegion}
                   onRenameRegion={(id, name) => updateRegion(id, { name })}
                   onReassignRegionSlot={reassignRegionSlot}
-                  onDeleteRegion={(id) => removeRegionWithSupports(id)}
+                  onDeleteRegions={(ids) => removeRegionsWithSupports(ids)}
                   onUpdateIsolation={setIsolation}
                   onClearSlotPaint={() => clearSlotPaintWithSupports(activeSlotId)}
                   onClearModelPaint={() => clearAllPaintWithSupports()}
@@ -167,6 +171,7 @@ export const SupportPainterPanel: React.FC = () => {
       </div>
 
       <PlacementStackModal />
+      <RoiManagerModal />
       <ContextualEntityInfoHUD />
       <EyedropperLoupeHUD />
     </>

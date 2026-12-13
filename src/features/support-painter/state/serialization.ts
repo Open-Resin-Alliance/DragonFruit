@@ -52,6 +52,8 @@ export function createResetProjectionFields() {
   return {
     regions: [] as PaintRegion[],
     activeRegionId: null as string | null,
+    selectedRegionIds: [] as string[],
+    selectionAnchorRegionId: null as string | null,
     slots: cloneColorSlots(DEFAULT_COLOR_SLOTS),
     slotConfigs: createDefaultSlotConfigs(),
     activeSlotId: 1 as ColorSlotIndex,
@@ -123,6 +125,10 @@ export function deserializePaintRegions(
     const faceIds = Array.isArray(item.faceIds)
       ? item.faceIds.filter((fid) => typeof fid === 'number' && Number.isInteger(fid) && fid >= 0)
       : [];
+    const worldCenter: [number, number, number] | undefined =
+      Array.isArray(item.worldCenter) && item.worldCenter.length === 3
+        ? [item.worldCenter[0], item.worldCenter[1], item.worldCenter[2]]
+        : undefined;
     result.push({
       id: item.id,
       modelId: typeof item.modelId === 'string' && item.modelId.length > 0 ? item.modelId : fallbackModelId,
@@ -134,11 +140,9 @@ export function deserializePaintRegions(
       subTriangleCount: typeof item.subTriangleCount === 'number' ? item.subTriangleCount : faceIds.length,
       surfaceAreaMm2: typeof item.surfaceAreaMm2 === 'number' ? item.surfaceAreaMm2 : 0,
       meanOverhangDeg: typeof item.meanOverhangDeg === 'number' ? item.meanOverhangDeg : undefined,
-      worldCenter:
-        Array.isArray(item.worldCenter) && item.worldCenter.length === 3
-          ? [item.worldCenter[0], item.worldCenter[1], item.worldCenter[2]]
-          : undefined,
+      worldCenter,
       boundingRadiusMm: typeof item.boundingRadiusMm === 'number' ? item.boundingRadiusMm : undefined,
+      minZ: typeof item.minZ === 'number' && Number.isFinite(item.minZ) ? item.minZ : (worldCenter?.[2] ?? 0),
       seedFaceId: typeof item.seedFaceId === 'number' ? item.seedFaceId : undefined,
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
     });
@@ -256,5 +260,59 @@ export function cloneModelSnapshotWithIdRemap(
     slots: cloneColorSlots(snapshot.slots),
     slotConfigs: cloneSlotConfigs(snapshot.slotConfigs),
     activeRegionId: snapshot.activeRegionId !== null ? (mapping.get(snapshot.activeRegionId) ?? null) : null,
+  };
+}
+
+/** Resolves a region's lowest world-Z coordinate, falling back to `worldCenter[2]` for legacy regions. */
+export function getRegionMinZ(region: Pick<PaintRegion, 'minZ' | 'worldCenter'>): number {
+  return typeof region.minZ === 'number' && Number.isFinite(region.minZ)
+    ? region.minZ
+    : (region.worldCenter?.[2] ?? 0);
+}
+
+/** Pure Shift/Ctrl/Cmd multi-select reducer over the currently displayed ordered region IDs. */
+export function computeNextRegionSelection(
+  currentSelectedIds: readonly string[],
+  anchorId: string | null,
+  clickedId: string,
+  modifiers: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+  orderedIds: readonly string[],
+): { selectedRegionIds: string[]; activeRegionId: string | null; selectionAnchorRegionId: string | null } {
+  const toggle = Boolean(modifiers.ctrlKey || modifiers.metaKey);
+  if (modifiers.shiftKey) {
+    const clickedIdx = orderedIds.indexOf(clickedId);
+    const effAnchor = anchorId && orderedIds.includes(anchorId)
+      ? anchorId
+      : (currentSelectedIds[currentSelectedIds.length - 1] ?? clickedId);
+    const anchorIdx = orderedIds.indexOf(effAnchor);
+    if (clickedIdx >= 0 && anchorIdx >= 0) {
+      const range = orderedIds.slice(Math.min(anchorIdx, clickedIdx), Math.max(anchorIdx, clickedIdx) + 1);
+      const selectedRegionIds = toggle ? Array.from(new Set([...currentSelectedIds, ...range])) : range;
+      return { selectedRegionIds, activeRegionId: clickedId, selectionAnchorRegionId: effAnchor };
+    }
+  }
+  if (toggle) {
+    const exists = currentSelectedIds.includes(clickedId);
+    const selectedRegionIds = exists ? currentSelectedIds.filter((id) => id !== clickedId) : [...currentSelectedIds, clickedId];
+    const activeRegionId = exists ? (selectedRegionIds[selectedRegionIds.length - 1] ?? null) : clickedId;
+    const selectionAnchorRegionId = exists ? (anchorId === clickedId ? activeRegionId : anchorId) : clickedId;
+    return { selectedRegionIds, activeRegionId, selectionAnchorRegionId };
+  }
+  return { selectedRegionIds: [clickedId], activeRegionId: clickedId, selectionAnchorRegionId: clickedId };
+}
+
+/** Prunes deleted region IDs from selection state while keeping anchor consistent with activeRegionId. */
+export function pruneRegionSelection(
+  selectedIds: readonly string[],
+  anchorId: string | null,
+  validRegions: readonly PaintRegion[],
+  fallbackActiveId: string | null,
+): { selectedRegionIds: string[]; selectionAnchorRegionId: string | null } {
+  const valid = new Set(validRegions.map((r) => r.id));
+  const kept = selectedIds.filter((id) => valid.has(id));
+  const selectedRegionIds = kept.length > 0 ? kept : (fallbackActiveId && valid.has(fallbackActiveId) ? [fallbackActiveId] : []);
+  return {
+    selectedRegionIds,
+    selectionAnchorRegionId: anchorId && valid.has(anchorId) ? anchorId : (selectedRegionIds[0] ?? null),
   };
 }

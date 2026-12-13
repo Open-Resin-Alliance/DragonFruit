@@ -29,6 +29,7 @@ export interface SyncOverlayArenaParams {
   regions: readonly PaintRegion[];
   slots: readonly ColorSlot[];
   activeRegionId: string | null;
+  selectedRegionIds?: ReadonlySet<string>;
   isPainterActive: boolean;
   isolation: IsolationState;
   adjacencyMap?: ClientAdjacencyMap;
@@ -183,7 +184,7 @@ function applyAttributeUpdateRanges(
 }
 
 export function syncOverlayBufferArena({
-  arena, baseGeometry, treeManager, regions, slots, activeRegionId, isPainterActive, isolation,
+  arena, baseGeometry, treeManager, regions, slots, activeRegionId, selectedRegionIds, isPainterActive, isolation,
   adjacencyMap, forceFullRebuild = false, dirtyFaces,
 }: SyncOverlayArenaParams): number {
   const posAttr = baseGeometry.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
@@ -236,6 +237,8 @@ export function syncOverlayBufferArena({
   };
   const resolveKey = (rId?: string): ColorSlotIndex | undefined => (!rId || rId === 'erase' ? undefined : (resolveSlotId(rId) ?? 1));
   const isolateActive = isPainterActive && isolation.isIsolated && Boolean(isolation.isolatedRegionId);
+  const isRegionSelected = (rId: string): boolean =>
+    isPainterActive && ((activeRegionId !== null && rId === activeRegionId) || Boolean(selectedRegionIds?.has(rId)));
 
   const isRegionRendered = (regionId: string): boolean => {
     const reg = regionById.get(regionId);
@@ -327,7 +330,7 @@ export function syncOverlayBufferArena({
       const offset = allocFaceSlice(faceId, prevSlice, 3);
       const { rgb, isBlocker } = getRegionStyle(rId);
       const edgeMask = computeMacroFaceEdgeMask(faceId, rId, trees, adj, resolveKey);
-      const baseFlags = (edgeMask & 7) | (isPainterActive && activeRegionId !== null && rId === activeRegionId ? 32 : 0) | (isBlocker ? 64 : 0);
+      const baseFlags = (edgeMask & 7) | (isRegionSelected(rId) ? 32 : 0) | (isBlocker ? 64 : 0);
       writeTriToArena(
         arena.posAttr.array as Float32Array, arena.normalAttr.array as Float32Array, arena.styleAttr.array as Uint8Array,
         offset, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, rgb, baseFlags,
@@ -354,7 +357,7 @@ export function syncOverlayBufferArena({
     const sArr = arena.styleAttr.array as Uint8Array;
     for (let i = 0; i < leafCount; i++) {
       const rId = scratchRegion[i], { rgb, isBlocker } = getRegionStyle(rId), uo = i * 9;
-      const baseFlags = (scratchEdge[i] & 7) | (isPainterActive && activeRegionId !== null && rId === activeRegionId ? 32 : 0) | (isBlocker ? 64 : 0);
+      const baseFlags = (scratchEdge[i] & 7) | (isRegionSelected(rId) ? 32 : 0) | (isBlocker ? 64 : 0);
       const au = scratchUv[uo], av = scratchUv[uo + 1], aw = scratchUv[uo + 2];
       const bu = scratchUv[uo + 3], bv = scratchUv[uo + 4], bw = scratchUv[uo + 5];
       const cu = scratchUv[uo + 6], cv = scratchUv[uo + 7], cw = scratchUv[uo + 8];

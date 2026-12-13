@@ -27,6 +27,7 @@ export interface PopulateOverlayPoolParams {
   regions: readonly PaintRegion[];
   slots: readonly ColorSlot[];
   activeRegionId: string | null;
+  selectedRegionIds?: ReadonlySet<string>;
   isPainterActive: boolean;
   isolation: IsolationState;
   adjacencyMap?: ClientAdjacencyMap;
@@ -45,7 +46,7 @@ export function disposeOverlayBufferPool(pool: OverlayBufferPool | null): void {
 }
 
 export function populateOverlayPool({
-  pool, baseGeometry, treeManager, regions, slots, activeRegionId, isPainterActive, isolation, adjacencyMap,
+  pool, baseGeometry, treeManager, regions, slots, activeRegionId, selectedRegionIds, isPainterActive, isolation, adjacencyMap,
 }: PopulateOverlayPoolParams): number {
   return syncOverlayBufferArena({
     arena: pool,
@@ -54,6 +55,7 @@ export function populateOverlayPool({
     regions,
     slots,
     activeRegionId,
+    selectedRegionIds,
     isPainterActive,
     isolation,
     adjacencyMap,
