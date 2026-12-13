@@ -138,15 +138,15 @@ export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, B
     autoBrace: true,
     stages: [
       { type: 'perimeter', baseSpacingMm: 2.0, endSpacingMm: 2.0, placementMode: 'boundary', insetDistanceMm: 0.4, presetId: 'anchor' },
+      { type: 'minima', baseSpacingMm: 2.0, endSpacingMm: 2.0, presetId: 'detail' },
       { type: 'infill', baseSpacingMm: 1.0, endSpacingMm: 3.0, curveType: 'linear', infillPattern: 'poisson', insetMarginMm: 0.5, presetId: 'structure' },
-      { type: 'minima', baseSpacingMm: 2.0, endSpacingMm: 2.0, suppressionScope: 'none', presetId: 'detail' },
     ],
   },
   'mixed-footing': {
     supportPresetId: 'structure',
     autoBrace: true,
     stages: [
-      { type: 'minima', baseSpacingMm: 1.0, endSpacingMm: 1.0, presetId: 'detail', suppressionScope: 'none' },
+      { type: 'minima', baseSpacingMm: 1.0, endSpacingMm: 1.0, presetId: 'detail' },
       { type: 'perimeter', baseSpacingMm: 2.0, endSpacingMm: 2.0, placementMode: 'boundary', insetDistanceMm: 0.4, presetId: 'structure' },
       { type: 'infill', baseSpacingMm: 3.5, endSpacingMm: 3.5, infillPattern: 'poisson', insetMarginMm: 0.5, presetId: 'structure' },
     ],
@@ -163,7 +163,6 @@ export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, B
         placementMode: 'boundary',
         insetDistanceMm: 0.2,
         presetId: 'detail',
-        suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 0.9 },
       },
       {
         type: 'perimeter',
@@ -181,7 +180,6 @@ export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, B
         infillPattern: 'honeycomb',
         insetMarginMm: 0.5,
         presetId: 'detail',
-        suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 0.85 },
       },
     ],
   },

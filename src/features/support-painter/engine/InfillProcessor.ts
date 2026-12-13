@@ -16,6 +16,13 @@ import {
   type RoiTriangle,
 } from './roiSurfaceHelpers';
 
+export interface InfillMinimaSeed {
+  position: THREE.Vector3;
+  normal: THREE.Vector3;
+  regionId?: string;
+  keepOutMm: number;
+}
+
 export interface ProcessInfillOptions {
   geometry: THREE.BufferGeometry;
   triangleIds: Set<number> | number[];
@@ -31,6 +38,7 @@ export interface ProcessInfillOptions {
   regionId?: string;
   stageId?: string;
   presetId?: string | null;
+  minimaSeeds?: readonly InfillMinimaSeed[];
 }
 
 const DEFAULT_CURVE: TransferCurveConfig = { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 };
@@ -107,7 +115,10 @@ function buildTangentFrame(normal: THREE.Vector3): { t1: THREE.Vector3; t2: THRE
  * Generates surface infill candidates using `'poisson'` (symmetric variable-density with
  * Bridson local active-list expansion), `'grid'`, `'honeycomb'`, or `'concentric'` (2D EDT).
  */
-export function processInfill(options: ProcessInfillOptions): SupportCandidate[] {
+export function processInfill(
+  options: ProcessInfillOptions,
+  minimaSeedsArg?: readonly InfillMinimaSeed[],
+): SupportCandidate[] {
   const {
     geometry,
     triangleIds,
@@ -122,6 +133,7 @@ export function processInfill(options: ProcessInfillOptions): SupportCandidate[]
     stageId = 'infill',
     presetId = null,
   } = options;
+  const minimaSeeds = minimaSeedsArg ?? options.minimaSeeds;
 
   let triangles = extractRoiTriangles(geometry, triangleIds);
   if (minOverhangNormalZ !== undefined) {
@@ -146,6 +158,24 @@ export function processInfill(options: ProcessInfillOptions): SupportCandidate[]
   const getSpacingAtZ = (z: number) => Math.max(0.15, evaluateTransferCurve(activeCurve, z, zMin, zMax));
   const minCurveSpacing = Math.max(0.15, Math.min(activeCurve.baseSpacingMm, activeCurve.endSpacingMm));
   const spatialHash = new SymmetricSpatialHash3D(Math.max(0.5, minCurveSpacing));
+
+  interface ActiveAnchor {
+    point: THREE.Vector3;
+    normal: THREE.Vector3;
+    spacing: number;
+  }
+  const minimaWavefrontSeeds: ActiveAnchor[] = [];
+  if (minimaSeeds && minimaSeeds.length > 0) {
+    for (let i = 0; i < minimaSeeds.length; i++) {
+      const seedItem = minimaSeeds[i];
+      const rSeed = Math.max(0.1, Math.max(getSpacingAtZ(seedItem.position.z), seedItem.keepOutMm));
+      spatialHash.insert(seedItem.position, rSeed);
+      const seedNormal = seedItem.normal.lengthSq() > 1e-8
+        ? seedItem.normal.clone().normalize()
+        : new THREE.Vector3(0, 0, -1);
+      minimaWavefrontSeeds.push({ point: seedItem.position.clone(), normal: seedNormal, spacing: rSeed });
+    }
+  }
 
   const boundarySegs: Array<[THREE.Vector3, THREE.Vector3]> = [];
   if (insetMarginMm > 1e-4 && pattern !== 'concentric') {
@@ -278,40 +308,51 @@ export function processInfill(options: ProcessInfillOptions): SupportCandidate[]
     return { pt, norm: norm.lengthSq() > 1e-8 ? norm.normalize() : tri.normal.clone(), faceId: tri.faceId };
   };
 
-  const activeList: SupportCandidate[] = [];
+  const maxSteps = Math.min(12_000, Math.max(500, Math.ceil((totalArea / (minCurveSpacing * minCurveSpacing)) * 6)));
+  const drainBridson = (activeList: ActiveAnchor[]) => {
+    for (let step = 0; activeList.length > 0 && step < maxSteps; step++) {
+      const pickIdx = Math.floor(random() * activeList.length);
+      const anchor = activeList[pickIdx];
+      const r = anchor.spacing;
+      const { t1, t2 } = buildTangentFrame(anchor.normal);
+      const maxSnapSq = (1.5 * r) ** 2;
+      let spawned = false;
+
+      for (let k = 0; k < 20; k++) {
+        const angle = random() * Math.PI * 2;
+        const dist = r * (1.0 + random());
+        const probe = anchor.point.clone()
+          .addScaledVector(t1, Math.cos(angle) * dist)
+          .addScaledVector(t2, Math.sin(angle) * dist);
+        const snapped = snapPointToRoiTriangles(probe, anchor.normal, triangles);
+        if (snapped.distSq > maxSnapSq) continue;
+        const acc = tryAccept(snapped.point, snapped.normal, snapped.faceId);
+        if (acc) {
+          activeList.push({ point: acc.position, normal: acc.normal, spacing: acc.spacingMm });
+          spawned = true;
+          break;
+        }
+      }
+
+      if (!spawned) {
+        activeList[pickIdx] = activeList[activeList.length - 1];
+        activeList.pop();
+      }
+    }
+  };
+
+  if (minimaWavefrontSeeds.length > 0) {
+    drainBridson([...minimaWavefrontSeeds]);
+  }
+
+  const activeList: ActiveAnchor[] = [];
   const seedBudget = Math.min(200, Math.max(24, triangles.length));
   for (let s = 0; s < seedBudget; s++) {
     const sample = pickRandomPoint();
     const acc = tryAccept(sample.pt, sample.norm, sample.faceId);
-    if (acc) activeList.push(acc);
+    if (acc) activeList.push({ point: acc.position, normal: acc.normal, spacing: acc.spacingMm });
   }
-
-  const maxSteps = Math.min(12_000, Math.max(500, Math.ceil((totalArea / (minCurveSpacing * minCurveSpacing)) * 6)));
-  for (let step = 0; activeList.length > 0 && step < maxSteps; step++) {
-    const pickIdx = Math.floor(random() * activeList.length);
-    const anchor = activeList[pickIdx];
-    const r = anchor.spacingMm;
-    const { t1, t2 } = buildTangentFrame(anchor.normal);
-    const maxSnapSq = (1.5 * r) ** 2;
-    let spawned = false;
-
-    for (let k = 0; k < 20; k++) {
-      const angle = random() * Math.PI * 2;
-      const dist = r * (1.0 + random());
-      const probe = anchor.position.clone()
-        .addScaledVector(t1, Math.cos(angle) * dist)
-        .addScaledVector(t2, Math.sin(angle) * dist);
-      const snapped = snapPointToRoiTriangles(probe, anchor.normal, triangles);
-      if (snapped.distSq > maxSnapSq) continue;
-      const acc = tryAccept(snapped.point, snapped.normal, snapped.faceId);
-      if (acc) { activeList.push(acc); spawned = true; break; }
-    }
-
-    if (!spawned) {
-      activeList[pickIdx] = activeList[activeList.length - 1];
-      activeList.pop();
-    }
-  }
+  drainBridson(activeList);
 
   const extraAttempts = Math.min(2500, Math.max(250, Math.ceil((totalArea / (minCurveSpacing * minCurveSpacing)) * 4)));
   for (let i = 0; i < extraAttempts; i++) {

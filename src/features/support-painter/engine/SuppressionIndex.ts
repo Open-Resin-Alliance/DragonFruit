@@ -41,7 +41,7 @@ interface IndexedCandidateEntry {
 }
 
 const DEFAULT_SUPPRESSION: SuppressionMatrixConfig = {
-  scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 1.0,
+  scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 1.0,
 };
 const _tri = new THREE.Triangle();
 const _closest = new THREE.Vector3();
@@ -213,6 +213,7 @@ export class SuppressionIndex {
           const bucket = this.candidateGrid.get(this.hashCell(cx + dx, cy + dy, cz + dz));
           if (!bucket) continue;
           for (const entry of bucket) {
+            if (entry.candidate.stageId && entry.candidate.stageId === candidate.stageId && entry.candidate.regionId === candidate.regionId) continue;
             if (entry.suppression.scope === 'none') continue;
             if (entry.suppression.scope === 'current' && entry.candidate.slotId !== candidate.slotId) continue;
             if (!matrixSuppressesStage(entry.suppression, candidate.stage)) continue;

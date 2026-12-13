@@ -274,15 +274,18 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                   </Select>
                 </div>
                 {stage.suppression.scope !== 'none' && (
-                  <div className="grid grid-cols-3 gap-1">
-                    {SUPPRESS_KEYS.map((item) => {
-                      const active = stage.suppression[item.key];
-                      return (
-                        <button key={item.key} type="button" disabled={readOnly} aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors disabled:opacity-50" style={painterLitChipStyle(active)}>
-                          {_(item.label)}
-                        </button>
-                      );
-                    })}
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-medium text-[var(--text-muted)] mr-1 shrink-0"><Trans>Suppresses</Trans></span>
+                    <div className="grid grid-cols-3 gap-1 flex-1">
+                      {SUPPRESS_KEYS.map((item) => {
+                        const active = stage.suppression[item.key];
+                        return (
+                          <button key={item.key} type="button" disabled={readOnly} aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors disabled:opacity-50" style={painterLitChipStyle(active)}>
+                            {_(item.label)}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

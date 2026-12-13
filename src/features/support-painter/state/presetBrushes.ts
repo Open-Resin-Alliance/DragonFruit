@@ -202,7 +202,7 @@ export function buildOperationWithId(type: ModifierOperationType, id: string): M
     return {
       id, type: 'minima', enabled: true, label: 'Local Minima', presetId: null,
       transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
-      suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 1.0 },
+      suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 1.0 },
       branchConsolidation: { enabled: true, searchRadiusMm: 4.0, maxBranchAngleDeg: 45 },
       maxNormalZ: -0.15,
     };
@@ -211,7 +211,7 @@ export function buildOperationWithId(type: ModifierOperationType, id: string): M
     return {
       id, type: 'perimeter', enabled: true, label: 'Perimeter Contour', presetId: null,
       transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
-      suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 0.9 },
+      suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 0.9 },
       placementMode: 'boundary', insetDistanceMm: 0.35, wrapFraction: 1.0, ridgeAngleThresholdDeg: 30, inflectionSensitivity: 0.5,
     };
   }

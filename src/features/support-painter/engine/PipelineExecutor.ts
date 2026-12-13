@@ -9,7 +9,7 @@ import type {
   StageExecutionMetric,
   SupportCandidate,
 } from '../core/types';
-import { processInfill } from './InfillProcessor';
+import { processInfill, type InfillMinimaSeed } from './InfillProcessor';
 import { processMinima, type ExistingTrunkRef } from './MinimaProcessor';
 import { processPerimeter } from './PerimeterProcessor';
 import { SuppressionIndex } from './SuppressionIndex';
@@ -76,6 +76,7 @@ function runModifierOperation(
   zMin: number,
   zMax: number,
   seed: number,
+  minimaSeeds?: readonly InfillMinimaSeed[],
 ): SupportCandidate[] {
   const common = {
     geometry: input.worldGeometry,
@@ -102,6 +103,8 @@ function runModifierOperation(
     case 'perimeter':
       return processPerimeter({
         ...common,
+        zMin: input.zBounds?.zMin,
+        zMax: input.zBounds?.zMax,
         placementMode: op.placementMode ?? 'boundary',
         insetDistanceMm: op.insetDistanceMm ?? 0,
         wrapFraction: op.wrapFraction ?? 1.0,
@@ -109,13 +112,17 @@ function runModifierOperation(
         inflectionSensitivity: op.inflectionSensitivity ?? 0.5,
       });
     case 'infill':
-      return processInfill({
-        ...common,
-        pattern: op.infillPattern ?? 'poisson',
-        insetMarginMm: op.insetMarginMm ?? 0,
-        minOverhangNormalZ: op.minOverhangNormalZ,
-        seed,
-      });
+      return processInfill(
+        {
+          ...common,
+          pattern: op.infillPattern ?? 'poisson',
+          insetMarginMm: op.insetMarginMm ?? 0,
+          minOverhangNormalZ: op.minOverhangNormalZ,
+          seed,
+          minimaSeeds,
+        },
+        minimaSeeds,
+      );
   }
 }
 
@@ -237,11 +244,15 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
   // 3. Execute each slot's ordered operations per ROI unit while sharing SuppressionIndex across the slot.
   for (let sIdx = 0; sIdx < enforcerSlots.length; sIdx++) {
     const work = enforcerSlots[sIdx];
-    const ops = work.config.operations;
+    const enabledOps = work.config.operations.filter((o) => o.enabled);
+    const orderedOps = [
+      ...enabledOps.filter((o) => o.type !== 'infill'),
+      ...enabledOps.filter((o) => o.type === 'infill'),
+    ];
+    const workMinimaSeeds: InfillMinimaSeed[] = [];
 
-    for (let opIdx = 0; opIdx < ops.length; opIdx++) {
-      const op = ops[opIdx];
-      if (!op.enabled) continue;
+    for (let opIdx = 0; opIdx < orderedOps.length; opIdx++) {
+      const op = orderedOps[opIdx];
 
       const stageStart = performance.now();
       let stageSeq = 0;
@@ -252,6 +263,11 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
 
       for (let regIdx = 0; regIdx < work.regionUnits.length; regIdx++) {
         const regUnit = work.regionUnits[regIdx];
+        const regionMinimaSeeds = op.type === 'infill' && workMinimaSeeds.length > 0
+          ? (regUnit.regionId !== undefined
+              ? workMinimaSeeds.filter((s) => s.regionId === regUnit.regionId)
+              : workMinimaSeeds)
+          : undefined;
         const rawCandidates = runModifierOperation(
           op,
           work.slotId,
@@ -260,6 +276,7 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
           zMin,
           zMax,
           seed + work.slotId * 131 + sIdx * 53 + opIdx * 17 + regIdx * 31,
+          regionMinimaSeeds,
         );
         generatedCount += rawCandidates.length;
 
@@ -271,6 +288,14 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
           if (res.accepted) {
             acceptedCandidates.push(cand);
             acceptedCount++;
+            if (op.type === 'minima') {
+              workMinimaSeeds.push({
+                position: cand.position.clone(),
+                normal: cand.normal.clone(),
+                regionId: cand.regionId,
+                keepOutMm: cand.spacingMm * (op.suppression.radiusMultiplier ?? 1.0),
+              });
+            }
           } else if (res.reason === 'culled_by_blocker') {
             blockedCandidates.push({
               candidate: cand,

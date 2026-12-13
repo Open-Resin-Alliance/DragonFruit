@@ -4,7 +4,10 @@ export {
   pointInPolygon2D, signedArea2DLoop, simplifyClosedLoop2D,
   type EdtLoopInsetOptions, type Loop2DWithZ, type Point3Tuple,
 } from './edtLoopInset2D';
-export { processInfill, SymmetricSpatialHash3D, type ProcessInfillOptions } from './InfillProcessor';
+export {
+  processInfill, SymmetricSpatialHash3D,
+  type InfillMinimaSeed, type ProcessInfillOptions,
+} from './InfillProcessor';
 export { computeGeodesicMedialSpine, computeGeodesicMedialSpines, type MedialSpinePolyline } from './medialSpineSolver';
 export {
   isPointInsideMeshDownwardRay, processMinima,
@@ -16,6 +19,10 @@ export {
   type BoundaryIsland,
 } from './perimeterHelpers';
 export { processPerimeter, type ProcessPerimeterOptions } from './PerimeterProcessor';
+export {
+  createLoopSpacingEvaluator, sampleClosedLoopSymmetricFromZMinima, sampleOpenPolylineSymmetricFromZMinima,
+  type ClosedLoopSymmetricSampleOptions, type OpenPolylineSymmetricSampleOptions, type PerimeterSampleMeta,
+} from './perimeterWrapSampler';
 export {
   executePipeline, mergePartialPipelineResult, PipelineExecutor, type PipelineExecutionInput,
 } from './PipelineExecutor';

@@ -172,6 +172,7 @@ export function insetLoopsByEdt2D(
   const simplifyTolMm = options.simplifyTolMm ?? 0.015;
   const thinRibbonFactor = options.thinRibbonFactor ?? 0.55;
   const strictDrop = options.strictDropIfCollapsed ?? false;
+  const allowOuterFallback = !strictDrop && extraInsetMm < 0.5;
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, fallbackZ = 0;
   const segments: Array<[number, number, number, number, number, number]> = [];
@@ -185,7 +186,7 @@ export function insetLoopsByEdt2D(
       segments.push([a[0], a[1], a[2], b[0], b[1], b[2]]);
     }
   }
-  if (segments.length === 0 || !Number.isFinite(minX)) return strictDrop ? [] : loops;
+  if (segments.length === 0 || !Number.isFinite(minX)) return allowOuterFallback ? loops : [];
 
   const spanX = Math.max(0, maxX - minX);
   const spanY = Math.max(0, maxY - minY);
@@ -217,7 +218,7 @@ export function insetLoopsByEdt2D(
       for (let ix = ix0; ix <= ix1; ix++) { mask[rowOff + ix] = 1; filledAny = true; }
     }
   }
-  if (!filledAny) return strictDrop ? [] : loops;
+  if (!filledAny) return allowOuterFallback ? loops : [];
 
   const dtSq = meijster2DSqToVoid(mask, w, hGrid);
   const halfH = 0.5 * cellH;
@@ -228,7 +229,7 @@ export function insetLoopsByEdt2D(
     phiRaw[i] = p;
     if (-p > maxNegPhi) maxNegPhi = -p;
   }
-  if (maxNegPhi <= 0 || (strictDrop && maxNegPhi <= extraInsetMm + 1e-5)) return strictDrop ? [] : loops;
+  if (maxNegPhi <= 0 || (strictDrop && maxNegPhi <= extraInsetMm + 1e-5)) return allowOuterFallback ? loops : [];
 
   const interpZ = (wx: number, wy: number): number => {
     let bestD2 = Infinity, bestZ = fallbackZ;
@@ -330,9 +331,9 @@ export function insetLoopsByEdt2D(
   const dEff = maxNegPhi <= extraInsetMm + 1e-5 ? thinDEff : extraInsetMm;
   let extracted = extractAt(dEff);
   if (extracted.length === 0 && !strictDrop && dEff > thinDEff + 1e-6) extracted = extractAt(thinDEff);
-  if (extracted.length === 0) return strictDrop ? [] : loops;
+  if (extracted.length === 0) return allowOuterFallback ? loops : [];
 
   let canonical = canonicalizeLoops2D(extracted);
   canonical = canonicalizeLoops2D(canonical.map((r) => simplifyClosedLoop2D(r, simplifyTolMm)));
-  return canonical.length > 0 ? canonical : (strictDrop ? [] : loops);
+  return canonical.length > 0 ? canonical : (allowOuterFallback ? loops : []);
 }

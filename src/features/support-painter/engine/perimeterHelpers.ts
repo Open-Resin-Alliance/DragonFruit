@@ -242,19 +242,59 @@ export function insetIslandLoops3D(
   );
 
   if (maxRadius > 1e-4 && maxOutOfPlane / maxRadius > 0.45 && !strictDropIfCollapsed) {
+    const invWeld = 1 / 0.05;
+    const vKey = (p: THREE.Vector3) => `${Math.round(p.x * invWeld)}_${Math.round(p.y * invWeld)}_${Math.round(p.z * invWeld)}`;
+    const edgeToTri = new Map<string, Array<{ tri: RoiTriangle; vOpp: THREE.Vector3 }>>();
+    for (const tri of islandTriangles) {
+      const verts: [THREE.Vector3, THREE.Vector3, THREE.Vector3] = [tri.v0, tri.v1, tri.v2];
+      const ks = [vKey(tri.v0), vKey(tri.v1), vKey(tri.v2)];
+      for (const [ia, ib, ic] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]] as const) {
+        const ek = ks[ia] < ks[ib] ? `${ks[ia]}|${ks[ib]}` : `${ks[ib]}|${ks[ia]}`;
+        let list = edgeToTri.get(ek);
+        if (!list) edgeToTri.set(ek, (list = []));
+        list.push({ tri, vOpp: verts[ic] });
+      }
+    }
+    const edgeInward = (pA: THREE.Vector3, pB: THREE.Vector3): THREE.Vector3 | null => {
+      const edgeDir = new THREE.Vector3().subVectors(pB, pA);
+      if (edgeDir.lengthSq() < 1e-10) return null;
+      edgeDir.normalize();
+      const kA = vKey(pA), kB = vKey(pB);
+      const hit = edgeToTri.get(kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`)?.[0];
+      if (!hit) return null;
+      const inward = new THREE.Vector3().crossVectors(hit.tri.normal, edgeDir);
+      if (inward.lengthSq() < 1e-10) return null;
+      inward.normalize();
+      const edgeMid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
+      if (new THREE.Vector3().subVectors(hit.vOpp, edgeMid).dot(inward) < 0) inward.negate();
+      return inward;
+    };
+
     return islandLoops.map((lp) => {
       const m = lp.points.length;
       const outPts: THREE.Vector3[] = [];
       const outNorms: THREE.Vector3[] = [];
       for (let i = 0; i < m; i++) {
-        const tangent = new THREE.Vector3().subVectors(lp.points[(i + 1) % m], lp.points[(i - 1 + m) % m]);
-        if (tangent.lengthSq() < 1e-10) tangent.set(1, 0, 0);
-        else tangent.normalize();
+        const pPrev = lp.points[(i - 1 + m) % m];
+        const pCurr = lp.points[i];
+        const pNext = lp.points[(i + 1) % m];
         const surfN = lp.normals[i] ?? basis.planeNormal;
-        const inward = new THREE.Vector3().crossVectors(surfN, tangent);
-        if (inward.lengthSq() > 1e-10) inward.normalize();
-        if (inward.dot(new THREE.Vector3().subVectors(basis.origin, lp.points[i])) < 0) inward.negate();
-        const shifted = lp.points[i].clone().addScaledVector(inward, Math.min(insetMm, 0.5 * maxRadius));
+        const inPrev = edgeInward(pPrev, pCurr);
+        const inNext = edgeInward(pCurr, pNext);
+        const inward = new THREE.Vector3();
+        if (inPrev) inward.add(inPrev);
+        if (inNext) inward.add(inNext);
+        if (inward.lengthSq() > 1e-10) {
+          inward.normalize();
+        } else {
+          const tangent = new THREE.Vector3().subVectors(pNext, pPrev);
+          if (tangent.lengthSq() < 1e-10) tangent.set(1, 0, 0);
+          else tangent.normalize();
+          inward.crossVectors(surfN, tangent);
+          if (inward.lengthSq() > 1e-10) inward.normalize();
+          if (inward.dot(new THREE.Vector3().subVectors(basis.origin, pCurr)) < 0) inward.negate();
+        }
+        const shifted = pCurr.clone().addScaledVector(inward, Math.min(insetMm, 0.5 * maxRadius));
         const snapped = snapPointToRoiTriangles(shifted, surfN, islandTriangles);
         outPts.push(snapped.point);
         outNorms.push(snapped.normal);
