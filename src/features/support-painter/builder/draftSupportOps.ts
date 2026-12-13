@@ -131,8 +131,14 @@ export function applyPlacedDecisionToDraft(
   decision: Extract<GridPlacementDecision, { kind: 'place' }>,
   roiId?: string,
 ): void {
-  if (decision.promoteOccupiedHost) {
-    const { replacedHostTypeId, replacedHostId, rehostedLowerMember } = decision.promoteOccupiedHost;
+  type OccupiedHostPromotion = {
+    replacedHostTypeId: Parameters<typeof getSupportTypeDescriptor>[0];
+    replacedHostId: string;
+    rehostedLowerMember: PlacedSupport;
+  };
+  const promo = (decision as { promoteOccupiedHost?: OccupiedHostPromotion }).promoteOccupiedHost;
+  if (promo) {
+    const { replacedHostTypeId, replacedHostId, rehostedLowerMember } = promo;
     const hostDesc = getSupportTypeDescriptor(replacedHostTypeId);
     const oldHost = (draft[hostDesc.location.key] as Record<string, { rootId?: string }>)[replacedHostId];
     delete (draft[hostDesc.location.key] as Record<string, unknown>)[replacedHostId];

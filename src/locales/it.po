@@ -26,6 +26,10 @@ msgstr ""
 msgid "({voxel} voxel · {minima} minima)"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListItem.tsx:17
+msgid "[{slotId}] {slotName}"
+msgstr ""
+
 #. placeholder {0}: sortedIslands.length
 #: src/components/controls/IslandListCard.tsx:185
 msgid "{0, plural, one {# island} other {# islands}}"
@@ -113,11 +117,11 @@ msgid "{count, plural, one {# mesh} other {# meshes}} · {duration} · {repaired
 msgstr ""
 
 #. Warning badge over the viewport when models stick out of the printer build volume.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:283
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:286
 msgid "{count, plural, one {# model out of build volume} other {# models out of build volume}}"
 msgstr ""
 
-#: src/app/page.tsx:498
+#: src/app/page.tsx:500
 #: src/components/controls/ArrangePanel.tsx:55
 msgid "{count, plural, one {# model} other {# models}}"
 msgstr ""
@@ -222,6 +226,10 @@ msgctxt "Undo history entry"
 msgid "{count, plural, one {Unlink # model} other {Unlink # models}}"
 msgstr ""
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:32
+msgid "{count} failed"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:342
 msgid "{count} hotspots"
 msgstr ""
@@ -234,8 +242,28 @@ msgstr ""
 msgid "{count} short regions"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:45
+msgid "{count} stages"
+msgstr ""
+
+#: src/features/support-painter/components/ColorSlotBar.tsx:44
+msgid "{count} stages · {spacing}"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:244
 msgid "{count} support elements exceed limit ({peak})."
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:16
+msgid "{countFormatted} faces"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:18
+msgid "{countFormatted} pts"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:19
+msgid "{countFormatted} sup"
 msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:65
@@ -270,7 +298,7 @@ msgstr ""
 msgid "{feature} is Experimental"
 msgstr ""
 
-#: src/app/page.tsx:590
+#: src/app/page.tsx:592
 #: src/components/controls/ModelStatsCard.tsx:51
 msgid "{hours} h {minutes} min"
 msgstr "{hours} ore {minutes} min"
@@ -306,8 +334,8 @@ msgstr ""
 msgid "{minutes} min"
 msgstr "{minutes} min"
 
-#: src/app/page.tsx:529
-#: src/app/page.tsx:591
+#: src/app/page.tsx:531
+#: src/app/page.tsx:593
 #: src/components/controls/ModelStatsCard.tsx:55
 msgid "{minutes} min {seconds} s"
 msgstr ""
@@ -331,12 +359,16 @@ msgctxt "Name of a duplicated model"
 msgid "{modelName} Copy {copyNumber}"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:30
+msgid "{n} contacts"
+msgstr ""
+
 #: src/components/settings/SponsorsCarousel.tsx:58
 msgid "{name} — open sponsor profile"
 msgstr ""
 
 #. One row of the per-model breakdown when a scene is too large to save.
-#: src/app/page.tsx:538
+#: src/app/page.tsx:540
 msgid "{name}: {megabytes} MB compressed"
 msgstr ""
 
@@ -361,7 +393,7 @@ msgid "{pixels}px XY · {layers}L Z"
 msgstr ""
 
 #. {plateName} is the locked build plate, named as the Models panel names it: its own name, or "Plate 1".
-#: src/app/page.tsx:763
+#: src/app/page.tsx:765
 msgid "{plateName} is locked."
 msgstr ""
 
@@ -384,6 +416,10 @@ msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:367
 msgid "{repaired} of {total} parts repaired"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:41
+msgid "{rounded} ms"
 msgstr ""
 
 #. Counter above the managed printer list: how many printers are saved and how many are reachable.
@@ -440,6 +476,10 @@ msgstr ""
 #: src/supports/history/supportHistoryLabels.ts:112
 msgctxt "Undo history entry"
 msgid "{supportType, select, trunk {Move trunk tip} branch {Move branch tip} leaf {Move leaf tip} twig {Move twig tip} stick {Move stick tip} brace {Move brace tip} stump {Move stump tip} kickstand {Move kickstand tip} other {Move support tip}}"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:44
+msgid "{suppressed} suppressed · {blocked} blocked"
 msgstr ""
 
 #: src/features/scene/sceneImportMessages.ts:276
@@ -649,12 +689,12 @@ msgid "<0>Load As-Is</0> keeps scene coordinates exactly as stored in the file."
 msgstr ""
 
 #. Approximate estimated print time (the "~" marks it as a rough estimate). {hours}/{mins} are whole-number quantities.
-#: src/app/page.tsx:521
+#: src/app/page.tsx:523
 msgid "~{hours} h {mins} min"
 msgstr "~{hours} ore {mins} min"
 
 #. Approximate estimated print time under an hour (the "~" marks it as a rough estimate).
-#: src/app/page.tsx:522
+#: src/app/page.tsx:524
 msgid "~{mins} min"
 msgstr "~{mins} min"
 
@@ -801,6 +841,10 @@ msgstr ""
 msgid "Active print thumbnail"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:134
+msgid "Active Studio"
+msgstr ""
+
 #: src/supports/Settings/components/TipSettingsCard.tsx:62
 #: src/supports/Settings/SupportSidebar.tsx:993
 #: src/supports/Settings/SupportSidebar.tsx:1164
@@ -845,6 +889,10 @@ msgstr ""
 msgid "Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackRail.tsx:163
+msgid "Add Custom Slot"
+msgstr ""
+
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:25
 msgctxt "Undo history entry"
 msgid "Add cut loop"
@@ -855,7 +903,7 @@ msgctxt "Undo history entry"
 msgid "Add hole"
 msgstr ""
 
-#: src/app/page.tsx:2883
+#: src/app/page.tsx:2886
 msgid "Add joint"
 msgstr ""
 
@@ -879,7 +927,7 @@ msgid "Add or switch printer anytime from the top bar."
 msgstr "Aggiungi o cambia stampante in qualsiasi momento dalla barra superiore."
 
 #. Accessible name of the button beside the build plate that will add another plate. Inert for now, so it reads as unavailable to a screen reader too.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1922
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1932
 msgid "Add plate"
 msgstr ""
 
@@ -986,6 +1034,10 @@ msgstr ""
 msgid "After updating .env, restart the app, then click “I configured it”."
 msgstr ""
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:154
+msgid "All"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:292
 msgid "All covered"
 msgstr ""
@@ -997,6 +1049,11 @@ msgstr ""
 #: src/features/export/components/ExportPanel.tsx:78
 #: src/features/slicing/components/SlicingPanel.tsx:225
 msgid "All Plates"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:175
+#: src/features/support-painter/components/SlotModifierCard.tsx:39
+msgid "All Slots"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:1906
@@ -1055,11 +1112,15 @@ msgstr ""
 msgid "Analysis"
 msgstr ""
 
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:121
+msgid "Analysis Layers"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1019
 msgid "Analyzing"
 msgstr ""
 
-#: src/app/page.tsx:11482
+#: src/app/page.tsx:11496
 msgid "Analyzing Model Islands & Minima"
 msgstr ""
 
@@ -1072,8 +1133,13 @@ msgid "Anatomy preview context menu"
 msgstr ""
 
 #. Support preset for large overhangs. Shown on a narrow card next to "Detail" and "Structure".
+#: src/features/support-painter/components/PresetManagerPane.tsx:20
 #: src/supports/Settings/presetMessages.ts:24
 msgid "Anchor"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:168
+msgid "Angle"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:2523
@@ -1109,6 +1175,9 @@ msgstr ""
 #: src/components/settings/SettingsModal.tsx:1839
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
+#: src/features/support-painter/components/PlacementStackModal.tsx:246
+#: src/features/support-painter/components/PresetManagerPane.tsx:119
+#: src/features/support-painter/components/PresetManagerPane.tsx:145
 #: src/features/updater/UpdatesSettingsTab.tsx:125
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:213
 msgid "Apply"
@@ -1131,7 +1200,7 @@ msgctxt "Undo history entry"
 msgid "Apply orientation suggestion"
 msgstr ""
 
-#: src/app/page.tsx:8035
+#: src/app/page.tsx:8044
 msgid "Apply the holes to every visible model, or open the Hollow tool to review and apply them per model."
 msgstr ""
 
@@ -1139,27 +1208,31 @@ msgstr ""
 msgid "Apply this preset to the auto-support settings"
 msgstr ""
 
-#: src/app/page.tsx:8046
+#: src/app/page.tsx:8055
 msgid "Apply to All bakes the holes into every visible model when applicable. Or open the Hollow tool to review and apply holes individually."
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:96
+msgid "Apply to: {targetSlotLabel}"
 msgstr ""
 
 #: src/features/scene/arrange/useArrangeManager.ts:197
 msgid "Applying Array Arrange…"
 msgstr ""
 
-#: src/app/page.tsx:2179
+#: src/app/page.tsx:2182
 msgid "Applying Hole Punches..."
 msgstr ""
 
-#: src/app/page.tsx:2157
+#: src/app/page.tsx:2160
 msgid "Applying Hollowing and Hole Punches..."
 msgstr ""
 
-#: src/app/page.tsx:2169
+#: src/app/page.tsx:2172
 msgid "Applying Hollowing..."
 msgstr ""
 
-#: src/app/page.tsx:2198
+#: src/app/page.tsx:2201
 msgid "Applying Model Changes..."
 msgstr ""
 
@@ -1167,11 +1240,11 @@ msgstr ""
 msgid "Applying Solid Areas"
 msgstr ""
 
-#: src/app/page.tsx:2189
+#: src/app/page.tsx:2192
 msgid "Applying Solid Areas..."
 msgstr ""
 
-#: src/app/page.tsx:534
+#: src/app/page.tsx:536
 msgid "Applying to model {current} of {total}"
 msgstr ""
 
@@ -1180,7 +1253,7 @@ msgstr ""
 msgid "Applying…"
 msgstr ""
 
-#: src/app/page.tsx:11623
+#: src/app/page.tsx:11637
 msgid "Are you sure you want to remove every model from the plate?"
 msgstr ""
 
@@ -1189,8 +1262,12 @@ msgstr ""
 msgid "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 msgstr "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:110
+msgid "Area:"
+msgstr ""
+
 #: src/components/controls/ArrangePanel.tsx:142
-#: src/components/controls/toolRailEntries.ts:62
+#: src/components/controls/toolRailEntries.ts:63
 msgid "Arrange"
 msgstr "Disponi"
 
@@ -1216,7 +1293,7 @@ msgid "Arrange model and transforms"
 msgstr ""
 
 #. Tool rail entry. The tool that auto-packs the models onto the plate.
-#: src/components/controls/toolRailEntries.ts:62
+#: src/components/controls/toolRailEntries.ts:63
 msgid "Arrange models on the plate"
 msgstr ""
 
@@ -1242,7 +1319,7 @@ msgstr ""
 msgid "Arranging…"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:61
+#: src/components/controls/toolRailEntries.ts:62
 msgid "Array copies across the plate"
 msgstr ""
 
@@ -1262,6 +1339,10 @@ msgstr ""
 #: src/features/scene/sceneHistoryLabels.ts:15
 msgctxt "Undo history entry"
 msgid "Assign material"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:153
+msgid "Assign region slot"
 msgstr ""
 
 #: src/components/modals/SceneMaterialReassignModal.tsx:87
@@ -1299,7 +1380,7 @@ msgid "Auto adapts by AA level, Off is fastest, On favors smaller PNG files"
 msgstr ""
 
 #. Tooltip on the arrange button beside the build plate. Runs the standard arrange across every model, 1mm apart, with Z-rotation allowed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2011
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2021
 msgid "Auto arrange the plate"
 msgstr ""
 
@@ -1353,11 +1434,21 @@ msgstr ""
 msgid "Auto-Arrange"
 msgstr ""
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:116
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:120
+msgid "Auto-Brace"
+msgstr ""
+
 #: src/components/settings/UvToolsSettingsTab.tsx:176
 msgid "Auto-Discover"
 msgstr ""
 
-#: src/app/page.tsx:2929
+#: src/features/support-painter/components/BrushControlsSection.tsx:236
+#: src/features/support-painter/components/BrushControlsSection.tsx:237
+msgid "Auto-Heal Gaps"
+msgstr ""
+
+#: src/app/page.tsx:2932
 #: src/components/settings/GeneralSettingsTab.tsx:503
 #: src/components/settings/GeneralSettingsTab.tsx:507
 #: src/components/ui/EditorContextMenu.tsx:129
@@ -1420,7 +1511,7 @@ msgid "Automatic"
 msgstr ""
 
 #. Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.
-#: src/components/controls/toolRailEntries.ts:171
+#: src/components/controls/toolRailEntries.ts:172
 msgid "Automatic and manual supports"
 msgstr ""
 
@@ -1481,7 +1572,7 @@ msgstr ""
 msgid "Autosave idle delay"
 msgstr ""
 
-#: src/app/page.tsx:1559
+#: src/app/page.tsx:1562
 msgid "Autosave is not working"
 msgstr ""
 
@@ -1513,7 +1604,7 @@ msgstr ""
 #: src/components/layout/FirstRunOnboarding.tsx:279
 #: src/components/layout/OnboardingPrinterLibrary.tsx:280
 #: src/components/modals/PrintingResliceModal.tsx:38
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2017
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2027
 msgid "Back"
 msgstr ""
 
@@ -1616,12 +1707,25 @@ msgstr ""
 msgid "Balanced supports for general use"
 msgstr ""
 
+#: src/features/support-painter/components/TransferCurveWidget.tsx:177
+msgid "Base"
+msgstr ""
+
+#. Support Painter Slot 1 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:21
+msgid "Base & Anchor"
+msgstr ""
+
 #: src/supports/Settings/components/BaseFlareSettingsCard.tsx:19
 msgid "Base Flare"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:2039
 msgid "Base preset"
+msgstr ""
+
+#: src/features/support-painter/components/TransferCurveWidget.tsx:179
+msgid "Base spacing"
 msgstr ""
 
 #: src/components/settings/MultiPlateSettingsTab.tsx:95
@@ -1646,6 +1750,10 @@ msgstr ""
 msgid "BETA VERSION"
 msgstr ""
 
+#: src/features/support-painter/components/TransferCurveWidget.tsx:19
+msgid "Bezier"
+msgstr ""
+
 #: src/supports/Curves/CurveSettingsCard.tsx:193
 msgid "Bias (Bottom - Top)"
 msgstr ""
@@ -1660,6 +1768,16 @@ msgstr ""
 
 #: src/features/export/components/ExportPanel.tsx:127
 msgid "Binary STL (recommended)"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:48
+#: src/features/support-painter/components/PlacementStackRail.tsx:148
+msgid "Blocker"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:268
+#: src/features/support-painter/components/BrushControlsSection.tsx:270
+msgid "Blocker buffer"
 msgstr ""
 
 #: src/components/controls/AutoRotationPanel.tsx:78
@@ -1695,13 +1813,21 @@ msgstr ""
 msgid "Border subtle"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:46
+msgid "Both"
+msgstr ""
+
 #. View cube face (seen from below), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2021
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2031
 msgid "Bottom"
 msgstr ""
 
 #: src/components/settings/ProfileSettingsModal.tsx:6846
 msgid "Bottom layer count"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:32
+msgid "Boundary"
 msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:760
@@ -1738,6 +1864,15 @@ msgstr ""
 msgid "Branch"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:145
+#: src/features/support-painter/components/SlotModifierCard.tsx:150
+msgid "Branch Consolidation"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:165
+msgid "Branch search radius"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Branches per Column"
 msgstr ""
@@ -1752,6 +1887,19 @@ msgstr "Carica una mesh o una scena per iniziare a preparare, analizzare, suppor
 
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:101
 msgid "Brush"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:224
+msgid "Brush Options"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:174
+#: src/features/support-painter/components/BrushControlsSection.tsx:176
+msgid "Brush Radius"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:181
+msgid "Brush Radius Slider"
 msgstr ""
 
 #: src/components/controls/AutoRotationPanel.tsx:80
@@ -1789,6 +1937,10 @@ msgstr ""
 msgid "Build plate is clean and clear, and the printer cover is fully closed."
 msgstr ""
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:133
+msgid "Build Supports"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1260
 msgid "Build volume bounds, origin, and 3D view resolution"
 msgstr ""
@@ -1799,6 +1951,14 @@ msgstr ""
 #: src/components/settings/BackupsSettingsTab.tsx:1569
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1295
 msgid "Build: {0} × {1} × {2} mm"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:36
+msgid "Built {placed} supports ({braces} braces, {failed} failed)"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:37
+msgid "Built {placed} supports ({braces} braces)"
 msgstr ""
 
 #: src/components/modals/ScenePrinterMismatchModal.tsx:87
@@ -1814,11 +1974,17 @@ msgstr ""
 #: src/components/controls/autoSupport/AutoSupportSizingTierField.tsx:110
 #: src/components/settings/PluginsSettingsTab.tsx:1416
 #: src/components/settings/UISettingsTab.tsx:168
+#: src/features/support-painter/components/PresetManagerPane.tsx:117
 msgid "Built-in"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:762
 msgid "Built-in plugin"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:100
+#: src/features/support-painter/components/PresetManagerPane.tsx:112
+msgid "Built-in Presets"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:610
@@ -1855,8 +2021,8 @@ msgstr ""
 msgid "Can't open this scene"
 msgstr ""
 
-#: src/app/page.tsx:11537
-#: src/app/page.tsx:11586
+#: src/app/page.tsx:11551
+#: src/app/page.tsx:11600
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:472
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:668
 #: src/components/controls/AutoSupportPanel.tsx:696
@@ -1890,6 +2056,10 @@ msgstr ""
 #: src/features/slicing/components/SlicingPanel.tsx:3005
 #: src/features/slicing/components/SlicingPanel.tsx:3221
 #: src/features/slicing/components/SlicingPanel.tsx:3260
+#: src/features/support-painter/components/PlacementStackModal.tsx:245
+#: src/features/support-painter/components/PlacementStackModal.tsx:257
+#: src/features/support-painter/components/PresetManagerPane.tsx:166
+#: src/features/support-painter/components/RoiListTab.tsx:231
 #: src/features/updater/UpdateCheckerSection.tsx:265
 #: src/features/updater/UpdatesSettingsTab.tsx:103
 #: src/supports/Settings/components/PresetSelector.tsx:835
@@ -1921,17 +2091,26 @@ msgstr ""
 msgid "Cancel Print Job"
 msgstr ""
 
+#: src/features/support-painter/components/PresetManagerPane.tsx:136
+#: src/features/support-painter/components/RoiListItem.tsx:90
+msgid "Cancel rename"
+msgstr ""
+
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1043
 #: src/supports/Settings/components/PresetSelector.tsx:917
 msgid "Cancel restore"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:120
+msgid "Cancel save preset"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:3142
 msgid "Cancel Slicing"
 msgstr ""
 
-#: src/app/page.tsx:5285
-#: src/app/page.tsx:5286
+#: src/app/page.tsx:5288
+#: src/app/page.tsx:5289
 msgid "Canceling upload…"
 msgstr ""
 
@@ -2013,6 +2192,10 @@ msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:247
 msgid "Centre of mass sits past the bearing edge."
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:32
+msgid "ChalkLine"
 msgstr ""
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:150
@@ -2147,6 +2330,10 @@ msgstr ""
 msgid "Chooses raft bottom mode for imported supports."
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:28
+msgid "Circle"
+msgstr ""
+
 #: src/features/scene/sceneImportMessages.ts:119
 msgid "Classifying {fileName}"
 msgstr ""
@@ -2178,6 +2365,7 @@ msgstr ""
 #: src/components/controls/AutoRotationPanel.tsx:74
 #: src/components/layout/EmptySceneState.tsx:647
 #: src/features/hollowing/HollowingPanel.tsx:301
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:201
 #: src/volumeAnalysis/IslandVolumes/components/IslandVolumesHierarchyCard.tsx:876
 msgid "Clear"
 msgstr ""
@@ -2189,6 +2377,7 @@ msgid "Clear"
 msgstr ""
 
 #: src/features/organicCut/OrganicCutPanel.tsx:889
+#: src/features/support-painter/components/RoiListTab.tsx:233
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:226
 msgid "Clear All"
 msgstr ""
@@ -2199,13 +2388,18 @@ msgstr ""
 
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
-#: src/app/page.tsx:10928
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2008
+#: src/app/page.tsx:10940
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2018
 msgid "Clear build plate"
 msgstr ""
 
-#: src/app/page.tsx:11575
+#: src/app/page.tsx:11589
 msgid "Clear Build Plate?"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:144
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:144
+msgid "Clear candidate preview"
 msgstr ""
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:24
@@ -2218,11 +2412,20 @@ msgctxt "Undo history entry"
 msgid "Clear hollowing"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListTab.tsx:162
+#: src/features/support-painter/components/RoiListTab.tsx:226
+msgid "Clear Model Paint"
+msgstr ""
+
 #: src/features/slicing/components/SlicingPanel.tsx:2996
 msgid "Clear Override"
 msgstr ""
 
-#: src/app/page.tsx:11614
+#: src/features/support-painter/state/roiSupportSync.ts:23
+msgid "Clear Painted Regions"
+msgstr ""
+
+#: src/app/page.tsx:11628
 msgid "Clear Plate"
 msgstr ""
 
@@ -2232,6 +2435,16 @@ msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:2708
 msgid "Clear Session Override"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:233
+msgid "Clear Slot"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:159
+#: src/features/support-painter/components/RoiListTab.tsx:226
+#: src/features/support-painter/state/roiSupportSync.ts:24
+msgid "Clear Slot Paint"
 msgstr ""
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1625
@@ -2280,6 +2493,11 @@ msgstr ""
 msgid "Client ID"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:240
+#: src/features/support-painter/components/BrushControlsSection.tsx:241
+msgid "Clip Paint to Overhangs"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1437
 #: src/components/controls/AutoSupportPanel.tsx:548
 #: src/components/layout/TopBar.tsx:1184
@@ -2292,10 +2510,11 @@ msgstr ""
 #: src/components/settings/PluginsSettingsTab.tsx:1405
 #: src/components/settings/SettingsModal.tsx:1408
 #: src/features/slicing/components/LutCurveEditor.tsx:1276
+#: src/features/support-painter/components/PlacementStackModal.tsx:202
 msgid "Close"
 msgstr "Chiudi"
 
-#: src/app/page.tsx:11581
+#: src/app/page.tsx:11595
 msgid "Close clear-plate confirmation"
 msgstr ""
 
@@ -2553,12 +2772,21 @@ msgstr ""
 msgid "Color Scheme"
 msgstr ""
 
+#: src/components/settings/HotkeysSettingsTab.tsx:40
+msgid "Color slot selection, eyedropper, ROI drawer, brush radius, dihedral angle, and camera focus shortcuts."
+msgstr ""
+
+#: src/features/support-painter/components/ColorSlotBar.tsx:107
+#: src/features/support-painter/components/PlacementStackRail.tsx:100
+msgid "Color Slots"
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:513
 msgid "Colors"
 msgstr ""
 
 #. Hover text on the add-plate button beside the build plate. The app has one plate for now, so the button says so instead of doing nothing.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1923
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1933
 msgid "Coming Soon!"
 msgstr ""
 
@@ -2591,6 +2819,14 @@ msgstr ""
 msgid "Computing placements and resolving collisions."
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:45
+msgid "Concave"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:36
+msgid "Concentric"
+msgstr ""
+
 #: src/supports/Settings/SupportSidebar.tsx:979
 #: src/supports/Settings/SupportSidebar.tsx:979
 #: src/supports/Settings/SupportSidebar.tsx:1150
@@ -2621,6 +2857,10 @@ msgstr ""
 msgid "Configure Networking Later"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackModal.tsx:195
+msgid "Configure per-slot placement stages, spacing gauges, and custom presets."
+msgstr ""
+
 #: src/components/organisms/modals/PrintingModals.tsx:489
 msgid "Confirm Cancel"
 msgstr ""
@@ -2629,7 +2869,15 @@ msgstr ""
 msgid "Confirm cancel print"
 msgstr ""
 
-#: src/app/page.tsx:11574
+#: src/features/support-painter/components/RoiListTab.tsx:225
+msgid "Confirm Clear Model Paint"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:225
+msgid "Confirm Clear Slot Paint"
+msgstr ""
+
+#: src/app/page.tsx:11588
 msgid "Confirm clearing the build plate"
 msgstr ""
 
@@ -2653,7 +2901,7 @@ msgstr ""
 msgid "Confirm delete snapshot"
 msgstr ""
 
-#: src/app/page.tsx:11573
+#: src/app/page.tsx:11587
 msgid "Confirm deleting the plate"
 msgstr ""
 
@@ -2679,6 +2927,10 @@ msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1921
 msgid "Confirm save custom theme"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:119
+msgid "Confirm save preset"
 msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:488
@@ -2791,7 +3043,7 @@ msgid "Contents"
 msgstr ""
 
 #. Confirms proceeding with the profile change despite the re-slice warning above (paired with "Keep current profiles", which cancels).
-#: src/app/page.tsx:11549
+#: src/app/page.tsx:11563
 #: src/components/layout/FirstRunOnboarding.tsx:287
 #: src/components/layout/TopBar.tsx:1223
 #: src/components/organisms/modals/SceneFileModals.tsx:542
@@ -2809,6 +3061,7 @@ msgid "Continuous placement aggressiveness from Necessary (0%, critical detached
 msgstr ""
 
 #: src/features/organicCut/OrganicCutPanel.tsx:457
+#: src/features/support-painter/components/PresetManagerPane.tsx:20
 msgid "Contour"
 msgstr ""
 
@@ -2820,8 +3073,12 @@ msgstr ""
 msgid "Contrast"
 msgstr ""
 
-#: src/app/page.tsx:8341
+#: src/app/page.tsx:8350
 msgid "Converting support data and model metadata"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:44
+msgid "Convex"
 msgstr ""
 
 #. Matcap lighting preset with a cool (blueish) tint.
@@ -2837,6 +3094,10 @@ msgstr ""
 #: src/components/layout/EmptySceneState.tsx:508
 #: src/components/settings/SettingsModal.tsx:1661
 msgid "Copied!"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:40
+msgid "Coplanar"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1426
@@ -2899,11 +3160,11 @@ msgstr ""
 msgid "Could not reopen this file from cache."
 msgstr "Impossibile riaprire questo file dalla cache."
 
-#: src/features/scene/useSceneCollectionManager.ts:8370
+#: src/features/scene/useSceneCollectionManager.ts:8498
 msgid "Could not restore the model."
 msgstr ""
 
-#: src/app/page.tsx:4520
+#: src/app/page.tsx:4523
 msgid "Could not save the scene"
 msgstr ""
 
@@ -2954,7 +3215,7 @@ msgstr ""
 msgid "Create a snapshot now and refresh history."
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:223
+#: src/components/controls/toolRailEntries.ts:230
 msgid "Create cavity or open-face shell"
 msgstr "Crea cavità o guscio aperto"
 
@@ -3053,6 +3314,7 @@ msgstr ""
 #: src/components/settings/GeneralSettingsTab.tsx:216
 #: src/components/settings/UISettingsTab.tsx:173
 #: src/features/slicing/components/LutCurveEditor.tsx:1571
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:99
 msgid "Custom"
 msgstr ""
 
@@ -3073,8 +3335,38 @@ msgstr ""
 msgid "Custom minimum alpha"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:104
+#: src/features/support-painter/components/PresetManagerPane.tsx:125
+msgid "Custom Presets"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:230
 msgid "Custom scale"
+msgstr ""
+
+#. Support Painter Slot 5 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:25
+msgid "Custom Slot 5"
+msgstr ""
+
+#. Support Painter Slot 6 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:26
+msgid "Custom Slot 6"
+msgstr ""
+
+#. Support Painter Slot 7 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:27
+msgid "Custom Slot 7"
+msgstr ""
+
+#. Support Painter Slot 8 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:28
+msgid "Custom Slot 8"
+msgstr ""
+
+#. Support Painter Slot 9 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:29
+msgid "Custom Slot 9"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:2032
@@ -3126,7 +3418,7 @@ msgstr ""
 msgid "Cutter poly count — higher is a denser cut mesh. Contour cut only."
 msgstr ""
 
-#: src/app/page.tsx:2181
+#: src/app/page.tsx:2184
 msgid "Cutting hole punches into the current model geometry."
 msgstr ""
 
@@ -3248,6 +3540,7 @@ msgstr ""
 #: src/components/settings/UISettingsTab.tsx:425
 #: src/components/ui/EditorContextMenu.tsx:116
 #: src/features/slicing/components/LutCurveEditor.tsx:1753
+#: src/features/support-painter/components/PresetManagerPane.tsx:167
 #: src/supports/Settings/components/PresetSelector.tsx:659
 #: src/supports/Settings/components/PresetSelector.tsx:893
 #: src/supports/Settings/components/PresetSelector.tsx:984
@@ -3297,6 +3590,19 @@ msgstr ""
 msgid "Delete Curve Preset"
 msgstr ""
 
+#: src/features/support-painter/components/PresetManagerPane.tsx:147
+#: src/features/support-painter/components/PresetManagerPane.tsx:160
+msgid "Delete custom preset"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:161
+msgid "Delete Custom Preset"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:24
+msgid "Delete custom preset \"{name}\"? This cannot be undone."
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1958
 msgid "Delete Custom Theme?"
 msgstr ""
@@ -3321,7 +3627,7 @@ msgctxt "Undo history entry"
 msgid "Delete models and plates"
 msgstr ""
 
-#: src/app/page.tsx:11614
+#: src/app/page.tsx:11628
 #: src/components/controls/ModelManagerPanel.tsx:487
 #: src/components/controls/ModelManagerPanel.tsx:859
 #: src/components/controls/ModelManagerPanel.tsx:880
@@ -3353,6 +3659,11 @@ msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:381
 msgid "Delete Recent Print File"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:131
+#: src/features/support-painter/components/RoiListItem.tsx:131
+msgid "Delete region"
 msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1345
@@ -3395,11 +3706,11 @@ msgid "Delete this model's existing supports and place the new ones"
 msgstr ""
 
 #. Tooltip on the bin beside the build plate when the plate can go: it removes the bed and the models standing on it. Undo brings them back.
-#: src/app/page.tsx:10927
+#: src/app/page.tsx:10939
 msgid "Delete this plate"
 msgstr ""
 
-#: src/app/page.tsx:11575
+#: src/app/page.tsx:11589
 #: src/components/controls/ModelManagerPanel.tsx:860
 msgid "Delete this plate?"
 msgstr ""
@@ -3445,7 +3756,10 @@ msgstr ""
 msgid "Destructive Transform"
 msgstr ""
 
+#. Support Painter Slot 3 default name
 #. Support preset for delicate features. Shown on a narrow card next to "Structure" and "Anchor".
+#: src/features/support-painter/components/ColorSlotBar.tsx:23
+#: src/features/support-painter/components/PresetManagerPane.tsx:20
 #: src/supports/Settings/presetMessages.ts:22
 msgid "Detail"
 msgstr ""
@@ -3492,7 +3806,7 @@ msgstr ""
 msgid "Development Previews"
 msgstr ""
 
-#: src/app/page.tsx:5201
+#: src/app/page.tsx:5204
 msgid "Device still processing"
 msgstr ""
 
@@ -3512,6 +3826,11 @@ msgstr ""
 
 #: src/components/settings/profileFormAtoms.tsx:946
 msgid "Different material settings or output format"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:195
+#: src/features/support-painter/components/BrushControlsSection.tsx:198
+msgid "Dihedral Angle"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1157
@@ -3569,7 +3888,7 @@ msgstr ""
 msgid "Discovered Printers"
 msgstr ""
 
-#: src/app/page.tsx:11671
+#: src/app/page.tsx:11685
 #: src/components/modals/ManifoldWarningModal.tsx:38
 #: src/components/organisms/SystemNotificationStack.tsx:285
 #: src/components/scene/MeshRepairReportModal.tsx:349
@@ -3652,7 +3971,7 @@ msgid "Downloading update"
 msgstr ""
 
 #. Tool rail label. The tool that drags and places models on the plate. Deliberately "Drag" rather than "Arrange": the app uses "Arrange" elsewhere for arranging the whole plate, and Spanish distinguishes the two.
-#: src/components/controls/toolRailEntries.ts:51
+#: src/components/controls/toolRailEntries.ts:52
 msgid "Drag"
 msgstr ""
 
@@ -3743,12 +4062,12 @@ msgstr ""
 msgid "Drop Model"
 msgstr ""
 
-#: src/app/page.tsx:10873
+#: src/app/page.tsx:10885
 msgid "Drop supported files to import"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:395
-#: src/components/controls/toolRailEntries.ts:61
+#: src/components/controls/toolRailEntries.ts:62
 msgid "Duplicate"
 msgstr ""
 
@@ -3837,6 +4156,10 @@ msgctxt "Undo history entry"
 msgid "Edit solid areas"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:208
+msgid "Edit Stack..."
+msgstr ""
+
 #: src/supports/history/supportHistoryLabels.ts:32
 msgctxt "Undo history entry"
 msgid "Edit supports"
@@ -3847,7 +4170,7 @@ msgctxt "Undo history entry"
 msgid "Edit trunk"
 msgstr ""
 
-#: src/app/page.tsx:2889
+#: src/app/page.tsx:2892
 msgid "Editor"
 msgstr ""
 
@@ -3864,7 +4187,7 @@ msgid "Elapsed {slicingElapsedLabel}"
 msgstr ""
 
 #. Time a blocking task has been running, e.g. "Elapsed: 1 min 12 s".
-#: src/app/page.tsx:542
+#: src/app/page.tsx:544
 #: src/components/controls/AutoRotationPanel.tsx:62
 #: src/components/organisms/modals/SceneFileModals.tsx:80
 msgid "Elapsed: {elapsed}"
@@ -3911,6 +4234,10 @@ msgstr ""
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:116
+msgid "Enable modifier stage"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:467
 msgid "Enable perimeter wall for imported solid rafts."
 msgstr ""
@@ -3946,6 +4273,14 @@ msgstr ""
 msgid "Encoding"
 msgstr ""
 
+#: src/features/support-painter/components/TransferCurveWidget.tsx:190
+msgid "End"
+msgstr ""
+
+#: src/features/support-painter/components/TransferCurveWidget.tsx:192
+msgid "End spacing"
+msgstr ""
+
 #: src/features/slicing/components/SlicingPanel.tsx:2479
 msgid "Engine"
 msgstr ""
@@ -3964,6 +4299,10 @@ msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:945
 msgid "Env config required"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:23
+msgid "Erase"
 msgstr ""
 
 #. "Est." abbreviates "Estimated", qualifying the print-time figure that follows it (e.g. "Est. 2h 05m • 12.50 ml"), not an abbreviation of anything else.
@@ -4028,6 +4367,11 @@ msgstr ""
 msgid "Existing Supports Detected"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListItem.tsx:120
+#: src/features/support-painter/components/RoiListItem.tsx:121
+msgid "Exit solo region"
+msgstr ""
+
 #: src/components/atoms/PanelCollapseToggle.tsx:23
 msgid "Expand card"
 msgstr ""
@@ -4077,6 +4421,7 @@ msgstr ""
 #: src/features/export/components/ExportPanel.tsx:540
 #: src/features/export/components/ExportPanel.tsx:562
 #: src/features/slicing/components/LutCurveEditor.tsx:1332
+#: src/features/support-painter/components/PresetManagerPane.tsx:101
 msgid "Export"
 msgstr "Esporta"
 
@@ -4134,7 +4479,11 @@ msgstr ""
 msgid "Export the selected preset as a JSON file"
 msgstr ""
 
-#: src/app/page.tsx:11515
+#: src/features/support-painter/components/PresetManagerPane.tsx:79
+msgid "Exported custom presets to JSON."
+msgstr ""
+
+#: src/app/page.tsx:11529
 #: src/features/export/components/ExportPanel.tsx:769
 msgid "Exporting…"
 msgstr ""
@@ -4145,6 +4494,14 @@ msgstr ""
 
 #: src/components/modals/UvToolsLaunchingModal.tsx:62
 msgid "External Tool"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:104
+msgid "Faces:"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:34
+msgid "Facet"
 msgstr ""
 
 #: src/supports/Settings/components/PresetSelector.tsx:908
@@ -4243,6 +4600,10 @@ msgstr ""
 msgid "Failed to open folder in file manager."
 msgstr ""
 
+#: src/features/support-painter/components/PresetManagerPane.tsx:70
+msgid "Failed to read preset JSON file."
+msgstr ""
+
 #: src/components/settings/BackupsSettingsTab.tsx:721
 #: src/components/settings/BackupsSettingsTab.tsx:729
 #: src/components/settings/LocalBackupsSettingsTab.tsx:594
@@ -4316,8 +4677,26 @@ msgstr ""
 msgid "Filled secondary buttons and badges."
 msgstr ""
 
+#. Support Painter Slot 4 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:24
+msgid "Fillet & Contour"
+msgstr ""
+
 #: src/components/scene/scanProgressMessages.ts:33
 msgid "Filling gaps"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:174
+msgid "Filter by slot"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:148
+#: src/features/support-painter/components/RoiListTab.tsx:148
+msgid "Filter painted regions"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:172
+msgid "Filter regions..."
 msgstr ""
 
 #: src/components/scene/scanProgressMessages.ts:30
@@ -4429,6 +4808,26 @@ msgstr ""
 msgid "Floating Windows"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListItem.tsx:112
+#: src/features/support-painter/components/RoiListItem.tsx:112
+msgid "Focus camera on region"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:152
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:152
+msgid "Focus next minima island"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:175
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:175
+msgid "Focus next voxel island"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:221
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:221
+msgid "Focus overhang patch"
+msgstr ""
+
 #: src/components/settings/MultiPlateSettingsTab.tsx:26
 msgid "Follow the plate a model lands on"
 msgstr ""
@@ -4479,7 +4878,7 @@ msgid "From the community, for the community. Free to use, open to contribute, a
 msgstr ""
 
 #. Orientation label, rendered uppercase on the view cube and on the build plate's front edge. Keep it as short as possible — long words are auto-shrunk to fit and become hard to read.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2013
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2023
 msgid "Front"
 msgstr ""
 
@@ -4532,6 +4931,10 @@ msgstr ""
 msgid "Generate a secret…"
 msgstr ""
 
+#: src/features/support-painter/builder/painterSupportBuilder.ts:44
+msgid "Generate Painter Supports"
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1252
 msgid "Generate supports or analyze existing ones to inspect peel loads."
 msgstr ""
@@ -4540,7 +4943,7 @@ msgstr ""
 msgid "Generated file"
 msgstr ""
 
-#: src/app/page.tsx:11494
+#: src/app/page.tsx:11508
 msgid "Generating Supports"
 msgstr ""
 
@@ -4565,7 +4968,7 @@ msgid "GitHub OAuth popup opened."
 msgstr ""
 
 #. Tooltip on the build plate's name widget while it is still unnamed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1921
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1931
 msgid "Give this build plate a name"
 msgstr ""
 
@@ -4577,7 +4980,7 @@ msgstr ""
 msgid "Go back to the settings dialog"
 msgstr ""
 
-#: src/app/page.tsx:11663
+#: src/app/page.tsx:11677
 msgid "Go to Settings → 3D Mouse to configure or block it."
 msgstr ""
 
@@ -4602,6 +5005,7 @@ msgstr ""
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
 #: src/components/settings/PerformanceSettingsTab.tsx:173
 #: src/components/settings/PerformanceSettingsTab.tsx:177
+#: src/features/support-painter/components/SlotModifierCard.tsx:35
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:22
 msgid "Grid"
 msgstr ""
@@ -4640,6 +5044,10 @@ msgstr ""
 msgid "Growing grid, or a fixed row length."
 msgstr ""
 
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:122
+msgid "Guidance:"
+msgstr ""
+
 #: src/features/organicCut/OrganicCutPanel.tsx:604
 msgid "Half-sphere tenon — locates the parts but allows rotation."
 msgstr ""
@@ -4671,6 +5079,10 @@ msgstr ""
 msgid "Height"
 msgstr ""
 
+#: src/features/support-painter/components/TransferCurveWidget.tsx:27
+msgid "Height {pct}%: {spacingFormatted}"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:190
 msgid "Height Factor Cap"
 msgstr ""
@@ -4697,12 +5109,31 @@ msgctxt "Undo history entry"
 msgid "Hide {modelName}"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:41
+msgid "Hide {name}"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:149
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:149
+msgid "Hide minima islands"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:198
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:198
+msgid "Hide overhangs"
+msgstr ""
+
 #: src/features/organicCut/OrganicCutPanel.tsx:420
 msgid "Hide the cut preview"
 msgstr ""
 
 #: src/supports/Settings/AnatomyPreview/SupportAnatomyPreviewSlot.tsx:27
 msgid "Hide Tuner"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:172
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:172
+msgid "Hide voxel islands"
 msgstr ""
 
 #: src/components/controls/IslandListCard.tsx:111
@@ -4743,6 +5174,18 @@ msgstr ""
 msgid "Highlight"
 msgstr ""
 
+#: src/components/settings/HotkeysSettingsTab.tsx:390
+msgid "Hold optional modifier keys and scroll the mouse wheel now."
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:200
+msgid "Hold to Peek"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:199
+msgid "Hold to peek at 3D viewport"
+msgstr ""
+
 #: src/features/hole-punching/HolePunchPanel.tsx:159
 msgid "Hole Diameter"
 msgstr ""
@@ -4781,12 +5224,12 @@ msgid "holes {holesBefore} → {holesAfter}"
 msgstr ""
 
 #. Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).
-#: src/components/controls/toolRailEntries.ts:222
+#: src/components/controls/toolRailEntries.ts:229
 msgid "Hollow"
 msgstr ""
 
 #. Tool rail entry in Support mode, shown greyed when the model has no cavity yet.
-#: src/components/controls/toolRailEntries.ts:235
+#: src/components/controls/toolRailEntries.ts:242
 msgid "Hollow the model first to look inside it"
 msgstr ""
 
@@ -4813,6 +5256,10 @@ msgstr ""
 #: src/features/scene/sceneHistoryLabels.ts:26
 msgctxt "Undo history entry"
 msgid "Hollowing settings"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:36
+msgid "Honeycomb"
 msgstr ""
 
 #: src/components/controls/ToolRail.tsx:507
@@ -4890,7 +5337,7 @@ msgid "How the part is held against toppling and peel — self-support angle, st
 msgstr ""
 
 #. Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.
-#: src/components/controls/toolRailEntries.ts:212
+#: src/components/controls/toolRailEntries.ts:218
 msgid "How the support forest is drawn"
 msgstr ""
 
@@ -4973,6 +5420,7 @@ msgstr ""
 #: src/components/settings/UISettingsTab.tsx:343
 #: src/components/settings/UISettingsTab.tsx:401
 #: src/features/slicing/components/LutCurveEditor.tsx:1342
+#: src/features/support-painter/components/PresetManagerPane.tsx:100
 msgid "Import"
 msgstr "Importa"
 
@@ -4986,11 +5434,11 @@ msgid "Import a preset from a JSON file, and apply it"
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:565
+#: src/app/page.tsx:567
 msgid "Import complete • Plate #{plateId}. Click Print Now when ready."
 msgstr ""
 
-#: src/app/page.tsx:566
+#: src/app/page.tsx:568
 msgid "Import complete. Click Print Now when ready."
 msgstr ""
 
@@ -5041,6 +5489,10 @@ msgstr ""
 
 #: src/features/scene/sceneImportMessages.ts:272
 msgid "Imported {imported}/{total} scene files ({failed} failed)."
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:23
+msgid "Imported {n} preset(s)."
 msgstr ""
 
 #: src/components/organisms/modals/SceneFileModals.tsx:292
@@ -5133,6 +5585,10 @@ msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:119
 #: src/features/hollowing/HollowingPanel.tsx:166
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:22
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:27
+#: src/features/support-painter/components/SlotModifierCard.tsx:29
+#: src/features/support-painter/components/SlotModifierCard.tsx:44
 msgid "Infill"
 msgstr ""
 
@@ -5155,6 +5611,10 @@ msgstr ""
 #: src/features/scene/sceneHistoryLabels.ts:38
 msgctxt "Undo history entry"
 msgid "Infill hollowing"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:215
+msgid "Infill inset margin"
 msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:206
@@ -5181,6 +5641,14 @@ msgstr ""
 #. LUT curve axis end: the inner edge of the anti-aliasing gradient.
 #: src/features/slicing/components/LutCurveEditor.tsx:489
 msgid "Inner"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:187
+msgid "Inset"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:214
+msgid "Inset Margin"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1211
@@ -5275,12 +5743,24 @@ msgid "Interface scale"
 msgstr ""
 
 #. Tool rail label in Support mode. Toggles looking inside a hollowed model instead of at its outside.
-#: src/components/controls/toolRailEntries.ts:232
+#: src/components/controls/toolRailEntries.ts:239
 msgid "Interior View"
 msgstr ""
 
 #: src/features/hole-punching/HolePunchPanel.tsx:105
 msgid "Interior View Mode"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:187
+msgid "Invert"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:185
+msgid "Inverted Isolation"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:64
+msgid "Island Analysis"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:429
@@ -5318,7 +5798,7 @@ msgstr ""
 #. Tool rail label in Support mode. Short for the Islands panel, which scans the model for unsupported islands.
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1085
 #: src/components/controls/IslandsPanel.tsx:142
-#: src/components/controls/toolRailEntries.ts:165
+#: src/components/controls/toolRailEntries.ts:166
 msgid "Islands"
 msgstr ""
 
@@ -5344,7 +5824,7 @@ msgstr "È una trappola! … scherzavo, rilascia il tuo STL."
 msgid "Iterations"
 msgstr ""
 
-#: src/app/page.tsx:11556
+#: src/app/page.tsx:11570
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene and its models are shown in their normal colour while this printer is selected."
 msgstr ""
 
@@ -5352,7 +5832,7 @@ msgstr ""
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene, hidden while this printer is selected — switch to a multi-material printer to print them."
 msgstr ""
 
-#: src/app/page.tsx:11526
+#: src/app/page.tsx:11540
 msgid "Its materials stay hidden until you switch back"
 msgstr ""
 
@@ -5451,7 +5931,7 @@ msgstr ""
 msgid "Keep the existing supports and place the new ones around them"
 msgstr ""
 
-#: src/app/page.tsx:11529
+#: src/app/page.tsx:11543
 msgid "Keep the Multi-Tank printer"
 msgstr ""
 
@@ -5488,6 +5968,10 @@ msgstr ""
 
 #: src/components/settings/GeneralSettingsTab.tsx:210
 msgid "Larger percentages magnify the whole UI."
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:33
+msgid "Lasso"
 msgstr ""
 
 #: src/components/scene/SceneAutosaveRecoveryModal.tsx:129
@@ -5527,7 +6011,7 @@ msgid "Last remote backup"
 msgstr ""
 
 #. {timestamp} is a locale-formatted date and time.
-#: src/app/page.tsx:750
+#: src/app/page.tsx:752
 msgid "Last successful autosave: {timestamp}. Save your project manually."
 msgstr ""
 
@@ -5633,11 +6117,11 @@ msgstr ""
 msgid "Leaf Cap Orbiting"
 msgstr ""
 
-#: src/app/page.tsx:11681
+#: src/app/page.tsx:11695
 msgid "Leaf Fanning Active: Click model to sprout leaf"
 msgstr ""
 
-#: src/app/page.tsx:11682
+#: src/app/page.tsx:11696
 msgid "Leaf Fanning: Click a support shaft to lock anchor knot"
 msgstr ""
 
@@ -5654,7 +6138,7 @@ msgid "Leave the collection as it is"
 msgstr ""
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2019
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2029
 #: src/components/settings/GeneralSettingsTab.tsx:285
 msgid "Left"
 msgstr ""
@@ -5671,7 +6155,7 @@ msgstr ""
 msgid "Less"
 msgstr ""
 
-#: src/app/page.tsx:8381
+#: src/app/page.tsx:8390
 msgid "Letting DragonFruit finish its startup animation before loading your scene."
 msgstr ""
 
@@ -5734,6 +6218,10 @@ msgstr ""
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:167
 msgid "Line Width"
+msgstr ""
+
+#: src/features/support-painter/components/TransferCurveWidget.tsx:16
+msgid "Linear"
 msgstr ""
 
 #. Smoothing brush falloff: strength fades evenly from the centre to the edge. Rendered uppercase on a narrow button.
@@ -5825,7 +6313,7 @@ msgstr ""
 msgid "Loading Mesh Files…"
 msgstr ""
 
-#: src/app/page.tsx:8331
+#: src/app/page.tsx:8340
 #: src/features/scene/sceneImportMessages.ts:23
 msgid "Loading Mesh…"
 msgstr ""
@@ -5838,9 +6326,9 @@ msgstr ""
 msgid "Loading remote material…"
 msgstr ""
 
-#: src/app/page.tsx:4397
-#: src/app/page.tsx:8331
+#: src/app/page.tsx:4400
 #: src/app/page.tsx:8340
+#: src/app/page.tsx:8349
 msgid "Loading Scene…"
 msgstr ""
 
@@ -5885,6 +6373,10 @@ msgstr ""
 msgid "Local backup sync failed."
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:27
+msgid "Local Minima"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1308
 msgid "Local on-disk backup snapshots"
 msgstr ""
@@ -5907,8 +6399,12 @@ msgstr ""
 msgid "LocalStorage Keys"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:43
+msgid "Lock {name}"
+msgstr ""
+
 #. Tooltip on the lock button beside the build plate while it is unlocked. Locking refuses new meshes and moves of the models already on the plate.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2006
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2016
 msgid "Lock build plate"
 msgstr ""
 
@@ -5953,7 +6449,7 @@ msgid "Long unsupported span ({span})."
 msgstr ""
 
 #. Tool rail entry in Support mode, enabled once the model has been hollowed.
-#: src/components/controls/toolRailEntries.ts:234
+#: src/components/controls/toolRailEntries.ts:241
 msgid "Look inside the hollow, at the cavity and its drain holes"
 msgstr ""
 
@@ -6075,7 +6571,7 @@ msgstr ""
 msgid "Matcap Style"
 msgstr ""
 
-#: src/app/page.tsx:2954
+#: src/app/page.tsx:2957
 #: src/features/slicing/components/SlicingPanel.tsx:2444
 msgid "Material"
 msgstr ""
@@ -6125,6 +6621,10 @@ msgstr ""
 msgid "Max Brace Distance"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:169
+msgid "Max branch angle"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Max branches + leaves one trunk may carry before new trunks are started — the cap on chunk consolidation"
 msgstr ""
@@ -6138,7 +6638,12 @@ msgid "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 msgstr ""
 
 #: src/components/settings/MeshSettingsTab.tsx:467
+#: src/features/support-painter/components/BrushControlsSection.tsx:246
 msgid "Max Overhang"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:249
+msgid "Max Overhang Angle"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1289
@@ -6242,6 +6747,10 @@ msgstr ""
 msgid "Meshes"
 msgstr ""
 
+#: src/features/support-painter/components/PresetManagerPane.tsx:20
+msgid "Micro"
+msgstr ""
+
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:166
 msgctxt "Cluster spacing"
 msgid "Mid"
@@ -6249,6 +6758,10 @@ msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:81
 msgid "Middle stop of the linear scene gradient."
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:32
+msgid "Midline"
 msgstr ""
 
 #. Unit suffix after a minutes input box. Keep it abbreviated.
@@ -6288,7 +6801,14 @@ msgstr ""
 
 #: src/components/controls/IslandsPanel.tsx:208
 #: src/components/controls/IslandsPanel.tsx:275
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:20
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:25
+#: src/features/support-painter/components/SlotModifierCard.tsx:42
 msgid "Minima"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:143
+msgid "Minima Islands"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:212
@@ -6311,11 +6831,11 @@ msgstr ""
 msgid "Minutes between automatic sync attempts."
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:59
+#: src/components/controls/toolRailEntries.ts:60
 msgid "Mirror"
 msgstr "Specchia"
 
-#: src/components/controls/toolRailEntries.ts:59
+#: src/components/controls/toolRailEntries.ts:60
 msgid "Mirror across X, Y, or Z"
 msgstr "Specchia su X, Y, o Z"
 
@@ -6403,8 +6923,8 @@ msgstr ""
 #. Title of the panel listing every model loaded into the scene.
 #: src/components/controls/ModelManagerPanel.tsx:838
 #: src/components/controls/ModelManagerPanel.tsx:1118
-#: src/components/controls/toolRailEntries.ts:73
-#: src/components/controls/toolRailEntries.ts:193
+#: src/components/controls/toolRailEntries.ts:74
+#: src/components/controls/toolRailEntries.ts:199
 msgid "Models"
 msgstr ""
 
@@ -6421,6 +6941,10 @@ msgstr ""
 msgid "Models Outside Build Volume"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:86
+msgid "Modified"
+msgstr ""
+
 #. Topbar button that opens the live print-progress monitoring view for the active printer. Refers to the monitoring feature, not a display screen.
 #: src/components/layout/TopBar.tsx:555
 msgid "Monitor"
@@ -6429,6 +6953,10 @@ msgstr ""
 #: src/components/organisms/modals/PrintingModals.tsx:1057
 #: src/components/organisms/modals/PrintingModals.tsx:1059
 msgid "Monitoring Dashboard"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:142
+msgid "More"
 msgstr ""
 
 #: src/features/organicCut/OrganicCutColorsSection.tsx:25
@@ -6453,7 +6981,7 @@ msgctxt "Undo history entry"
 msgid "Move {modelName}"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:51
+#: src/components/controls/toolRailEntries.ts:52
 msgid "Move and place models on the plate"
 msgstr ""
 
@@ -6475,6 +7003,16 @@ msgstr ""
 msgid "Move Slot"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:120
+#: src/features/support-painter/components/SlotModifierCard.tsx:120
+msgid "Move stage down"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:117
+#: src/features/support-painter/components/SlotModifierCard.tsx:117
+msgid "Move stage up"
+msgstr ""
+
 #: src/supports/history/supportHistoryLabels.ts:162
 msgctxt "Undo history entry"
 msgid "Move support knot"
@@ -6485,7 +7023,7 @@ msgctxt "Undo history entry"
 msgid "Move tip knot"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:52
+#: src/components/controls/toolRailEntries.ts:53
 msgid "Move, rotate, and scale"
 msgstr "Muovi, ruota e scala"
 
@@ -6493,7 +7031,7 @@ msgstr "Muovi, ruota e scala"
 msgid "Moved off centre"
 msgstr ""
 
-#: src/app/page.tsx:11524
+#: src/app/page.tsx:11538
 msgid "Multi-Material scene on a single-material printer"
 msgstr ""
 
@@ -6505,7 +7043,7 @@ msgstr ""
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
-#: src/app/page.tsx:3799
+#: src/app/page.tsx:3802
 #: src/components/controls/ModelStatsCard.tsx:154
 #: src/features/slicing/components/SlicingPanel.tsx:1720
 msgid "Multi-Tank"
@@ -6529,6 +7067,10 @@ msgstr ""
 
 #: src/components/scene/SceneAutosaveRecoveryModal.tsx:144
 msgid "Name"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:87
+msgid "Name is empty or already in use."
 msgstr ""
 
 #. Button that runs the fast native Rust island scan. Sits next to a "JS" button; keep it very short.
@@ -6600,7 +7142,7 @@ msgstr ""
 msgid "New Curve"
 msgstr ""
 
-#: src/app/page.tsx:11662
+#: src/app/page.tsx:11676
 msgid "New input device detected."
 msgstr ""
 
@@ -6616,6 +7158,10 @@ msgstr ""
 msgid "New Preset"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:118
+msgid "New preset name"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:99
 msgid "New preset…"
 msgstr ""
@@ -6624,8 +7170,17 @@ msgstr ""
 msgid "New scene"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:257
+#: src/features/support-painter/components/BrushControlsSection.tsx:258
+msgid "New-Seam Lock (N)"
+msgstr ""
+
 #: src/components/controls/IslandsPanel.tsx:262
 msgid "Next (N)"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:197
+msgid "Next failed candidate"
 msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:123
@@ -6666,7 +7221,7 @@ msgstr ""
 msgid "No active printer"
 msgstr "Nessuna stampante attiva"
 
-#: src/app/page.tsx:1563
+#: src/app/page.tsx:1566
 msgid "No autosave has succeeded this session. Save your project manually."
 msgstr ""
 
@@ -6682,9 +7237,13 @@ msgstr ""
 msgid "No braces to remove on this model."
 msgstr ""
 
-#: src/app/page.tsx:5250
-#: src/app/page.tsx:5256
+#: src/app/page.tsx:5253
+#: src/app/page.tsx:5259
 msgid "No connected printer is available for upload."
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:128
+msgid "No custom presets yet. Save a slot stack or import a JSON file."
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:1503
@@ -6771,13 +7330,25 @@ msgstr ""
 msgid "No networked printers with valid IP addresses were found in this fleet"
 msgstr ""
 
-#: src/app/page.tsx:3926
-#: src/app/page.tsx:3950
+#: src/app/page.tsx:3929
+#: src/app/page.tsx:3953
 msgid "No online printer is available for upload."
 msgstr ""
 
 #: src/components/settings/profileFormAtoms.tsx:903
 msgid "No other printer uses the same material settings and file format"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:214
+msgid "No overhang patches detected."
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:195
+msgid "No painted regions yet. Paint on the model to create regions."
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:147
+msgid "No placement stages in this slot. Add a stage below."
 msgstr ""
 
 #: src/components/organisms/PrintingPreviewPane.tsx:261
@@ -6788,11 +7359,11 @@ msgstr ""
 msgid "No printer connected"
 msgstr ""
 
-#: src/app/page.tsx:5311
+#: src/app/page.tsx:5314
 msgid "No printer IP address available for Print Now."
 msgstr ""
 
-#: src/app/page.tsx:4983
+#: src/app/page.tsx:4986
 msgid "No printer IP address available for send operation."
 msgstr ""
 
@@ -6835,7 +7406,7 @@ msgstr ""
 msgid "No representative layers sampled"
 msgstr ""
 
-#: src/app/page.tsx:3821
+#: src/app/page.tsx:3824
 msgid "No resin selected"
 msgstr ""
 
@@ -6843,7 +7414,7 @@ msgstr ""
 msgid "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8341
+#: src/features/scene/useSceneCollectionManager.ts:8469
 msgid "No source file to restore this model from."
 msgstr ""
 
@@ -6894,6 +7465,8 @@ msgid "Non-manifold verts"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1100
+#: src/features/support-painter/components/SlotModifierCard.tsx:39
+#: src/features/support-painter/components/SlotModifierCard.tsx:82
 msgid "None"
 msgstr ""
 
@@ -7097,7 +7670,7 @@ msgid "ON (Required)"
 msgstr ""
 
 #. Tool rail label. Short for "lay the model flat on a selected face"; keep it terse so the rail entry stays one line.
-#: src/components/controls/toolRailEntries.ts:55
+#: src/components/controls/toolRailEntries.ts:56
 msgid "On-Face"
 msgstr ""
 
@@ -7134,7 +7707,7 @@ msgstr ""
 msgid "One file per plate"
 msgstr ""
 
-#: src/app/page.tsx:8045
+#: src/app/page.tsx:8054
 msgid "One or more models have hole punches that haven’t been applied. Hole punches must be baked into the geometry before slicing or they will not appear in the output."
 msgstr ""
 
@@ -7264,7 +7837,7 @@ msgstr ""
 msgid "Open the full Printability Report"
 msgstr ""
 
-#: src/app/page.tsx:8036
+#: src/app/page.tsx:8045
 msgid "Open the Hollow tool to apply the hollowing, or continue and supports will follow the current mesh."
 msgstr ""
 
@@ -7277,7 +7850,7 @@ msgstr ""
 msgid "Opening in UVTools"
 msgstr ""
 
-#: src/app/page.tsx:8378
+#: src/app/page.tsx:8387
 msgid "Opening scene…"
 msgstr ""
 
@@ -7298,7 +7871,7 @@ msgctxt "Undo history entry"
 msgid "Organic cut"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:56
+#: src/components/controls/toolRailEntries.ts:57
 msgid "Orient flat against plate"
 msgstr ""
 
@@ -7306,7 +7879,7 @@ msgstr ""
 msgid "Orient Model"
 msgstr ""
 
-#: src/app/page.tsx:11505
+#: src/app/page.tsx:11519
 msgid "Orienting Model"
 msgstr ""
 
@@ -7350,9 +7923,18 @@ msgstr ""
 msgid "Outside plate"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:227
+msgid "Overhang"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:116
+msgid "Overhang:"
+msgstr ""
+
 #. View mode colouring surfaces by how steeply they overhang, which is where supports are needed.
 #: src/components/controls/IslandsPanel.tsx:277
 #: src/features/shaders/mesh/types.ts:44
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:191
 msgid "Overhangs"
 msgstr ""
 
@@ -7427,8 +8009,17 @@ msgstr ""
 msgid "Packages you import run with your permissions and can read any file you can read, open network connections, and crash the app if they misbehave. Disabling this stops new imports; packages already installed stay on disk."
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:22
+msgid "Paint"
+msgstr ""
+
 #: src/components/controls/AutoRotationPanel.tsx:76
 msgid "Paint areas to keep support-free. Orientation avoids them."
+msgstr ""
+
+#. Tool rail entry in Support mode. Selecting it activates Support Painter.
+#: src/components/controls/toolRailEntries.ts:177
+msgid "Paint blocker and guidance regions on the model"
 msgstr ""
 
 #: src/components/controls/AutoRotationPanel.tsx:77
@@ -7438,6 +8029,18 @@ msgstr ""
 #: src/supports/history/supportHistoryLabels.ts:36
 msgctxt "Undo history entry"
 msgid "Paint support blocker"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:89
+msgid "Painted Region"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:83
+msgid "Painter tool mode"
+msgstr ""
+
+#: src/features/support-painter/components/TransferCurveWidget.tsx:18
+msgid "Parabolic"
 msgstr ""
 
 #: src/components/modals/IslandHierarchyModal.tsx:86
@@ -7488,6 +8091,10 @@ msgctxt "Undo history entry"
 msgid "Paste supports"
 msgstr ""
 
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:25
+msgid "Patch #{index}"
+msgstr ""
+
 #: src/features/printing/components/PrintingPanel.tsx:197
 msgid "Path unavailable"
 msgstr ""
@@ -7520,6 +8127,21 @@ msgstr ""
 #: src/components/organisms/modals/PrintingModals.tsx:874
 #: src/components/organisms/modals/PrintingModals.tsx:880
 msgid "Pending"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:21
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:26
+#: src/features/support-painter/components/SlotModifierCard.tsx:28
+#: src/features/support-painter/components/SlotModifierCard.tsx:43
+msgid "Perimeter"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:188
+msgid "Perimeter inset distance"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:192
+msgid "Perimeter wrap fraction"
 msgstr ""
 
 #: src/components/settings/GeneralSettingsTab.tsx:330
@@ -7604,12 +8226,24 @@ msgstr ""
 msgid "Placement message."
 msgstr ""
 
-#: src/app/page.tsx:11495
+#: src/features/support-painter/components/PresetManagerPane.tsx:95
+msgid "Placement Presets"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackRail.tsx:63
+msgid "Placement stack navigation"
+msgstr ""
+
+#: src/app/page.tsx:11509
 msgid "Placing and bracing supports…"
 msgstr ""
 
 #: src/components/scene/scanProgressMessages.ts:31
 msgid "Placing supports"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:37
+msgid "Planar"
 msgstr ""
 
 #. The file slot on the printer a print is uploaded to.
@@ -7622,7 +8256,7 @@ msgid "Plate {index}"
 msgstr ""
 
 #. What the build plate's name widget shows while the plate has no name of its own, including after the plate is cleared or a new scene is started. The number is the plate's, plural forms come later with multiple plates.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1919
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1929
 msgid "Plate 1"
 msgstr ""
 
@@ -7659,7 +8293,7 @@ msgstr ""
 msgid "Please be patient while we process your models."
 msgstr ""
 
-#: src/app/page.tsx:2160
+#: src/app/page.tsx:2163
 msgid "Please be patient while we rebuild the model."
 msgstr ""
 
@@ -7684,10 +8318,10 @@ msgstr ""
 msgid "Please verify before continuing:"
 msgstr ""
 
-#: src/app/page.tsx:2172
-#: src/app/page.tsx:2182
-#: src/app/page.tsx:2192
-#: src/app/page.tsx:2201
+#: src/app/page.tsx:2175
+#: src/app/page.tsx:2185
+#: src/app/page.tsx:2195
+#: src/app/page.tsx:2204
 #: src/features/scene/arrange/useArrangeManager.ts:200
 msgid "Please wait a moment."
 msgstr ""
@@ -7729,6 +8363,10 @@ msgstr ""
 
 #: src/components/scene/repairProgressMessages.ts:23
 msgid "Pointing faces the same way"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:35
+msgid "Poisson"
 msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1775
@@ -7807,10 +8445,16 @@ msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:495
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:509
+#: src/features/support-painter/components/PresetManagerPane.tsx:134
 msgid "Preset name"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:118
+msgid "Preset name..."
+msgstr ""
+
 #. Heading of the support preset right-click menu in the Support Studio.
+#: src/features/support-painter/components/PlacementStackRail.tsx:85
 #: src/supports/Settings/components/PresetSelector.tsx:1023
 msgid "Presets"
 msgstr ""
@@ -7821,6 +8465,8 @@ msgid "Press <0>{clearLabel}</0> to reset all, or <1>{doneLabel}</1> to apply."
 msgstr ""
 
 #. Heading of the right-click menu on the support anatomy preview card in the Support Studio.
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:129
+#: src/features/support-painter/components/PlacementStackModal.tsx:244
 #: src/supports/Settings/AnatomyPreview/SupportAnatomyPreviewSlot.tsx:33
 msgid "Preview"
 msgstr ""
@@ -7835,6 +8481,10 @@ msgstr ""
 
 #: src/components/controls/IslandsPanel.tsx:238
 msgid "Previous (B)"
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:194
+msgid "Previous failed candidate"
 msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:54
@@ -7881,21 +8531,21 @@ msgstr ""
 msgid "Print readiness confirmation"
 msgstr ""
 
-#: src/app/page.tsx:582
+#: src/app/page.tsx:584
 msgid "Print start failed: {reason}"
 msgstr ""
 
-#: src/app/page.tsx:3997
-#: src/app/page.tsx:5332
+#: src/app/page.tsx:4000
+#: src/app/page.tsx:5335
 msgid "Print started"
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:577
+#: src/app/page.tsx:579
 msgid "Print started successfully • Plate #{plateId}."
 msgstr ""
 
-#: src/app/page.tsx:578
+#: src/app/page.tsx:580
 msgid "Print started successfully."
 msgstr ""
 
@@ -8045,7 +8695,7 @@ msgstr ""
 msgid "Private repo ready"
 msgstr ""
 
-#: src/app/page.tsx:3999
+#: src/app/page.tsx:4002
 msgid "Processing"
 msgstr ""
 
@@ -8053,9 +8703,9 @@ msgstr ""
 msgid "Processing {count, plural, one {# model} other {# models}}"
 msgstr ""
 
-#: src/app/page.tsx:2151
-#: src/app/page.tsx:11485
-#: src/app/page.tsx:11497
+#: src/app/page.tsx:2154
+#: src/app/page.tsx:11499
+#: src/app/page.tsx:11511
 msgid "Processing 1 model"
 msgstr ""
 
@@ -8067,11 +8717,11 @@ msgstr ""
 msgid "Processing on {backend}… elapsed {elapsed}"
 msgstr ""
 
-#: src/app/page.tsx:3994
+#: src/app/page.tsx:3997
 msgid "Processing on device"
 msgstr ""
 
-#: src/app/page.tsx:5093
+#: src/app/page.tsx:5096
 msgid "Processing on device…"
 msgstr ""
 
@@ -8102,6 +8752,19 @@ msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1242
 msgid "Projection and navigation behavior"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:202
+msgid "Promote"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:224
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:224
+msgid "Promote overhang patch to paint"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:208
+msgid "Promote Uncovered"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1257
@@ -8147,6 +8810,10 @@ msgstr ""
 msgid "Radial color bloom in the scene backdrop."
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:164
+msgid "Radius"
+msgstr ""
+
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:21
 msgid "Raft"
@@ -8178,7 +8845,7 @@ msgstr ""
 msgid "Re-slice required after profile change"
 msgstr "È necessario ripetere lo slicing dopo il cambio del profilo"
 
-#: src/app/page.tsx:4398
+#: src/app/page.tsx:4401
 msgid "Reading autosaved scene…"
 msgstr ""
 
@@ -8191,8 +8858,8 @@ msgstr ""
 msgid "Ready for your next adventure?"
 msgstr "Pronto per la tua prossima avventura?"
 
-#: src/app/page.tsx:3995
-#: src/app/page.tsx:5193
+#: src/app/page.tsx:3998
+#: src/app/page.tsx:5196
 msgid "Ready to print"
 msgstr ""
 
@@ -8205,7 +8872,7 @@ msgstr ""
 msgid "Reassign scene materials"
 msgstr ""
 
-#: src/app/page.tsx:2171
+#: src/app/page.tsx:2174
 msgid "Rebuilding the model geometry with the latest hollowing settings."
 msgstr ""
 
@@ -8239,6 +8906,10 @@ msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1542
 msgid "Reconnect this printer in Network Settings, or choose a different online printer from the selector above."
+msgstr ""
+
+#: src/components/settings/HotkeysSettingsTab.tsx:384
+msgid "Recording Wheel Shortcut"
 msgstr ""
 
 #: src/components/scene/SceneAutosaveRecoveryModal.tsx:92
@@ -8301,6 +8972,28 @@ msgstr ""
 #: src/components/organisms/modals/PrintingModals.tsx:1630
 #: src/components/organisms/modals/PrintingModals.tsx:1631
 msgid "Refresh print files"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:127
+#: src/features/support-painter/components/RoiListItem.tsx:127
+msgid "Regenerate supports for region"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:151
+#: src/features/support-painter/components/RoiListTab.tsx:151
+msgid "Region actions"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:185
+msgid "Region Isolated"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:80
+msgid "Region name"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:27
+msgid "Regions ({countFormatted})"
 msgstr ""
 
 #: src/components/controls/IslandsPanel.tsx:276
@@ -8400,7 +9093,7 @@ msgstr ""
 msgid "Remesh failed: {message}"
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8512
+#: src/features/scene/useSceneCollectionManager.ts:8640
 msgid "Remesh needs the desktop app."
 msgstr ""
 
@@ -8435,6 +9128,14 @@ msgstr ""
 #: src/components/settings/FleetManagement.tsx:242
 #: src/features/slicing/components/LutCurveEditor.tsx:1430
 msgid "Remove"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:227
+msgid "Remove all painted regions and their linked supports on this model?"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:29
+msgid "Remove all unlocked painted regions and linked supports in Slot {slotId} ({slotName})?"
 msgstr ""
 
 #: src/supports/history/supportHistoryLabels.ts:27
@@ -8478,6 +9179,15 @@ msgstr ""
 #: src/supports/history/supportHistoryLabels.ts:24
 msgctxt "Undo history entry"
 msgid "Remove leaf"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:123
+#: src/features/support-painter/components/SlotModifierCard.tsx:123
+msgid "Remove modifier stage"
+msgstr ""
+
+#: src/features/support-painter/state/roiSupportSync.ts:22
+msgid "Remove Painted Region"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:772
@@ -8565,12 +9275,16 @@ msgid "Rename {name}"
 msgstr ""
 
 #. Tooltip on the pencil beside the build plate's name.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1920
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1930
 msgid "Rename build plate"
 msgstr ""
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1634
 msgid "Rename Curve Profile"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:146
+msgid "Rename custom preset"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1993
@@ -8612,9 +9326,18 @@ msgstr ""
 msgid "Rename Preset"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListItem.tsx:109
+#: src/features/support-painter/components/RoiListItem.tsx:109
+msgid "Rename region"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:377
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:482
 msgid "Rename the selected preset"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:85
+msgid "Renamed preset."
 msgstr ""
 
 #: src/components/settings/PerformanceSettingsTab.tsx:174
@@ -8645,7 +9368,7 @@ msgctxt "Undo history entry"
 msgid "Repair {modelName}"
 msgstr ""
 
-#: src/app/page.tsx:2929
+#: src/app/page.tsx:2932
 msgid "Repair Again"
 msgstr ""
 
@@ -8763,6 +9486,10 @@ msgstr ""
 msgid "Requires connected printer with supported upload capability and a generated print file"
 msgstr ""
 
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:131
+msgid "Rescan"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:630
 #: src/components/settings/GeneralSettingsTab.tsx:356
 #: src/components/settings/UISettingsTab.tsx:357
@@ -8771,6 +9498,7 @@ msgstr ""
 #: src/features/hollowing/HollowingPanel.tsx:332
 #: src/features/organicCut/OrganicCutPanel.tsx:759
 #: src/features/slicing/components/LutCurveEditor.tsx:1469
+#: src/features/support-painter/components/PlacementStackModal.tsx:263
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:31
 msgid "Reset"
 msgstr ""
@@ -8802,11 +9530,11 @@ msgctxt "Undo history entry"
 msgid "Reset hollowing"
 msgstr ""
 
-#: src/components/layout/FloatingPanelStack.tsx:1065
+#: src/components/layout/FloatingPanelStack.tsx:1066
 msgid "Reset Layout"
 msgstr ""
 
-#: src/app/page.tsx:9109
+#: src/app/page.tsx:9118
 #: src/components/controls/TransformControls.tsx:442
 msgid "Reset Rotation"
 msgstr ""
@@ -8815,7 +9543,7 @@ msgstr ""
 msgid "Reset saved window layout"
 msgstr ""
 
-#: src/app/page.tsx:9109
+#: src/app/page.tsx:9118
 #: src/components/controls/TransformControls.tsx:592
 msgid "Reset Scale"
 msgstr ""
@@ -8824,12 +9552,28 @@ msgstr ""
 msgid "Reset selection and hover colors to default"
 msgstr ""
 
+#: src/features/support-painter/components/PlacementStackModal.tsx:241
+msgid "Reset Slot"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:34
+msgid "Reset Slot {id} ({name}) back to V4 factory defaults?"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:253
+msgid "Reset slot to defaults"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:253
+msgid "Reset Slot to Defaults"
+msgstr ""
+
 #: src/components/organisms/modals/PrintingModals.tsx:1993
 #: src/components/organisms/modals/PrintingModals.tsx:2177
 msgid "Reset stream slot"
 msgstr ""
 
-#: src/components/layout/FloatingPanelStack.tsx:1064
+#: src/components/layout/FloatingPanelStack.tsx:1065
 msgid "Reset Window"
 msgstr ""
 
@@ -8901,8 +9645,8 @@ msgstr ""
 msgid "Restore Factory Defaults?"
 msgstr ""
 
-#: src/app/page.tsx:4430
-#: src/app/page.tsx:4443
+#: src/app/page.tsx:4433
+#: src/app/page.tsx:4446
 msgid "Restore Failed"
 msgstr ""
 
@@ -8949,6 +9693,11 @@ msgstr ""
 msgid "Return the selected models to the height they came in at."
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:155
+#: src/features/support-painter/components/ColorSlotBar.tsx:156
+msgid "Reveal custom color slot"
+msgstr ""
+
 #: src/supports/Settings/components/PresetSelector.tsx:611
 msgid "Revert Changes"
 msgstr ""
@@ -8957,8 +9706,27 @@ msgstr ""
 msgid "Review plugin before install"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:41
+#: src/features/support-painter/components/SlotModifierCard.tsx:32
+msgid "Ridge"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:202
+#: src/features/support-painter/components/BrushControlsSection.tsx:205
+#: src/features/support-painter/components/SlotModifierCard.tsx:197
+msgid "Ridge Angle"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:198
+msgid "Ridge angle threshold"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:207
+msgid "Ridge convexity"
+msgstr ""
+
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2018
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2028
 msgid "Right"
 msgstr ""
 
@@ -8981,6 +9749,10 @@ msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:321
 msgid "Rocking · {defl}"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:15
+msgid "ROI {shortId}"
 msgstr ""
 
 #. Abbreviated label for the root disk height, in a three-column grid of narrow number inputs. Keep it short.
@@ -9081,8 +9853,20 @@ msgstr ""
 msgid "Safety Check"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:39
+msgid "Same Slot"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:105
+msgid "Sample"
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:361
 msgid "Sample per-vertex color data when available."
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:99
+msgid "Sample slot color from mesh (Alt)"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:2623
@@ -9092,6 +9876,7 @@ msgstr ""
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:647
 #: src/components/settings/UISettingsTab.tsx:374
 #: src/features/slicing/components/LutCurveEditor.tsx:1482
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:112
 #: src/supports/Settings/components/PresetSelector.tsx:849
 msgid "Save"
 msgstr ""
@@ -9137,6 +9922,10 @@ msgstr ""
 msgid "Save Material"
 msgstr ""
 
+#: src/features/support-painter/components/RoiListItem.tsx:87
+msgid "Save name"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:485
 #: src/components/settings/SettingsModal.tsx:2018
 #: src/features/slicing/components/LutCurveEditor.tsx:1660
@@ -9145,6 +9934,10 @@ msgstr ""
 
 #: src/supports/Settings/presetMessages.ts:41
 msgid "Save Over \"{presetName}\"?"
+msgstr ""
+
+#: src/features/support-painter/components/PresetManagerPane.tsx:135
+msgid "Save preset name"
 msgstr ""
 
 #: src/components/layout/TopBar.tsx:674
@@ -9173,6 +9966,10 @@ msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1922
 msgid "Save Theme Changes?"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:123
+msgid "Save to New"
 msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1950
@@ -9242,6 +10039,7 @@ msgid "Scan for Supports"
 msgstr ""
 
 #: src/components/controls/IslandsPanel.tsx:196
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:74
 msgid "Scan Islands"
 msgstr ""
 
@@ -9263,7 +10061,7 @@ msgid "Scan Settings"
 msgstr ""
 
 #. Tool rail entry in Support mode. Selecting it shows the Islands panel.
-#: src/components/controls/toolRailEntries.ts:166
+#: src/components/controls/toolRailEntries.ts:167
 msgid "Scan the model for unsupported islands"
 msgstr ""
 
@@ -9279,7 +10077,7 @@ msgstr ""
 msgid "Scanning for Supports…"
 msgstr ""
 
-#: src/app/page.tsx:11495
+#: src/app/page.tsx:11509
 msgid "Scanning islands & minima…"
 msgstr ""
 
@@ -9294,6 +10092,11 @@ msgstr ""
 #. Auto-detection is scanning the network for a matching printer. {presetName} is the printer family name.
 #: src/components/printers/PrinterVariantPickerModal.tsx:37
 msgid "Scanning your network for {presetName} printers…"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:74
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:131
+msgid "Scanning..."
 msgstr ""
 
 #: src/components/controls/IslandScanCard.tsx:146
@@ -9347,7 +10150,7 @@ msgstr ""
 msgid "Scene import placement decision"
 msgstr ""
 
-#: src/app/page.tsx:4512
+#: src/app/page.tsx:4515
 msgid "Scene is too large to save"
 msgstr ""
 
@@ -9372,7 +10175,11 @@ msgstr ""
 msgid "Scene was hollowed before export"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:64
+#: src/features/support-painter/components/SlotModifierCard.tsx:260
+msgid "Scope"
+msgstr ""
+
+#: src/components/controls/toolRailEntries.ts:65
 msgid "Sculpt and smooth surface"
 msgstr "Modella e leviga superficie"
 
@@ -9400,6 +10207,10 @@ msgstr ""
 msgid "Seam line smoothing strength"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:229
+msgid "Seam Lock"
+msgstr ""
+
 #: src/features/organicCut/OrganicCutPanel.tsx:484
 msgid "Seam Smoothing"
 msgstr ""
@@ -9410,6 +10221,10 @@ msgstr ""
 
 #: src/components/controls/IslandListCard.tsx:149
 msgid "Search island ID…"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:172
+msgid "Search painted regions"
 msgstr ""
 
 #: src/components/layout/OnboardingPrinterLibrary.tsx:314
@@ -9460,6 +10275,7 @@ msgid "Segment curve"
 msgstr ""
 
 #: src/components/settings/FleetManagement.tsx:210
+#: src/features/support-painter/components/BrushControlsSection.tsx:24
 msgid "Select"
 msgstr "Seleziona"
 
@@ -9481,7 +10297,7 @@ msgstr ""
 msgid "Select a matching material during import instead."
 msgstr ""
 
-#: src/app/page.tsx:4987
+#: src/app/page.tsx:4990
 msgid "Select a matching material profile before upload."
 msgstr ""
 
@@ -9576,7 +10392,7 @@ msgstr ""
 msgid "Selected material"
 msgstr ""
 
-#: src/app/page.tsx:552
+#: src/app/page.tsx:554
 msgid "Selected material on this printer does not match sliced layer height {layerHeight} mm."
 msgstr ""
 
@@ -9622,12 +10438,12 @@ msgid "Selection Color"
 msgstr ""
 
 #. Shown while dragging a selection rectangle right to left, which takes every object the rectangle touches. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3672
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3683
 msgid "Selection Mode: Contact (Right to Left)"
 msgstr ""
 
 #. Shown while dragging a selection rectangle left to right, which takes only the objects the rectangle fully encloses. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3676
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3687
 msgid "Selection Mode: Enclosed (Left to Right)"
 msgstr ""
 
@@ -9654,7 +10470,7 @@ msgstr ""
 msgid "Semantic status colors"
 msgstr ""
 
-#: src/app/page.tsx:560
+#: src/app/page.tsx:562
 msgid "Send failed: {reason}"
 msgstr ""
 
@@ -9670,7 +10486,7 @@ msgstr ""
 msgid "Send sliced files to UVTools for analysis"
 msgstr ""
 
-#: src/app/page.tsx:3834
+#: src/app/page.tsx:3837
 #: src/features/printing/components/PrintingPanel.tsx:76
 msgid "Send to Printer"
 msgstr ""
@@ -9798,6 +10614,10 @@ msgctxt "Brush falloff"
 msgid "Sharp"
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:39
+msgid "Shell"
+msgstr ""
+
 #: src/features/scene/sceneHistoryLabels.ts:37
 msgctxt "Undo history entry"
 msgid "Shell hollowing"
@@ -9831,6 +10651,15 @@ msgstr ""
 #: src/features/scene/sceneHistoryLabels.ts:109
 msgctxt "Undo history entry"
 msgid "Show {modelName}"
+msgstr ""
+
+#: src/features/support-painter/components/ColorSlotBar.tsx:41
+msgid "Show {name}"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:154
+#: src/features/support-painter/components/RoiListTab.tsx:188
+msgid "Show All"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1500
@@ -9874,15 +10703,25 @@ msgstr ""
 msgid "Show Merged Islands"
 msgstr ""
 
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:149
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:149
+msgid "Show minima islands"
+msgstr ""
+
 #: src/volumeAnalysis/IslandVolumes/components/IslandVolumesHierarchyCard.tsx:915
 msgid "Show Nodes In Voxels"
 msgstr ""
 
 #. Tool rail entry that toggles the model list panel on the left. The list is the panel titled "Models".
 #. Tool rail entry that toggles the model list panel on the left. The list is the panel titled "Models".
-#: src/components/controls/toolRailEntries.ts:74
-#: src/components/controls/toolRailEntries.ts:194
+#: src/components/controls/toolRailEntries.ts:75
+#: src/components/controls/toolRailEntries.ts:200
 msgid "Show or hide the model list"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:198
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:198
+msgid "Show overhangs"
 msgstr ""
 
 #: src/components/settings/GeneralSettingsTab.tsx:383
@@ -9901,7 +10740,7 @@ msgstr ""
 msgid "Show print files from USB storage"
 msgstr ""
 
-#: src/app/page.tsx:2934
+#: src/app/page.tsx:2937
 msgid "Show Report"
 msgstr ""
 
@@ -9926,6 +10765,11 @@ msgstr ""
 msgid "Show unsupported areas and support stress on the model"
 msgstr ""
 
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:172
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:172
+msgid "Show voxel islands"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:392
 msgid "Shows \"Cannot Place Support\" and \"Stability Warning\" tooltips."
 msgstr ""
@@ -9947,7 +10791,7 @@ msgstr ""
 msgid "Shrink-Wrap failed: {message}"
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8567
+#: src/features/scene/useSceneCollectionManager.ts:8695
 msgid "Shrink-Wrap needs the desktop app."
 msgstr ""
 
@@ -9968,6 +10812,10 @@ msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1133
 msgid "Sideloading is on"
+msgstr ""
+
+#: src/features/support-painter/components/TransferCurveWidget.tsx:17
+msgid "Sigmoid"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1186
@@ -9999,6 +10847,10 @@ msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:68
 msgid "Sizing factors"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:132
+msgid "Sizing Preset"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:423
@@ -10064,7 +10916,7 @@ msgstr ""
 msgid "Slicing"
 msgstr ""
 
-#: src/app/page.tsx:11483
+#: src/app/page.tsx:11497
 msgid "Slicing and analysis in progress..."
 msgstr ""
 
@@ -10104,12 +10956,37 @@ msgstr ""
 msgid "Slope Relax"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:39
+msgid "Slot {id}: {name}"
+msgstr ""
+
 #: src/supports/Settings/presetMessages.ts:51
 msgid "Slot {slot}"
 msgstr ""
 
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:21
+msgid "Slot {slotId}"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListTab.tsx:26
+msgid "Slot {slotId}: {slotName}"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:132
+msgid "Slot 0 marks no-support regions. Any support contact within the standoff buffer is culled during preview, build, and automatic placement."
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:98
+msgid "Slot placement preset"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:27
+msgid "SmartFill"
+msgstr ""
+
 #. Tool rail label in Prepare mode. The tool brushes and smooths local surface regions.
-#: src/components/controls/toolRailEntries.ts:64
+#: src/components/controls/toolRailEntries.ts:65
+#: src/features/support-painter/components/BrushControlsSection.tsx:38
 msgid "Smooth"
 msgstr "Leviga"
 
@@ -10122,6 +10999,14 @@ msgstr ""
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:28
 msgctxt "Brush falloff"
 msgid "Smooth"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:142
+msgid "Snap (F)"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:138
+msgid "Snap Camera to ROI (Hotkey: F)"
 msgstr ""
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:23
@@ -10168,21 +11053,38 @@ msgstr ""
 msgid "Solid Areas"
 msgstr ""
 
-#: src/app/page.tsx:8023
-#: src/app/page.tsx:8043
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:154
+msgid "Solo"
+msgstr ""
+
+#: src/features/support-painter/components/RoiListItem.tsx:120
+#: src/features/support-painter/components/RoiListItem.tsx:121
+msgid "Solo region"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:150
+msgid "Solo Region Visibility (Shift+Ctrl+Click)"
+msgstr ""
+
+#: src/app/page.tsx:8032
+#: src/app/page.tsx:8052
 msgid "Some models have unapplied hole punches"
 msgstr ""
 
-#: src/app/page.tsx:8022
+#: src/app/page.tsx:8031
 msgid "Some models have unapplied hole punches and hollowing"
 msgstr ""
 
-#: src/app/page.tsx:8023
+#: src/app/page.tsx:8032
 msgid "Some models have unapplied hollowing"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1414
 msgid "Source"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:224
+msgid "Spacing (mm)"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:290
@@ -10199,12 +11101,13 @@ msgid "Speed"
 msgstr ""
 
 #: src/components/settings/MeshSettingsTab.tsx:237
+#: src/features/support-painter/components/BrushControlsSection.tsx:29
 msgid "Sphere"
 msgstr ""
 
 #. Title of the panel that splits one model along a drawn seam. The tool rail calls this tool Split; keep the two identical.
 #. Tool rail label in Prepare mode. Splits the model along a drawn seam.
-#: src/components/controls/toolRailEntries.ts:63
+#: src/components/controls/toolRailEntries.ts:64
 #: src/features/organicCut/OrganicCutPanel.tsx:392
 msgid "Split"
 msgstr ""
@@ -10228,7 +11131,7 @@ msgctxt "Undo history entry"
 msgid "Split supports from {modelName}"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:63
+#: src/components/controls/toolRailEntries.ts:64
 msgid "Split the model along a drawn seam"
 msgstr ""
 
@@ -10281,6 +11184,14 @@ msgstr ""
 msgid "Stage"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:225
+msgid "Stage spacing in millimeters"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:227
+msgid "Stage spacing slider"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:70
 msgid "Standalone trunks"
 msgstr ""
@@ -10293,6 +11204,11 @@ msgstr ""
 
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:368
 msgid "Standing Autosave Error"
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:135
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:137
+msgid "Standoff Buffer"
 msgstr ""
 
 #: src/components/organisms/modals/SceneFileModals.tsx:609
@@ -10311,8 +11227,8 @@ msgstr ""
 msgid "Start Print"
 msgstr ""
 
-#: src/app/page.tsx:5339
-#: src/app/page.tsx:5347
+#: src/app/page.tsx:5342
+#: src/app/page.tsx:5350
 msgid "Start print failed"
 msgstr ""
 
@@ -10335,11 +11251,11 @@ msgstr ""
 msgid "Starting"
 msgstr ""
 
-#: src/app/page.tsx:3996
+#: src/app/page.tsx:3999
 msgid "Starting print"
 msgstr ""
 
-#: src/app/page.tsx:5316
+#: src/app/page.tsx:5319
 #: src/components/organisms/modals/PrintingModals.tsx:1004
 msgid "Starting print…"
 msgstr ""
@@ -10401,9 +11317,19 @@ msgstr ""
 msgid "Strength"
 msgstr ""
 
+#. Support Painter Slot 2 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:22
+msgid "Structural"
+msgstr ""
+
 #. Support preset for general use. Shown on a narrow card next to "Detail" and "Anchor".
+#: src/features/support-painter/components/PresetManagerPane.tsx:20
 #: src/supports/Settings/presetMessages.ts:23
 msgid "Structure"
+msgstr ""
+
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:49
+msgid "Studio"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:150
@@ -10455,6 +11381,11 @@ msgstr ""
 msgid "Support base must be below the tip (knot cannot be above the tip)."
 msgstr ""
 
+#. Support Painter Slot 0 default name
+#: src/features/support-painter/components/ColorSlotBar.tsx:20
+msgid "Support Blocker"
+msgstr ""
+
 #: src/components/controls/IslandsPanel.tsx:368
 msgid "Support buffer"
 msgstr ""
@@ -10492,18 +11423,42 @@ msgstr ""
 msgid "Support mode"
 msgstr ""
 
+#: src/features/support-painter/state/roiSupportSync.ts:21
+msgid "Support Paint Stroke"
+msgstr ""
+
+#: src/components/controls/toolRailEntries.ts:176
+#: src/components/settings/HotkeysSettingsTab.tsx:36
+#: src/components/settings/HotkeysSettingsTab.tsx:39
+#: src/features/support-painter/components/SupportPainterPanel.tsx:88
+msgid "Support Painter"
+msgstr ""
+
 #: src/supports/PlacementLogic/SupportLimitations.tsx:16
 msgid "Support placement is outside the build volume."
+msgstr ""
+
+#: src/features/support-painter/components/PlacementStackModal.tsx:179
+#: src/features/support-painter/components/PlacementStackModal.tsx:194
+msgid "Support Placement Stacks"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
 msgid "Support Size"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:133
+msgid "Support sizing preset"
+msgstr ""
+
 #. Tool rail label in Support mode. The one panel for both automatic generation and the manual support settings.
-#: src/components/controls/toolRailEntries.ts:170
+#: src/components/controls/toolRailEntries.ts:171
 #: src/supports/Settings/SupportSidebar.tsx:1285
 msgid "Support Studio"
+msgstr ""
+
+#: src/features/support-painter/components/SupportSpacingGauge.tsx:86
+msgid "Support tip spacing gauge"
 msgstr ""
 
 #: src/components/settings/GeneralSettingsTab.tsx:380
@@ -10522,21 +11477,21 @@ msgstr ""
 msgid "Supporting labels, hints, and metadata."
 msgstr ""
 
-#: src/app/page.tsx:2889
+#: src/app/page.tsx:2892
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:96
 #: src/components/ui/EditorContextMenu.tsx:138
 msgid "Supports"
 msgstr "Supporti"
 
-#: src/app/page.tsx:8025
+#: src/app/page.tsx:8034
 msgid "Supports are generated against the mesh as it stands. Hole punches are only baked in later, so a support generated now can land inside a hole that does not exist yet."
 msgstr ""
 
-#: src/app/page.tsx:8028
+#: src/app/page.tsx:8037
 msgid "Supports are generated against the mesh as it stands. Holes and hollowing are only baked in later, so a support generated now can land inside a hole or a cavity that does not exist yet."
 msgstr ""
 
-#: src/app/page.tsx:8027
+#: src/app/page.tsx:8036
 msgid "Supports are generated against the mesh as it stands. Hollowing is only baked in later, so a support generated now can land inside a cavity that does not exist yet."
 msgstr ""
 
@@ -10550,6 +11505,14 @@ msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:209
 msgid "Suppress Trivial Overhang Ledges"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:253
+msgid "Suppression & Advanced"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:261
+msgid "Suppression scope"
 msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:34
@@ -10584,7 +11547,7 @@ msgstr "Sospettosamente vuoto qui dentro."
 msgid "Swap which cut half receives the tenon and which receives the mortise."
 msgstr ""
 
-#: src/app/page.tsx:11506
+#: src/app/page.tsx:11520
 msgid "Sweeping orientations…"
 msgstr ""
 
@@ -10608,7 +11571,7 @@ msgstr ""
 msgid "Switch to <0>{recordedLabel}</0> before importing?"
 msgstr ""
 
-#: src/app/page.tsx:11563
+#: src/app/page.tsx:11577
 msgid "Switch to a multi-material printer later and the assignments come back."
 msgstr ""
 
@@ -10755,20 +11718,29 @@ msgstr ""
 msgid "Text/icons shown on primary accent fills."
 msgstr ""
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:228
+msgid "Textured"
+msgstr ""
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:253
+#: src/features/support-painter/components/BrushControlsSection.tsx:254
+msgid "Textured Surface"
+msgstr ""
+
 #: src/components/settings/ProfileSettingsModal.tsx:354
 msgid "The \"{pluginName}\" plugin is missing."
 msgstr ""
 
-#: src/app/page.tsx:4445
+#: src/app/page.tsx:4448
 msgid "The autosave recovery file could not be found."
 msgstr ""
 
-#: src/app/page.tsx:4431
-#: src/app/page.tsx:4446
+#: src/app/page.tsx:4434
+#: src/app/page.tsx:4449
 msgid "The autosaved recovery file is corrupted or unreadable."
 msgstr ""
 
-#: src/app/page.tsx:1560
+#: src/app/page.tsx:1563
 msgid "The background recovery save failed repeatedly."
 msgstr ""
 
@@ -10808,7 +11780,7 @@ msgstr ""
 msgid "The inputs and factors the last run sized the supports with"
 msgstr ""
 
-#: src/app/page.tsx:11622
+#: src/app/page.tsx:11636
 msgid "The models on this plate are deleted with it."
 msgstr ""
 
@@ -10915,7 +11887,7 @@ msgstr "La resina è pronta. E tu?"
 msgid "The saved run policy the settings below are. Selecting one applies it immediately; the rest of the dialog stays staged until you save."
 msgstr ""
 
-#: src/app/page.tsx:4432
+#: src/app/page.tsx:4435
 msgid "The scene importer rejected or could not parse the autosave data."
 msgstr ""
 
@@ -11120,7 +12092,7 @@ msgstr ""
 msgid "This scene is already saved."
 msgstr ""
 
-#: src/app/page.tsx:11525
+#: src/app/page.tsx:11539
 #: src/components/modals/ScenePrinterMismatchModal.tsx:93
 msgid "This scene is made for a multi-material printer"
 msgstr ""
@@ -11189,6 +12161,10 @@ msgstr ""
 msgid "Tidying up"
 msgstr ""
 
+#: src/features/support-painter/components/SupportSpacingGauge.tsx:73
+msgid "Tight spacing"
+msgstr ""
+
 #: src/components/layout/EmptySceneState.tsx:75
 msgid "Time to make something real."
 msgstr "È ora di fare davvero qualcosa."
@@ -11209,6 +12185,10 @@ msgstr ""
 msgid "Tip"
 msgstr ""
 
+#: src/features/support-painter/components/SupportSpacingGauge.tsx:14
+msgid "Tip {tipFormatted}"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:186
 msgid "Tip Fit Margin"
 msgstr ""
@@ -11225,7 +12205,7 @@ msgstr ""
 msgid "To recover it, open the scene in an older version of DragonFruit and save it again — the re-saved scene will open here."
 msgstr ""
 
-#: src/app/page.tsx:2878
+#: src/app/page.tsx:2881
 msgid "Toggle curve"
 msgstr ""
 
@@ -11273,7 +12253,7 @@ msgid "Toolbar position"
 msgstr ""
 
 #. View cube face (seen from above), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2020
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2030
 #: src/components/settings/GeneralSettingsTab.tsx:284
 msgid "Top"
 msgstr ""
@@ -11306,6 +12286,10 @@ msgstr ""
 msgid "Tracking territories"
 msgstr ""
 
+#: src/features/support-painter/components/TransferCurveWidget.tsx:148
+msgid "Transfer curve graph"
+msgstr ""
+
 #: src/components/organisms/modals/PrintingModals.tsx:969
 msgid "Transfer progress"
 msgstr ""
@@ -11314,7 +12298,7 @@ msgstr ""
 msgid "Transferred"
 msgstr ""
 
-#: src/components/controls/toolRailEntries.ts:52
+#: src/components/controls/toolRailEntries.ts:53
 #: src/components/controls/TransformControls.tsx:208
 msgid "Transform"
 msgstr ""
@@ -11375,11 +12359,11 @@ msgstr ""
 msgid "UI Scale"
 msgstr ""
 
-#: src/app/page.tsx:8030
+#: src/app/page.tsx:8039
 msgid "Unapplied Changes"
 msgstr ""
 
-#: src/app/page.tsx:8042
+#: src/app/page.tsx:8051
 msgid "Unapplied Holes"
 msgstr ""
 
@@ -11392,11 +12376,11 @@ msgstr ""
 msgid "Uncovered area"
 msgstr ""
 
-#: src/app/page.tsx:11578
+#: src/app/page.tsx:11592
 msgid "Undo brings the models back"
 msgstr ""
 
-#: src/app/page.tsx:2933
+#: src/app/page.tsx:2936
 msgid "Undo Repairs"
 msgstr ""
 
@@ -11432,8 +12416,8 @@ msgstr ""
 msgid "Unknown brand"
 msgstr ""
 
-#: src/app/page.tsx:5214
-#: src/app/page.tsx:5346
+#: src/app/page.tsx:5217
+#: src/app/page.tsx:5349
 msgid "Unknown error"
 msgstr ""
 
@@ -11469,23 +12453,31 @@ msgstr ""
 msgid "Unlink X and Y"
 msgstr ""
 
+#: src/features/support-painter/components/ColorSlotBar.tsx:43
+msgid "Unlock {name}"
+msgstr ""
+
 #. Tooltip on the lock button beside the build plate while it is locked.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2007
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2017
 msgid "Unlock build plate"
 msgstr ""
 
-#: src/app/page.tsx:11645
+#: src/app/page.tsx:11659
 msgid "Unlock it to add or move models."
 msgstr ""
 
 #. Tooltip on the arrange button beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2012
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2022
 msgid "Unlock the plate to arrange it"
 msgstr ""
 
 #. Tooltip on the bin beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2010
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2020
 msgid "Unlock the plate to clear it"
+msgstr ""
+
+#: src/features/support-painter/components/EyedropperLoupeHUD.tsx:65
+msgid "Unpainted"
 msgstr ""
 
 #: src/supports/Settings/components/PresetSelector.tsx:616
@@ -11512,7 +12504,7 @@ msgstr ""
 msgid "Unseal and install"
 msgstr ""
 
-#: src/app/page.tsx:10873
+#: src/app/page.tsx:10885
 msgid "Unsupported file format"
 msgstr ""
 
@@ -11590,42 +12582,42 @@ msgstr ""
 msgid "Updating"
 msgstr ""
 
-#: src/app/page.tsx:2200
+#: src/app/page.tsx:2203
 msgid "Updating model geometry."
 msgstr ""
 
-#: src/app/page.tsx:2159
+#: src/app/page.tsx:2162
 msgid "Updating the hollowed mesh and preserving your hole punches afterward."
 msgstr ""
 
-#: src/app/page.tsx:2191
+#: src/app/page.tsx:2194
 msgid "Updating the hollowing preview with your solid areas."
 msgstr ""
 
-#: src/app/page.tsx:5218
+#: src/app/page.tsx:5221
 msgid "Upload canceled"
 msgstr ""
 
-#: src/app/page.tsx:5217
+#: src/app/page.tsx:5220
 msgid "Upload canceled. You can retry when ready."
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:571
+#: src/app/page.tsx:573
 msgid "Upload complete • Plate #{plateId}. Device is still processing metadata after waiting."
 msgstr ""
 
-#: src/app/page.tsx:556
+#: src/app/page.tsx:558
 msgid "Upload complete. {printer} is processing file metadata…"
 msgstr ""
 
-#: src/app/page.tsx:572
+#: src/app/page.tsx:574
 msgid "Upload complete. Device is still processing metadata after waiting."
 msgstr ""
 
-#: src/app/page.tsx:3998
-#: src/app/page.tsx:5104
-#: src/app/page.tsx:5221
+#: src/app/page.tsx:4001
+#: src/app/page.tsx:5107
+#: src/app/page.tsx:5224
 msgid "Upload failed"
 msgstr ""
 
@@ -11635,7 +12627,7 @@ msgid "Upload to {0}"
 msgstr ""
 
 #. Send button label; {printer} is the target printer name, shortened when long.
-#: src/app/page.tsx:548
+#: src/app/page.tsx:550
 msgid "Upload to {printer}"
 msgstr ""
 
@@ -11643,15 +12635,15 @@ msgstr ""
 msgid "Upload to Selected Printer"
 msgstr ""
 
-#: src/app/page.tsx:5026
+#: src/app/page.tsx:5029
 msgid "Uploading Print Job to Printer…"
 msgstr ""
 
-#: src/app/page.tsx:5025
+#: src/app/page.tsx:5028
 msgid "Uploading Print Job…"
 msgstr ""
 
-#: src/app/page.tsx:3993
+#: src/app/page.tsx:3996
 msgid "Uploading to printer"
 msgstr ""
 
@@ -11799,7 +12791,7 @@ msgid "View mode"
 msgstr "Modalità visualizzazione"
 
 #. Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.
-#: src/components/controls/toolRailEntries.ts:211
+#: src/components/controls/toolRailEntries.ts:217
 msgid "View Mode"
 msgstr ""
 
@@ -11828,6 +12820,14 @@ msgstr ""
 msgid "View, restore, or delete older snapshots from your private repository."
 msgstr ""
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:90
+msgid "Viewport mesh unavailable for build."
+msgstr ""
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:82
+msgid "Viewport mesh unavailable for preview."
+msgstr ""
+
 #: src/components/controls/TerritoryVoxelControls.tsx:100
 msgid "Visualizes “Vertical Watershed” territories, preserving identity after merges."
 msgstr ""
@@ -11843,6 +12843,10 @@ msgstr ""
 #. Sort order for the island list: by island volume. One of three narrow buttons (ID / Volume / Layers).
 #: src/components/controls/IslandListCard.tsx:169
 msgid "Volume"
+msgstr ""
+
+#: src/features/support-painter/components/AnalysisLayersSection.tsx:166
+msgid "Voxel Islands"
 msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:174
@@ -12008,12 +13012,12 @@ msgid "winding {windingBefore} → {windingAfter}"
 msgstr ""
 
 #. Heading of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1073
+#: src/components/layout/FloatingPanelStack.tsx:1074
 msgid "Window"
 msgstr ""
 
 #. Accessible name of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1074
+#: src/components/layout/FloatingPanelStack.tsx:1075
 msgid "Window context menu"
 msgstr ""
 
@@ -12051,6 +13055,10 @@ msgstr ""
 msgid "Worst region"
 msgstr ""
 
+#: src/features/support-painter/components/SlotModifierCard.tsx:191
+msgid "Wrap"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:644
 msgid "Write these settings to the auto-support settings"
 msgstr ""
@@ -12059,7 +13067,7 @@ msgstr ""
 msgid "Write these settings, and overwrite the selected preset with them"
 msgstr ""
 
-#: src/app/page.tsx:11516
+#: src/app/page.tsx:11530
 msgid "Writing mesh geometry and support data to file…"
 msgstr ""
 
@@ -12181,6 +13189,11 @@ msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:280
 msgid "Z Min"
+msgstr ""
+
+#: src/features/support-painter/components/SlotModifierCard.tsx:232
+#: src/features/support-painter/components/SlotModifierCard.tsx:236
+msgid "Z-Height Ramp"
 msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:82
