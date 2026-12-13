@@ -10,7 +10,7 @@ import {
 import type { BrushShape, ColorSlot, ColorSlotIndex, OverlayTreeNode, PaintRegion } from '../core/types';
 import { countLinkedSupportsForRoi, reconcileSupportGraphForTopology } from './reconcileSupportGraph';
 import type { SupportReplaceSnapshot } from './roiSupportSync';
-import { createRegionUuid } from './serialization';
+import { cloneRegionStackOverride, createRegionUuid } from './serialization';
 import {
   computeComponentMetrics,
   runSubTriangleCCL,
@@ -135,7 +135,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
       for (let i = 0; i < regions.length; i++) {
         const r = regions[i];
-        if (r.slotId === strokeSlotId && !lockedRegionIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
+        if (r.slotId === strokeSlotId && !r.stackOverride && !lockedRegionIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
           candidates.push(r);
           candidateIds.add(r.id);
         }
@@ -251,6 +251,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
           : `${regionNamePrefix} #${slotSeq++}`;
         regionMap.set(assignedId, {
           id: assignedId, modelId, name, slotId: originReg?.slotId ?? strokeSlotId,
+          ...(originReg?.stackOverride ? { stackOverride: cloneRegionStackOverride(originReg.stackOverride) } : {}),
           visible: originReg?.visible ?? true, locked: false, createdAt: Date.now(), ...metrics,
         });
         if (originReg) splitCount++; else createdCount++;
@@ -315,6 +316,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       affectedRegionIds.add(childId);
       regionMap.set(childId, {
         id: childId, modelId, name: `${v.name} (${k + 1})`, slotId: v.slotId,
+        ...(v.stackOverride ? { stackOverride: cloneRegionStackOverride(v.stackOverride) } : {}),
         visible: v.visible, locked: false, createdAt: Date.now(), ...victimMetrics[k],
       });
       splitCount++;

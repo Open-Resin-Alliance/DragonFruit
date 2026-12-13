@@ -2,6 +2,7 @@ export * from './strokeLock';
 export * from './serialization';
 export * from './presetBrushes';
 export * from './presetLibrary';
+export * from './roiStackOptions';
 export * from './roiSupportSync';
 export * from './reconcileSupportGraph';
 export * from './topologyReconciler';

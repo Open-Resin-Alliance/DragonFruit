@@ -11,7 +11,10 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
 import type { SupportPreset } from '@/supports/Settings/types';
-import { STAGE_COLORS, type ColorSlot, type ModifierOperationType, type ModifierStageConfig, type SlotPipelineConfig } from '../core/types';
+import {
+  STAGE_COLORS, type ColorSlot, type ModifierOperationType, type ModifierStageConfig,
+  type SlotBrushConfig, type SlotPipelineConfig,
+} from '../core/types';
 import {
   BUILT_IN_PRESET_IDS, modifierStagesStructurallyEqual, resolvePresetDefaults, resolvePresetOperations, type SavedPainterPipelinePreset,
 } from '../state/presetLibrary';
@@ -19,6 +22,7 @@ import { clampBlockerBufferMm } from './brushSliderMath';
 import { getTranslatedSlotName } from './ColorSlotBar';
 import { PainterLitToggle } from './PainterLitToggle';
 import { BUILT_IN_PRESET_LABELS } from './PresetManagerPane';
+import { SlotAssociatedBrushCard } from './SlotAssociatedBrushCard';
 import { SlotModifierCard } from './SlotModifierCard';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
@@ -60,6 +64,7 @@ export interface PlacementStackEditorPaneProps {
   onUpdateBlockerBuffer: (bufferMm: number) => void;
   onUpdateSupportPreset: (presetId: string | null) => void;
   onUpdateAutoBrace: (enabled: boolean) => void;
+  onUpdateSlotBrush?: (brush: SlotBrushConfig | undefined) => void;
   onAddOperation: (type: ModifierOperationType) => void;
   onUpdateOperation: (stageId: string, patch: Partial<ModifierStageConfig>) => void;
   onRemoveOperation: (stageId: string) => void;
@@ -68,7 +73,7 @@ export interface PlacementStackEditorPaneProps {
 
 export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> = ({
   slot, slotConfig, savedPresets, studioPresets, slotContactCount,
-  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer, onUpdateSupportPreset, onUpdateAutoBrace,
+  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer, onUpdateSupportPreset, onUpdateAutoBrace, onUpdateSlotBrush,
   onAddOperation, onUpdateOperation, onRemoveOperation, onReorderOperation,
 }) => {
   const { _ } = useLingui();
@@ -116,7 +121,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
 
         {!isBlocker && (
           <div className="flex items-center gap-1.5 flex-wrap">
-            <Select data-testid="editor-preset-select" aria-label={_(msg`Slot placement preset`)} value={slot.presetId ?? ''} onChange={(e) => { if (e.target.value) onApplyPreset(e.target.value); }} className="h-7 w-36 text-xs">
+            <Select data-testid="editor-preset-select" aria-label={_(msg`Slot placement preset`)} value={slot.presetId ?? ''} onChange={(e) => { if (e.target.value) onApplyPreset(e.target.value); }} className="h-7 w-64 sm:w-72 text-xs" style={{ minWidth: 260 }}>
               <option value="">{_(msg`Custom`)}</option>
               <optgroup label={_(msg`Built-in Presets`)}>
                 {BUILT_IN_PRESET_IDS.map((id) => <option key={id} value={id}>{_(BUILT_IN_PRESET_LABELS[id])}</option>)}
@@ -146,6 +151,8 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
           </div>
         )}
       </div>
+
+      {onUpdateSlotBrush && <SlotAssociatedBrushCard slot={slot} onChangeBrush={onUpdateSlotBrush} />}
 
       {isBlocker ? (
         <div data-testid="modal-blocker-card" className="flex flex-col gap-3 rounded-xl border p-4 text-xs" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>

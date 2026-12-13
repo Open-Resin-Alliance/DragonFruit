@@ -10,14 +10,18 @@ import {
   defaultAutoBraceForBuiltIn,
   defaultSupportPresetForBuiltIn,
   isBuiltInPresetId,
+  slotBrushEquals,
 } from './presetBrushes';
 
 export {
   BUILT_IN_PAINTER_PRESETS,
   BUILT_IN_PRESET_IDS,
+  DEFAULT_CUSTOM_SLOT_BRUSH,
   PRESET_BRUSHES,
   SLOT_DEFAULT_PRESET_MAP,
+  brushMatchesSlotBrush,
   buildOperationWithId,
+  buildSelectColorSlotPatch,
   buildSelectPresetBrushPatch,
   cloneModifierStage,
   createBuiltInSlotOperations,
@@ -28,8 +32,12 @@ export {
   defaultAutoBraceForBuiltIn,
   defaultSupportPresetForBuiltIn,
   findPresetBrushForSlot,
+  getDefaultSlotBrush,
   getPresetBrushById,
   isBuiltInPresetId,
+  normalizeSlotAssociatedBrush,
+  resolveSlotAssociatedBrush,
+  slotBrushEquals,
   type BuiltInPainterPresetId,
   type BuiltInPainterPresetSpec,
   type BuiltInStageSpec,
@@ -114,6 +122,7 @@ export function slotMatchesV4Default(
     slot.isBlocker !== defaultSlot.isBlocker || slot.visible !== defaultSlot.visible ||
     slot.locked !== defaultSlot.locked || (slot.presetId ?? null) !== (defaultSlot.presetId ?? null) ||
     slot.blockerBufferMm !== defaultSlot.blockerBufferMm ||
+    !slotBrushEquals(slot.associatedBrush, defaultSlot.associatedBrush) ||
     JSON.stringify(slot.manualOverrides ?? null) !== JSON.stringify(defaultSlot.manualOverrides ?? null)
   ) return false;
   return config.slotId === slot.id && slotPipelineConfigMatchesDefault(config);

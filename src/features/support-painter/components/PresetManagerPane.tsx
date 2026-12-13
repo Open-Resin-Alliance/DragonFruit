@@ -11,16 +11,13 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { attemptAsync } from '@/utils/compilerControlFlow';
 import {
-  BUILT_IN_PRESET_IDS, type BuiltInPainterPresetId, type ImportPresetsResult, type SavedPainterPipelinePreset,
+  BUILT_IN_PRESET_IDS, type ImportPresetsResult, type SavedPainterPipelinePreset,
 } from '../state/presetLibrary';
+import { BUILT_IN_PRESET_LABELS } from '../state/roiStackOptions';
+
+export { BUILT_IN_PRESET_LABELS };
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
-
-export const BUILT_IN_PRESET_LABELS: Record<BuiltInPainterPresetId, MessageDescriptor> = {
-  anchor: msg`Anchor`, structure: msg`Structure`, detail: msg`Detail`, 'path-follow': msg`Path Follow`,
-  contour: msg`Contour`, crevice: msg`Crevice`, micro: msg`Micro`,
-  'dense-infill': msg`Dense Infill (Detail)`, 'gradient-infill': msg`Gradient Infill (Structure)`, 'chunky-solid': msg`Chunky Solid (Mixed)`,
-};
 
 const formatImported = (n: string, t: TranslateFn) => t(msg`Imported ${n} preset(s).`);
 const formatDeleteSub = (name: string, t: TranslateFn) => t(msg`Delete custom preset "${name}"? This cannot be undone.`);
@@ -94,7 +91,7 @@ export const PresetManagerPane: React.FC<PresetManagerPaneProps> = ({
     <div data-testid="preset-manager-pane" className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}><Trans>Placement Presets</Trans></h3>
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}><Trans>Placement Stack Presets</Trans></h3>
           <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}><Trans>Apply to: {targetSlotLabel}</Trans></p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

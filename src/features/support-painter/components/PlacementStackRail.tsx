@@ -82,7 +82,7 @@ export const PlacementStackRail: React.FC<PlacementStackRailProps> = ({
       >
         <span className="flex items-center gap-2 text-xs font-semibold">
           <Bookmark className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-          <Trans>Presets</Trans>
+          <Trans>Placement Stack Presets</Trans>
         </span>
         <span
           className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded"

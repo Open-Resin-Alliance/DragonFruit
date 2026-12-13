@@ -474,6 +474,25 @@ body {
   line-height: 1;
 }
 
+.ui-select.ui-select-filled,
+.ui-panel .ui-select.ui-select-filled {
+  background: var(--surface-2);
+  border: 1px solid transparent;
+}
+
+.ui-select.ui-select-filled:hover,
+.ui-panel .ui-select.ui-select-filled:hover {
+  background: color-mix(in srgb, var(--surface-2), var(--text-strong) 6%);
+}
+
+.ui-select.ui-select-filled:focus,
+.ui-select.ui-select-filled:focus-visible,
+.ui-panel .ui-select.ui-select-filled:focus,
+.ui-panel .ui-select.ui-select-filled:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
 .ui-panel .ui-button {
   padding: 5px 11px 7px 11px;
 }
@@ -1089,6 +1108,11 @@ input[type="number"]:not(.no-spinners):hover::-webkit-outer-spin-button,
   input[type="number"]:not(.no-spinners):hover::-webkit-outer-spin-button,
   .ui-number-input:hover::-webkit-inner-spin-button,
   .ui-number-input:hover::-webkit-outer-spin-button {
+    background: var(--surface-2);
+  }
+
+  .ui-select.ui-select-filled:hover,
+  .ui-panel .ui-select.ui-select-filled:hover {
     background: var(--surface-2);
   }
 }

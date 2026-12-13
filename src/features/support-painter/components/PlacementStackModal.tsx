@@ -19,7 +19,7 @@ import {
 } from '../core/types';
 import {
   createDefaultOperation, createDefaultSlotPipelineConfig, patchModifierStage,
-  resolvePresetDefaults, resolvePresetOperations, upsertCustomPreset,
+  resolvePresetDefaults, resolvePresetOperations, resolveSlotAssociatedBrush, slotBrushEquals, upsertCustomPreset,
 } from '../state/presetLibrary';
 import { cloneColorSlots, cloneSlotConfigs, createRegionUuid } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
@@ -203,6 +203,11 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     const draftChanged = draftRevRef.current > 0;
     const shouldRefreshPreview = draftChanged || previewSnapRef.current.ranDraftPreview || store.showCandidatePreview;
     store.applyDraftSlotConfigs(draftSlotConfigs, draftSlots);
+    const prevActiveSlot = prevSlots.find((p) => p.id === store.activeSlotId);
+    const nextActiveSlot = draftSlots.find((p) => p.id === store.activeSlotId);
+    if (!slotBrushEquals(prevActiveSlot?.associatedBrush, nextActiveSlot?.associatedBrush)) {
+      useSupportPainterStore.getState().updateBrush(resolveSlotAssociatedBrush(nextActiveSlot, store.activeSlotId));
+    }
     const ctx = currentModelId ? getPainterViewportContext(currentModelId) : null;
     if (currentModelId && ctx) {
       if (store.instantMode && draftChanged) {
@@ -293,6 +298,10 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
               onUpdateAutoBrace={(autoBrace) => {
                 draftRevRef.current += 1;
                 setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], autoBrace } }));
+              }}
+              onUpdateSlotBrush={(associatedBrush) => {
+                draftRevRef.current += 1;
+                setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, associatedBrush } : s)));
               }}
               onAddOperation={(type: ModifierOperationType) => updateSelectedOps((ops) => [...ops, createDefaultOperation(type, selectedSlot.id)])}
               onUpdateOperation={(id, patch) => updateSelectedOps((ops) => ops.map((op) => (op.id === id ? patchModifierStage(op, patch) : op)))}

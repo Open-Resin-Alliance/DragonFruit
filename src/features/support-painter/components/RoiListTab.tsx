@@ -17,6 +17,7 @@ import { buildSupportsFromPainter } from '../builder/painterSupportBuilder';
 import type {
   ColorSlot, ColorSlotIndex, IsolationState, PaintRegion, SlotPipelineConfig,
 } from '../core/types';
+import type { SavedPainterPipelinePreset } from '../state/presetLibrary';
 import { getRegionMinZ } from '../state/serialization';
 import { focusPainterRoiInViewport, getPainterViewportContext } from '../viewport/cameraFocusHelper';
 import { openRoiManagerModal, useRoiListFocusSeq } from '../viewport/viewportHoverState';
@@ -42,6 +43,7 @@ export interface RoiListTabProps {
   regions: readonly PaintRegion[];
   slots: readonly ColorSlot[];
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
+  savedPresets: readonly SavedPainterPipelinePreset[];
   activeRegionId: string | null;
   selectedRegionIds: readonly string[];
   activeSlotId: ColorSlotIndex;
@@ -51,7 +53,7 @@ export interface RoiListTabProps {
     opts?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; orderedIds?: readonly string[] },
   ) => void;
   onRenameRegion: (regionId: string, name: string) => void;
-  onReassignRegionSlot: (regionId: string, slotId: ColorSlotIndex) => void;
+  onAssignRegionStack: (regionId: string, optionValue: string) => void;
   onDeleteRegions: (regionIds: readonly string[]) => void;
   onUpdateIsolation: (patch: Partial<IsolationState>) => void;
   onClearSlotPaint: () => void;
@@ -59,8 +61,8 @@ export interface RoiListTabProps {
 }
 
 export const RoiListTab: React.FC<RoiListTabProps> = ({
-  currentModelId, regions, slots, slotConfigs, activeRegionId, selectedRegionIds, activeSlotId, isolation,
-  onSelectRegion, onRenameRegion, onReassignRegionSlot, onDeleteRegions,
+  currentModelId, regions, slots, slotConfigs, savedPresets, activeRegionId, selectedRegionIds, activeSlotId, isolation,
+  onSelectRegion, onRenameRegion, onAssignRegionStack, onDeleteRegions,
   onUpdateIsolation, onClearSlotPaint, onClearModelPaint,
 }) => {
   const { _ } = useLingui();
@@ -289,7 +291,8 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
               key={region.id}
               region={region}
               slots={slots}
-              slotConfig={slotConfigs[region.slotId]}
+              slotConfigs={slotConfigs}
+              savedPresets={savedPresets}
               studioPresets={studioPresets}
               isSelected={selectedSet.has(region.id)}
               isIsolated={isolation.isIsolated && isolation.isolatedRegionId === region.id}
@@ -298,7 +301,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
               onStartRename={() => setRenamingId(region.id)}
               onCancelRename={() => setRenamingId(null)}
               onRename={(name) => onRenameRegion(region.id, name)}
-              onReassignSlot={(slotId) => onReassignRegionSlot(region.id, slotId)}
+              onAssignStack={(optionValue) => onAssignRegionStack(region.id, optionValue)}
             />
           ))}
         </div>

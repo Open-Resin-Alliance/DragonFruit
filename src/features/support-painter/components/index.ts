@@ -7,6 +7,7 @@ export { BrushControlsSection, type BrushControlsSectionProps } from './BrushCon
 export { TransferCurveWidget, type TransferCurveWidgetProps } from './TransferCurveWidget';
 export { SupportSpacingGauge, type SupportSpacingGaugeProps } from './SupportSpacingGauge';
 export { SlotModifierCard, isTransferCurveRamped, type SlotModifierCardProps } from './SlotModifierCard';
+export { SlotAssociatedBrushCard, type SlotAssociatedBrushCardProps } from './SlotAssociatedBrushCard';
 export { PresetManagerPane, BUILT_IN_PRESET_LABELS, type PresetManagerPaneProps } from './PresetManagerPane';
 export { PlacementStackRail, type PlacementStackRailProps } from './PlacementStackRail';
 export { PlacementStackEditorPane, type PlacementStackEditorPaneProps } from './PlacementStackEditorPane';

@@ -12,6 +12,7 @@ export interface ColorSlot {
   locked: boolean;
   presetId?: string | null;
   blockerBufferMm?: number;
+  associatedBrush?: SlotBrushConfig;
   manualOverrides?: TrunkBuildInput['overrides'];
 }
 
@@ -58,6 +59,10 @@ export interface BrushSettings {
   blockerBufferMm: number;
 }
 
+export type SlotBrushConfig = Partial<Omit<BrushSettings, 'toolMode' | 'blockerBufferMm'>> & {
+  shape: BrushShape;
+};
+
 export const DEFAULT_BRUSH_SETTINGS: BrushSettings = {
   shape: 'smartFill',
   toolMode: 'paint',
@@ -82,11 +87,20 @@ export const DEFAULT_BRUSH_SETTINGS: BrushSettings = {
   blockerBufferMm: 0.1,
 };
 
+export interface RegionStackOverride {
+  presetId: string;
+  presetName?: string;
+  supportPresetId?: string | null;
+  autoBrace?: boolean;
+  operations: ModifierStageConfig[];
+}
+
 export interface PaintRegion {
   id: string;
   modelId: string;
   name: string;
   slotId: ColorSlotIndex;
+  stackOverride?: RegionStackOverride;
   visible: boolean;
   locked: boolean;
   faceIds: Set<number>;

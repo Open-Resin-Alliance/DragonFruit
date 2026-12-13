@@ -36,6 +36,7 @@ interface ResolvedSlotWork {
   slotId: ColorSlotIndex;
   config: SlotPipelineConfig;
   regionUnits: ResolvedRegionUnit[];
+  overrideKey?: string;
 }
 
 function normalizeSlotConfigMap(
@@ -134,6 +135,7 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
   const facesBySlot = new Map<ColorSlotIndex, Set<number>>();
   const primaryRegionBySlot = new Map<ColorSlotIndex, string>();
   const regionUnitsBySlot = new Map<ColorSlotIndex, ResolvedRegionUnit[]>();
+  const overrideWorkItems: ResolvedSlotWork[] = [];
   const faceToRegionId = new Map<number, string>();
 
   const addSlotFaces = (slotId: ColorSlotIndex, faces: number[], regionId?: string) => {
@@ -154,8 +156,24 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
       if (!region.visible) continue;
       const faces = input.regionFaceIndices.get(region.id);
       if (!faces || faces.length === 0) continue;
-      addSlotFaces(region.slotId, faces, region.id);
       for (let f = 0; f < faces.length; f++) faceToRegionId.set(faces[f], region.id);
+      const baseCfg = configMap.get(region.slotId);
+      if (region.stackOverride && region.slotId !== 0 && baseCfg && !baseCfg.isBlocker) {
+        const ov = region.stackOverride;
+        overrideWorkItems.push({
+          slotId: region.slotId,
+          overrideKey: region.id.slice(0, 8),
+          config: {
+            ...baseCfg,
+            supportPresetId: ov.supportPresetId !== undefined ? ov.supportPresetId : baseCfg.supportPresetId,
+            autoBrace: ov.autoBrace !== undefined ? ov.autoBrace : baseCfg.autoBrace,
+            operations: ov.operations,
+          },
+          regionUnits: [{ regionId: region.id, faceIds: faces }],
+        });
+        continue;
+      }
+      addSlotFaces(region.slotId, faces, region.id);
       let units = regionUnitsBySlot.get(region.slotId);
       if (!units) {
         units = [];
@@ -208,7 +226,8 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
         : [{ regionId: primaryRegionBySlot.get(slotId), faceIds: Array.from(faceSet) }],
     });
   });
-  enforcerSlots.sort((a, b) => a.slotId - b.slotId);
+  for (let i = 0; i < overrideWorkItems.length; i++) enforcerSlots.push(overrideWorkItems[i]);
+  enforcerSlots.sort((a, b) => (a.slotId - b.slotId) || (a.overrideKey ? 1 : 0) - (b.overrideKey ? 1 : 0));
 
   const acceptedCandidates: SupportCandidate[] = [];
   const suppressedCandidates: RejectedCandidate[] = [];
@@ -240,14 +259,14 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
           input,
           zMin,
           zMax,
-          seed + work.slotId * 131 + opIdx * 17 + regIdx * 31,
+          seed + work.slotId * 131 + sIdx * 53 + opIdx * 17 + regIdx * 31,
         );
         generatedCount += rawCandidates.length;
 
         for (let c = 0; c < rawCandidates.length; c++) {
           const cand = rawCandidates[c];
           cand.regionId = faceToRegionId.get(cand.faceId) ?? regUnit.regionId ?? cand.regionId;
-          cand.id = `${op.id}_s${work.slotId}_${++stageSeq}`;
+          cand.id = work.overrideKey ? `${op.id}_s${work.slotId}_${work.overrideKey}_${++stageSeq}` : `${op.id}_s${work.slotId}_${++stageSeq}`;
           const res = suppressionIndex.tryInsert(cand, op.suppression);
           if (res.accepted) {
             acceptedCandidates.push(cand);

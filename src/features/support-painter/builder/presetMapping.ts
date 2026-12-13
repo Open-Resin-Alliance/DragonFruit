@@ -8,6 +8,7 @@ import { notifyExternalSupportBlockersChanged, registerExternalSupportBlockerPro
 import { registerSupportPlacementGuidanceProvider, type SupportPlacementGuidanceResult } from '@/supports/PlacementLogic/placementGuidanceProvider';
 import { getTriangleCount, getTriangleVertexIndices, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type PaintRegion, type SlotPipelineConfig } from '../core/types';
+import { resolveEffectiveRegionSlotConfig } from '../state/roiStackOptions';
 import { peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
 
 export interface PainterGuidanceAtHit extends SupportPlacementGuidanceResult { blockerBufferMm: number; }
@@ -257,7 +258,7 @@ export function resolvePainterGuidanceAtHit(
   barycentric?: [number, number, number],
 ): PainterGuidanceAtHit | null {
   const effectiveGeometry = geometry ?? mesh?.geometry ?? null;
-  const { regions, slots } = getModelRegionsAndSlots(modelId);
+  const { regions, slots, slotConfigs } = getModelRegionsAndSlots(modelId);
   const treeManager = peekOverlayTreeManager(modelId);
 
   let roiId: string | null = null;
@@ -299,7 +300,8 @@ export function resolvePainterGuidanceAtHit(
   const slot = slots.find((s) => s.id === region.slotId);
   if (!slot) return { roiId, slotId: region.slotId, isBlocker: false, presetId: null, blockerBufferMm: 0 };
 
-  const resolved = resolveSlotAndStageSettings(modelId, slot.id);
+  const effectiveCfg = region.stackOverride ? resolveEffectiveRegionSlotConfig(region, slotConfigs) : undefined;
+  const resolved = resolveSlotAndStageSettings(modelId, slot.id, undefined, effectiveCfg);
   return {
     roiId,
     slotId: slot.id,

@@ -218,9 +218,9 @@ test('ROI multi-select, Sort by Z, 1-step atomic Delete Selected & Delete Filter
     await act(async () => { invertSelBtn.click(); });
     assert.deepEqual(useSupportPainterStore.getState().selectedRegionIds, ['roi-mid', 'roi-high']);
 
-    // Bulk reassign stack for selected (roi-mid + roi-high -> Slot 3)
+    // Bulk reassign stack for selected (roi-mid + roi-high -> Detail preset -> routes to Slot 3)
     const bulkReassign = modal.querySelector('[data-testid="roi-bulk-reassign-select"]') as HTMLSelectElement;
-    await act(async () => { setSelectValue(bulkReassign, '3'); });
+    await act(async () => { setSelectValue(bulkReassign, 'preset:detail'); });
     assert.equal(useSupportPainterStore.getState().regions.find((r) => r.id === 'roi-mid')?.slotId, 3);
     assert.equal(useSupportPainterStore.getState().regions.find((r) => r.id === 'roi-high')?.slotId, 3);
     assert.equal(useSupportPainterStore.getState().regions.find((r) => r.id === 'roi-low')?.slotId, 2);

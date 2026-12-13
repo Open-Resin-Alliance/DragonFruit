@@ -2,7 +2,11 @@ import type * as THREE from 'three';
 import { cloneSupportState, getSnapshot } from '@/supports/state';
 import type { SupportState } from '@/supports/types';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
-import { buildSupportsFromPainter, isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
+import {
+  buildSupportsFromPainter,
+  isEffectiveRegionVisible,
+  previewSupportsFromPainter,
+} from '../builder/painterSupportBuilder';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { BrushShape, ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
 import type { SupportReplaceSnapshot } from '../state/roiSupportSync';
@@ -78,6 +82,7 @@ export function areSerializedRegionsEqual(
       rA.slotId !== rB.slotId ||
       rA.visible !== rB.visible ||
       rA.locked !== rB.locked ||
+      (rA.stackOverride?.presetId ?? null) !== (rB.stackOverride?.presetId ?? null) ||
       rA.faceIds.length !== rB.faceIds.length
     ) {
       return false;
@@ -129,6 +134,34 @@ export function applyInstantModeAfterStroke(
     markModelDirtySinceBuild(modelId);
   }
   return supportReplace;
+}
+
+/** Assigns stack option(s) to ROI(s) and refreshes viewport preview or rebuilds in Instant Mode. */
+export function assignRegionsStackAndSync(
+  modelId: string | null,
+  regionIds: readonly string[],
+  optionValue: string,
+  mesh: THREE.Mesh | null,
+): void {
+  if (regionIds.length === 0 || !optionValue) return;
+  useSupportPainterStore.getState().assignRegionsStack(regionIds, optionValue);
+  if (!modelId || !mesh) return;
+  const s = useSupportPainterStore.getState();
+  if (s.instantMode) {
+    const regs = s.currentModelId === modelId ? s.regions : (s.regionsByModel.get(modelId) ?? []);
+    const slots = s.currentModelId === modelId ? s.slots : (s.slotsByModel.get(modelId) ?? s.slots);
+    const configs = s.currentModelId === modelId ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs);
+    const byId = new Map(regs.map((r) => [r.id, r]));
+    const enforcerIds = regionIds.filter((id) => {
+      const r = byId.get(id);
+      return Boolean(r && r.slotId !== 0 && !configs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots));
+    });
+    if (enforcerIds.length > 0) {
+      buildSupportsFromPainter(modelId, mesh, { regionIds: enforcerIds, replaceExistingRoiSupports: true });
+    }
+  } else {
+    previewSupportsFromPainter(modelId, mesh);
+  }
 }
 
 /** Resolves the active unlocked ROI for the current slot, or creates one in store. */

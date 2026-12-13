@@ -6,8 +6,11 @@ import type {
   PaintRegion, PipelineExecutionResult, SlotPipelineConfig,
 } from '../core/types';
 import {
-  buildSelectPresetBrushPatch, findPresetBrushForSlot, type PresetBrushId,
+  buildSelectColorSlotPatch, buildSelectPresetBrushPatch, type PresetBrushId,
 } from './presetBrushes';
+import {
+  buildAssignRegionStackPatch, buildModelRegionsUpdatePatch,
+} from './roiStackOptions';
 import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
   patchModifierStage, persistSavedPresets, renameCustomPreset as renameCustomPresetInList,
@@ -23,7 +26,7 @@ import {
 } from './roiSupportSync';
 import {
   cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs,
-  computeNextRegionSelection, createRegionUuid, pruneRegionSelection,
+  computeNextRegionSelection, createRegionUuid,
 } from './serialization';
 import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
 import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
@@ -85,6 +88,8 @@ export interface SupportPainterStoreState {
   applyReconciledRegions: (modelId: string, nextRegions: PaintRegion[], nextActiveRegionId: string | null) => void;
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
+  assignRegionStack: (regionId: string, optionValue: string) => void;
+  assignRegionsStack: (regionIds: readonly string[], optionValue: string) => void;
   removeRegionWithSupports: (regionId: string, modelId?: string) => void;
   removeRegionsWithSupports: (regionIds: readonly string[], modelId?: string) => void;
   clearSlotPaintWithSupports: (slotId: ColorSlotIndex, modelId?: string) => void;
@@ -146,16 +151,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
   },
 
   setIsActive: (isActive) => { if (get().isActive !== isActive) set({ isActive }); },
-  setActiveSlotId: (activeSlotId) => set((s) => {
-    const match = findPresetBrushForSlot(activeSlotId);
-    const nextPresetId = match?.id ?? null;
-    const nextBrushName = match?.name ?? null;
-    if (s.activeSlotId === activeSlotId && s.activePresetBrushId === nextPresetId && (!s.currentModelId || s.activeSlotIdByModel.get(s.currentModelId) === activeSlotId)) return s;
-    return {
-      activeSlotId, activePresetBrushId: nextPresetId, activeBrushName: nextBrushName,
-      activeSlotIdByModel: s.currentModelId ? mapSet(s.activeSlotIdByModel, s.currentModelId, activeSlotId) : s.activeSlotIdByModel,
-    };
-  }),
+  setActiveSlotId: (activeSlotId) => set((s) => buildSelectColorSlotPatch(s, activeSlotId)),
   selectPresetBrush: (presetBrushId) => set((s) => buildSelectPresetBrushPatch(s, presetBrushId)),
   setActiveRegionId: (activeRegionId) => set((s) =>
     s.activeRegionId === activeRegionId && s.selectedRegionIds.length === (activeRegionId ? 1 : 0) && (!activeRegionId || s.selectedRegionIds[0] === activeRegionId) && (!s.currentModelId || (s.activeRegionIdByModel.get(s.currentModelId) ?? null) === activeRegionId)
@@ -212,17 +208,18 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       overlayVersion: s.overlayVersion + 1,
     };
   }),
-  applyReconciledRegions: (modelId, nextRegions, nextActiveRegionId) => set((s) => {
-    const isCurrent = s.currentModelId === modelId;
-    return {
-      regionsByModel: mapSet(s.regionsByModel, modelId, clonePaintRegions(nextRegions)),
-      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, modelId, nextActiveRegionId),
-      ...(isCurrent ? { regions: clonePaintRegions(nextRegions), activeRegionId: nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, nextRegions, nextActiveRegionId) } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    };
-  }),
+  applyReconciledRegions: (modelId, nextRegions, nextActiveRegionId) =>
+    set((s) => buildModelRegionsUpdatePatch(s, modelId, clonePaintRegions(nextRegions), nextActiveRegionId)),
   setRegionFaceIds: (regionId, faceIds) => get().updateRegion(regionId, { faceIds: new Set(faceIds) }),
-  reassignRegionSlot: (regionId, nextSlotId) => get().updateRegion(regionId, { slotId: nextSlotId }),
+  reassignRegionSlot: (regionId, nextSlotId) => {
+    get().updateRegion(regionId, { slotId: nextSlotId, stackOverride: undefined });
+    markModelDirtySinceBuild(get().currentModelId);
+  },
+  assignRegionStack: (regionId, optionValue) => get().assignRegionsStack([regionId], optionValue),
+  assignRegionsStack: (regionIds, optionValue) => {
+    set((s) => buildAssignRegionStackPatch(s, regionIds, optionValue));
+    markModelDirtySinceBuild(get().currentModelId);
+  },
 
   removeRegionWithSupports: (regionId, modelId) => get().removeRegionsWithSupports([regionId], modelId),
   removeRegionsWithSupports: (regionIds, modelId) => {
@@ -231,18 +228,12 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     const isCurrent = s.currentModelId === targetId;
     const res = computeRemoveRegionsWithSupports(targetId, regionIds, isCurrent ? s.regions : (s.regionsByModel.get(targetId) ?? []), isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(targetId) ?? null), s.overlayTreesByModel.get(targetId));
     if (!res) return;
-    set({
-      regionsByModel: mapSet(s.regionsByModel, targetId, clonePaintRegions(res.nextRegions)),
-      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, res.nextActiveRegionId),
-      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, res.nextRegions, res.nextActiveRegionId) } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    });
+    set((cur) => buildModelRegionsUpdatePatch(cur, targetId, res.nextRegions, res.nextActiveRegionId));
     pushPainterHistoryEntry(res.historyPayload, regionIds.length > 1 ? SUPPORT_PAINTER_REMOVE_REGIONS_MSG : SUPPORT_PAINTER_REMOVE_REGION_MSG);
   },
 
   clearSlotPaintWithSupports: (slotId, modelId) => {
-    const s = get();
-    const targetId = modelId ?? s.currentModelId;
+    const s = get(), targetId = modelId ?? s.currentModelId;
     if (!targetId) return;
     const isCurrent = s.currentModelId === targetId;
     const res = computeClearSlotPaintWithSupports(
@@ -253,12 +244,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       s.overlayTreesByModel.get(targetId),
     );
     if (!res) return;
-    set({
-      regionsByModel: mapSet(s.regionsByModel, targetId, clonePaintRegions(res.nextRegions)),
-      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, res.nextActiveRegionId),
-      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId, ...pruneRegionSelection(s.selectedRegionIds, s.selectionAnchorRegionId, res.nextRegions, res.nextActiveRegionId) } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    });
+    set((cur) => buildModelRegionsUpdatePatch(cur, targetId, res.nextRegions, res.nextActiveRegionId));
     pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_CLEAR_SLOT_MSG);
   },
 

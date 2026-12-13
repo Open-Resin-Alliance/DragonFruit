@@ -1,6 +1,6 @@
 import type {
   BrushSettings, ColorSlot, ColorSlotIndex, InfillPatternType, ModifierOperationType, ModifierStageConfig,
-  PerimeterPlacementMode, SlotPipelineConfig, SuppressionScope, TransferCurveType,
+  PerimeterPlacementMode, SlotBrushConfig, SlotPipelineConfig, SuppressionScope, TransferCurveType,
 } from '../core/types';
 
 export type BuiltInPainterPresetId =
@@ -163,6 +163,60 @@ export const getPresetBrushById = (id: PresetBrushId): PresetBrushDefinition | u
 export const findPresetBrushForSlot = (slotId: ColorSlotIndex): PresetBrushDefinition | undefined =>
   PRESET_BRUSHES.find((p) => p.slotId === slotId);
 
+export const DEFAULT_CUSTOM_SLOT_BRUSH: SlotBrushConfig = {
+  shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30,
+};
+
+export function getDefaultSlotBrush(slotId: ColorSlotIndex): SlotBrushConfig {
+  const def = findPresetBrushForSlot(slotId);
+  return def ? { ...def.brush } : { ...DEFAULT_CUSTOM_SLOT_BRUSH };
+}
+
+export function resolveSlotAssociatedBrush(
+  slot: Pick<ColorSlot, 'id' | 'associatedBrush'> | undefined,
+  slotId: ColorSlotIndex,
+): SlotBrushConfig {
+  return slot?.associatedBrush ? { ...slot.associatedBrush } : getDefaultSlotBrush(slotId);
+}
+
+const SLOT_BRUSH_COMPARE_KEYS: ReadonlyArray<keyof SlotBrushConfig> = [
+  'shape', 'radiusMm', 'stampKind', 'stampLengthMm', 'stampWidthMm', 'stampRotationDeg',
+  'stampSides', 'stampPoints', 'stampInnerRatio', 'smartFillMode', 'smartSurface',
+  'useMacroNormals', 'dihedralAngleDeg', 'overhangOnly', 'overhangAngleDeg',
+  'ridgeAngleDeg', 'ridgeConvexity', 'infillSlivers', 'infillHoles',
+];
+
+export function slotBrushEquals(a: SlotBrushConfig | undefined, b: SlotBrushConfig | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  for (let i = 0; i < SLOT_BRUSH_COMPARE_KEYS.length; i++) {
+    const k = SLOT_BRUSH_COMPARE_KEYS[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+export function normalizeSlotAssociatedBrush(
+  slotId: ColorSlotIndex,
+  brush: SlotBrushConfig | undefined,
+): SlotBrushConfig | undefined {
+  if (!brush) return undefined;
+  const cleaned = {} as SlotBrushConfig;
+  for (let i = 0; i < SLOT_BRUSH_COMPARE_KEYS.length; i++) {
+    const k = SLOT_BRUSH_COMPARE_KEYS[i];
+    if (brush[k] !== undefined) (cleaned as Record<string, unknown>)[k] = brush[k];
+  }
+  return slotBrushEquals(cleaned, getDefaultSlotBrush(slotId)) ? undefined : cleaned;
+}
+
+export function brushMatchesSlotBrush(current: BrushSettings, patch: SlotBrushConfig): boolean {
+  for (let i = 0; i < SLOT_BRUSH_COMPARE_KEYS.length; i++) {
+    const k = SLOT_BRUSH_COMPARE_KEYS[i];
+    if (patch[k] !== undefined && current[k] !== patch[k]) return false;
+  }
+  return true;
+}
+
 const ALL_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 let stageSeq = 1;
 
@@ -292,19 +346,49 @@ export interface SelectPresetBrushSlice {
   slotConfigsByModel: Map<string, Record<ColorSlotIndex, SlotPipelineConfig>>;
 }
 
+export function buildSelectColorSlotPatch(
+  s: Pick<SelectPresetBrushSlice, 'currentModelId' | 'activeSlotId' | 'activeSlotIdByModel' | 'brush' | 'slots'> & {
+    activePresetBrushId: PresetBrushId | null;
+  },
+  activeSlotId: ColorSlotIndex,
+) {
+  const match = findPresetBrushForSlot(activeSlotId);
+  const nextPresetId = match?.id ?? null;
+  const nextBrushName = match?.name ?? null;
+  const targetSlot = s.slots.find((sl) => sl.id === activeSlotId);
+  const assocBrush = resolveSlotAssociatedBrush(targetSlot, activeSlotId);
+  const brushSame = brushMatchesSlotBrush(s.brush, assocBrush);
+  if (
+    s.activeSlotId === activeSlotId &&
+    s.activePresetBrushId === nextPresetId &&
+    brushSame &&
+    (!s.currentModelId || s.activeSlotIdByModel.get(s.currentModelId) === activeSlotId)
+  ) {
+    return s;
+  }
+  return {
+    activeSlotId,
+    activePresetBrushId: nextPresetId,
+    activeBrushName: nextBrushName,
+    ...(brushSame ? {} : { brush: { ...s.brush, ...assocBrush } }),
+    activeSlotIdByModel: s.currentModelId ? new Map(s.activeSlotIdByModel).set(s.currentModelId, activeSlotId) : s.activeSlotIdByModel,
+  };
+}
+
 export function buildSelectPresetBrushPatch(s: SelectPresetBrushSlice, presetBrushId: PresetBrushId) {
   const def = getPresetBrushById(presetBrushId);
   if (!def) return {};
+  const curSlot = s.slots.find((sl) => sl.id === def.slotId);
+  const slotBrush = resolveSlotAssociatedBrush(curSlot, def.slotId);
   const nextBrush: BrushSettings = {
     ...s.brush,
-    ...def.brush,
+    ...slotBrush,
     toolMode: s.brush.toolMode === 'erase' ? 'erase' : 'paint',
   };
   const nextActiveSlotByModel = s.currentModelId
     ? new Map(s.activeSlotIdByModel).set(s.currentModelId, def.slotId)
     : s.activeSlotIdByModel;
 
-  const curSlot = s.slots.find((sl) => sl.id === def.slotId);
   const curCfg = s.slotConfigs[def.slotId];
   const needsHydrate = def.stackPresetId !== null && (!curCfg || (curCfg.operations.length === 0 && !curSlot?.presetId));
 

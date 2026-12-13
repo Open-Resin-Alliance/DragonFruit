@@ -9,7 +9,9 @@ import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack
 import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
+import { getPainterViewportContext } from '../viewport/cameraFocusHelper';
 import { ENABLE_SELECT_ENTITY_HUD } from '../viewport/roiMetrics';
+import { assignRegionsStackAndSync } from '../viewport/strokeHistorySession';
 import { openPlacementStackModal, useRoiListFocusSeq } from '../viewport/viewportHoverState';
 import { BrushControlsSection } from './BrushControlsSection';
 import { CandidateDiagnosticsBar } from './CandidateDiagnosticsBar';
@@ -40,6 +42,7 @@ export const SupportPainterPanel: React.FC = () => {
   const brush = useSupportPainterStore((s) => s.brush);
   const slots = useSupportPainterStore((s) => s.slots);
   const slotConfigs = useSupportPainterStore((s) => s.slotConfigs);
+  const savedPresets = useSupportPainterStore((s) => s.savedPresets);
   const regions = useSupportPainterStore((s) => s.regions);
   const isolation = useSupportPainterStore((s) => s.isolation);
   const lastPipelineResult = useSupportPainterStore((s) => s.lastPipelineResult);
@@ -53,7 +56,6 @@ export const SupportPainterPanel: React.FC = () => {
   const updateBrush = useSupportPainterStore((s) => s.updateBrush);
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
-  const reassignRegionSlot = useSupportPainterStore((s) => s.reassignRegionSlot);
   const removeRegionsWithSupports = useSupportPainterStore((s) => s.removeRegionsWithSupports);
   const clearSlotPaintWithSupports = useSupportPainterStore((s) => s.clearSlotPaintWithSupports);
   const clearAllPaintWithSupports = useSupportPainterStore((s) => s.clearAllPaintWithSupports);
@@ -137,13 +139,17 @@ export const SupportPainterPanel: React.FC = () => {
                   regions={regions}
                   slots={slots}
                   slotConfigs={slotConfigs}
+                  savedPresets={savedPresets}
                   activeRegionId={activeRegionId}
                   selectedRegionIds={selectedRegionIds}
                   activeSlotId={activeSlotId}
                   isolation={isolation}
                   onSelectRegion={selectRegion}
                   onRenameRegion={(id, name) => updateRegion(id, { name })}
-                  onReassignRegionSlot={reassignRegionSlot}
+                  onAssignRegionStack={(id, optionValue) => {
+                    const mesh = currentModelId ? (getPainterViewportContext(currentModelId)?.mesh ?? null) : null;
+                    assignRegionsStackAndSync(currentModelId, [id], optionValue, mesh);
+                  }}
                   onDeleteRegions={(ids) => removeRegionsWithSupports(ids)}
                   onUpdateIsolation={setIsolation}
                   onClearSlotPaint={() => clearSlotPaintWithSupports(activeSlotId)}

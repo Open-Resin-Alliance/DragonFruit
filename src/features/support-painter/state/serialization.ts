@@ -7,6 +7,7 @@ import type {
   OverlayTreeNode,
   OverlayTreeSerializedV2,
   PaintRegion,
+  RegionStackOverride,
   SerializedPaintRegion,
   SlotPipelineConfig,
 } from '../core/types';
@@ -14,6 +15,7 @@ import {
   cloneModifierStage,
   createDefaultSlotConfigs,
   createDefaultSlotPipelineConfig,
+  slotBrushEquals,
   slotPipelineConfigMatchesDefault,
 } from './presetLibrary';
 
@@ -77,6 +79,7 @@ export function cloneColorSlots(slots: readonly ColorSlot[]): ColorSlot[] {
     const merged = src ? { ...def, ...src, id: def.id } : { ...def };
     return {
       ...merged,
+      associatedBrush: merged.associatedBrush ? { ...merged.associatedBrush } : undefined,
       manualOverrides: merged.manualOverrides ? structuredClone(merged.manualOverrides) : undefined,
     };
   });
@@ -103,11 +106,25 @@ export function cloneSlotConfigs(
   return next;
 }
 
+export function cloneRegionStackOverride(
+  override: RegionStackOverride | undefined,
+): RegionStackOverride | undefined {
+  if (!override || typeof override.presetId !== 'string' || !Array.isArray(override.operations)) return undefined;
+  return {
+    presetId: override.presetId,
+    ...(typeof override.presetName === 'string' ? { presetName: override.presetName } : {}),
+    ...(override.supportPresetId !== undefined ? { supportPresetId: override.supportPresetId } : {}),
+    ...(typeof override.autoBrace === 'boolean' ? { autoBrace: override.autoBrace } : {}),
+    operations: override.operations.map(cloneModifierStage),
+  };
+}
+
 export function clonePaintRegion(region: PaintRegion): PaintRegion {
   return {
     ...region,
     faceIds: new Set<number>(region.faceIds),
     worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+    ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
   };
 }
 
@@ -120,6 +137,7 @@ export function serializePaintRegions(regions: readonly PaintRegion[]): Serializ
     ...region,
     faceIds: Array.from(region.faceIds),
     worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+    ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
   }));
 }
 
@@ -142,6 +160,7 @@ export function deserializePaintRegions(
       modelId: typeof item.modelId === 'string' && item.modelId.length > 0 ? item.modelId : fallbackModelId,
       name: typeof item.name === 'string' ? item.name : item.id,
       slotId: isColorSlotIndex(item.slotId) ? item.slotId : 1,
+      ...(item.stackOverride ? { stackOverride: cloneRegionStackOverride(item.stackOverride) } : {}),
       visible: item.visible !== false,
       locked: Boolean(item.locked),
       faceIds: new Set<number>(faceIds),
@@ -167,6 +186,7 @@ export function painterSlotsMatchDefault(slots: readonly ColorSlot[]): boolean {
       a.id !== b.id || a.name !== b.name || a.color !== b.color ||
       a.isBlocker !== b.isBlocker || a.visible !== b.visible || a.locked !== b.locked ||
       (a.presetId ?? null) !== (b.presetId ?? null) || a.blockerBufferMm !== b.blockerBufferMm ||
+      !slotBrushEquals(a.associatedBrush, b.associatedBrush) ||
       JSON.stringify(a.manualOverrides ?? null) !== JSON.stringify(b.manualOverrides ?? null)
     ) {
       return false;
@@ -264,6 +284,7 @@ export function cloneModelSnapshotWithIdRemap(
       modelId: newModelId,
       faceIds: [...region.faceIds],
       worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+      ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
     })),
     slots: cloneColorSlots(snapshot.slots),
     slotConfigs: cloneSlotConfigs(snapshot.slotConfigs),

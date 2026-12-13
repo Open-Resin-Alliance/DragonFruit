@@ -11,14 +11,18 @@ import { translatePresetName } from '@/supports/Settings/presetMessages';
 import type { SupportPreset } from '@/supports/Settings/types';
 import { resolveEffectiveSupportPresetId } from '../builder/presetMapping';
 import type { ColorSlot, ColorSlotIndex, PaintRegion, SlotPipelineConfig } from '../core/types';
-import { getTranslatedSlotName } from './ColorSlotBar';
+import type { SavedPainterPipelinePreset } from '../state/presetLibrary';
+import {
+  buildRoiStackDropdownOptions,
+  getRegionStackOptionValue,
+  resolveEffectiveRegionSlotConfig,
+} from '../state/roiStackOptions';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const formatFallbackRoiName = (shortId: string, t: TranslateFn) => t(msg`ROI ${shortId}`);
 const formatTrisArea = (trisFormatted: string, areaFormatted: string, t: TranslateFn) =>
   t(msg`${trisFormatted} tris · ${areaFormatted}`);
-const formatSlotOption = (slotId: number, slotName: string, t: TranslateFn) => t(msg`[${slotId}] ${slotName}`);
 const formatBlockerTooltip = (bufferMm: string, t: TranslateFn) => t(msg`Support Blocker · ${bufferMm} mm standoff`);
 const formatPerimeterStage = (mode: string, t: TranslateFn) => t(msg`Perimeter [${mode}]`);
 const formatStageWithSize = (stageLabel: string, spacing: string, sizeLabel: string, t: TranslateFn) =>
@@ -58,6 +62,7 @@ export function formatStackSummaryTooltip(
   slotConfig: SlotPipelineConfig | undefined,
   studioPresets: readonly SupportPreset[],
   t: TranslateFn,
+  fallbackPresetId?: string | null,
 ): string {
   if (slot?.id === 0 || slot?.isBlocker || slotConfig?.isBlocker) {
     const buf = (slot?.blockerBufferMm ?? slotConfig?.blockerBufferMm ?? 0.1).toFixed(2);
@@ -75,7 +80,11 @@ export function formatStackSummaryTooltip(
     const base = stage.transferCurve.baseSpacingMm;
     const end = stage.transferCurve.endSpacingMm;
     const spacing = Math.abs(base - end) > 1e-4 ? `${base.toFixed(1)}–${end.toFixed(1)}mm` : `${base.toFixed(1)}mm`;
-    const effectiveId = resolveEffectiveSupportPresetId(stage.presetId, slotConfig?.supportPresetId, slot?.presetId);
+    const effectiveId = resolveEffectiveSupportPresetId(
+      stage.presetId,
+      slotConfig?.supportPresetId,
+      fallbackPresetId !== undefined ? fallbackPresetId : slot?.presetId,
+    );
     const sizeLabel = resolveSizeLabel(effectiveId, studioPresets, t);
     return formatStageWithSize(stageLabel, spacing, sizeLabel, t);
   }).join(' · ');
@@ -84,7 +93,8 @@ export function formatStackSummaryTooltip(
 export interface RoiListItemProps {
   region: PaintRegion;
   slots: readonly ColorSlot[];
-  slotConfig?: SlotPipelineConfig;
+  slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
+  savedPresets: readonly SavedPainterPipelinePreset[];
   studioPresets: readonly SupportPreset[];
   isSelected: boolean;
   isIsolated?: boolean;
@@ -93,12 +103,12 @@ export interface RoiListItemProps {
   onStartRename?: () => void;
   onCancelRename?: () => void;
   onRename: (name: string) => void;
-  onReassignSlot: (slotId: ColorSlotIndex) => void;
+  onAssignStack: (optionValue: string) => void;
 }
 
 export const RoiListItem: React.FC<RoiListItemProps> = ({
-  region, slots, slotConfig, studioPresets, isSelected, isIsolated = false, isRenaming = false,
-  onSelect, onStartRename, onCancelRename, onRename, onReassignSlot,
+  region, slots, slotConfigs, savedPresets, studioPresets, isSelected, isIsolated = false, isRenaming = false,
+  onSelect, onStartRename, onCancelRename, onRename, onAssignStack,
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -109,7 +119,10 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
   const slot = slots.find((s) => s.id === region.slotId);
   const displayName = region.name || formatFallbackRoiName(region.id.slice(0, 6), _);
   const renaming = isRenaming || localRenaming;
-  const stackTooltip = formatStackSummaryTooltip(slot, slotConfig, studioPresets, _);
+  const effectiveConfig = resolveEffectiveRegionSlotConfig(region, slotConfigs);
+  const stackTooltip = formatStackSummaryTooltip(slot, effectiveConfig, studioPresets, _, region.stackOverride?.presetId ?? slot?.presetId);
+  const stackOptions = buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, region, _);
+  const stackOptionValue = getRegionStackOptionValue(region, slots, slotConfigs, savedPresets);
   const trisAreaText = formatTrisArea(fmt.number(region.faceIds.size), fmt.quantity(region.surfaceAreaMm2, 1, 'mm2'), _);
 
   const beginRename = () => {
@@ -204,14 +217,14 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
         >
           <select
             data-testid={`roi-stack-select-${region.id}`}
-            aria-label={_(msg`Assign region slot`)}
+            aria-label={_(msg`Assign region stack`)}
             title={stackTooltip}
-            value={String(region.slotId)}
-            onChange={(e) => onReassignSlot(Number(e.target.value) as ColorSlotIndex)}
-            className="ui-select h-5 w-full text-[10px]"
+            value={stackOptionValue}
+            onChange={(e) => onAssignStack(e.target.value)}
+            className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 !text-[10.5px] w-full"
           >
-            {slots.map((s) => (
-              <option key={s.id} value={String(s.id)}>{formatSlotOption(s.id, getTranslatedSlotName(s, _), _)}</option>
+            {stackOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
           {stackHovered && (

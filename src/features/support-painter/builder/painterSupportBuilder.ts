@@ -24,6 +24,7 @@ import type {
   SupportCandidate,
 } from '../core/types';
 import { executePipeline, extractWorldRoiGeometry, mergePartialPipelineResult } from '../engine';
+import { resolveEffectiveRegionSlotConfig } from '../state/roiStackOptions';
 import { useSupportPainterStore } from '../state/store';
 import { clearModelDirtySinceBuild } from '../viewport/viewportHoverState';
 import {
@@ -336,9 +337,17 @@ export function buildSupportsFromPainter(
   const entityRoiById = new Map<string, string>();
   let placedCount = 0;
 
+  const regionOverrideConfigById = new Map<string, SlotPipelineConfig>();
+  for (let i = 0; i < regions.length; i++) {
+    if (regions[i].stackOverride) {
+      regionOverrideConfigById.set(regions[i].id, resolveEffectiveRegionSlotConfig(regions[i], effectiveSlotConfigs));
+    }
+  }
+
   for (let i = 0; i < pipelineResult.acceptedCandidates.length; i++) {
     const candidate = pipelineResult.acceptedCandidates[i];
-    const slotCfg = effectiveSlotConfigs[candidate.slotId];
+    const slotCfg = (candidate.regionId ? regionOverrideConfigById.get(candidate.regionId) : undefined)
+      ?? effectiveSlotConfigs[candidate.slotId];
     const outcome = placeSingleCandidateOnDraft(candidate, draft, modelId, mesh, sdf, placedTips, slotCfg);
     if (outcome.ok) {
       placedCount++;
