@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowDownUp, Crosshair, ExternalLink, Lock, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, Unlock, X,
+  ArrowDownUp, Crosshair, ExternalLink, GitMerge, Lock, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, Unlock, X,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -56,6 +56,7 @@ export interface RoiListTabProps {
   ) => void;
   onRenameRegion: (regionId: string, name: string) => void;
   onToggleLockRegions?: (regionIds: readonly string[], locked: boolean) => void;
+  onToggleConsolidateRegions?: (regionIds: readonly string[], enabled: boolean) => void;
   onAssignRegionStack: (regionId: string, optionValue: string) => void;
   onDeleteRegions: (regionIds: readonly string[]) => void;
   onUpdateIsolation: (patch: Partial<IsolationState>) => void;
@@ -65,7 +66,7 @@ export interface RoiListTabProps {
 
 export const RoiListTab: React.FC<RoiListTabProps> = ({
   currentModelId, regions, slots, slotConfigs, savedPresets, activeRegionId, selectedRegionIds, activeSlotId, isolation,
-  onSelectRegion, onRenameRegion, onToggleLockRegions, onAssignRegionStack, onDeleteRegions,
+  onSelectRegion, onRenameRegion, onToggleLockRegions, onToggleConsolidateRegions, onAssignRegionStack, onDeleteRegions,
   onUpdateIsolation, onClearSlotPaint, onClearModelPaint,
 }) => {
   const { _ } = useLingui();
@@ -134,6 +135,10 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
       return Boolean(reg && !reg.locked && reg.kind !== 'islands' && !blockerSlotIds.has(reg.slotId));
     });
   }, [effectiveSelectedIds, regions, slots]);
+  const allEnforcerSelectedConsolidated = enforcerSelectedIds.length > 0 && enforcerSelectedIds.every((id) => {
+    const reg = regions.find((r) => r.id === id);
+    return Boolean(reg?.consolidateLeafBranch);
+  });
 
   const isPrimaryIsolated = Boolean(primaryRegionId && isolation.isIsolated && isolation.isolatedRegionId === primaryRegionId);
   const isPrimaryVirtualIslands = primarySelectedRegion?.kind === 'islands';
@@ -283,6 +288,19 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
             style={painterLitChipStyle(isPrimaryIsolated)}
           >
             <ScanEye className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            data-testid="roi-toolbar-consolidate-btn"
+            disabled={enforcerSelectedIds.length === 0}
+            aria-pressed={allEnforcerSelectedConsolidated}
+            aria-label={_(msg`Toggle Leaf + Branch consolidation for selected regions`)}
+            title={_(msg`Toggle Leaf + Branch consolidation for selected regions`)}
+            onClick={() => onToggleConsolidateRegions?.(enforcerSelectedIds, !allEnforcerSelectedConsolidated)}
+            className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors disabled:opacity-40"
+            style={painterLitChipStyle(allEnforcerSelectedConsolidated)}
+          >
+            <GitMerge className="w-3 h-3" />
           </button>
           <IconButton variant="ghost" size="xs" data-testid="roi-toolbar-rebuild-btn" disabled={!currentModelId || enforcerSelectedIds.length === 0} aria-label={_(msg`Rebuild supports for selected regions`)} title={_(msg`Rebuild supports for selected regions`)} onClick={handleRebuildSelected}>
             <RefreshCw className="w-3 h-3" style={{ color: 'var(--accent)' }} />

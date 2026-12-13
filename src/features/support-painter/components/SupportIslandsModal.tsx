@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import type * as THREE from 'three';
-import { Lock, Radar } from 'lucide-react';
+import { GitMerge, Info, Link2, Lock, Radar } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -46,6 +46,9 @@ export const SupportIslandsModal: React.FC<SupportIslandsModalProps> = ({
   const [includeMinima, setIncludeMinima] = useState(true);
   const [includeVoxel, setIncludeVoxel] = useState(false);
   const [supportPresetId, setSupportPresetId] = useState<string>(() => resolveDefaultPresetId(getPresetList()));
+  const [consolidateLeafBranch, setConsolidateLeafBranch] = useState(true);
+  const [autoBrace, setAutoBrace] = useState(true);
+  const [prevOpen, setPrevOpen] = useState(false);
 
   useEffect(() => subscribeToPresets(() => setStudioPresets(getPresetList())), []);
 
@@ -57,6 +60,19 @@ export const SupportIslandsModal: React.FC<SupportIslandsModalProps> = ({
     ? regions.find((r) => isVirtualIslandsRegion(r) && (!r.modelId || r.modelId === currentModelId))
     : undefined;
   const islandsLocked = Boolean(existingIslandsRoi?.locked);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    const meta = open ? existingIslandsRoi?.virtualIslandMeta : undefined;
+    if (meta) {
+      setIncludeCoincident(meta.includeCoincident);
+      setIncludeMinima(meta.includeMinima);
+      setIncludeVoxel(meta.includeVoxel);
+      setSupportPresetId(meta.supportPresetId);
+      setConsolidateLeafBranch(meta.consolidateLeafBranch ?? true);
+      setAutoBrace(meta.autoBrace ?? true);
+    }
+  }
 
   const anySelected = includeCoincident || includeMinima || includeVoxel;
   const canRun = Boolean(open && currentModelId && mesh && snapshot && anySelected && !islandsLocked);
@@ -71,6 +87,8 @@ export const SupportIslandsModal: React.FC<SupportIslandsModalProps> = ({
       includeMinima,
       includeVoxel,
       supportPresetId: effectivePresetId,
+      consolidateLeafBranch,
+      autoBrace,
     });
     onClose();
   };
@@ -201,6 +219,61 @@ export const SupportIslandsModal: React.FC<SupportIslandsModalProps> = ({
             ))}
           </select>
         </div>
+
+        <div
+          className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+          style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GitMerge className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}>
+              <Trans>Leaf + Branch Consolidation</Trans>
+            </span>
+          </div>
+          <PainterLitToggle
+            size="sm"
+            data-testid="support-islands-toggle-consolidate"
+            label={_(msg`Leaf + Branch Consolidation`)}
+            checked={consolidateLeafBranch}
+            onChange={setConsolidateLeafBranch}
+          />
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+          style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}>
+              <Trans>Automatic Bracing</Trans>
+            </span>
+          </div>
+          <PainterLitToggle
+            size="sm"
+            data-testid="support-islands-toggle-autobrace"
+            label={_(msg`Automatic Bracing`)}
+            checked={autoBrace}
+            onChange={setAutoBrace}
+          />
+        </div>
+
+        {consolidateLeafBranch && (
+          <div
+            data-testid="support-islands-locked-host-note"
+            className="flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-[11px] leading-snug"
+            style={{
+              background: 'var(--surface-1)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+            <span>
+              <Trans>Consolidates nearby island supports together and onto Locked ROI trunks. Unlocking and deleting a host ROI will also remove supports grafted onto it.</Trans>
+            </span>
+          </div>
+        )}
 
         {islandsLocked && (
           <div

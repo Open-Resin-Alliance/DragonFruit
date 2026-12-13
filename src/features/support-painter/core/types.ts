@@ -114,6 +114,8 @@ export interface VirtualIslandRegionMeta {
   supportPresetId: string;
   suppressionMm: number;
   tipCount: number;
+  consolidateLeafBranch?: boolean;
+  autoBrace?: boolean;
 }
 
 export interface PaintRegion {
@@ -124,6 +126,7 @@ export interface PaintRegion {
   kind?: 'painted' | 'islands';
   virtualIslandMeta?: VirtualIslandRegionMeta;
   stackOverride?: RegionStackOverride;
+  consolidateLeafBranch?: boolean;
   visible: boolean;
   locked: boolean;
   faceIds: Set<number>;

@@ -10,7 +10,8 @@ import {
   buildSelectColorSlotPatch, buildSelectPresetBrushPatch, type PresetBrushId,
 } from './presetBrushes';
 import {
-  applyGuardedRegionUpdate, buildAssignRegionStackPatch, buildModelRegionsUpdatePatch, buildSetRegionsLockedPatch,
+  buildAssignRegionStackPatch, buildModelRegionsUpdatePatch, buildSetConsolidationSettingsPatch,
+  buildSetRegionsConsolidatePatch, buildSetRegionsLockedPatch, buildUpdateRegionPatch, buildUpdateSlotPatch,
 } from './roiStackOptions';
 import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
@@ -25,11 +26,10 @@ import {
   buildSnapshotModelData, computeClearAllPaintWithSupports, computeClearSlotPaintWithSupports,
   computeRemoveRegionsWithSupports, createInitialPainterStoreFields, pushPainterHistoryEntry,
 } from './roiSupportSync';
-import {
-  cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs,
-  computeNextRegionSelection, createRegionUuid,
+import { cloneModifierStage, clonePaintRegions, computeNextRegionSelection, createRegionUuid } from './serialization';
+import type {
+  ModelConsolidationSettings, SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload,
 } from './serialization';
-import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
 import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
 
 export interface SupportPainterStoreState {
@@ -41,6 +41,7 @@ export interface SupportPainterStoreState {
   failedCandidatesByModel: Map<string, FailedPlacementCandidate[]>;
   activeRegionIdByModel: Map<string, string | null>;
   activeSlotIdByModel: Map<string, ColorSlotIndex>;
+  consolidationByModel: Map<string, ModelConsolidationSettings>;
 
   isActive: boolean;
   currentModelId: string | null;
@@ -65,6 +66,8 @@ export interface SupportPainterStoreState {
   showCandidatePreview: boolean;
   instantMode: boolean;
   autoBraceGeneratedSupports: boolean;
+  consolidateOntoLockedRois: boolean;
+  globalLeafBranchConsolidation: boolean;
   savedPresets: SavedPainterPipelinePreset[];
   overlayVersion: number;
 
@@ -87,6 +90,8 @@ export interface SupportPainterStoreState {
   addRegion: (region: PaintRegion) => void;
   updateRegion: (regionId: string, patch: Partial<PaintRegion>) => void;
   setRegionsLocked: (regionIds: readonly string[], locked: boolean) => void;
+  setRegionsConsolidate: (regionIds: readonly string[], enabled: boolean) => void;
+  setConsolidationSettings: (patch: { consolidateOntoLockedRois?: boolean; globalLeafBranchConsolidation?: boolean }) => void;
   applyReconciledRegions: (modelId: string, nextRegions: PaintRegion[], nextActiveRegionId: string | null) => void;
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
@@ -172,17 +177,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     return { selectedRegionIds, activeRegionId, selectionAnchorRegionId: selectedRegionIds[0] ?? null, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel };
   }),
   updateBrush: (patch) => set((s) => buildUpdateBrushWithAutoForkPatch(s, patch)),
-  updateSlot: (slotId, patch) => set((s) => {
-    const slots = s.slots.map((slot) => (slot.id === slotId ? { ...slot, ...patch } : slot));
-    const prev = s.slotConfigs[slotId];
-    const slotConfigs = { ...s.slotConfigs, [slotId]: { ...prev, isBlocker: patch.isBlocker ?? prev.isBlocker, blockerBufferMm: patch.blockerBufferMm ?? prev.blockerBufferMm } };
-    return {
-      slots, slotConfigs,
-      slotsByModel: s.currentModelId ? mapSet(s.slotsByModel, s.currentModelId, cloneColorSlots(slots)) : s.slotsByModel,
-      slotConfigsByModel: s.currentModelId ? mapSet(s.slotConfigsByModel, s.currentModelId, cloneSlotConfigs(slotConfigs)) : s.slotConfigsByModel,
-      overlayVersion: s.overlayVersion + 1,
-    };
-  }),
+  updateSlot: (slotId, patch) => set((s) => buildUpdateSlotPatch(s, slotId, patch)),
   setEntityHud: (entityHud) => { if (get().entityHud !== entityHud) set({ entityHud }); },
   setEyedropper: (patch) => set((s) => ({ eyedropper: { ...s.eyedropper, ...patch } })),
   setIsolation: (patch) => set((s) => ({ isolation: { ...s.isolation, ...patch } })),
@@ -201,22 +196,10 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       overlayVersion: s.overlayVersion + 1,
     };
   }),
-  updateRegion: (regionId, patch) => set((s) => {
-    let changed = false;
-    const regions = s.regions.map((r) => {
-      if (r.id !== regionId) return r;
-      const next = applyGuardedRegionUpdate(r, patch);
-      if (next !== r) changed = true;
-      return next;
-    });
-    if (!changed) return s;
-    return {
-      regions,
-      regionsByModel: s.currentModelId ? mapSet(s.regionsByModel, s.currentModelId, clonePaintRegions(regions)) : s.regionsByModel,
-      overlayVersion: s.overlayVersion + 1,
-    };
-  }),
+  updateRegion: (regionId, patch) => set((s) => buildUpdateRegionPatch(s, regionId, patch)),
   setRegionsLocked: (regionIds, locked) => set((s) => buildSetRegionsLockedPatch(s, regionIds, locked)),
+  setRegionsConsolidate: (regionIds, enabled) => set((s) => buildSetRegionsConsolidatePatch(s, regionIds, enabled)),
+  setConsolidationSettings: (patch) => set((s) => buildSetConsolidationSettingsPatch(s, patch)),
   applyReconciledRegions: (modelId, nextRegions, nextActiveRegionId) =>
     set((s) => buildModelRegionsUpdatePatch(s, modelId, clonePaintRegions(nextRegions), nextActiveRegionId)),
   setRegionFaceIds: (regionId, faceIds) => get().updateRegion(regionId, { faceIds: new Set(faceIds) }),

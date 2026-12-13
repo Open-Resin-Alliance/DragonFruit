@@ -37,3 +37,13 @@ export type {
   PainterBuildOutcome,
   PainterPreviewOptions,
 } from './painterSupportBuilder';
+export {
+  autoBraceRoiSupportsInDraft,
+  consolidateSupportsInDraft,
+  expandTargetRoisForCascadedDependents,
+  purgeRoiSupportsAndRepairHostsInDraft,
+} from './supportConsolidation';
+export type {
+  ConsolidateSupportsArgs,
+  ConsolidateSupportsResult,
+} from './supportConsolidation';

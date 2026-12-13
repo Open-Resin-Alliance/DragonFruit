@@ -54,6 +54,11 @@ export function createInitialIsolationState(): IsolationState {
   return { isIsolated: false, isolatedRegionId: null, isInverted: false };
 }
 
+export interface ModelConsolidationSettings {
+  ontoLockedRois: boolean;
+  global: boolean;
+}
+
 export function createResetProjectionFields() {
   return {
     regions: [] as PaintRegion[],
@@ -63,6 +68,8 @@ export function createResetProjectionFields() {
     slots: cloneColorSlots(DEFAULT_COLOR_SLOTS),
     slotConfigs: createDefaultSlotConfigs(),
     activeSlotId: 7 as ColorSlotIndex,
+    consolidateOntoLockedRois: false,
+    globalLeafBranchConsolidation: false,
     lastPipelineResult: null,
     failedCandidates: [],
     activeFailureIndex: null as number | null,
@@ -134,6 +141,8 @@ function cloneVirtualIslandMeta(
     supportPresetId: typeof meta.supportPresetId === 'string' ? meta.supportPresetId : 'detail',
     suppressionMm: typeof meta.suppressionMm === 'number' && Number.isFinite(meta.suppressionMm) ? meta.suppressionMm : 0,
     tipCount: typeof meta.tipCount === 'number' && Number.isFinite(meta.tipCount) ? meta.tipCount : 0,
+    ...(typeof meta.consolidateLeafBranch === 'boolean' ? { consolidateLeafBranch: meta.consolidateLeafBranch } : {}),
+    ...(typeof meta.autoBrace === 'boolean' ? { autoBrace: meta.autoBrace } : {}),
   };
 }
 
@@ -145,6 +154,7 @@ export function clonePaintRegion(region: PaintRegion): PaintRegion {
     ...(region.kind ? { kind: region.kind } : {}),
     ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
     ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
+    ...(typeof region.consolidateLeafBranch === 'boolean' ? { consolidateLeafBranch: region.consolidateLeafBranch } : {}),
   };
 }
 
@@ -160,6 +170,7 @@ export function serializePaintRegions(regions: readonly PaintRegion[]): Serializ
     ...(region.kind ? { kind: region.kind } : {}),
     ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
     ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
+    ...(typeof region.consolidateLeafBranch === 'boolean' ? { consolidateLeafBranch: region.consolidateLeafBranch } : {}),
   }));
 }
 
@@ -187,6 +198,7 @@ export function deserializePaintRegions(
       ...(kind ? { kind } : {}),
       ...(virtualIslandMeta ? { virtualIslandMeta } : {}),
       ...(item.stackOverride ? { stackOverride: cloneRegionStackOverride(item.stackOverride) } : {}),
+      ...(typeof item.consolidateLeafBranch === 'boolean' ? { consolidateLeafBranch: item.consolidateLeafBranch } : {}),
       visible: item.visible !== false,
       locked: Boolean(item.locked),
       faceIds: new Set<number>(faceIds),
@@ -239,6 +251,8 @@ export interface SupportPainterModelSnapshot {
   slots: ColorSlot[];
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
   activeRegionId: string | null;
+  consolidateOntoLockedRois?: boolean;
+  globalLeafBranchConsolidation?: boolean;
 }
 
 export interface SupportPainterVoxlExtensionPayload {
@@ -246,6 +260,8 @@ export interface SupportPainterVoxlExtensionPayload {
   slots: ColorSlot[];
   activeSlotId: ColorSlotIndex;
   slotConfigs?: Record<ColorSlotIndex, SlotPipelineConfig>;
+  consolidateOntoLockedRois?: boolean;
+  globalLeafBranchConsolidation?: boolean;
 }
 
 function remapOverlayTreeNode(node: OverlayTreeNode, resolveId: (oldId: string) => string): OverlayTreeNode {
@@ -317,10 +333,13 @@ export function cloneModelSnapshotWithIdRemap(
       ...(region.kind ? { kind: region.kind } : {}),
       ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
       ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
+      ...(typeof region.consolidateLeafBranch === 'boolean' ? { consolidateLeafBranch: region.consolidateLeafBranch } : {}),
     })),
     slots: cloneColorSlots(migrated.slots),
     slotConfigs: cloneSlotConfigs(migrated.slotConfigs),
     activeRegionId: migrated.activeRegionId !== null ? (mapping.get(migrated.activeRegionId) ?? null) : null,
+    ...(migrated.consolidateOntoLockedRois ? { consolidateOntoLockedRois: true } : {}),
+    ...(migrated.globalLeafBranchConsolidation ? { globalLeafBranchConsolidation: true } : {}),
   };
 }
 

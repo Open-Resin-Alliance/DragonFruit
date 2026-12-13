@@ -1,6 +1,5 @@
 import { msg } from '@lingui/core/macro';
 import type * as THREE from 'three';
-import { getSettings } from '@/supports/Settings/state';
 import {
   buildCavityBridge,
   classifyLocalNarrowEscapeFeature,
@@ -8,7 +7,6 @@ import {
   shouldFallbackFromGridRejection,
 } from '@/supports/PlacementLogic/cavityBridgePlacement';
 import { isSupportBlockedContact } from '@/supports/autoSupport/supportBlockers';
-import { buildAutoBracedSnapshot } from '@/supports/autoBracing/autoBrace';
 import { roiCascadeSeeds } from '@/supports/PlacementLogic/SupportModelLinker';
 import { SUPPORT_EDIT_REPLACE } from '@/supports/history/actionTypes';
 import { pushSupportHistory } from '@/supports/history/supportHistory';
@@ -24,7 +22,7 @@ import type {
   SlotPipelineConfig,
   SupportCandidate,
 } from '../core/types';
-import { executePipeline, extractWorldRoiGeometry, mergePartialPipelineResult } from '../engine';
+import { executePipeline, extractWorldRoiGeometry } from '../engine';
 import { resolveEffectiveRegionSlotConfig } from '../state/roiStackOptions';
 import { useSupportPainterStore } from '../state/store';
 import { clearModelDirtySinceBuild } from '../viewport/viewportHoverState';
@@ -38,10 +36,17 @@ import {
   applyPlacedDecisionToDraft,
   applyTrunkBuildToDraft,
   collectExistingTrunksFromSnapshot,
-  purgeRoiSupportsInDraft,
   tryCavityBridgeFallback,
   tryPrimaryBuildAtContact,
 } from './draftSupportOps';
+import {
+  autoBraceRoiSupportsInDraft,
+  expandTargetRoisForCascadedDependents,
+  getModelPainterData,
+  purgeRoiSupportsAndRepairHostsInDraft,
+  resolveStoredPipelineResult,
+  runPainterConsolidationStep,
+} from './painterBuildHelpers';
 
 export const PAINTER_BUILD_HISTORY_MSG = msg`Generate Painter Supports`;
 
@@ -71,20 +76,6 @@ export function isEffectiveRegionVisible(
   slots: readonly Pick<ColorSlot, 'id' | 'visible'>[],
 ): boolean {
   return region.visible && (slots.find((s) => s.id === region.slotId)?.visible !== false);
-}
-
-function getModelPainterData(modelId: string): {
-  regions: PaintRegion[];
-  slots: ColorSlot[];
-  slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
-} {
-  const s = useSupportPainterStore.getState();
-  const isCurrent = s.currentModelId === modelId;
-  return {
-    regions: isCurrent ? s.regions : (s.regionsByModel.get(modelId) ?? []),
-    slots: isCurrent ? s.slots : (s.slotsByModel.get(modelId) ?? s.slots),
-    slotConfigs: isCurrent ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs),
-  };
 }
 
 function selectRegionsForRun(
@@ -285,20 +276,6 @@ export function placeSingleCandidateOnDraft(
   return { ok: false, failure: { candidate, reason: primary.reason, code: primary.code } };
 }
 
-function resolveStoredPipelineResult(
-  modelId: string,
-  nextResult: PipelineExecutionResult,
-  regions: readonly PaintRegion[],
-  regionIds?: readonly string[],
-): PipelineExecutionResult {
-  if (!regionIds || regionIds.length === 0) return nextResult;
-  const store = useSupportPainterStore.getState();
-  const prev = store.currentModelId === modelId
-    ? store.lastPipelineResult
-    : (store.pipelineResultsByModel.get(modelId) ?? null);
-  return mergePartialPipelineResult(prev, nextResult, new Set(regionIds), new Set(regions.map((r) => r.id)));
-}
-
 /**
  * Dry-run preview: extracts painted world ROI geometry, executes the candidate
  * pipeline, stores results for preview visualization, and mutates ZERO support entities.
@@ -331,35 +308,47 @@ export function buildSupportsFromPainter(
   let draft = cloneSupportState(before);
 
   const { regions, slots, slotConfigs } = getModelPainterData(modelId);
+  const effectiveSlots = options?.slotsOverride ?? slots;
   const effectiveSlotConfigs = options?.slotConfigsOverride ?? slotConfigs;
-  const { targetEnforcerIds } = selectRegionsForRun(
+  const initialSelection = selectRegionsForRun(
     regions,
     effectiveSlotConfigs,
-    options?.slotsOverride ?? slots,
+    effectiveSlots,
     before,
     true,
     options?.regionIds,
   );
+  const targetEnforcerIds = options?.regionIds && options.regionIds.length > 0
+    ? expandTargetRoisForCascadedDependents(draft, initialSelection.targetEnforcerIds, regions, effectiveSlots, effectiveSlotConfigs)
+    : initialSelection.targetEnforcerIds;
+  const effectiveOptions = options?.regionIds && targetEnforcerIds.length !== initialSelection.targetEnforcerIds.length
+    ? { ...options, regionIds: targetEnforcerIds }
+    : options;
 
   let purgedCount = 0;
-  if (options?.replaceExistingRoiSupports !== false && targetEnforcerIds.length > 0) {
-    purgedCount = purgeRoiSupportsInDraft(draft, targetEnforcerIds);
+  if (effectiveOptions?.replaceExistingRoiSupports !== false && targetEnforcerIds.length > 0) {
+    purgedCount = purgeRoiSupportsAndRepairHostsInDraft(draft, targetEnforcerIds);
   }
 
-  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, draft, true, options);
+  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, draft, true, effectiveOptions);
   const sdf = tryGetMeshSDFCache(mesh);
   const placedTips: Vec3[] = [];
   const failedCandidates: FailedPlacementCandidate[] = [];
   const braceableSupportIds = new Set<string>();
+  const placedTrunkIds = new Set<string>();
   const entityRoiById = new Map<string, string>();
   let placedCount = 0;
 
+  const regionById = new Map<string, PaintRegion>();
   const regionOverrideConfigById = new Map<string, SlotPipelineConfig>();
   for (let i = 0; i < regions.length; i++) {
+    regionById.set(regions[i].id, regions[i]);
     if (regions[i].stackOverride) {
       regionOverrideConfigById.set(regions[i].id, resolveEffectiveRegionSlotConfig(regions[i], effectiveSlotConfigs));
     }
   }
+  const slotAllowsBraceFor = (slotCfg?: SlotPipelineConfig) =>
+    effectiveOptions?.autoBrace === true || (effectiveOptions?.autoBrace !== false && slotCfg?.autoBrace === true);
 
   for (let i = 0; i < pipelineResult.acceptedCandidates.length; i++) {
     const candidate = pipelineResult.acceptedCandidates[i];
@@ -368,10 +357,10 @@ export function buildSupportsFromPainter(
     const outcome = placeSingleCandidateOnDraft(candidate, draft, modelId, mesh, sdf, placedTips, slotCfg);
     if (outcome.ok) {
       placedCount++;
-      const slotAllowsBrace = options?.autoBrace === true || (options?.autoBrace !== false && slotCfg?.autoBrace === true);
-      if (slotAllowsBrace) {
-        for (let k = 0; k < outcome.placedEntityIds.length; k++) {
-          const id = outcome.placedEntityIds[k];
+      for (let k = 0; k < outcome.placedEntityIds.length; k++) {
+        const id = outcome.placedEntityIds[k];
+        if (draft.trunks[id]) placedTrunkIds.add(id);
+        if (slotAllowsBraceFor(slotCfg)) {
           braceableSupportIds.add(id);
           if (candidate.regionId) entityRoiById.set(id, candidate.regionId);
         }
@@ -381,48 +370,34 @@ export function buildSupportsFromPainter(
     }
   }
 
-  let bracesAdded = 0;
-  if (braceableSupportIds.size > 0) {
-    const prevBraceIds = new Set(Object.keys(draft.braces));
-    const braced = buildAutoBracedSnapshot(
-      draft,
-      { ...getSettings().autoBracing, removeExistingBracing: false },
-      {
-        modelId,
-        supportIds: braceableSupportIds,
-        allowLateralStabilisers: false,
-        maxEdgesPerSupport: 2,
-      },
-    );
-    draft = braced.snapshot;
-    const segmentRoiById = new Map<string, string>();
-    for (const trunk of Object.values(draft.trunks)) {
-      const rId = trunk.roiId ?? entityRoiById.get(trunk.id);
-      if (rId) for (const seg of trunk.segments) segmentRoiById.set(seg.id, rId);
-    }
-    for (const branch of Object.values(draft.branches)) {
-      const rId = branch.roiId ?? entityRoiById.get(branch.id);
-      if (rId) for (const seg of branch.segments) segmentRoiById.set(seg.id, rId);
-    }
-    const singleTargetRoi = targetEnforcerIds.length === 1 ? targetEnforcerIds[0] : undefined;
-    for (const [braceId, brace] of Object.entries(draft.braces)) {
-      if (prevBraceIds.has(braceId)) continue;
-      bracesAdded++;
-      if (!brace.roiId) {
-        const startShaft = draft.knots[brace.startKnotId]?.parentShaftId;
-        const endShaft = draft.knots[brace.endKnotId]?.parentShaftId;
-        const resolvedRoi = (startShaft ? segmentRoiById.get(startShaft) : undefined)
-          ?? (endShaft ? segmentRoiById.get(endShaft) : undefined)
-          ?? singleTargetRoi;
-        if (resolvedRoi) draft.braces[braceId] = { ...brace, roiId: resolvedRoi };
-      }
-    }
-  }
+  runPainterConsolidationStep({
+    draft,
+    modelId,
+    mesh,
+    targetEnforcerIds,
+    placedTrunkIds,
+    regionById,
+    regionOverrideConfigById,
+    effectiveSlotConfigs,
+    slotAllowsBraceFor,
+    braceableSupportIds,
+    entityRoiById,
+  });
+
+  const braced = autoBraceRoiSupportsInDraft(
+    draft,
+    modelId,
+    braceableSupportIds,
+    entityRoiById,
+    targetEnforcerIds.length === 1 ? targetEnforcerIds[0] : undefined,
+  );
+  draft = braced.draft;
+  const bracesAdded = braced.bracesAdded;
 
   if (placedCount > 0 || purgedCount > 0) {
     const afterCommit = cloneSupportState(draft);
     setSnapshot(draft);
-    if (!options?.skipHistory) {
+    if (!effectiveOptions?.skipHistory) {
       pushSupportHistory(
         {
           type: SUPPORT_EDIT_REPLACE,
@@ -435,10 +410,10 @@ export function buildSupportsFromPainter(
   }
 
   const store = useSupportPainterStore.getState();
-  store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
+  store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, effectiveOptions?.regionIds), modelId);
   store.setFailedCandidates(failedCandidates, modelId);
   store.setShowCandidatePreview(false);
-  if (!options?.skipHistory) clearModelDirtySinceBuild(modelId);
+  if (!effectiveOptions?.skipHistory) clearModelDirtySinceBuild(modelId);
 
   return { pipelineResult, placedCount, failedCandidates, purgedCount, bracesAdded };
 }

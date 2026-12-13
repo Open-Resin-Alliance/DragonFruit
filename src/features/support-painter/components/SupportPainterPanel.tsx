@@ -6,7 +6,7 @@ import { Trans } from '@lingui/react/macro';
 import { Card, CardHeader } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
-import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
+import { buildSupportsFromPainter, isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { getPainterViewportContext } from '../viewport/cameraFocusHelper';
@@ -57,6 +57,7 @@ export const SupportPainterPanel: React.FC = () => {
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
   const setRegionsLocked = useSupportPainterStore((s) => s.setRegionsLocked);
+  const setRegionsConsolidate = useSupportPainterStore((s) => s.setRegionsConsolidate);
   const removeRegionsWithSupports = useSupportPainterStore((s) => s.removeRegionsWithSupports);
   const clearSlotPaintWithSupports = useSupportPainterStore((s) => s.clearSlotPaintWithSupports);
   const clearAllPaintWithSupports = useSupportPainterStore((s) => s.clearAllPaintWithSupports);
@@ -148,6 +149,13 @@ export const SupportPainterPanel: React.FC = () => {
                   onSelectRegion={selectRegion}
                   onRenameRegion={(id, name) => updateRegion(id, { name })}
                   onToggleLockRegions={(ids, locked) => setRegionsLocked(ids, locked)}
+                  onToggleConsolidateRegions={(ids, enabled) => {
+                    setRegionsConsolidate(ids, enabled);
+                    if (useSupportPainterStore.getState().instantMode && currentModelId && ids.length > 0) {
+                      const ctx = getPainterViewportContext(currentModelId);
+                      if (ctx) buildSupportsFromPainter(currentModelId, ctx.mesh, { regionIds: [...ids] });
+                    }
+                  }}
                   onAssignRegionStack={(id, optionValue) => {
                     const mesh = currentModelId ? (getPainterViewportContext(currentModelId)?.mesh ?? null) : null;
                     assignRegionsStackAndSync(currentModelId, [id], optionValue, mesh);

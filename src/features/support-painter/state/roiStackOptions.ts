@@ -18,7 +18,14 @@ import {
   type BuiltInPainterPresetId,
   type SavedPainterPipelinePreset,
 } from './presetLibrary';
-import { clonePaintRegions, isColorSlotIndex, pruneRegionSelection } from './serialization';
+import {
+  cloneColorSlots,
+  clonePaintRegions,
+  cloneSlotConfigs,
+  isColorSlotIndex,
+  pruneRegionSelection,
+  type ModelConsolidationSettings,
+} from './serialization';
 
 export type RoiStackTranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -275,6 +282,109 @@ export function buildSetRegionsLockedPatch(
     ? new Map(s.regionsByModel).set(s.currentModelId, clonePaintRegions(nextRegions))
     : s.regionsByModel;
   return { regions: nextRegions, regionsByModel, overlayVersion: s.overlayVersion + 1 };
+}
+
+/** Builds a store patch toggling `consolidateLeafBranch` on unlocked, non-blocker, painted ROIs. */
+export function buildSetRegionsConsolidatePatch(
+  s: Pick<AssignRegionStackStateSlice, 'currentModelId' | 'regions' | 'regionsByModel' | 'slots' | 'overlayVersion'>,
+  regionIds: readonly string[],
+  enabled: boolean,
+) {
+  const targetSet = new Set(regionIds);
+  if (targetSet.size === 0) return s;
+  const blockerSlotIds = new Set<number>([0, ...s.slots.filter((sl) => sl.isBlocker).map((sl) => sl.id)]);
+
+  let changed = false;
+  const nextRegions = s.regions.map((r) => {
+    if (!targetSet.has(r.id) || r.locked || r.kind === 'islands' || blockerSlotIds.has(r.slotId)) return r;
+    if (Boolean(r.consolidateLeafBranch) === enabled) return r;
+    changed = true;
+    return { ...r, consolidateLeafBranch: enabled };
+  });
+  if (!changed) return s;
+
+  const regionsByModel = s.currentModelId
+    ? new Map(s.regionsByModel).set(s.currentModelId, clonePaintRegions(nextRegions))
+    : s.regionsByModel;
+  return { regions: nextRegions, regionsByModel, overlayVersion: s.overlayVersion + 1 };
+}
+
+/** Builds a store patch updating per-model Leaf + Branch consolidation scope flags. */
+export function buildSetConsolidationSettingsPatch(
+  s: {
+    currentModelId: string | null;
+    consolidateOntoLockedRois: boolean;
+    globalLeafBranchConsolidation: boolean;
+    consolidationByModel: Map<string, ModelConsolidationSettings>;
+  },
+  patch: { consolidateOntoLockedRois?: boolean; globalLeafBranchConsolidation?: boolean },
+) {
+  const ontoLockedRois = patch.consolidateOntoLockedRois ?? s.consolidateOntoLockedRois;
+  const global = patch.globalLeafBranchConsolidation ?? s.globalLeafBranchConsolidation;
+  if (ontoLockedRois === s.consolidateOntoLockedRois && global === s.globalLeafBranchConsolidation) return s;
+  const consolidationByModel = s.currentModelId
+    ? new Map(s.consolidationByModel).set(s.currentModelId, { ontoLockedRois, global })
+    : s.consolidationByModel;
+  return {
+    consolidateOntoLockedRois: ontoLockedRois,
+    globalLeafBranchConsolidation: global,
+    consolidationByModel,
+  };
+}
+
+/** Builds a store patch updating a single ColorSlot and syncing its blocker settings into slotConfigs. */
+export function buildUpdateSlotPatch(
+  s: {
+    currentModelId: string | null;
+    slots: ColorSlot[];
+    slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
+    slotsByModel: Map<string, ColorSlot[]>;
+    slotConfigsByModel: Map<string, Record<ColorSlotIndex, SlotPipelineConfig>>;
+    overlayVersion: number;
+  },
+  slotId: ColorSlotIndex,
+  patch: Partial<ColorSlot>,
+) {
+  const slots = s.slots.map((slot) => (slot.id === slotId ? { ...slot, ...patch } : slot));
+  const prev = s.slotConfigs[slotId];
+  const slotConfigs = {
+    ...s.slotConfigs,
+    [slotId]: {
+      ...prev,
+      isBlocker: patch.isBlocker ?? prev.isBlocker,
+      blockerBufferMm: patch.blockerBufferMm ?? prev.blockerBufferMm,
+    },
+  };
+  return {
+    slots,
+    slotConfigs,
+    slotsByModel: s.currentModelId ? new Map(s.slotsByModel).set(s.currentModelId, cloneColorSlots(slots)) : s.slotsByModel,
+    slotConfigsByModel: s.currentModelId
+      ? new Map(s.slotConfigsByModel).set(s.currentModelId, cloneSlotConfigs(slotConfigs))
+      : s.slotConfigsByModel,
+    overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/** Builds a guarded single-region update patch for `store.updateRegion`. */
+export function buildUpdateRegionPatch(
+  s: Pick<AssignRegionStackStateSlice, 'currentModelId' | 'regions' | 'regionsByModel' | 'overlayVersion'>,
+  regionId: string,
+  patch: Partial<PaintRegion>,
+) {
+  let changed = false;
+  const regions = s.regions.map((r) => {
+    if (r.id !== regionId) return r;
+    const next = applyGuardedRegionUpdate(r, patch);
+    if (next !== r) changed = true;
+    return next;
+  });
+  if (!changed) return s;
+  return {
+    regions,
+    regionsByModel: s.currentModelId ? new Map(s.regionsByModel).set(s.currentModelId, clonePaintRegions(regions)) : s.regionsByModel,
+    overlayVersion: s.overlayVersion + 1,
+  };
 }
 
 /**

@@ -9,8 +9,13 @@ import { pushPainterHistoryEntry } from '../state/roiSupportSync';
 import { createRegionUuid, serializePaintRegions } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
 import { tryGetMeshSDFCache } from './candidateContactRefiner';
-import { purgeRoiSupportsInDraft } from './draftSupportOps';
 import { placeSingleCandidateOnDraft } from './painterSupportBuilder';
+import { resolveSlotAndStageSettings } from './presetMapping';
+import {
+  autoBraceRoiSupportsInDraft,
+  consolidateSupportsInDraft,
+  purgeRoiSupportsAndRepairHostsInDraft,
+} from './supportConsolidation';
 
 export const ISLAND_SUPPRESSION_DISTANCE_MM = 0.3;
 export const SUPPORT_ISLANDS_HISTORY_MSG = msg`Support Islands`;
@@ -30,6 +35,8 @@ export interface SupportIslandsOptions {
   includeVoxel: boolean;
   supportPresetId: string;
   suppressionMm?: number;
+  consolidateLeafBranch?: boolean;
+  autoBrace?: boolean;
 }
 
 export interface SupportIslandsOutcome {
@@ -38,6 +45,8 @@ export interface SupportIslandsOutcome {
   suppressedCount: number;
   regionId: string | null;
   blockedByLock?: boolean;
+  consolidatedCount?: number;
+  bracesAdded?: number;
 }
 
 function distSq3(a: Vec3, b: Vec3): number {
@@ -195,10 +204,10 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
   }
 
   const beforeSupports = cloneSupportState(getSnapshot());
-  const draft = cloneSupportState(beforeSupports);
+  let draft = cloneSupportState(beforeSupports);
 
   const purgedIslandTips = existing ? collectSupportContactTips(draft, options.modelId, existing.id) : [];
-  if (existing) purgeRoiSupportsInDraft(draft, [existing.id]);
+  if (existing) purgeRoiSupportsAndRepairHostsInDraft(draft, [existing.id]);
 
   const occupiedTips = collectSupportContactTips(draft, options.modelId);
 
@@ -294,7 +303,60 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
   }
 
   if (placedCount === 0 && !existing) {
-    return { placedCount: 0, failedCount, suppressedCount, regionId: null };
+    return { placedCount: 0, failedCount, suppressedCount, regionId: null, consolidatedCount: 0, bracesAdded: 0 };
+  }
+
+  let consolidatedCount = 0;
+  let bracesAdded = 0;
+  if (placedCount > 0) {
+    if (options.consolidateLeafBranch) {
+      const candidateTrunkIds = new Set<string>();
+      const lockedRoiIds = new Set(
+        currentRegions.filter((r) => r.locked && r.id !== roiId && r.kind !== 'islands').map((r) => r.id),
+      );
+      const lockedHostTrunkIds = new Set<string>();
+      for (const trunk of Object.values(draft.trunks)) {
+        if (trunk.modelId !== options.modelId) continue;
+        if (trunk.roiId === roiId) candidateTrunkIds.add(trunk.id);
+        else if (trunk.roiId && lockedRoiIds.has(trunk.roiId)) lockedHostTrunkIds.add(trunk.id);
+      }
+      const islandSettings = resolveSlotAndStageSettings(
+        options.modelId, 3, options.supportPresetId, virtualSlotConfig,
+      ).effectiveSettings;
+      const cons = consolidateSupportsInDraft({
+        draft,
+        modelId: options.modelId,
+        mesh: options.mesh,
+        candidateTrunkIds,
+        eligibleHostTrunkIds: new Set<string>([...candidateTrunkIds, ...lockedHostTrunkIds]),
+        lockedHostTrunkIds,
+        allowCrossRoiWithinCandidates: false,
+        resolveSettingsForRoi: () => islandSettings,
+      });
+      consolidatedCount = cons.consolidatedToLeaf + cons.consolidatedToBranch;
+    }
+
+    if (options.autoBrace) {
+      const islandBraceableIds = new Set<string>();
+      const entityRoiMap = new Map<string, string>();
+      for (const trunk of Object.values(draft.trunks)) {
+        if (trunk.modelId === options.modelId && trunk.roiId === roiId) {
+          islandBraceableIds.add(trunk.id);
+          entityRoiMap.set(trunk.id, roiId);
+        }
+      }
+      for (const branch of Object.values(draft.branches)) {
+        if (branch.modelId === options.modelId && branch.roiId === roiId) {
+          islandBraceableIds.add(branch.id);
+          entityRoiMap.set(branch.id, roiId);
+        }
+      }
+      if (islandBraceableIds.size >= 2) {
+        const braced = autoBraceRoiSupportsInDraft(draft, options.modelId, islandBraceableIds, entityRoiMap, roiId);
+        draft = braced.draft;
+        bracesAdded = braced.bracesAdded;
+      }
+    }
   }
 
   let nextRegions: PaintRegion[];
@@ -329,6 +391,8 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
         supportPresetId: options.supportPresetId,
         suppressionMm,
         tipCount: placedCount,
+        consolidateLeafBranch: Boolean(options.consolidateLeafBranch),
+        autoBrace: Boolean(options.autoBrace),
       },
     };
     nextRegions = existing
@@ -360,5 +424,7 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
     failedCount,
     suppressedCount,
     regionId: placedCount > 0 ? roiId : null,
+    consolidatedCount,
+    bracesAdded,
   };
 }

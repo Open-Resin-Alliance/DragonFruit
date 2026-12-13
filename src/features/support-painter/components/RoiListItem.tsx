@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, Lock, X } from 'lucide-react';
+import { Check, GitMerge, Lock, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
@@ -208,6 +208,13 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
               >
                 {displayName}
               </span>
+              {region.consolidateLeafBranch && (
+                <GitMerge
+                  data-testid={`roi-consolidated-badge-${region.id}`}
+                  className="w-3 h-3 shrink-0"
+                  style={{ color: 'var(--accent)' }}
+                />
+              )}
               {region.locked && (
                 <Lock
                   data-testid={`roi-locked-badge-${region.id}`}
