@@ -31,10 +31,6 @@ jobs:
     if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-
       - name: Evaluate consent
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,12 +50,16 @@ jobs:
             exit 0
           fi
 
+          # Both files are read from the pull request itself: the gate has to work
+          # before it is merged, when neither file exists on the base branch.
           gh api "${api}/contents/LICENSE-EXCEPTION-CONSENT.json?ref=${sha}" \
             --jq .content | base64 -d > manifest.json
+          gh api "${api}/contents/scripts/exception-consent.py?ref=${sha}" \
+            --jq .content | base64 -d > gate.py
           gh api "${api}/issues/${PR}/comments" --paginate \
             --jq '.[] | {login: .user.login, body: .body}' > comments.json
 
-          read -r have need missing < <(python3 scripts/exception-consent.py manifest.json comments.json)
+          read -r have need missing < <(python3 gate.py manifest.json comments.json)
 
           if [ "${have}" = "${need}" ]; then
             state=success
