@@ -135,13 +135,14 @@
     {
       "name": "craigsturgess",
       "accounts": [
-        "craigsturgess"
+        "csreades"
       ],
       "emails": [
         "craig.sturgess@gmail.com"
       ],
       "commits": 5,
-      "consented": null
+      "consented": null,
+      "note": "Account confirmed by the maintainer; the commit email is not linked to it"
     },
     {
       "name": "ColumbusLabs",
@@ -212,13 +213,14 @@
     {
       "name": "ailife8881",
       "accounts": [
-        "ailife8881"
+        "AILIFE4798"
       ],
       "emails": [
         "ailife8881@gmail.com"
       ],
       "commits": 1,
-      "consented": null
+      "consented": null,
+      "note": "Account confirmed by the maintainer; the commit email is not linked to it"
     },
     {
       "name": "Aysajan Eziz",
