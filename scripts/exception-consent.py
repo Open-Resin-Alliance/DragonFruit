@@ -16,6 +16,9 @@ def main(manifest_path, comments_path):
         manifest = json.load(fh)
     with open(comments_path, encoding="utf-8") as fh:
         comments = json.load(fh)
+    if isinstance(comments, dict):
+        comments = [comments]
+    comments = [c for c in comments if isinstance(c, dict) and "login" in c]
 
     phrase = manifest["phrase"]
     missing = []

@@ -56,8 +56,8 @@ jobs:
             --jq .content | base64 -d > manifest.json
           gh api "${api}/contents/scripts/exception-consent.py?ref=${sha}" \
             --jq .content | base64 -d > gate.py
-          gh api "${api}/issues/${PR}/comments" --paginate \
-            --jq '.[] | {login: .user.login, body: .body}' > comments.json
+          gh api "${api}/issues/${PR}/comments" --paginate > comments_raw.json
+          jq -s 'add | map({login: .user.login, body: .body})' comments_raw.json > comments.json
 
           read -r have need missing < <(python3 gate.py manifest.json comments.json)
 
