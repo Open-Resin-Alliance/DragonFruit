@@ -107,13 +107,15 @@
     },
     {
       "name": "Luis",
-      "accounts": [],
+      "accounts": [
+        "LuisTNH"
+      ],
       "emails": [
         "luis@tragnenhelmgroup.de"
       ],
       "commits": 14,
       "consented": null,
-      "note": "commits appear only on a maintainer's branches, co-authored by an AI agent, and are linked to no GitHub account — likely a placeholder identity; needs confirmation from the maintainer who directed them"
+      "note": "Account confirmed by the maintainer; the commit email is not linked to it"
     },
     {
       "name": "KPhillips152 / tforik55",
@@ -129,13 +131,15 @@
     },
     {
       "name": "Michiel Bruijn",
-      "accounts": [],
+      "accounts": [
+        "MichielBruijn"
+      ],
       "emails": [
         "michiel@bruijn.nu"
       ],
       "commits": 7,
       "consented": null,
-      "note": "same as Luis"
+      "note": "Account confirmed by the maintainer; the commit email is not linked to it"
     },
     {
       "name": "craigsturgess",
