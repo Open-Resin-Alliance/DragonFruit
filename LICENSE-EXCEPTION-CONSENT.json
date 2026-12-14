@@ -53,22 +53,13 @@
         "SinXIV"
       ],
       "emails": [
-        "sinxiv@proton.me",
         "29101872+SinXIV@users.noreply.github.com",
-        "root@DragonFruit.shoval.network"
+        "root@DragonFruit.shoval.network",
+        "shobobi10@gmail.com",
+        "sinxiv@proton.me"
       ],
-      "commits": 199,
+      "commits": 202,
       "consented": null
-    },
-    {
-      "name": "Shoval",
-      "accounts": [],
-      "emails": [
-        "shobobi10@gmail.com"
-      ],
-      "commits": 3,
-      "consented": null,
-      "note": "Distinct commit identity from SinXIV; the same person would fold this into the row above"
     },
     {
       "name": "TableflipFoundry (Ty Mansfield)",
@@ -276,7 +267,9 @@
     },
     {
       "name": "Ada Phillips",
-      "accounts": [],
+      "accounts": [
+        "ada-phillips"
+      ],
       "emails": [
         "ragwafire99@gmail.com"
       ],
