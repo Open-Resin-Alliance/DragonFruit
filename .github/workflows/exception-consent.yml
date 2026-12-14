@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: read
   statuses: write
 
@@ -59,18 +60,33 @@ jobs:
           gh api "${api}/issues/${PR}/comments" --paginate > comments_raw.json
           jq -s 'add | map({login: .user.login, body: .body})' comments_raw.json > comments.json
 
-          read -r have need missing < <(python3 gate.py manifest.json comments.json)
+          read -r have need missing \
+            < <(python3 gate.py manifest.json comments.json checklist.md)
 
           if [ "${have}" = "${need}" ]; then
             state=success
-            description="all ${need} copyright holders consented"
+            summary="all ${need} copyright holders consented"
           else
             state=failure
-            description="${have}/${need} consented; awaiting: ${missing}"
+            summary="${have}/${need} consented — awaiting ${missing}"
           fi
+          summary="${summary:0:140}"
 
           gh api -X POST "${api}/statuses/${sha}" \
             -f state="${state}" -f context=consent/exception \
-            -f description="${description}" >/dev/null
-          echo "${description}"
+            -f description="${summary}" >/dev/null
+
+          # One comment, kept current, so the checklist never scrolls away.
+          comment_id=$(gh api "${api}/issues/${PR}/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- exception-consent-checklist -->")) | .id' \
+            | head -1)
+          if [ -n "${comment_id}" ]; then
+            gh api -X PATCH "${api}/issues/comments/${comment_id}" \
+              -F body=@checklist.md >/dev/null
+          else
+            gh api -X POST "${api}/issues/${PR}/comments" \
+              -F body=@checklist.md >/dev/null
+          fi
+
+          echo "${summary}"
           [ "${state}" = success ]
