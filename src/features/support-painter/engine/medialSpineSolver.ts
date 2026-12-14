@@ -27,9 +27,111 @@ function bfsGraph(start: number, adj: Map<number, Set<number>>) {
   return { furthest, parent, visited };
 }
 
+function findTerminalBoundaryPoint(
+  termFaceId: number,
+  neighborFaceId: number | undefined,
+  islandEdgeCounts: Map<string, number>,
+  nodes: Map<number, SpineNode>,
+  vertPositions: THREE.Vector3[],
+  faceAdj: Map<number, number[]>,
+  boundaryFaces: Set<number>,
+  distHop: Map<number, number>,
+): { point: THREE.Vector3; normal: THREE.Vector3; faceId: number } | null {
+  const termNode = nodes.get(termFaceId);
+  if (!termNode) return null;
+
+  let outDir: THREE.Vector3 | null = null;
+  if (neighborFaceId !== undefined) {
+    const nbNode = nodes.get(neighborFaceId);
+    if (nbNode) {
+      const d = termNode.centroid.clone().sub(nbNode.centroid);
+      if (d.lengthSq() > 1e-12) outDir = d.normalize();
+    }
+  }
+
+  const candFaces = new Set<number>();
+  if (boundaryFaces.has(termFaceId)) candFaces.add(termFaceId);
+  for (const nb of faceAdj.get(termFaceId) ?? []) {
+    if (boundaryFaces.has(nb)) candFaces.add(nb);
+  }
+
+  if (!boundaryFaces.has(termFaceId)) {
+    let curr = termFaceId;
+    const walked = new Set<number>([curr]);
+    for (let step = 0; step < 32 && !boundaryFaces.has(curr); step++) {
+      const currDist = distHop.get(curr) ?? 0;
+      const currC = nodes.get(curr)!.centroid;
+      let bestNb = -1;
+      let bestScore = -Infinity;
+      for (const nb of faceAdj.get(curr) ?? []) {
+        if (walked.has(nb)) continue;
+        const nbDist = distHop.get(nb) ?? 0;
+        if (nbDist > currDist) continue;
+        const nbC = nodes.get(nb)!.centroid;
+        if (outDir) {
+          const dir = nbC.clone().sub(currC);
+          const dLen = dir.length();
+          const cos = dLen > 1e-8 ? dir.dot(outDir) / dLen : 0;
+          if (nbDist === currDist && cos <= 0.25) continue;
+          const score = cos + (currDist - nbDist) * 0.3;
+          if (score > bestScore) { bestScore = score; bestNb = nb; }
+        } else if (nbDist < currDist) {
+          const score = -nbC.z;
+          if (score > bestScore) { bestScore = score; bestNb = nb; }
+        }
+      }
+      if (bestNb === -1) break;
+      walked.add(bestNb);
+      curr = bestNb;
+    }
+    if (boundaryFaces.has(curr)) {
+      candFaces.add(curr);
+      for (const nb of faceAdj.get(curr) ?? []) {
+        if (boundaryFaces.has(nb)) candFaces.add(nb);
+      }
+    }
+  }
+
+  let bestHit: { point: THREE.Vector3; normal: THREE.Vector3; faceId: number } | null = null;
+  let bestProj = -Infinity;
+  let bestCos = -Infinity;
+  let bestZ = Infinity;
+
+  candFaces.forEach((bf) => {
+    const bNode = nodes.get(bf);
+    if (!bNode) return;
+    const [a, b, c] = bNode.verts;
+    const edges: Array<[number, number]> = [[a, b], [b, c], [c, a]];
+    for (let i = 0; i < 3; i++) {
+      const [u, v] = edges[i];
+      if (u === v || islandEdgeCounts.get(edgeKey(u, v)) !== 1) continue;
+      const mid = vertPositions[u].clone().add(vertPositions[v]).multiplyScalar(0.5);
+      if (mid.distanceToSquared(termNode.centroid) <= 1e-8) continue;
+
+      if (outDir) {
+        const delta = mid.clone().sub(termNode.centroid);
+        const proj = delta.dot(outDir);
+        if (proj <= 1e-4) continue;
+        const cos = proj / Math.max(1e-8, delta.length());
+        const better = proj > bestProj + 1e-4
+          || (Math.abs(proj - bestProj) <= 1e-4 && (cos > bestCos + 1e-4 || (Math.abs(cos - bestCos) <= 1e-4 && mid.z < bestZ)));
+        if (better) {
+          bestProj = proj; bestCos = cos; bestZ = mid.z;
+          bestHit = { point: mid, normal: bNode.normal.clone(), faceId: bf };
+        }
+      } else if (mid.z < bestZ) {
+        bestZ = mid.z;
+        bestHit = { point: mid, normal: bNode.normal.clone(), faceId: bf };
+      }
+    }
+  });
+  return bestHit;
+}
+
 function solveIslandSpines(
   island: number[],
   nodes: Map<number, SpineNode>,
+  vertPositions: THREE.Vector3[],
   faceAdj: Map<number, number[]>,
   vertToFaces: Map<number, number[]>,
   boundaryFaces: Set<number>,
@@ -129,13 +231,44 @@ function solveIslandSpines(
   }
   mainFaces.reverse();
 
-  const toPoly = (faces: number[]): MedialSpinePolyline => ({
-    points: faces.map((f) => nodes.get(f)!.centroid.clone()),
-    normals: faces.map((f) => nodes.get(f)!.normal.clone()),
-    faceIds: faces,
-  });
+  const islandEdgeCounts = new Map<string, number>();
+  for (const f of island) {
+    const [a, b, c] = nodes.get(f)!.verts;
+    for (const ek of [edgeKey(a, b), edgeKey(b, c), edgeKey(c, a)]) {
+      islandEdgeCounts.set(ek, (islandEdgeCounts.get(ek) ?? 0) + 1);
+    }
+  }
 
-  const polylines: MedialSpinePolyline[] = [toPoly(mainFaces)];
+  const toPoly = (faces: number[], extendStart: boolean, extendEnd: boolean): MedialSpinePolyline => {
+    const points = faces.map((f) => nodes.get(f)!.centroid.clone());
+    const normals = faces.map((f) => nodes.get(f)!.normal.clone());
+    const faceIds = [...faces];
+    if (extendStart && faces.length >= 1) {
+      const startRim = findTerminalBoundaryPoint(
+        faces[0], faces.length >= 2 ? faces[1] : undefined,
+        islandEdgeCounts, nodes, vertPositions, faceAdj, boundaryFaces, distHop,
+      );
+      if (startRim) {
+        points.unshift(startRim.point);
+        normals.unshift(startRim.normal);
+        faceIds.unshift(startRim.faceId);
+      }
+    }
+    if (extendEnd && faces.length >= 2) {
+      const endRim = findTerminalBoundaryPoint(
+        faces[faces.length - 1], faces[faces.length - 2],
+        islandEdgeCounts, nodes, vertPositions, faceAdj, boundaryFaces, distHop,
+      );
+      if (endRim) {
+        points.push(endRim.point);
+        normals.push(endRim.normal);
+        faceIds.push(endRim.faceId);
+      }
+    }
+    return { points, normals, faceIds };
+  };
+
+  const polylines: MedialSpinePolyline[] = [toPoly(mainFaces, true, true)];
 
   // 5. Preserve Y-shaped side branches (>= 2 ridge hops off primary diameter).
   const trunkSet = new Set<number>(mainFaces);
@@ -165,7 +298,7 @@ function solveIslandSpines(
       if (trunkSet.has(bf)) break;
     }
     branch.reverse();
-    if (branch.length >= 2) polylines.push(toPoly(branch));
+    if (branch.length >= 2) polylines.push(toPoly(branch, false, true));
   }
 
   return polylines;
@@ -185,12 +318,14 @@ export function computeGeodesicMedialSpines(
 
   const invCell = 1 / Math.max(1e-4, weldEpsMm);
   const weldMap = new Map<string, number>();
+  const vertPositions: THREE.Vector3[] = [];
   let nextId = 0;
   const weldPos = (p: THREE.Vector3): number => {
     const k = `${Math.round(p.x * invCell)}_${Math.round(p.y * invCell)}_${Math.round(p.z * invCell)}`;
     const existing = weldMap.get(k);
     if (existing !== undefined) return existing;
     weldMap.set(k, nextId);
+    vertPositions.push(p.clone());
     return nextId++;
   };
 
@@ -258,7 +393,7 @@ export function computeGeodesicMedialSpines(
         if (!visited.has(nb)) { visited.add(nb); iq.push(nb); }
       }
     }
-    allSpines.push(...solveIslandSpines(island, nodes, faceAdj, vertToFaces, boundaryFaces));
+    allSpines.push(...solveIslandSpines(island, nodes, vertPositions, faceAdj, vertToFaces, boundaryFaces));
   });
   return allSpines;
 }

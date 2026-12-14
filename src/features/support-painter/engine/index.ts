@@ -20,6 +20,10 @@ export {
 } from './perimeterHelpers';
 export { processPerimeter, type ProcessPerimeterOptions } from './PerimeterProcessor';
 export {
+  findLexMinIndex, solveSharedZWaterlineIntervals,
+  type WaterlineContourInput, type WaterlineInterval,
+} from './perimeterWaterlineSolver';
+export {
   createLoopSpacingEvaluator, sampleClosedLoopSymmetricFromZMinima, sampleOpenPolylineSymmetricFromZMinima,
   type ClosedLoopSymmetricSampleOptions, type OpenPolylineSymmetricSampleOptions, type PerimeterSampleMeta,
 } from './perimeterWrapSampler';
@@ -28,7 +32,7 @@ export {
 } from './PipelineExecutor';
 export {
   computeLocalPlaneBasis, distanceSqPointToSegment3D, extractRoiTriangles,
-  projectPlanePointOntoTriangles, snapPointToRoiTriangles,
+  projectPlanePointOntoTriangles, resampleAndSmoothClosedLoop, snapPointToRoiTriangles,
   type LocalPlaneBasis, type RoiTriangle,
 } from './roiSurfaceHelpers';
 export { SpatialVertexWelder } from './spatialVertexWelder';

@@ -3,10 +3,13 @@ import { insetLoopsByEdt2D, type Loop2DWithZ } from './edtLoopInset2D';
 import {
   computeLocalPlaneBasis,
   extractRoiTriangles,
+  projectPlanePointOntoTriangles,
+  resampleAndSmoothClosedLoop,
   snapPointToRoiTriangles,
   type LocalPlaneBasis,
   type RoiTriangle,
 } from './roiSurfaceHelpers';
+import { SpatialVertexWelder } from './spatialVertexWelder';
 
 export { computeLocalPlaneBasis, extractRoiTriangles, snapPointToRoiTriangles, type LocalPlaneBasis, type RoiTriangle };
 
@@ -16,31 +19,19 @@ export interface BoundaryIsland {
 }
 
 function buildWeldedLookup(triangles: RoiTriangle[], weldEpsMm: number) {
-  const invCell = 1 / Math.max(1e-4, weldEpsMm);
-  const keyToVert = new Map<string, number>();
-  const vertPositions: THREE.Vector3[] = [];
-  const vertNormalAcc: THREE.Vector3[] = [];
-
-  const weld = (p: THREE.Vector3, n: THREE.Vector3): number => {
-    const k = `${Math.round(p.x * invCell)}_${Math.round(p.y * invCell)}_${Math.round(p.z * invCell)}`;
-    const existing = keyToVert.get(k);
-    if (existing !== undefined) {
-      vertNormalAcc[existing].add(n);
-      return existing;
-    }
-    const id = vertPositions.length;
-    keyToVert.set(k, id);
-    vertPositions.push(p.clone());
-    vertNormalAcc.push(n.clone());
-    return id;
-  };
-
+  const welder = new SpatialVertexWelder(weldEpsMm);
   const triVerts: Array<[number, number, number]> = triangles.map((t) => [
-    weld(t.v0, t.n0),
-    weld(t.v1, t.n1),
-    weld(t.v2, t.n2),
+    welder.addVertex(t.v0, t.n0),
+    welder.addVertex(t.v1, t.n1),
+    welder.addVertex(t.v2, t.n2),
   ]);
-  const vertNormals = vertNormalAcc.map((n) => (n.lengthSq() > 1e-8 ? n.normalize() : new THREE.Vector3(0, 0, -1)));
+  const nArr = welder.buildNormalArray();
+  const vertPositions: THREE.Vector3[] = [];
+  const vertNormals: THREE.Vector3[] = [];
+  for (let i = 0; i < welder.vertexCount; i++) {
+    vertPositions.push(new THREE.Vector3(welder.positions[i * 3], welder.positions[i * 3 + 1], welder.positions[i * 3 + 2]));
+    vertNormals.push(new THREE.Vector3(nArr[i * 3], nArr[i * 3 + 1], nArr[i * 3 + 2]));
+  }
   return { vertPositions, vertNormals, triVerts };
 }
 
@@ -129,7 +120,7 @@ export function extractBoundaryIslands(
           curr = chosen;
           guard++;
         }
-        if (cycle.length >= 3) {
+        if (curr === startV && cycle.length >= 3) {
           loops.push({
             points: cycle.map((vid) => vertPositions[vid].clone()),
             normals: cycle.map((vid) => vertNormals[vid].clone()),
@@ -241,7 +232,12 @@ export function insetIslandLoops3D(
     }),
   );
 
-  if (maxRadius > 1e-4 && maxOutOfPlane / maxRadius > 0.45 && !strictDropIfCollapsed) {
+  const tmpRel = new THREE.Vector3();
+  for (const tri of islandTriangles) {
+    for (const tv of [tri.v0, tri.v1, tri.v2]) maxOutOfPlane = Math.max(maxOutOfPlane, Math.abs(tmpRel.subVectors(tv, basis.origin).dot(basis.planeNormal)));
+  }
+
+  if (maxRadius > 1e-4 && maxOutOfPlane / maxRadius > 0.65 && !strictDropIfCollapsed) {
     const invWeld = 1 / 0.05;
     const vKey = (p: THREE.Vector3) => `${Math.round(p.x * invWeld)}_${Math.round(p.y * invWeld)}_${Math.round(p.z * invWeld)}`;
     const edgeToTri = new Map<string, Array<{ tri: RoiTriangle; vOpp: THREE.Vector3 }>>();
@@ -270,7 +266,8 @@ export function insetIslandLoops3D(
       return inward;
     };
 
-    return islandLoops.map((lp) => {
+    return islandLoops.map((lpRaw) => {
+      const lp = resampleAndSmoothClosedLoop(lpRaw.points, lpRaw.normals, 0.25, 0.5);
       const m = lp.points.length;
       const outPts: THREE.Vector3[] = [];
       const outNorms: THREE.Vector3[] = [];
@@ -308,6 +305,8 @@ export function insetIslandLoops3D(
     const pts: THREE.Vector3[] = [];
     const norms: THREE.Vector3[] = [];
     for (const [u, v, h] of ring) {
+      const projected = projectPlanePointOntoTriangles(u, v, basis, islandTriangles);
+      if (projected) { pts.push(projected.point); norms.push(projected.normal); continue; }
       const worldPt = basis.origin.clone()
         .addScaledVector(basis.uAxis, u)
         .addScaledVector(basis.vAxis, v)

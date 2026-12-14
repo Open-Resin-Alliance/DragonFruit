@@ -139,12 +139,9 @@ export function computeLocalPlaneBasis(
   else avgN.normalize();
 
   if (Math.abs(avgN.z) >= 0.92) {
-    return {
-      origin,
-      uAxis: new THREE.Vector3(1, 0, 0),
-      vAxis: new THREE.Vector3(0, 1, 0),
-      planeNormal: new THREE.Vector3(0, 0, avgN.z < 0 ? -1 : 1),
-    };
+    const uAxis = new THREE.Vector3(1, 0, 0).addScaledVector(avgN, -avgN.x).normalize();
+    const vAxis = new THREE.Vector3().crossVectors(avgN, uAxis).normalize();
+    return { origin, uAxis, vAxis, planeNormal: avgN };
   }
 
   const ref = Math.abs(avgN.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
@@ -220,4 +217,66 @@ export function projectPlanePointOntoTriangles(
     }
   }
   return bestHit;
+}
+
+const _fallbackLoopNormal = new THREE.Vector3(0, 0, -1);
+
+/** Uniformly arc-length resamples a closed 3D loop and optionally applies 5-tap circular Gaussian smoothing. */
+export function resampleAndSmoothClosedLoop(
+  points: THREE.Vector3[],
+  normals: THREE.Vector3[],
+  targetStepMm: number = 0.20,
+  sigmaSteps: number = 0.8,
+): { points: THREE.Vector3[]; normals: THREE.Vector3[] } {
+  const m = points.length;
+  if (m < 3) {
+    return {
+      points: points.map((p) => p.clone()),
+      normals: points.map((_, i) => (normals[i] ?? _fallbackLoopNormal).clone()),
+    };
+  }
+
+  const cum: number[] = [0];
+  for (let i = 0; i < m; i++) cum.push(cum[i] + points[i].distanceTo(points[(i + 1) % m]));
+  const L = cum[m];
+  if (L <= 1e-5) {
+    return {
+      points: points.map((p) => p.clone()),
+      normals: points.map((_, i) => (normals[i] ?? _fallbackLoopNormal).clone()),
+    };
+  }
+
+  const step = Math.max(0.05, targetStepMm);
+  const N = Math.max(16, Math.min(2048, Math.ceil(L / step)));
+  const resampledPts: THREE.Vector3[] = [];
+  const resampledNorms: THREE.Vector3[] = [];
+
+  let seg = 0;
+  for (let k = 0; k < N; k++) {
+    const s = (k * L) / N;
+    while (seg < m - 1 && cum[seg + 1] < s) seg++;
+    const segLen = cum[seg + 1] - cum[seg];
+    const alpha = segLen > 1e-9 ? Math.max(0, Math.min(1, (s - cum[seg]) / segLen)) : 0;
+    const next = (seg + 1) % m;
+    resampledPts.push(new THREE.Vector3().lerpVectors(points[seg], points[next], alpha));
+    const n = new THREE.Vector3().lerpVectors(
+      normals[seg] ?? _fallbackLoopNormal,
+      normals[next] ?? _fallbackLoopNormal,
+      alpha,
+    );
+    resampledNorms.push(n.lengthSq() > 1e-8 ? n.normalize() : _fallbackLoopNormal.clone());
+  }
+
+  if (sigmaSteps <= 1e-6) return { points: resampledPts, normals: resampledNorms };
+
+  const denom = 2 * sigmaSteps * sigmaSteps;
+  const w = [-2, -1, 0, 1, 2].map((j) => Math.exp(-(j * j) / denom));
+  const invSum = 1 / (w[0] + w[1] + w[2] + w[3] + w[4]);
+  const smoothedPts = resampledPts.map((_, i) => {
+    const acc = new THREE.Vector3();
+    for (let j = -2; j <= 2; j++) acc.addScaledVector(resampledPts[(i + j + N) % N], w[j + 2]);
+    return acc.multiplyScalar(invSum);
+  });
+
+  return { points: smoothedPts, normals: resampledNorms };
 }

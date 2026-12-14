@@ -33,6 +33,7 @@ export function resolvePainterSourceMesh(mesh: THREE.Mesh): THREE.Mesh {
   }
   mesh.updateWorldMatrix(true, false);
   proxy.matrix.copy(mesh.matrixWorld);
+  proxy.matrix.decompose(proxy.position, proxy.quaternion, proxy.scale);
   proxy.matrixWorld.copy(mesh.matrixWorld);
   proxy.matrixAutoUpdate = false;
   proxy.userData = mesh.userData;
