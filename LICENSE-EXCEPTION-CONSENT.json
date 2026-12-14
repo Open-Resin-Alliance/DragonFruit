@@ -16,14 +16,23 @@
     {
       "name": "Aaron Rubenstein",
       "accounts": [
-        "AJRubenstein",
+        "AJRubenstein"
+      ],
+      "emails": [
+        "46571410+AJRubenstein@users.noreply.github.com"
+      ],
+      "commits": 550,
+      "consented": null
+    },
+    {
+      "name": "Aaron Baca",
+      "accounts": [
         "aaron1138"
       ],
       "emails": [
-        "46571410+AJRubenstein@users.noreply.github.com",
         "179084298+aaron1138@users.noreply.github.com"
       ],
-      "commits": 782,
+      "commits": 232,
       "consented": null
     },
     {
@@ -46,11 +55,20 @@
       "emails": [
         "sinxiv@proton.me",
         "29101872+SinXIV@users.noreply.github.com",
-        "root@DragonFruit.shoval.network",
+        "root@DragonFruit.shoval.network"
+      ],
+      "commits": 199,
+      "consented": null
+    },
+    {
+      "name": "Shoval",
+      "accounts": [],
+      "emails": [
         "shobobi10@gmail.com"
       ],
-      "commits": 202,
-      "consented": null
+      "commits": 3,
+      "consented": null,
+      "note": "Distinct commit identity from SinXIV; the same person would fold this into the row above"
     },
     {
       "name": "TableflipFoundry (Ty Mansfield)",
