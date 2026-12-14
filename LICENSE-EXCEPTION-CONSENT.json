@@ -28,12 +28,15 @@
     },
     {
       "name": "David Martinez Moreno",
-      "accounts": [],
+      "accounts": [
+        "Jo-Con-El"
+      ],
       "emails": [
         "ender.altaboxes@gmail.com"
       ],
       "commits": 865,
-      "consented": null
+      "consented": null,
+      "note": "matched by author-email search"
     },
     {
       "name": "Shoval (SinXIV)",
@@ -91,7 +94,8 @@
         "luis@tragnenhelmgroup.de"
       ],
       "commits": 14,
-      "consented": null
+      "consented": null,
+      "note": "commits appear only on a maintainer's branches, co-authored by an AI agent, and are linked to no GitHub account — likely a placeholder identity; needs confirmation from the maintainer who directed them"
     },
     {
       "name": "KPhillips152 / tforik55",
@@ -112,7 +116,8 @@
         "michiel@bruijn.nu"
       ],
       "commits": 7,
-      "consented": null
+      "consented": null,
+      "note": "same as Luis"
     },
     {
       "name": "craigsturgess",
@@ -204,12 +209,15 @@
     },
     {
       "name": "Aysajan Eziz",
-      "accounts": [],
+      "accounts": [
+        "AysajanE"
+      ],
       "emails": [
         "aeziz@northset.ai"
       ],
       "commits": 1,
-      "consented": null
+      "consented": null,
+      "note": "matched by author-email search"
     },
     {
       "name": "Jonathan Amponsah (mgalore)",
