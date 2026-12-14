@@ -1,0 +1,257 @@
+{
+  "phrase": "I consent to the additional permission in LICENSE-EXCEPTION for my contributions to DragonFruit.",
+  "note": "One row per copyright holder, grouped by commit identity. A holder has consented when a comment on the consent pull request, from one of their accounts, contains the phrase; or when 'consented' records the date and a link, for consent given by email. Entries with no accounts must be resolved before the check can pass.",
+  "holders": [
+    {
+      "name": "Paul Skapczyk",
+      "accounts": [
+        "PaulGD03"
+      ],
+      "emails": [
+        "paulskapczyk@gmail.com"
+      ],
+      "commits": 2332,
+      "consented": null
+    },
+    {
+      "name": "Aaron Rubenstein",
+      "accounts": [
+        "AJRubenstein",
+        "aaron1138"
+      ],
+      "emails": [
+        "46571410+AJRubenstein@users.noreply.github.com",
+        "179084298+aaron1138@users.noreply.github.com"
+      ],
+      "commits": 782,
+      "consented": null
+    },
+    {
+      "name": "David Martinez Moreno",
+      "accounts": [],
+      "emails": [
+        "ender.altaboxes@gmail.com"
+      ],
+      "commits": 865,
+      "consented": null
+    },
+    {
+      "name": "Shoval (SinXIV)",
+      "accounts": [
+        "SinXIV"
+      ],
+      "emails": [
+        "sinxiv@proton.me",
+        "29101872+SinXIV@users.noreply.github.com",
+        "root@DragonFruit.shoval.network",
+        "shobobi10@gmail.com"
+      ],
+      "commits": 202,
+      "consented": null
+    },
+    {
+      "name": "TableflipFoundry (Ty Mansfield)",
+      "accounts": [
+        "TableflipFoundry"
+      ],
+      "emails": [
+        "tableflipfoundry@gmail.com"
+      ],
+      "commits": 57,
+      "consented": null
+    },
+    {
+      "name": "DevMiner",
+      "accounts": [
+        "DevMiner"
+      ],
+      "emails": [
+        "devminer@devminer.xyz"
+      ],
+      "commits": 36,
+      "consented": null
+    },
+    {
+      "name": "Magistr",
+      "accounts": [
+        "umag"
+      ],
+      "emails": [
+        "i+gh@aopab.art",
+        "i+jj@aopab.art",
+        "2269529+umag@users.noreply.github.com"
+      ],
+      "commits": 34,
+      "consented": null
+    },
+    {
+      "name": "Luis",
+      "accounts": [],
+      "emails": [
+        "luis@tragnenhelmgroup.de"
+      ],
+      "commits": 14,
+      "consented": null
+    },
+    {
+      "name": "KPhillips152 / tforik55",
+      "accounts": [
+        "KPhillips152",
+        "tforik55"
+      ],
+      "emails": [
+        "phillkev@gmail.com"
+      ],
+      "commits": 18,
+      "consented": null
+    },
+    {
+      "name": "Michiel Bruijn",
+      "accounts": [],
+      "emails": [
+        "michiel@bruijn.nu"
+      ],
+      "commits": 7,
+      "consented": null
+    },
+    {
+      "name": "craigsturgess",
+      "accounts": [
+        "craigsturgess"
+      ],
+      "emails": [
+        "craig.sturgess@gmail.com"
+      ],
+      "commits": 5,
+      "consented": null
+    },
+    {
+      "name": "ColumbusLabs",
+      "accounts": [
+        "ColumbusLabs"
+      ],
+      "emails": [
+        "287001685+ColumbusLabs@users.noreply.github.com"
+      ],
+      "commits": 5,
+      "consented": null
+    },
+    {
+      "name": "pattonwebz (William Patton)",
+      "accounts": [
+        "pattonwebz"
+      ],
+      "emails": [
+        "will@pattonwebz.com"
+      ],
+      "commits": 4,
+      "consented": null
+    },
+    {
+      "name": "tslater2006",
+      "accounts": [
+        "tslater2006"
+      ],
+      "emails": [
+        "tslater2006@gmail.com"
+      ],
+      "commits": 3,
+      "consented": null
+    },
+    {
+      "name": "Pascal Krumme",
+      "accounts": [
+        "pkElectronics"
+      ],
+      "emails": [
+        "pascalkrumme@gmail.com"
+      ],
+      "commits": 3,
+      "consented": null
+    },
+    {
+      "name": "Barasatii",
+      "accounts": [
+        "Barasatii"
+      ],
+      "emails": [
+        "norman.s.sloane@gmail.com"
+      ],
+      "commits": 2,
+      "consented": null
+    },
+    {
+      "name": "gen1nh",
+      "accounts": [
+        "gen1nh"
+      ],
+      "emails": [
+        "genisson465@gmail.com"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "ailife8881",
+      "accounts": [
+        "ailife8881"
+      ],
+      "emails": [
+        "ailife8881@gmail.com"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "Aysajan Eziz",
+      "accounts": [],
+      "emails": [
+        "aeziz@northset.ai"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "Jonathan Amponsah (mgalore)",
+      "accounts": [
+        "mgalore"
+      ],
+      "emails": [
+        "82057176+mgalore@users.noreply.github.com"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "MalibThalion",
+      "accounts": [
+        "MalibThalion"
+      ],
+      "emails": [
+        "23219079+MalibThalion@users.noreply.github.com"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "Calvin Schulze",
+      "accounts": [
+        "CalvinSchulze"
+      ],
+      "emails": [
+        "15137329+CalvinSchulze@users.noreply.github.com"
+      ],
+      "commits": 1,
+      "consented": null
+    },
+    {
+      "name": "Ada Phillips",
+      "accounts": [],
+      "emails": [
+        "ragwafire99@gmail.com"
+      ],
+      "commits": 1,
+      "consented": null
+    }
+  ]
+}

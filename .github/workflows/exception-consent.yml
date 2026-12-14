@@ -1,0 +1,66 @@
+name: Exception consent
+
+# Gates the pull request that adopts LICENSE-EXCEPTION: every copyright holder
+# listed in LICENSE-EXCEPTION-CONSENT.json must have consented, either by
+# commenting the agreed phrase on that pull request or by a recorded consent
+# in the manifest.
+
+on:
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  consent:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request != null
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Evaluate consent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          api="repos/${REPO}"
+          sha=$(gh api "${api}/pulls/${PR}" --jq .head.sha)
+
+          if ! gh api "${api}/pulls/${PR}/files" --paginate --jq '.[].filename' \
+              | grep -qx 'LICENSE-EXCEPTION'; then
+            echo "not an exception pull request; nothing to gate"
+            gh api -X POST "${api}/statuses/${sha}" \
+              -f state=success -f context=consent/exception \
+              -f description='not an exception pull request' >/dev/null
+            exit 0
+          fi
+
+          gh api "${api}/contents/LICENSE-EXCEPTION-CONSENT.json?ref=${sha}" \
+            --jq .content | base64 -d > manifest.json
+          gh api "${api}/issues/${PR}/comments" --paginate \
+            --jq '.[] | {login: .user.login, body: .body}' > comments.json
+
+          read -r have need missing < <(python3 scripts/exception-consent.py manifest.json comments.json)
+
+          if [ "${have}" = "${need}" ]; then
+            state=success
+            description="all ${need} copyright holders consented"
+          else
+            state=failure
+            description="${have}/${need} consented; awaiting: ${missing}"
+          fi
+
+          gh api -X POST "${api}/statuses/${sha}" \
+            -f state="${state}" -f context=consent/exception \
+            -f description="${description}" >/dev/null
+          echo "${description}"
+          [ "${state}" = success ]
