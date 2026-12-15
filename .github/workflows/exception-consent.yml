@@ -76,17 +76,15 @@ jobs:
             -f state="${state}" -f context=consent/exception \
             -f description="${summary}" >/dev/null
 
-          # One comment, kept current, so the checklist never scrolls away.
-          comment_id=$(gh api "${api}/issues/${PR}/comments" --paginate \
-            --jq '.[] | select(.body | startswith("<!-- exception-consent-checklist -->")) | .id' \
-            | head -1)
-          if [ -n "${comment_id}" ]; then
-            gh api -X PATCH "${api}/issues/comments/${comment_id}" \
-              -F body=@checklist.md >/dev/null
-          else
-            gh api -X POST "${api}/issues/${PR}/comments" \
-              -F body=@checklist.md >/dev/null
-          fi
+          # One comment, always the newest on the thread: remove the previous
+          # copy and post a fresh one, so the checklist stays in view instead of
+          # being buried under the consent comments it reports on.
+          for comment_id in $(gh api "${api}/issues/${PR}/comments" --paginate \
+              --jq '.[] | select(.body | startswith("<!-- exception-consent-checklist -->")) | .id'); do
+            gh api -X DELETE "${api}/issues/comments/${comment_id}" >/dev/null
+          done
+          gh api -X POST "${api}/issues/${PR}/comments" \
+            -F body=@checklist.md >/dev/null
 
           echo "${summary}"
           [ "${state}" = success ]
