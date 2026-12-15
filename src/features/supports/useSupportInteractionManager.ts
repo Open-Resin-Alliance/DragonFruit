@@ -35,6 +35,7 @@ import { withCleanup } from '@/utils/compilerControlFlow';
 
 interface SupportInteractionOptions {
   mode: SupportMode;
+  activeModelId?: string | null;
 }
 
 
@@ -47,8 +48,17 @@ export function resolveSupportCategoryFromSnapshot(id: string) {
   return getSupportTypeOf(id);
 }
 
-function collectAllSupportIds() {
-  return Object.keys(getSupports());
+/**
+ * Support mode works on one model at a time, so Select All is scoped to it. A
+ * cross-model brace follows the single model its `modelId` names, as it does
+ * everywhere else.
+ */
+export function collectAllSupportIds(modelId: string | null) {
+  const entries = Object.entries(getSupports());
+  if (!modelId) return entries.map(([id]) => id);
+  return entries
+    .filter(([, entity]) => entity.modelId === modelId)
+    .map(([id]) => id);
 }
 
 /**
@@ -68,7 +78,7 @@ export function resolveSupportOwnerFromJointId(jointId: string) {
   return owner ? { category: owner.typeId, id: owner.id } : null;
 }
 
-export function useSupportInteractionManager({ mode }: SupportInteractionOptions) {
+export function useSupportInteractionManager({ mode, activeModelId = null }: SupportInteractionOptions) {
   // V2 Trunk Placement
   const trunkPlacementV2 = useTrunkPlacementV2();
   const branchPlacement = useBranchPlacement();
@@ -103,6 +113,11 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
 
   const altDownRef = useRef(false);
   const deletingRef = useRef(false);
+  // Read by the key handler, whose listeners are bound once per mode.
+  const activeModelIdRef = useRef(activeModelId);
+  useEffect(() => {
+    activeModelIdRef.current = activeModelId;
+  }, [activeModelId]);
 
   // V2 Joint Creation State
   useJointCreationHotkey(mode);
@@ -429,8 +444,7 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
       }
 
       if ((ctrlKey || metaKey) && key.toLowerCase() === 'a') {
-        const allSupportIds = collectAllSupportIds();
-        selectSupportIds(allSupportIds);
+        selectSupportIds(collectAllSupportIds(activeModelIdRef.current));
         return;
       }
 
