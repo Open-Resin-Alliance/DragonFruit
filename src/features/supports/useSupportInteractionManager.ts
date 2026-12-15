@@ -49,9 +49,7 @@ export function resolveSupportCategoryFromSnapshot(id: string) {
 }
 
 /**
- * Support mode works on one model at a time, so Select All is scoped to it. A
- * cross-model brace follows the single model its `modelId` names, as it does
- * everywhere else.
+ * Support mode works on one model at a time, so Select All selects all supports for the selected model
  */
 export function collectAllSupportIds(modelId: string | null) {
   const entries = Object.entries(getSupports());
