@@ -10,6 +10,7 @@ contains the agreed phrase.
 
 import json
 import sys
+from datetime import datetime, timezone
 
 MARKER = "<!-- exception-consent-checklist -->"
 
@@ -55,7 +56,9 @@ def render(manifest, rows):
         lines.append(f"| {r['name']} | {handle(r['holder'])} | {'yes' if r['ok'] else ''} |")
     lines += [
         "",
-        "<sub>Updated automatically on every comment and push. "
+        "<sub>Updated "
+        f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}. "
+        "Rewritten on every comment and push. "
         "Consent given by email is recorded in `LICENSE-EXCEPTION-CONSENT.json`.</sub>",
     ]
     return "\n".join(lines) + "\n"
