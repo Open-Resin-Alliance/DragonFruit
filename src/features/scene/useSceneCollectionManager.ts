@@ -6466,6 +6466,9 @@ export function useSceneCollectionManager() {
         if (normalizedPayloads.length === 0) {
           throw new Error(`Plugin "${pluginImport.pluginId}" returned an unsupported scene payload.`);
         }
+        if (normalizedPayloads.some((p) => !p.geometry.getIndex())) {
+          throw new Error(`Plugin "${pluginImport.pluginId}" returned a mesh without an index; scene imports take indexed meshes only.`);
+        }
 
         // A scene whose models were hollowed before export carries the cavity as a
         // second mesh, so the model alone slices filled. Ask before baking it in:
