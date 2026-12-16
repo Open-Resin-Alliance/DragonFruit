@@ -116,6 +116,43 @@ function renderedConeStart(cone: ContactCone): Vec3 {
 }
 
 /**
+ * True when any shaft segment of the built trunk enters the model. The router
+ * clears the column against the coarse collision grid, and a segment that
+ * threads a thin wall between its cells still renders through the part.
+ * Samples stop `skipFromSocketMm` below the socket: the contact cone owns that
+ * zone, and it is touching the model by design.
+ */
+function trunkSegmentsEnterModel(
+    segments: readonly Segment[],
+    rootTop: Vec3,
+    mesh: THREE.Mesh,
+    skipFromSocketMm: number,
+    shaftRadiusMm: number,
+): boolean {
+    const sdf = getOrCreateSDFCache(mesh);
+    const STEP_MM = 0.4;
+    let next = rootTop;
+    const tip = segments[segments.length - 1]?.topJoint?.pos;
+    for (const seg of segments) {
+        const start = seg.bottomJoint?.pos ?? next;
+        const end = seg.topJoint?.pos;
+        if (!end) break;
+        const len = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+        const steps = Math.max(1, Math.ceil(len / STEP_MM));
+        for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const x = start.x + (end.x - start.x) * t;
+            const y = start.y + (end.y - start.y) * t;
+            const z = start.z + (end.z - start.z) * t;
+            if (tip && skipFromSocketMm > 0 && Math.hypot(x - tip.x, y - tip.y, z - tip.z) < skipFromSocketMm) continue;
+            if (sdf.exactSignedDistanceAt(x, y, z, 2.0) < shaftRadiusMm) return true;
+        }
+        next = end;
+    }
+    return false;
+}
+
+/**
  * Exact cone-body check after the builder applies sizing overrides.
  *
  * The routing gate sees the unsized tip profile; this is the cone that actually
@@ -519,10 +556,17 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         socketJointId: socketJointId,
     };
 
+    const rootTopPos = {
+        x: basePos.x,
+        y: basePos.y,
+        z: basePos.z + diskHeight + coneHeight,
+    };
     const finalError: LimitationCode | undefined = error
         ?? (sizedConeClipsModel(contactCone, input.mesh)
             ? 'COLLISION_WITH_MODEL'
-            : undefined);
+            : input.mesh && trunkSegmentsEnterModel(createdSegments, rootTopPos, input.mesh, 0.2, shaftDiameter * 0.5)
+                ? 'COLLISION_WITH_MODEL'
+                : undefined);
 
     // Build Trunk
     const trunk: Trunk = {

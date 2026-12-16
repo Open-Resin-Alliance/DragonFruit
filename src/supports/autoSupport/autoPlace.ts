@@ -4978,6 +4978,45 @@ const HOST_SHAFT_CLEARANCE_MARGIN_MM = 0.15;
 const HOST_TIP_PULLBACK_MM = 0.35;
 
 /**
+ * Samples a built trunk's legs against the exact distance field. The collision
+ * SDF is a coarse grid, so a leg can thread a thin wall between its cells.
+ */
+function doglegLegEntersMesh(
+    trunk: {
+        segments: ReadonlyArray<{
+            bottomJoint?: { pos: Vec3 } | null;
+            topJoint?: { pos: Vec3 } | null;
+        }>;
+        contactCone?: { pos: Vec3 };
+    },
+    origin: Vec3,
+    mesh: THREE.Mesh,
+): boolean {
+    const sdf = getOrCreateSDFCache(mesh);
+    const tip = trunk.contactCone?.pos;
+    const STEP_MM = 0.4;
+    const TIP_PULLBACK_MM = 0.8;
+    let next = origin;
+    for (const seg of trunk.segments) {
+        const start = seg.bottomJoint?.pos ?? next;
+        const end = seg.topJoint?.pos;
+        if (!end) break;
+        const len = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+        const steps = Math.max(1, Math.ceil(len / STEP_MM));
+        for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const x = start.x + (end.x - start.x) * t;
+            const y = start.y + (end.y - start.y) * t;
+            const z = start.z + (end.z - start.z) * t;
+            if (tip && Math.hypot(x - tip.x, y - tip.y, z - tip.z) < TIP_PULLBACK_MM) continue;
+            if (sdf.exactSignedDistanceAt(x, y, z, 2.0) < 0) return true;
+        }
+        next = end;
+    }
+    return false;
+}
+
+/**
  * True when any shaft segment of a host support pierces the model mesh within
  * `radius + HOST_SHAFT_CLEARANCE_MARGIN_MM`. Checks each segment's actual
  * `bottomJoint -> topJoint` endpoints without pulling routed intermediate knees
@@ -4993,10 +5032,13 @@ function isHostShaftBlocked(
         contactCone?: { pos: Vec3 };
     },
     mesh: THREE.Mesh,
+    shaftOrigin?: Vec3,
 ): boolean {
     const tip = entity.contactCone?.pos;
     for (const seg of entity.segments) {
-        const start = seg.bottomJoint?.pos;
+        // The first segment of a plate-rooted trunk has no bottom joint; without
+        // the caller's origin that leg would never be checked against the mesh.
+        const start = seg.bottomJoint?.pos ?? (seg === entity.segments[0] ? shaftOrigin : undefined);
         const end = seg.topJoint?.pos;
         if (!start || !end) continue;
         let checkEnd = end;
@@ -5498,6 +5540,71 @@ function buildSilhouetteDoglegCore(params: {
     const modelRoots = rootPoints ?? Object.values(draftForRoots.roots)
         .filter((r) => r.modelId === candidate.modelId)
         .map((r) => ({ x: r.transform.pos.x, y: r.transform.pos.y }));
+    const doglegShaftRadius = (doglegOverrides.shaftDiameterMm ?? activeSizingBand(autoSettings).shaftDiameterMm) * 0.5;
+    // A root under the tip needs no knee at all. Try that column first; the
+    // offset route below only exists because the column is usually taken.
+    const underTipBase = { x: socketPos.x, y: socketPos.y, z: rootTopZMm };
+    const underTipFree = modelRoots.every(
+        (r) => Math.hypot(r.x - underTipBase.x, r.y - underTipBase.y) >= MIN_TRUNK_SPACING_MM,
+    );
+    // The contact cone occupies the last few millimetres below the socket, so
+    // the column test starts under it instead of reading the model it hangs from.
+    const underTipCheckTop = {
+        x: socketPos.x,
+        y: socketPos.y,
+        z: Math.max(underTipBase.z + 0.5, socketPos.z - Math.max(2.0, compressedTipLen)),
+    };
+    if (
+        underTipFree
+        && !isShaftBlocked(underTipBase, underTipCheckTop, doglegShaftRadius + HOST_SHAFT_CLEARANCE_MARGIN_MM, resolvedMesh)
+    ) {
+        const straightBuilt = buildTrunkDataFromPlacement(
+            {
+                tipPos: candidate.tipPos,
+                tipNormal: candidate.tipNormal,
+                modelId: candidate.modelId,
+                mesh: resolvedMesh,
+                overrides: doglegOverrides,
+                ignoreGrid: !gridEnabled,
+            },
+            {
+                basePos: { x: underTipBase.x, y: underTipBase.y, z: 0 },
+                joints: [],
+                socketPos,
+                coneAxis: effectiveConeAxis,
+            },
+        );
+        const straightRoot = straightBuilt.root;
+        const straightTrunk = straightBuilt.trunk;
+        if (!straightBuilt.error && straightTrunk && straightRoot) {
+            const straightRootTop: Vec3 = {
+                x: straightRoot.transform.pos.x,
+                y: straightRoot.transform.pos.y,
+                z: straightRoot.transform.pos.z + straightRoot.diskHeight + straightRoot.coneHeight,
+            };
+            const straightLeg = straightTrunk.segments[0];
+            const straightEnd = straightLeg?.topJoint?.pos;
+            const straightDeparture = straightEnd
+                ? memberDepartureAngleFromVerticalDeg(straightRootTop, straightEnd)
+                : Infinity;
+            const coneRejected = trunkContactConeRejectionMessage(straightTrunk.contactCone, candidate.id);
+            const cavityCrossed = cavityTester
+                && crossesCavityBoundary(
+                    rawCavityPaths(straightTrunk, straightRoot.transform.pos),
+                    cavityTester,
+                    candidate.modelId,
+                );
+            if (
+                !coneRejected
+                && !cavityCrossed
+                && straightDeparture <= synthesisMaxAngleDeg
+                && !isHostShaftBlocked(straightTrunk, resolvedMesh, straightRootTop)
+                && !doglegLegEntersMesh(straightTrunk, straightRootTop, resolvedMesh)
+            ) {
+                return { root: straightRoot, trunk: straightTrunk };
+            }
+        }
+    }
     const escapeRoute = findOffsetSilhouetteRoute(
         socketPos,
         resolvedMesh,
@@ -5554,7 +5661,12 @@ function buildSilhouetteDoglegCore(params: {
             return null;
         }
     }
-    if (isHostShaftBlocked(trunkBuilt.trunk, resolvedMesh)) {
+    if (isHostShaftBlocked(trunkBuilt.trunk, resolvedMesh, rootTop)) {
+        return null;
+    }
+    // The collision SDF is a coarse grid; a dogleg leg can thread a thin wall
+    // between its cells. Re-check every leg against the exact distance field.
+    if (doglegLegEntersMesh(trunkBuilt.trunk, rootTop, resolvedMesh)) {
         return null;
     }
     const rescuedTrunk = {
@@ -8305,7 +8417,8 @@ export function computeAutoSupportPlan(
                 ? resolved.normal
                 : (closestSurfaceNormal(resolvedMesh, island.contact) ?? resolved.normal);
             const inclinationDeg = Math.acos(Math.min(1, Math.abs(normal.z))) * (180 / Math.PI);
-            return inclinationDeg <= selfSupportDeg + 0.5;
+            // An up-facing contact is printed on the layer below it; no member can reach it.
+            return inclinationDeg <= selfSupportDeg + 0.5 && normal.z <= 0.1;
         });
         const dropped = before - islands.length;
         if (dropped > 0) {
