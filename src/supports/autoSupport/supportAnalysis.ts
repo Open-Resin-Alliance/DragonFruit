@@ -11,6 +11,8 @@ import { measurePoseStability, plateContactsFromStability, posedPositions } from
 import { buildSupportGraph, solveSupportFrameStress, type SupportFrameStressReport } from './supportGraphStress';
 import { evaluateToppleRisk, toppleRiskNeedsCoverage, type ToppleRiskReport } from './toppleRisk';
 import { FLOATING_Z_THRESHOLD_MM } from './supportStressReport';
+import { normalizeAutoSupportSettings, resolveIslandPlacementPolicy } from './settings';
+import { activeSizingBand } from './parameterSizing';
 
 export interface SupportAnalysisProgress {
     phase: string;
@@ -95,8 +97,27 @@ export function runSupportAnalysis(
     onProgress?.({ phase: 'Stability', done: 1, total: 1 });
 
     onProgress?.({ phase: 'Printability', done: 0, total: 1 });
+    // Same policy resolution as the placement run: printability skips the islands
+    // the run intentionally left uncovered.
+    const definedOverrides = payload.settingsOverride
+        ? Object.fromEntries(Object.entries(payload.settingsOverride).filter(([, v]) => v !== undefined))
+        : {};
+    const autoSettings = normalizeAutoSupportSettings({
+        ...(payload.appSettings?.autoSupport ?? {}),
+        ...definedOverrides,
+    });
+    const policyLayerHeightMm =
+        typeof payload.layerHeightMm === 'number' && Number.isFinite(payload.layerHeightMm) && payload.layerHeightMm > 0
+            ? payload.layerHeightMm
+            : 0.05;
+    const placementPolicy = resolveIslandPlacementPolicy({
+        ...autoSettings,
+        tipContactDiameterMm: activeSizingBand(autoSettings).tipContactDiameterMm,
+        layerHeightMm: policyLayerHeightMm,
+    });
     const printability = evaluatePrintability({
         islands: deserializeIslands(payload.islands),
+        placementPolicy,
         snapshot: payload.baseState,
         modelId: payload.modelId,
         areaPerSupportMm2,

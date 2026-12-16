@@ -199,6 +199,31 @@ test('the profile contributes peak peel and area-jump context, not the verdict',
     assert.equal(report.verdict, 'ready', 'a real peel peak does not fail a fully supported footprint');
 });
 
+test('islands the placement policy suppresses are not scored', () => {
+    const ledge = overhang('ledge', 10, square(0, 0, 1, 1, 10), {
+        overhangAngleDeg: 30,
+        maxCantileverStandoffMm: 0.1,
+        coreBackedFraction: 1,
+    });
+    const scored = evaluatePrintability({
+        islands: [ledge],
+        snapshot: emptyState(),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+    });
+    assert.equal(scored.regions.length, 1, 'without a policy the ledge is scored');
+
+    const skipped = evaluatePrintability({
+        islands: [ledge],
+        snapshot: emptyState(),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        placementPolicy: {},
+    });
+    assert.equal(skipped.regions.length, 0);
+    assert.equal(skipped.verdict, 'ready');
+});
+
 test('the model overlay is the Stefan adhesion only', () => {
     const noField = evaluatePrintability({
         islands: [overhang('o1', 10, square(0, 0, 3, 3, 10))],

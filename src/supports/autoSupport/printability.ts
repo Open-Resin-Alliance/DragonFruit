@@ -46,6 +46,11 @@ import { computeLoadBudget, type PlacedContact } from './loadBudget';
 import type { LoadBudgetReport } from './types';
 import type { RepresentativeLayerProfile } from './tractionOptimization';
 import { computePeelLayerSamples, type LayerPeelPoint } from './supportGraphStress';
+import {
+    selectIslandsForPlacement,
+    type IslandPlacementPolicySettings,
+    type ResolvedIslandPlacementPolicy,
+} from './settings';
 
 /** Footprint cells are the detector's 0.25 mm grid. */
 const FOOTPRINT_CELL_AREA_MM2 = 0.25 * 0.25;
@@ -150,6 +155,8 @@ export interface PrintabilityInput {
     frame?: { maxTipUtilizationPct: number; maxMemberUtilizationPct: number };
     /** Optional occluding mesh for the coverage test; omitted on the live path for speed. */
     mesh?: THREE.Mesh;
+    /** The placement policy the run used: islands it suppresses are not scored. */
+    placementPolicy?: Partial<IslandPlacementPolicySettings> | ResolvedIslandPlacementPolicy | null;
 }
 
 interface HoldingTip {
@@ -364,7 +371,12 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
  * edit, in the same debounce as the frame solve.
  */
 export function evaluatePrintability(input: PrintabilityInput): PrintabilityReport {
-    const { islands, snapshot, modelId, areaPerSupportMm2 } = input;
+    const { snapshot, modelId, areaPerSupportMm2 } = input;
+    // Islands the placement policy suppresses are intentionally uncovered: they are not
+    // scored and their demand is not charged to the load budget.
+    const islands = input.placementPolicy
+        ? selectIslandsForPlacement(input.islands, input.placementPolicy).selected
+        : input.islands;
     const { tips, contacts } = collectHoldingTips(snapshot, modelId);
     const tipIndex = new HoldingTipIndex(tips.map((t) => t.tip));
     const coverageTips = tips.map((t) => t.tip);
