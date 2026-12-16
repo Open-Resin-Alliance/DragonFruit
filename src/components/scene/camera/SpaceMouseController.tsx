@@ -11,6 +11,7 @@ import {
 import { ORTHO_MAX_RADIUS, ORTHO_MIN_RADIUS, applyOrthoFrustum, orthoAspectOf } from './orthoDolly';
 import { clearCursorPivotAnchor } from './orbitControlsPivot';
 import { getWindowFocused, retainWindowFocus } from './windowFocus';
+import { publishNewInputDevice } from '@/features/notifications/newInputDeviceStore';
 import { assignFields } from '@/utils/compilerControlFlow';
 
 type OrbitLikeControls = {
@@ -99,7 +100,6 @@ export function SpaceMouseController({
   fovDeg,
   onNavigationActiveChange,
   onNavigationFrame,
-  onNewDeviceDetected,
 }: {
   pivotPoint?: THREE.Vector3 | null;
   pivotCandidates?: THREE.Vector3[];
@@ -108,7 +108,6 @@ export function SpaceMouseController({
   fovDeg?: number;
   onNavigationActiveChange?: (active: boolean) => void;
   onNavigationFrame?: () => void;
-  onNewDeviceDetected?: (deviceId: string) => void;
 }) {
   const { camera, controls, scene } = useThree();
 
@@ -366,7 +365,7 @@ export function SpaceMouseController({
         } else {
           if (DEBUG_LOG) console.warn(`[3DMouse] Fallback device detected: "${candidate.id}" (${candidate.axes.length} axes). Block it in Settings → 3D Mouse if it is not a 3D mouse.`);
           if (!settings.blockedDeviceIds.includes(candidate.id)) {
-            onNewDeviceDetected?.(candidate.id);
+            publishNewInputDevice(candidate.id);
           }
         }
       }
