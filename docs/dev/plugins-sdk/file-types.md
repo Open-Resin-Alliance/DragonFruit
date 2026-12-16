@@ -47,17 +47,23 @@ transform in the same column-major layout three.js uses.
 ```text
 "DFIMPORT1"           9 bytes ASCII
 u32  modelCount       1..=4096
-per model (all optional except the counts):
+per model (all optional except the counts and indices):
   u32  metaLength
   utf8 meta           { "modelId": "part-1", "name": "Part One",
                         "transform": [16 floats, column major],
                         "positionCount": 3, "indexCount": 3,
                         "hasNormals": false }
   f32  positions      positionCount * 3     interleaved xyz
-  f32  normals        positionCount * 3     only when hasNormals
-  u32  indices        indexCount            only when indexCount > 0
+  f32  normals        positionCount * 3     only when hasNormals; skipped
+  u32  indices        indexCount            a positive multiple of 3
   utf8 support        supportLength bytes   only when supportLength > 0
 ```
+
+Every model is an indexed mesh: three indices per triangle into `positions`, with
+shared corners written once. A model with `indexCount` 0 (a bare triangle list) or
+a count that is not a multiple of 3 fails the import. A format that stores
+triangle lists, such as STL, welds identical corners before writing. The host
+skips any normals and builds the model from positions and indices alone.
 
 `support` is the host's internal support document: `roots`, `trunks`, `branches`,
 `leaves`, `braces`, `knots` and the optional collections, in DragonFruit's own
@@ -128,6 +134,7 @@ says the plugin built a model-only mesh and supplied supports separately.
 ## Why a process cannot return three.js objects
 
 The compiled-in tier's `handleFileTypeImport` runs in the webview and returns live
-`THREE.BufferGeometry` objects. A sideloaded plugin is a separate process, so the
+`THREE.BufferGeometry` objects, which must be indexed too: a geometry without an
+index fails the import. A sideloaded plugin is a separate process, so the
 contract is bytes plus a parser on the host side. That is the whole reason this
 container exists.
