@@ -8,11 +8,12 @@ import {
     SUPPORT_EDIT_REPLACE,
     SUPPORT_MULTI_DELETE,
 } from '../history/actionTypes';
+import { diffSupportStates } from '../history/supportDelta';
 import { pushSupportHistory } from '../history/supportHistory';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { addRoot, addSupportEntity, getSnapshot, removeSupportEntity, resetStore } from '../state';
 
-/** Actions whose payload is a before/after state pair. */
+/** Actions whose payload is the entities an edit changed. */
 const SNAPSHOT_ACTIONS = [
     SUPPORT_EDIT_REPLACE,
     SUPPORT_MULTI_DELETE,
@@ -39,7 +40,7 @@ test('every snapshot action restores its before state and replays its after', ()
             const before = getSnapshot();
             removeSupportEntity('trunk', 'trunk-1');
             const after = getSnapshot();
-            pushSupportHistory({ type, payload: { before, after } });
+            pushSupportHistory({ type, payload: { changes: diffSupportStates(before, after) } });
 
             undo();
             assert.equal(Object.keys(getSnapshot().trunks).length, 1, `${type}: undo restores the trunk`);

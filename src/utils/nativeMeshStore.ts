@@ -181,7 +181,7 @@ export function resultMeshId(commandResult: unknown, command: string): string {
   return meshId;
 }
 
-/** The store's counters: entries, bytes, peak, evictions and expired reads. */
+/** The store's counters: entries, bytes, peak, evictions, expired reads, and the packed and spilled tiers. */
 export interface NativeMeshStoreStats {
   entries: number;
   bytes: number;
@@ -189,6 +189,12 @@ export interface NativeMeshStoreStats {
   budgetBytes: number;
   evictions: number;
   expiredReads: number;
+  /** Budget bytes held by packed meshes. */
+  packedBytes: number;
+  /** Disk bytes held by spilled meshes. */
+  spilledBytes: number;
+  packs: number;
+  spills: number;
 }
 
 export function nativeMeshStoreStats(core: TauriCoreModule): Promise<NativeMeshStoreStats> {

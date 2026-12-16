@@ -19,7 +19,7 @@ Three layers:
    payload type via a generic map, so a push can't drift from the handler that
    inverts it.
 3. **Domain modules** — e.g. `src/supports/history/`, `src/features/mesh-smoothing/history/`,
-   the scene snapshot registry in `src/features/scene/useSceneCollectionManager.ts`.
+   the scene delta registry in `src/features/scene/useSceneCollectionManager.ts`.
 
 Types live in `src/history/types.ts`:
 
@@ -83,19 +83,71 @@ The `createTypedHistory` API is exactly `push` and `register`. Clearing and
 subscribing go directly on the store: `clearHistory()`, `subscribeHistory`,
 `subscribeHistoryOperations`, `subscribeHistoryDebug`. `peekUndo()` returns the
 entry the next undo would pop, for code that has to know whether its own last
-push is still on top.
+push is still on top; `peekHistoryStacks()` returns both stacks, bottom to top,
+for code that ranks entries by their distance from the cursor. Both return the
+stacks' own entries: read them, never mutate them.
 
 Payloads are `structuredClone`d on every push and every stack hop, so typed
 arrays (`Float32Array`, `Uint32Array`) survive and callers may mutate after
-pushing.
+pushing. A push with `{ payloadOwned: true }` skips the clone: use it only for a
+payload nothing else will mutate.
 
-A domain may defer its own pushes: `pushSupportEditHistory` queues its
-before/after pair and pushes it when the main thread idles, because the store
-clones each payload it keeps and that is tens of milliseconds on a large scene.
-Deferring is invisible to everyone else — a queued entry captures its snapshots
-immediately, and `registerPendingHistorySource` lets the store drain the queue
-before any other push and drop it on `clearHistory`, so stack order still
-follows real time.
+### Byte budget and discards
+
+A push may pass `{ bytes }`: what the entry keeps alive, its payload and any
+side registry it points into together. The store sums `bytes` over both stacks
+and, after each push, discards the oldest undo entries until the sum fits
+`MAX_HISTORY_BYTES_DESKTOP` (4 GiB, under Tauri) or `MAX_HISTORY_BYTES_WEB`
+(512 MiB). It always keeps the newest entry. There is no entry-count limit.
+
+An entry is *discarded* when the store drops it for good: a budget eviction, a
+redo entry cleared by a new push, an entry its handler declined, `clearHistory`,
+`discardHistoryEntries`, or a push made while pushes are suppressed. A domain
+whose entries hold anything outside the payload frees it in a discard callback:
+
+```ts
+const history = createTypedHistory<DomainHistoryPayloadMap>(LABELS, {
+  onDiscard: (type, payload) => registry.delete(payload.key),
+});
+history.push({ type: DO_THING, payload: { key } }, { payloadOwned: true, bytes: estimate(key) });
+```
+
+`onDiscard` is `registerHistoryDiscard(type, callback)` for every type in the
+labels. `discardHistoryEntries(match)` removes every entry on either stack that
+`match` selects and returns how many went; a handler that finds its step's data
+gone after it already reported success uses it to drop the step.
+
+### Suppressing pushes
+
+`suppressHistoryPushes()` returns a release function. Until every caller has
+released, each push is discarded instead of landing. A caller that records one
+step for a whole operation suppresses the pushes its inner calls make, diffs the
+state before and after, and pushes that diff once it has released.
+
+```ts
+const release = suppressHistoryPushes();
+try {
+  runOperationThatPushesInternally();
+} finally {
+  release();
+}
+pushDomainHistory({ type: DO_THING, payload: diff(before, after) });
+```
+
+### Support edits as entity deltas
+
+`SUPPORT_EDIT_REPLACE`, `SUPPORT_MULTI_DELETE`, `SUPPORT_AUTO_BRACE_REPLACE` and
+`SUPPORT_AUTO_PLACE` carry `{ changes }`: the entities that differ between the
+state before and after the edit, from `diffSupportStates` in
+`src/supports/history/supportDelta.ts`. The support store is copy-on-write, so an
+unchanged entity is the same object in both states and a changed one keeps its
+previous object; the diff compares by identity and holds entities by reference,
+without copying. `pushSupportDelta` diffs, skips an edit that changed nothing, and
+pushes with `bytes` of `SUPPORT_ENTITY_BYTES` per change. The handler writes one
+side back with `applySupportEntityChanges` in `src/supports/state.ts`, which
+leaves every untouched collection's identity alone. Capture the before-state as
+the live state (`getSnapshot()`), never a `cloneSupportState` copy: a deep copy
+shares no entity with the edited state, so every entity would count as changed.
 
 ## Dispatch semantics
 
@@ -223,60 +275,94 @@ Three payload patterns exist:
   A stroke over faces longer than the brush is the exception: it splits them first
   (`refineUnderStroke`), which changes the triangles, so it lands as a snapshot step
   through `replaceModelGeometry` instead, under the same "Brush stroke" label.
-- **Snapshot references** — whole-scene actions push a `{ key }` pointing into
-  `sceneSnapshotRegistry` (in `useSceneCollectionManager.ts`), which stores the
-  heavy `{ before, after }` pairs with a 200-entry + ~300 MB-eviction budget.
+- **Scene deltas** — whole-scene actions push a `{ key }` pointing into
+  `sceneDeltaRegistry` (in `useSceneCollectionManager.ts`), which holds what the
+  step changed (see **Scene deltas** below).
 
 **A move is a delta, not a copy.** A transform step stores the model's before and
-after transform as `supportMoves` on the pair, and the history handler replays
-`transformSupportsForModel` (inverse on undo) instead of restoring a support
-state. The old path deep-cloned the whole support store twice per commit — tens
-of thousands of entities on a supported plate — which was the bulk of the
-pointerup stall on a drag. Only a caller that also changes support *content*
-(an explicit `supportBefore`/`supportAfter`) still takes the snapshot path. The
-same rule makes a transform pair cost no history budget: the geometry it shares
-with the live scene is not history memory, so the estimator skips live geometry
-and the pair never triggers a spill.
+after transform as `supportMoves` on the delta, and the history handler replays
+`transformSupportsForModel` (inverse on undo) instead of restoring support
+entities. Only a caller that also changes support *content* (an explicit
+`supportBefore`/`supportAfter`) records entity changes.
 
-### Disk-backed geometry spill
+### Scene deltas
 
-A scene snapshot keeps its model objects, transforms and support state in RAM,
-but the geometry arrays can be moved to a **scratch store**
-(`src/features/scene/sceneSnapshotSpill.ts`): one file per history key in
-`dragonfruit-undo/`. The desktop app writes it from Rust (`src-tauri/src/undo_spill.rs`,
-under the system temp dir); a browser uses the origin private file system.
-The desktop app does not use the origin private file system because WebKit has no
-`FileSystemFileHandle.createWritable()` before Safari 26: in the WKWebView of
-macOS 12 to 15 every spill threw and each entry kept a whole scene in RAM.
-Only `BufferGeometry` attributes and indices, plus the pair's **support state**
-(JSON), move; model IDs, transforms, plates and printer stay in the pair, so the
-existing `applySceneSnapshot` restore path does not change.
+A scene step stores only what changed. `src/features/scene/sceneHistoryDelta.ts`
+holds the pure part:
 
-The support state matters as much as the meshes on a supported plate: a delete
-of a 20-model scene carries ~20,000 entities, and the pair holds its own deep
-copy. It is written verbatim (the per-type views *and* the canonical `supports`
-map). Do not reduce it to `supports`: the primitive collections (`roots`,
-`knots`) only exist as properties, and readers expect the views before the state
-reaches the store.
+- `SceneState` — models, active model, selection, and optionally plates, printer
+  and support store, all by reference.
+- `SceneDelta` — `changed` (per model, only the fields that differ, transforms
+  compared by value), `added` and `removed` (the model and its index), and, when
+  they differ, `selection`, `plates`, `printer`, `support` (entity changes from
+  `diffSupportStates`), `supportMoves`, `modifiers`, a `setting` (build volume or
+  plate layout) and a `mirror` operation.
+- `diffSceneStates(before, after)`, `isEmptySceneDelta`, `applyModelDelta(models,
+  delta, direction)`, `deltaGeometries(delta)` (the meshes the step keeps
+  reachable) and `estimateSceneDeltaBytes`, which is what the step charges the
+  history byte budget: the geometry no live model holds, 700 bytes per support
+  entity and 1 KB per model record.
 
-- Snapshots spill when the registry's in-RAM geometry estimate exceeds the
-  ~300 MB budget. A model delete spills its entry immediately: the undo pair is
-  the only thing still holding the deleted meshes, so waiting for the budget
-  would keep a deleted model's geometry resident. Undo stays available;
-  rehydration reads the arrays back asynchronously.
-- A geometry still referenced by a live model, the clipboard or another
-  snapshot is not released, so sharing is preserved. The delete path passes the
-  surviving model list explicitly, because the scene ref has not committed yet
-  and the deleted models would still count as live.
-- Rehydration is lazy: the history handler applies the snapshot inside the
-  `before`/`after` pair after the scratch file is read. Missing scratch data
-  declines the restore rather than applying a half-empty mesh.
+`pushSceneSnapshotHistory(before, after, …)` keeps its snapshot signature and diffs
+the two snapshots; `pushSceneDelta(delta, description, modelId?)` pushes a delta a
+caller built itself. Both push nothing for an empty delta. `applySceneDelta` writes
+one side back: modifiers, setting, colours, models, selection, printer, plates,
+then supports (or a reset when no model is left).
+
+History is linear: every write that changes the scene is a step, so a delta
+always applies to the state it was recorded against. Writes that used to bypass
+history — imports, a build volume edit, a plate layout change, Scan for supports
+and Undo repairs — push steps of their own. Every model write in the scene
+manager goes through `commitModels`, which updates `modelsRef` before React
+commits, so a step taken right after a write sees it.
+
+The scene domain's `onDiscard` removes the registry entry, releases its lease
+(below) and, on an idle callback, releases the geometry no live model, clipboard
+entry or remaining step still holds. `getSceneHistoryBytes()` reports the
+registry's total for the history debug panel.
+
+### Scene transactions
+
+An operation that makes many inner writes and pushes — an import that splits
+supports, an autosave restore — runs inside `runSceneTransaction(run)`.
+It captures the scene, suppresses pushes while `run` works, captures the scene
+again and pushes the diff under the label `run` returns (`null` pushes nothing).
+Transactions nest; only the outermost one records. `loadFiles`, `importSceneFile`
+and `importSceneFiles` are transactions. `importSceneFile(file, { suppressHistory:
+true })` restores without a step and then clears the history, which is how the
+autosave recovery starts with an empty stack.
+
+### Cooling mesh steps
+
+In the desktop app, a step's meshes leave the JS heap once they are not near the
+undo cursor. After every push of a mesh step and after every warm-up,
+`coolOlderMeshSteps` ranks the mesh steps by distance from the cursor (undo
+entries 0, 2, 4… from the top, redo entries 1, 3, 5…) and keeps the
+`HOT_MESH_STEPS` (two) nearest in JS. `coolStep` uploads each of the others'
+meshes that no live model, clipboard entry or hot step holds, pins them in the
+native store under the lease `history:<key>` (`pinResidentMeshes` in
+`src/utils/residentMesh.ts`), then drops their position and index
+(`releasePositionAndIndex` in `src/utils/releaseGeometry.ts`); every other
+attribute stays. The store packs and spills pinned meshes under pressure (see
+[Native Mesh Store](native-mesh-store.md), **Pinned meshes**).
+
+Undo or redo of a cold step goes through `warmStep`, which reads the meshes back,
+restores the arrays and the resident record, rebuilds the BVH where there was
+one and unpins. Steps that need a warm-up, or a mirror, are applied in order on
+one promise chain, so a fast undo after them cannot overtake them. A step whose
+meshes the store lost is discarded with a `[SceneHistory] step data is gone`
+warning instead of being counted as applied. The web build does not cool: its
+geometry stays in JS and `MAX_HISTORY_BYTES_WEB` bounds it.
+
+### Releasing scene geometry
+
 - `releaseGeometryStorage` drops attributes, index, morph data, BVH and the
   centered-position cache. GPU disposal alone left the arrays alive behind
   stale fibers and render lists. It is only used for geometry nothing can draw
   any more: the deferred-disposal queue keeps its arrays (a swapped mesh can
-  still be in a render list for a frame), and eviction schedules the release on
-  an idle callback that re-checks the retained set before touching anything.
+  still be in a render list for a frame), and a discarded step schedules the
+  release on an idle callback that re-checks the retained set before touching
+  anything, and waits out any running scene transaction.
 - Prepare's merged support geometry is per model and is released when the model
   is deleted (the delete path calls `releasePrepareMergedSupportsFor`). The
   entry is re-pointed at an empty geometry before its buffers go: a stale view,
@@ -287,22 +373,14 @@ reaches the store.
 - The mesh chunk store is swept when the scene empties too, not only when models
   arrive; skipping the empty case retained every deleted model's compressed
   mesh (~150-200 MB on a loaded scene).
-- Scratch files are removed when an entry is evicted or rehydrated, a 4 GB
-  ceiling evicts the oldest spilled entries, and `pruneSpilledSceneSnapshots`
-  removes orphans on startup.
-
-Spill is best-effort: when there is no store (a browser without `createWritable`), the disk is full, or a geometry
-uses an unsupported layout (interleaved/morph attributes), the snapshot stays in
-memory and the old bounded-history behaviour applies.
 
 ### Plates on the scene snapshot
 
 Beds ride on the same snapshot as the models, so an entry that changes the plate
 list records them too: `captureSceneSnapshot` in
 `src/features/scene/useSceneCollectionManager.ts` takes `{ plates, activePlateId }`
-in its options, and `applySceneSnapshot` puts them back — a snapshot that carries
-no plates leaves the list exactly as it is, which is what every models-only entry
-wants.
+in its options, and `applySceneDelta` puts them back. Plates are compared only when
+both snapshots carry them, so a models-only entry leaves the list exactly as it is.
 
 `addPlate` and `removePlate` push such a snapshot. `removePlate` asks
 `deleteModels` for `{ pushHistory: false }` and pushes the single entry itself:
@@ -314,22 +392,22 @@ to the UI before it finishes.
 ### Printer on the scene snapshot
 
 Every snapshot records the printer it was taken under — `captureSceneSnapshot` always fills
-`printerProfileId` from the profile store, and `applySceneSnapshot` puts it back. The beds
-are spaced by the build volume, so an entry taken under one printer and undone under another
-would restore models against frames that never applied to them. `null` is no printer; a
-snapshot with `undefined` was taken before this was recorded and leaves the profile alone.
+`printerProfileId` from the profile store, and `applySceneDelta` puts it back when it differs.
+The beds are spaced by the build volume, so an entry taken under one printer and undone under
+another would restore models against frames that never applied to them.
 
 Switching printers is a step of its own, pushed by the layout effect in
 `useSceneCollectionManager` that watches the profile. That effect is also what shifts the
 models with their beds when the cascade re-spaces them, and it remembers the footprint the
-beds were laid out on in `laidOutFootprintRef`. `applySceneSnapshot` moves that memory along
-with the restored printer: without it, restoring a snapshot would look like a printer switch
-and shift the models a second time. The one entry carries the beds and the models as well as
-the profile, so undo takes the printer, the beds and the models back together.
+beds were laid out on in `laidOutFootprintRef`. `applySceneDelta` moves that memory along
+with the restored printer: without it, restoring a step would look like a printer switch
+and shift the models a second time.
 
-Editing a profile's build volume is not a step. The profile itself is not part of the
-snapshot, only which one is active, so there is no earlier volume to return to; the models
-still shift when the cascade re-spaces the beds.
+Editing a profile's build volume, or the plate layout, is a step too when the scene has
+models: the delta carries a `setting` with the old and new value. Applying it writes the
+layout memory first and then the value (`updatePrinterProfile`, `saveMultiPlateSettings`),
+so the layout effects see nothing to redo and the models land exactly where the step put
+them.
 
 ### Geometry replacements with external modifiers
 
@@ -342,9 +420,11 @@ scene.replaceModelGeometry(modelId, hollowedGeometry, 'Apply Hollowing', {
 });
 ```
 
-The scene history handler restores the modifier store before the corresponding model snapshot. A first Apply records the draft it applied, blockers included, as its before-state (the draft edits are steps of their own), and Remove Hollowing deletes the hollowing field while retaining unrelated modifiers. Later panel edits can create a new unbaked hollowing draft; Apply commits that draft as baked geometry. Snapshot geometry remains available for redo; `useHollowingManager` and `prepareModelGeometry` discard only derived source, cavity, preview, and slice-preparation caches on reversal.
+The scene history handler restores the modifier store before the models. A first Apply records the draft it applied, blockers included, as its before-state (the draft edits are steps of their own), and Remove Hollowing deletes the hollowing field while retaining unrelated modifiers. Later panel edits can create a new unbaked hollowing draft; Apply commits that draft as baked geometry. Step geometry remains available for redo; `useHollowingManager` and `prepareModelGeometry` discard only derived source, cavity, preview, and slice-preparation caches on reversal.
 
-A tool that previews its change on the live model passes `historyBefore: { transform?, supportState? }` instead, so the step's before-state is the model as it was before the preview, and `transformAfter` so the final transform lands with the geometry in the same update and step. Mirror does this: the preview flips the transform (and X/Y move the supports), and the bake at the end of the session records one step back to the unmirrored model.
+A tool that previews its change on the live model passes `historyBefore: { transform?, supportState? }` instead, so the step's before-state is the model as it was before the preview, and `transformAfter` so the final transform lands with the geometry in the same update.
+
+Mirror records an operation rather than two meshes. It installs the baked mesh with pushes suppressed and then pushes `pushSceneDelta` with the transform change, the support changes and `mirror: { modelId, axes }`. Undo and redo mirror the model's current mesh again — `mirrorGeometryResident` in the desktop app, `bakeWithFlips` on the web — which restores the earlier mesh bit for bit, and then apply the rest of the delta. The step keeps no geometry.
 
 ### Mesh modifier edits
 
@@ -361,15 +441,15 @@ scene.setModelMeshModifiers(modelId, nextModifiers, {
 ```
 
 With `historyDescription`, `setModelMeshModifiers` in
-`src/features/scene/useSceneCollectionManager.ts` pushes a scene snapshot pair
-whose `modifierRecord` holds the modifiers before and after. Without it, the
+`src/features/scene/useSceneCollectionManager.ts` pushes a scene step whose
+`modifiers` holds the modifiers before and after. Without it, the
 write is not a step: use that for writes the app makes on its own (adopting a
 rotation stamp, resyncing to what Rust accepted), never for a user's edit.
 
 `merge` is for fields that report every keystroke and wheel notch. A write with
 `merge` folds into the previous step when that step has the same description,
 is for the same model, is less than a second old and is still on top of the
-undo stack (`peekUndo()`); the stored pair's after-state is updated in place.
+undo stack (`peekUndo()`); the step's after-modifiers are updated in place.
 Discrete actions — adding, moving or deleting a hole — never merge.
 
 An edit that also swaps the geometry (applying, removing or resetting holes)
