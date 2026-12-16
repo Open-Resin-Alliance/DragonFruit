@@ -406,7 +406,7 @@ import { resolveCompositeMaterialLabel, resolveMaterialFamilyNameLabel } from '@
 
 import type { ModelTransform, TransformMode } from '@/hooks/useModelTransform';
 import type { Segment, SupportMode } from '@/supports/types';
-import { VoxlSizeLimitError } from '@/features/scene/voxl';
+import { VoxlSizeLimitError, VoxlSourceChangedError } from '@/features/scene/voxl';
 import {
   useSceneAutosave,
   suppressSceneAutosave,
@@ -4502,11 +4502,17 @@ export default function Home() {
                     .map((row) => formatCompressedModelSize(_, row.name, (row.compressedBytes / (1024 * 1024)).toFixed(0)))
                     .join('\n'),
                 }
-              : {
-                  title: _(msg`Could not save the scene`),
-                  message: error instanceof Error ? error.message : String(error),
-                  detail: null,
-                },
+              : error instanceof VoxlSourceChangedError
+                ? {
+                    title: _(msg`Could not save the scene`),
+                    message: _(msg`The scene file was changed on disk after it was opened, so the original meshes or hollowing and hole snapshots of these models can no longer be saved.`),
+                    detail: error.modelNames.join('\n'),
+                  }
+                : {
+                    title: _(msg`Could not save the scene`),
+                    message: error instanceof Error ? error.message : String(error),
+                    detail: null,
+                  },
           );
         })
         .finally(() => {
@@ -10233,12 +10239,9 @@ export default function Home() {
     // on manifold failure, the entire stabilization retry cascade — for a
     // result the preview never renders, while also splitting the cache keys
     // so warmup-primed entries could never serve the live preview.
-    const {
-      sourceGeometry,
-      sourceGeometryKey,
-      options,
-      previewKey,
-    } = buildHollowPreviewRequest(activeModel);
+    const previewRequest = buildHollowPreviewRequest(activeModel);
+    if (!previewRequest) return;
+    const { sourceGeometry, sourceGeometryKey, options, previewKey } = previewRequest;
 
     if (hollowPreview && hollowPreview.modelId === activeModel.id && hollowPreview.previewKey === previewKey) {
       return;
