@@ -159,7 +159,6 @@ import {
 } from '@/utils/modelBounds';
 import { computeProjectedFootprintHull, computeProjectedFootprintSize } from '@/utils/modelFootprint';
 import { bytesToBase64, base64ToBytes } from '@/utils/base64';
-import { snapshotGeometryPositions, geometryFromSnapshot } from '@/utils/geometrySnapshot';
 import {
   getDirectionScaleFactor,
   getRadialScaleFactor,
@@ -188,7 +187,6 @@ import {
   serializeSingleHolePunchPlacement,
 } from '@/features/hole-punching/holePunchPersistence';
 import {
-  createGeometryFromPreviewPositions,
   disposeHollowPreviewCacheEntry,
   disposeHollowPreviewGeometryIfUncached,
 } from '@/features/hollowing/hollowingPreviewCache';

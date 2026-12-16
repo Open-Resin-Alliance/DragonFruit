@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::IndexedMesh;
 use serde::Serialize;
 
@@ -24,11 +25,7 @@ use crate::organic_cut_source::OrganicCutSource;
 /// holds another kind fails with `wrong_kind`.
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// A triangle soup: little-endian `f32`, nine per triangle, the layout every mesh command reads.
-    Soup(Vec<u8>),
-    /// A welded mesh a Rust command built and another Rust command will read, so it never
-    /// crosses the IPC: the mesh a loader keeps for the model's AO bake. About half the bytes
-    /// of the same mesh as a soup, and the reader skips the weld.
+    /// A welded mesh: what every mesh command reads and delivers. It crosses the IPC as DFIM.
     Indexed(Arc<IndexedMesh>),
     /// An operation's output that is not a mesh, as raw little-endian bytes: voxel centres
     /// (`f32`, three per voxel) or voxel indices (`u32`). The command that returns its id says
@@ -50,7 +47,6 @@ pub enum Session {
 /// An entry's kind, for `wrong_kind` errors and for readers that accept more than one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
-    Soup,
     Indexed,
     Buffer,
     HollowSession,
@@ -60,7 +56,6 @@ pub enum EntryKind {
 impl EntryKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            EntryKind::Soup => "triangle soup",
             EntryKind::Indexed => "indexed mesh",
             EntryKind::Buffer => "buffer",
             EntryKind::HollowSession => "hollow session",
@@ -72,7 +67,6 @@ impl EntryKind {
 impl Entry {
     pub fn kind(&self) -> EntryKind {
         match self {
-            Entry::Soup(_) => EntryKind::Soup,
             Entry::Indexed(_) => EntryKind::Indexed,
             Entry::Buffer(_) => EntryKind::Buffer,
             Entry::Session(Session::Hollow(_)) => EntryKind::HollowSession,
@@ -82,32 +76,17 @@ impl Entry {
 
     fn byte_len(&self) -> usize {
         match self {
-            Entry::Soup(bytes) | Entry::Buffer(bytes) => bytes.len(),
+            Entry::Buffer(bytes) => bytes.len(),
             Entry::Indexed(mesh) => indexed_byte_len(mesh),
             Entry::Session(Session::Hollow(source)) => source.byte_len(),
             Entry::Session(Session::OrganicCut(source)) => source.byte_len(),
         }
     }
 
-    /// The soup's bytes, or `None` for another kind.
-    pub fn soup_bytes(&self) -> Option<&[u8]> {
-        match self {
-            Entry::Soup(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
-
-    /// The bytes of an entry that is plain bytes (a soup or a buffer), or `None` for a session.
+    /// The bytes of a buffer, or `None` for another kind.
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
-            Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
-            Entry::Indexed(_) | Entry::Session(_) => None,
-        }
-    }
-
-    fn into_bytes(self) -> Option<Vec<u8>> {
-        match self {
-            Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
+            Entry::Buffer(bytes) => Some(bytes),
             Entry::Indexed(_) | Entry::Session(_) => None,
         }
     }
@@ -211,7 +190,7 @@ const REMEMBERED_EVICTIONS: usize = 4096;
 struct Slot {
     entry: Arc<Entry>,
     owner: Owner,
-    /// What the entry costs the budget: its size, or 0 for an uploaded soup (see
+    /// What the entry costs the budget: its size, or 0 for an uploaded mesh (see
     /// `finish_upload`), which the budget therefore never releases either.
     bytes: usize,
     last_used: u64,
@@ -300,9 +279,9 @@ impl MeshStore {
         inner.evict_over_budget(&id);
     }
 
-    /// Starts an upload of a triangle soup of about `total_bytes`, sent in chunks, and returns
-    /// the id its entry will have. It reserves `total_bytes` up front when it can, so the soup
-    /// is not copied as it grows; when it cannot, it starts empty and grows.
+    /// Starts an upload of a DFIM mesh of about `total_bytes`, sent in chunks, and returns the
+    /// id its entry will have. It reserves `total_bytes` up front when it can, so the bytes are
+    /// not copied as they grow; when it cannot, it starts empty and grows.
     pub fn begin_upload(&self, owner: Owner, total_bytes: usize) -> String {
         let mut bytes = Vec::new();
         if bytes.try_reserve_exact(total_bytes).is_err() {
@@ -333,8 +312,9 @@ impl MeshStore {
         Ok(upload.bytes.len() as u64)
     }
 
-    /// Finishes the upload `id`: what it received becomes a soup entry under that same id. A
-    /// soup that is not whole triangles is refused and the upload is gone.
+    /// Finishes the upload `id`: what it received is decoded as DFIM and becomes an indexed
+    /// mesh entry under that same id. Bytes that are not a valid mesh are refused and the
+    /// upload is gone.
     ///
     /// The entry costs the budget nothing. An upload is for one command to take straight away
     /// (the slice), so counting it would only release other entries to make room for one that
@@ -348,17 +328,19 @@ impl MeshStore {
             .map_err(|_| format!("upload '{id}' finished while a chunk was still arriving"))?
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
-        if upload.bytes.len() % 36 != 0 {
-            return Err(format!(
-                "upload '{id}': {} bytes is not a triangle soup (9 x f32 per triangle)",
-                upload.bytes.len()
-            ));
-        }
+        let mesh =
+            dfim::decode(&upload.bytes).map_err(|err| format!("mesh-store/bad-mesh: {err}"))?;
         let finished = FinishedUpload {
             mesh_id: id.to_string(),
             bytes: upload.bytes.len() as u64,
         };
-        self.insert(id.to_string(), upload.owner, Entry::Soup(upload.bytes), 0);
+        drop(upload.bytes);
+        self.insert(
+            id.to_string(),
+            upload.owner,
+            Entry::Indexed(Arc::new(mesh)),
+            0,
+        );
         Ok(finished)
     }
 
@@ -410,69 +392,50 @@ impl MeshStore {
         })
     }
 
-    /// Removes the triangle soup under `id` and returns its bytes as `take` does. An id of
-    /// another kind fails with `wrong_kind` and is left where it is.
-    pub fn take_soup(&self, id: &str) -> Result<Vec<u8>, StoreError> {
-        self.take_soup_counting_copies(id).map(|(bytes, _)| bytes)
-    }
-
-    /// `take_soup`, and whether it had to copy a soup an operation still held.
-    pub fn take_soup_counting_copies(&self, id: &str) -> Result<(Vec<u8>, bool), StoreError> {
-        {
-            let mut inner = self.lock();
-            match inner.slots.get(id) {
-                Some(slot) if slot.entry.kind() != EntryKind::Soup => {
-                    return Err(wrong_kind(id, EntryKind::Soup.as_str(), slot.entry.kind()));
-                }
-                Some(_) => {}
-                None => return Err(inner.miss(id)),
+    /// `wrong_kind` (entry left in place) unless `accepts` takes the entry under `id`.
+    fn check_kind(
+        &self,
+        id: &str,
+        expected: &'static str,
+        accepts: impl Fn(&Entry) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut inner = self.lock();
+        match inner.slots.get(id) {
+            Some(slot) if !accepts(&slot.entry) => {
+                Err(wrong_kind(id, expected, slot.entry.kind()))
             }
+            Some(_) => Ok(()),
+            None => Err(inner.miss(id)),
         }
-        let (entry, copied) = self.take_counting_copies(id)?;
-        let kind = entry.kind();
-        let bytes = entry
-            .into_bytes()
-            .ok_or_else(|| wrong_kind(id, EntryKind::Soup.as_str(), kind))?;
-        Ok((bytes, copied))
     }
 
-    /// The triangle soup under `id`, shared; `wrong_kind` when the id holds something else.
-    /// A caller that got `Ok` can rely on `soup_bytes()` being `Some`.
-    pub fn get_soup(&self, id: &str) -> Result<Arc<Entry>, StoreError> {
+    /// The indexed mesh under `id`, shared.
+    pub fn get_indexed(&self, id: &str) -> Result<Arc<IndexedMesh>, StoreError> {
         let entry = self.get(id)?;
-        match entry.kind() {
-            EntryKind::Soup => Ok(entry),
-            found => Err(wrong_kind(id, EntryKind::Soup.as_str(), found)),
+        match &*entry {
+            Entry::Indexed(mesh) => Ok(mesh.clone()),
+            other => Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
         }
     }
 
-    /// A copy of the bytes under `id`, which must be a soup or a buffer.
+    /// A copy of `id` as bytes: an indexed mesh as DFIM, a buffer as itself.
     pub fn read_bytes(&self, id: &str) -> Result<Vec<u8>, StoreError> {
         let entry = self.get(id)?;
-        entry
-            .bytes()
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| wrong_kind(id, BYTES_KINDS, entry.kind()))
+        match &*entry {
+            Entry::Indexed(mesh) => Ok(dfim::encode(mesh)),
+            Entry::Buffer(bytes) => Ok(bytes.clone()),
+            other => Err(wrong_kind(id, BYTES_KINDS, other.kind())),
+        }
     }
 
-    /// Removes `id`, which must be a soup or a buffer, and returns its bytes as `take` does. An
-    /// id of another kind is left where it is.
+    /// Removes `id` and returns it as `read_bytes` does; a session stays in place.
     pub fn take_bytes(&self, id: &str) -> Result<Vec<u8>, StoreError> {
-        {
-            let mut inner = self.lock();
-            match inner.slots.get(id) {
-                Some(slot) if slot.entry.bytes().is_none() => {
-                    return Err(wrong_kind(id, BYTES_KINDS, slot.entry.kind()));
-                }
-                Some(_) => {}
-                None => return Err(inner.miss(id)),
-            }
+        self.check_kind(id, BYTES_KINDS, |entry| !matches!(entry, Entry::Session(_)))?;
+        match self.take(id)? {
+            Entry::Indexed(mesh) => Ok(dfim::encode(&mesh)),
+            Entry::Buffer(bytes) => Ok(bytes),
+            other => Err(wrong_kind(id, BYTES_KINDS, other.kind())),
         }
-        let entry = self.take(id)?;
-        let kind = entry.kind();
-        entry
-            .into_bytes()
-            .ok_or_else(|| wrong_kind(id, BYTES_KINDS, kind))
     }
 
     /// Removes the indexed mesh under `id` and returns it. An id of another kind fails with
@@ -492,6 +455,17 @@ impl MeshStore {
             },
             None => Err(inner.miss(id)),
         }
+    }
+
+    /// `take_indexed` as an owned mesh, and whether it had to copy one an operation still held.
+    pub fn take_indexed_counting_copies(
+        &self,
+        id: &str,
+    ) -> Result<(IndexedMesh, bool), StoreError> {
+        Ok(match Arc::try_unwrap(self.take_indexed(id)?) {
+            Ok(mesh) => (mesh, false),
+            Err(shared) => ((*shared).clone(), true),
+        })
     }
 
     /// The hollowing session under `id`.
@@ -634,7 +608,7 @@ pub struct FinishedUpload {
 }
 
 /// What `read_bytes` and `take_bytes` accept, as a `wrong_kind` error names it.
-const BYTES_KINDS: &str = "triangle soup or buffer";
+const BYTES_KINDS: &str = "indexed mesh or buffer";
 
 fn wrong_kind(id: &str, expected: &'static str, found: EntryKind) -> StoreError {
     StoreError::WrongKind {
@@ -658,18 +632,22 @@ mod tests {
         Owner::Frontend(name.to_string())
     }
 
-    fn soup(len: usize, fill: u8) -> Entry {
-        Entry::Soup(vec![fill; len])
+    fn buffer(len: usize, fill: u8) -> Entry {
+        Entry::Buffer(vec![fill; len])
+    }
+
+    fn indexed(mesh: IndexedMesh) -> Entry {
+        Entry::Indexed(Arc::new(mesh))
     }
 
     #[test]
     fn each_put_gets_its_own_id_and_reads_back_its_own_bytes() {
         let store = MeshStore::new(1 << 20);
-        let a = store.put(client("c"), soup(36, 1));
-        let b = store.put(client("c"), soup(72, 2));
+        let a = store.put(client("c"), buffer(36, 1));
+        let b = store.put(client("c"), buffer(72, 2));
         assert_ne!(a, b);
-        assert_eq!(store.get(&a).unwrap().soup_bytes(), Some(&[1u8; 36][..]));
-        assert_eq!(store.get(&b).unwrap().soup_bytes(), Some(&[2u8; 72][..]));
+        assert_eq!(store.get(&a).unwrap().bytes(), Some(&[1u8; 36][..]));
+        assert_eq!(store.get(&b).unwrap().bytes(), Some(&[2u8; 72][..]));
         assert_eq!(store.stats().entries, 2);
         assert_eq!(store.stats().bytes, 108);
     }
@@ -677,7 +655,7 @@ mod tests {
     #[test]
     fn a_dropped_id_is_unknown_and_a_second_drop_is_not_an_error() {
         let store = MeshStore::new(1 << 20);
-        let a = store.put(client("c"), soup(36, 1));
+        let a = store.put(client("c"), buffer(36, 1));
         assert_eq!(store.drop_ids(&[a.clone()]), 1);
         assert_eq!(store.drop_ids(&[a.clone()]), 0);
         let err = store.get(&a).unwrap_err();
@@ -689,11 +667,11 @@ mod tests {
     #[test]
     fn going_over_budget_releases_the_least_recently_used_entry_and_says_expired() {
         let store = MeshStore::new(100);
-        let old = store.put(client("c"), soup(40, 1));
-        let used = store.put(client("c"), soup(40, 2));
+        let old = store.put(client("c"), buffer(40, 1));
+        let used = store.put(client("c"), buffer(40, 2));
         // Reading `old` makes `used` the least recently used one.
         store.get(&old).unwrap();
-        let new = store.put(client("c"), soup(40, 3));
+        let new = store.put(client("c"), buffer(40, 3));
 
         assert_eq!(store.get(&used).unwrap_err().code(), "expired");
         assert!(store.get(&old).is_ok());
@@ -708,28 +686,25 @@ mod tests {
     #[test]
     fn a_mesh_larger_than_the_budget_is_still_stored() {
         let store = MeshStore::new(10);
-        let big = store.put(client("c"), soup(36, 1));
-        assert_eq!(
-            store.get(&big).unwrap().soup_bytes().map(<[u8]>::len),
-            Some(36)
-        );
+        let big = store.put(client("c"), indexed(one_triangle()));
+        assert_eq!(store.get_indexed(&big).unwrap().triangles.len(), 1);
     }
 
     #[test]
     fn an_operation_holding_an_entry_keeps_it_through_an_eviction() {
         let store = MeshStore::new(50);
-        let a = store.put(client("c"), soup(40, 7));
+        let a = store.put(client("c"), buffer(40, 7));
         let held = store.get(&a).unwrap();
-        store.put(client("c"), soup(40, 8));
+        store.put(client("c"), buffer(40, 8));
         assert_eq!(store.get(&a).unwrap_err().code(), "expired");
-        assert_eq!(held.soup_bytes(), Some(&[7u8; 40][..]));
+        assert_eq!(held.bytes(), Some(&[7u8; 40][..]));
     }
 
     #[test]
     fn take_moves_the_bytes_out_when_nothing_else_holds_them() {
         let store = MeshStore::new(1 << 20);
-        let a = store.put(client("c"), soup(36, 4));
-        let ptr = store.get(&a).unwrap().soup_bytes().unwrap().as_ptr();
+        let a = store.put(client("c"), buffer(36, 4));
+        let ptr = store.get(&a).unwrap().bytes().unwrap().as_ptr();
         let taken = store.take_bytes(&a).unwrap();
         assert_eq!(
             taken.as_ptr(),
@@ -743,18 +718,18 @@ mod tests {
     #[test]
     fn take_copies_when_an_operation_still_holds_the_entry() {
         let store = MeshStore::new(1 << 20);
-        let a = store.put(client("c"), soup(36, 5));
+        let a = store.put(client("c"), buffer(36, 5));
         let held = store.get(&a).unwrap();
         let taken = store.take_bytes(&a).unwrap();
         assert_eq!(taken, vec![5u8; 36]);
-        assert_eq!(held.soup_bytes(), Some(&[5u8; 36][..]));
+        assert_eq!(held.bytes(), Some(&[5u8; 36][..]));
     }
 
     #[test]
     fn opening_a_frontend_client_drops_the_entries_of_earlier_ones() {
         let store = MeshStore::new(1 << 20);
-        let stale = store.put(client("before-reload"), soup(36, 1));
-        let current = store.put(client("now"), soup(36, 2));
+        let stale = store.put(client("before-reload"), buffer(36, 1));
+        let current = store.put(client("now"), buffer(36, 2));
         assert_eq!(store.drop_other_frontend_clients("now"), 1);
         assert_eq!(store.get(&stale).unwrap_err().code(), "unknown");
         assert!(store.get(&current).is_ok());
@@ -773,36 +748,49 @@ mod tests {
     }
 
     fn hollow_session() -> Entry {
-        Entry::Session(Session::Hollow(Arc::new(HollowSource::new(one_triangle()))))
+        Entry::Session(Session::Hollow(Arc::new(HollowSource::new(Arc::new(
+            one_triangle(),
+        )))))
     }
 
     #[test]
-    fn a_buffer_reads_back_as_bytes_but_is_not_a_soup() {
+    fn a_buffer_reads_back_as_bytes_but_is_not_an_indexed_mesh() {
         let store = MeshStore::new(1 << 20);
         let id = store.put(client("c"), Entry::Buffer(vec![9u8; 12]));
         assert_eq!(store.read_bytes(&id).unwrap(), vec![9u8; 12]);
-        let err = store.get_soup(&id).unwrap_err();
+        let err = store.get_indexed(&id).unwrap_err();
         assert_eq!(err.code(), "wrong_kind");
         assert!(
             err.to_string().starts_with("mesh-store/wrong_kind: '")
                 && err.to_string().contains("holds a buffer"),
             "{err}"
         );
-        assert_eq!(store.take_soup(&id).unwrap_err().code(), "wrong_kind");
+        assert_eq!(store.take_indexed(&id).unwrap_err().code(), "wrong_kind");
         assert_eq!(store.take_bytes(&id).unwrap(), vec![9u8; 12]);
         assert_eq!(store.stats().bytes, 0);
     }
 
     #[test]
-    fn a_taken_soup_is_gone_and_a_failed_take_leaves_the_entry() {
+    fn a_taken_mesh_is_gone_and_a_failed_take_leaves_the_entry() {
         let store = MeshStore::new(1 << 20);
-        let id = store.put(client("c"), soup(36, 4));
-        assert_eq!(store.take_soup(&id).unwrap(), vec![4u8; 36]);
-        assert_eq!(store.take_soup(&id).unwrap_err().code(), "unknown");
+        let id = store.put(client("c"), indexed(one_triangle()));
+        let (taken, copied) = store.take_indexed_counting_copies(&id).unwrap();
+        assert!(!copied);
+        assert_eq!(taken.triangles, vec![[0, 1, 2]]);
+        assert_eq!(
+            store.take_indexed_counting_copies(&id).unwrap_err().code(),
+            "unknown"
+        );
         assert_eq!(store.stats().bytes, 0);
 
         let session = store.put(client("c"), hollow_session());
-        assert_eq!(store.take_soup(&session).unwrap_err().code(), "wrong_kind");
+        assert_eq!(
+            store
+                .take_indexed_counting_copies(&session)
+                .unwrap_err()
+                .code(),
+            "wrong_kind"
+        );
         assert!(store.hollow_source(&session).is_ok());
     }
 
@@ -817,21 +805,30 @@ mod tests {
     }
 
     #[test]
-    fn a_soup_is_not_a_session() {
+    fn a_mesh_is_not_a_session() {
         let store = MeshStore::new(1 << 20);
-        let id = store.put(client("c"), soup(36, 1));
+        let id = store.put(client("c"), indexed(one_triangle()));
         let err = store.hollow_source(&id).unwrap_err();
         assert_eq!(err.code(), "wrong_kind");
         assert!(err.to_string().contains("not a hollow session"), "{err}");
     }
 
     #[test]
+    fn an_indexed_mesh_reads_back_as_dfim() {
+        let store = MeshStore::new(1 << 20);
+        let id = store.put(client("c"), indexed(one_triangle()));
+        let encoded = dfim::encode(&one_triangle());
+        assert_eq!(store.read_bytes(&id).unwrap(), encoded);
+        assert_eq!(store.take_bytes(&id).unwrap(), encoded);
+        assert_eq!(store.get(&id).unwrap_err().code(), "unknown");
+    }
+
+    #[test]
     fn an_indexed_mesh_is_taken_once_and_counts_its_vertices_and_triangles() {
         let store = MeshStore::new(1 << 20);
-        let id = store.put(client("c"), Entry::Indexed(Arc::new(one_triangle())));
+        let id = store.put(client("c"), indexed(one_triangle()));
         assert_eq!(store.stats().bytes, 3 * 12 + 12);
-        assert_eq!(store.read_bytes(&id).unwrap_err().code(), "wrong_kind");
-        assert_eq!(store.take_soup(&id).unwrap_err().code(), "wrong_kind");
+        assert_eq!(store.get_indexed(&id).unwrap().positions.len(), 3);
 
         assert_eq!(store.take_indexed(&id).unwrap().triangles, vec![[0, 1, 2]]);
         assert_eq!(store.take_indexed(&id).unwrap_err().code(), "unknown");
@@ -839,25 +836,16 @@ mod tests {
     }
 
     #[test]
-    fn a_soup_is_not_an_indexed_mesh_and_stays_where_it_is() {
+    fn an_upload_becomes_an_indexed_mesh_under_the_id_begin_returned() {
         let store = MeshStore::new(1 << 20);
-        let id = store.put(client("c"), soup(36, 1));
-        let err = store.take_indexed(&id).unwrap_err();
-        assert_eq!(err.code(), "wrong_kind");
-        let message = err.to_string();
-        assert!(
-            message.contains("holds a triangle soup") && message.contains("indexed mesh"),
-            "{message}"
+        let encoded = dfim::encode(&one_triangle());
+        let (first, second) = encoded.split_at(20);
+        let id = store.begin_upload(client("c"), encoded.len());
+        assert_eq!(store.append_upload(&id, first).unwrap(), 20);
+        assert_eq!(
+            store.append_upload(&id, second).unwrap(),
+            encoded.len() as u64
         );
-        assert_eq!(store.take_soup(&id).unwrap(), vec![1u8; 36]);
-    }
-
-    #[test]
-    fn an_upload_becomes_a_soup_under_the_id_begin_returned() {
-        let store = MeshStore::new(1 << 20);
-        let id = store.begin_upload(client("c"), 72);
-        assert_eq!(store.append_upload(&id, &[1u8; 36]).unwrap(), 36);
-        assert_eq!(store.append_upload(&id, &[2u8; 36]).unwrap(), 72);
         assert_eq!(
             store.get(&id).unwrap_err().code(),
             "unknown",
@@ -867,23 +855,24 @@ mod tests {
         let finished = store.finish_upload(&id).unwrap();
         assert_eq!(
             (finished.mesh_id.as_str(), finished.bytes),
-            (id.as_str(), 72)
+            (id.as_str(), encoded.len() as u64)
         );
         assert_eq!(store.owner_of(&id).unwrap(), client("c"));
-        let (taken, copied) = store.take_soup_counting_copies(&id).unwrap();
+        let (taken, copied) = store.take_indexed_counting_copies(&id).unwrap();
         assert!(!copied);
-        let mut expected = vec![1u8; 36];
-        expected.extend([2u8; 36]);
-        assert_eq!(taken, expected);
+        assert_eq!(taken.positions, one_triangle().positions);
+        assert_eq!(taken.triangles, one_triangle().triangles);
         assert_eq!(store.stats().entries, 0);
     }
 
     #[test]
     fn an_upload_costs_the_budget_nothing_and_releases_nothing_to_make_room() {
         let store = MeshStore::new(100);
-        let kept = store.put(client("c"), soup(72, 1));
+        let kept = store.put(client("c"), buffer(72, 1));
         let upload = store.begin_upload(client("c"), 1_000);
-        store.append_upload(&upload, &[2u8; 1_008]).unwrap();
+        store
+            .append_upload(&upload, &dfim::encode(&one_triangle()))
+            .unwrap();
         store.finish_upload(&upload).unwrap();
         assert!(
             store.get(&kept).is_ok(),
@@ -893,10 +882,10 @@ mod tests {
         assert_eq!(store.stats().evictions, 0);
 
         // Nor does the budget release the upload to make room for a put.
-        store.put(client("c"), soup(72, 3));
+        store.put(client("c"), buffer(72, 3));
         assert!(store.get(&upload).is_ok());
         assert_eq!(store.get(&kept).unwrap_err().code(), "expired");
-        assert_eq!(store.take_soup(&upload).unwrap().len(), 1_008);
+        assert_eq!(store.take_indexed(&upload).unwrap().triangles.len(), 1);
     }
 
     #[test]
@@ -917,21 +906,28 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_that_is_not_whole_triangles_is_refused_and_gone() {
+    fn a_malformed_upload_is_refused() {
         let store = MeshStore::new(1 << 20);
         let id = store.begin_upload(client("c"), 40);
         store.append_upload(&id, &[1u8; 40]).unwrap();
         let err = store.finish_upload(&id).unwrap_err();
-        assert!(err.contains("not a triangle soup"), "{err}");
+        assert_eq!(err, "mesh-store/bad-mesh: dfim/bad-magic");
         assert_eq!(store.get(&id).unwrap_err().code(), "unknown");
     }
 
     #[test]
     fn an_upload_too_large_to_reserve_still_starts() {
         let store = MeshStore::new(1 << 20);
+        let encoded = dfim::encode(&one_triangle());
         let id = store.begin_upload(client("c"), usize::MAX);
-        assert_eq!(store.append_upload(&id, &[1u8; 36]).unwrap(), 36);
-        assert_eq!(store.finish_upload(&id).unwrap().bytes, 36);
+        assert_eq!(
+            store.append_upload(&id, &encoded).unwrap(),
+            encoded.len() as u64
+        );
+        assert_eq!(
+            store.finish_upload(&id).unwrap().bytes,
+            encoded.len() as u64
+        );
     }
 
     #[test]
@@ -945,19 +941,19 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_soup_an_operation_still_holds_copies_it_and_says_so() {
+    fn taking_a_mesh_an_operation_still_holds_copies_it_and_says_so() {
         let store = MeshStore::new(1 << 20);
-        let id = store.put(client("c"), soup(36, 5));
+        let id = store.put(client("c"), indexed(one_triangle()));
         let held = store.get(&id).unwrap();
-        let (taken, copied) = store.take_soup_counting_copies(&id).unwrap();
+        let (taken, copied) = store.take_indexed_counting_copies(&id).unwrap();
         assert!(copied);
-        assert_eq!(taken, vec![5u8; 36]);
+        assert_eq!(taken.triangles, vec![[0, 1, 2]]);
         drop(held);
 
         let buffer = store.put(client("c"), Entry::Buffer(vec![0u8; 12]));
         assert_eq!(
             store
-                .take_soup_counting_copies(&buffer)
+                .take_indexed_counting_copies(&buffer)
                 .err()
                 .unwrap()
                 .code(),

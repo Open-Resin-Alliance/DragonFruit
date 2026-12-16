@@ -32,7 +32,7 @@ rust/dragonfruit-islands/
 ### Dependencies
 
 ```
-dragonfruit-slicing-engine  ← geometry types (Vec3, Triangle, parse_triangles)
+dragonfruit-slicing-engine  ← geometry types (Vec3, Triangle, build_triangles)
        ↑
 dragonfruit-islands    ← this crate (island detection library + tooling)
        ↑
@@ -203,42 +203,42 @@ Run from `rust/dragonfruit-islands/`:
 ## Tauri IPC Integration
 
 The island scan is exposed to the frontend through Tauri commands. All of them
-take geometry as raw `f32` bytes put into the native mesh store
-(`mesh_store_put`, see `native-mesh-store.md`) and named by id; no mesh crosses the
-boundary as a JSON number array.
+take geometry as an indexed mesh (DFIM, see `mesh-wire-formats.md`) put into the
+native mesh store (`mesh_store_put`, see `native-mesh-store.md`) and named by id;
+no mesh crosses the boundary as a JSON number array.
 
 | Command | Used for | Mesh source |
 |---|---|---|
 | `run_island_scan_native` | Volume Analysis (RLE volume + per-layer labels) | stored transformed geometry (`meshId`) |
 | `scan_islands_from_path` | Islands panel, model with a source file | file, loaded once in Rust |
-| `scan_islands_staged` | Islands panel, **pathless model (VOXL)** | stored rendered world soup (`meshId`) |
-| `scan_overhangs_staged` | last-resort client detector's overhang pass | stored rendered world soup (`meshId`) |
+| `scan_islands_staged` | Islands panel, **pathless model (VOXL)** | stored world-space mesh (`meshId`) |
+| `scan_overhangs_staged` | last-resort client detector's overhang pass | stored world-space mesh (`meshId`) |
 
 `scan_islands_from_path` and `scan_islands_staged` share one body: voxel
 islands, mesh minima and overhang classification run **concurrently on one
 welded mesh**, and the topple report comes from the same overhang pass. The path
 variant classifies overhang on the file mesh unless the frontend stores its
-soup and passes its id as `overhangMeshId`. The staged variant always uses the
-stored soup, so its `triangleIds` index the rendered geometry.
+world-space mesh and passes its id as `overhangMeshId`. The staged variant always
+uses the stored mesh, so its `triangleIds` index the rendered geometry.
 
 ### IPC Flow
 
 ```text
 Frontend                         Tauri IPC                  Rust Backend
 ────────                         ─────────                  ────────────
-mesh_store_put()         ────►  raw binary body  ──────►  native mesh store
+mesh_store_put()         ────►  DFIM body        ──────►  native mesh store
   ◄─ meshId ─────────────────────────────────────────
 
-run_island_scan_native() ────►  { paramsJson,    ──────►  take the soup by id
+run_island_scan_native() ────►  { paramsJson,    ──────►  take the mesh by id
                                   meshId }                spawn_blocking {
-                                                           parse triangles
+                                                           build triangles
   ◄─ islandscan://progress ──  window.emit()   ◄──────    rasterize (rayon, chunked)
   ◄─ islandscan://progress ──  window.emit()   ◄──────    run_island_scan_streaming()
   ◄─ NativeIslandScanResult ─  return JSON     ◄──────    serialize
 }
 
 scan_islands_staged(...)  ───►  meshId, params    ──────►  spawn_blocking {
-                                                           IndexedMesh::from_triangle_soup
+                                                           take the mesh by id
                                                            thread A: rasterize + scan (voxel)
                                                            thread B: minima
                                                            thread C: overhang classification
@@ -250,18 +250,18 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
        overhangIslands, stability }             ◄──────
 ```
 
-### The stored-soup contract
+### The stored-mesh contract
 
-- **Store the rendered triangles.** `prepareWorldGeom()` produces non-indexed
-  world-space positions in the rendered triangle order. `from_triangle_soup`
-  preserves that order, so an overhang `triangleId` is the rendered triangle
-  id and the overlay can copy the exact triangles it is shading.
+- **Store the rendered triangles.** `prepareWorldGeom()` produces the world-space
+  indexed mesh (`transformedIndexedMesh`): the geometry's index in its own triangle
+  order, so an overhang `triangleId` is the rendered triangle id and the overlay can
+  copy the exact triangles it is shading.
 - **No matrix or center arguments.** The pose is baked into the stored
   positions.
-- **The soup is consumed.** A command takes it out of the store, so its id is
-  gone once the scan has it; `withNativeSoup` puts it for one scan and drops it
-  only if the scan never took it. Two scans store twice.
-- **A missing soup is not fatal for `scan_islands_from_path`.** It logs and
+- **The mesh is consumed.** A command takes it out of the store, so its id is
+  gone once the scan has it; `withNativeIndexedMesh` puts it for one scan and drops
+  it only if the scan never took it. Two scans store twice.
+- **A missing mesh is not fatal for `scan_islands_from_path`.** It logs and
   classifies overhang on the file mesh instead of failing the scan.
 
 ### Files
@@ -273,7 +273,7 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
 | `src-tauri/src/overhang.rs` | `scan_overhangs_staged` for the client-detector fallback |
 | `src/volumeAnalysis/IslandScan/nativeIslandScan.ts` | TS bridge (`runIslandScanNative()`) |
 | `src/volumeAnalysis/IslandScan/useIslandManager.ts` | React hook with `useNativeScan` toggle |
-| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; stages the world soup and maps the combined result |
+| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; stores the world-space mesh and maps the combined result |
 
 ## Design Notes
 
@@ -294,7 +294,7 @@ The rasterizer uses `IndexMap` (not `HashMap`) for polygon loop stitching. This 
 
 | Crate | Purpose |
 |-------|---------|
-| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `parse_triangles`) |
+| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `build_triangles`) |
 | `serde` | Serialization for island types |
 | `rayon` | Parallel rasterization |
 | `indexmap` | Insertion-order map for deterministic loop stitching |

@@ -14,6 +14,7 @@ function triangleGeometry(offsetX: number): GeometryWithBounds {
   ]);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex([0, 1, 2]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
   return {
@@ -33,6 +34,7 @@ function multiBodyModel(): LoadedModel {
     5, 0, 0, 6, 0, 0, 5, 1, 0,
   ]);
   merged.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.geometry.setIndex([0, 1, 2, 3, 4, 5]);
   merged.geometry.computeBoundingBox();
   merged.bbox = merged.geometry.boundingBox?.clone() ?? new THREE.Box3();
   merged.center = merged.bbox.getCenter(new THREE.Vector3());

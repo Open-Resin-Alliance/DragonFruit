@@ -1,6 +1,6 @@
 //! Reproduce island scan from IPC debug dump.
 //!
-//! Reads the positions.bin + params.json dumped by run_island_scan_native
+//! Reads the mesh.dfim + params.json dumped by run_island_scan_native
 //! and runs the exact same pipeline for offline debugging.
 //!
 //! Usage:
@@ -9,7 +9,7 @@
 //! Or with a custom dump dir:
 //!   cargo run --release --bin island_ipc_debug -- path/to/dump/
 
-use dragonfruit_islands::geometry::parse_triangles;
+use dragonfruit_islands::geometry::mesh_triangles;
 use dragonfruit_islands::model::*;
 use dragonfruit_islands::pipeline::run_island_scan;
 use dragonfruit_islands::rasterize::rasterize_for_island_scan;
@@ -46,15 +46,6 @@ fn default_1() -> i32 {
     1
 }
 
-fn bytes_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
-    let count = bytes.len() / 4;
-    let mut floats = vec![0.0f32; count];
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), floats.as_mut_ptr() as *mut u8, bytes.len());
-    }
-    floats
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dump_dir = if args.len() > 1 {
@@ -72,10 +63,11 @@ fn main() {
         fs::read_to_string(dump_dir.join("params.json")).expect("Failed to read params.json");
     let params: Params = serde_json::from_str(&params_json).expect("Failed to parse params.json");
 
-    // Read positions
-    let pos_bytes = fs::read(dump_dir.join("positions.bin")).expect("Failed to read positions.bin");
-    let triangles_xyz = bytes_to_f32_vec(&pos_bytes);
-    let triangles = parse_triangles(&triangles_xyz);
+    // Read mesh
+    let mesh_bytes = fs::read(dump_dir.join("mesh.dfim")).expect("Failed to read mesh.dfim");
+    let mesh =
+        dragonfruit_mesh_core::dfim::decode(&mesh_bytes).expect("Failed to decode mesh.dfim");
+    let triangles = mesh_triangles(&mesh);
 
     println!("Params:");
     println!("  px_mm: {}", params.px_mm);

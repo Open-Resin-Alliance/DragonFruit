@@ -5,6 +5,7 @@ import { type RleMask, type RleLabels, rleDecode, rleEncodeLabels } from './rle'
 export type { RleLabels };
 import { TerritoryTracker } from '@/volumeAnalysis/TerritorySystem/TerritoryTracker';
 import type { Island, ComponentInfo } from './types';
+import { indexedMeshFromGeometry } from '@/utils/indexedGeometry';
 
 // Offset ratios for visual alignment of voxels and overlays.
 // 0.5 = Center of pixel.
@@ -134,8 +135,8 @@ async function runScanInternal(
   const workers: Worker[] = Array.from({ length: concurrency }, () => createWorker());
 
   // Initialize workers with geometry
-  const positions = geom.geometry.getAttribute('position').array as Float32Array;
-  workers.forEach(w => w.postMessage({ type: 'init', positions }));
+  const mesh = indexedMeshFromGeometry(geom.geometry);
+  workers.forEach(w => w.postMessage({ type: 'init', mesh }));
 
   let nextIndex = 0;
   let done = 0;

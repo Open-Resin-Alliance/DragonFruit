@@ -15,22 +15,22 @@ use dragonfruit_mesh_repair::{HollowSession, IndexedMesh};
 
 /// The source mesh a hollowing session was opened on, and the voxel grid last built from it.
 ///
-/// The session keeps its own parsed copy of the source, so the stored mesh it was opened from
-/// can be dropped as soon as it is open.
+/// The session shares the stored mesh it was opened from, so that entry can be dropped as soon
+/// as the session is open without copying the mesh.
 pub struct HollowSource {
-    mesh: IndexedMesh,
+    mesh: Arc<IndexedMesh>,
     grid: Mutex<Option<Arc<HollowSession>>>,
 }
 
 impl HollowSource {
-    pub fn new(mesh: IndexedMesh) -> Self {
+    pub fn new(mesh: Arc<IndexedMesh>) -> Self {
         Self {
             mesh,
             grid: Mutex::new(None),
         }
     }
 
-    /// What the store counts for this entry: the parsed source. The voxel grid is not counted
+    /// What the store counts for this entry: the source mesh. The voxel grid is not counted
     /// yet; it is built on first use and its size depends on the resolution.
     pub fn byte_len(&self) -> usize {
         self.mesh.positions.len() * 12 + self.mesh.triangles.len() * 12
@@ -57,7 +57,7 @@ impl HollowSource {
             }
         }
         let session = Arc::new(HollowSession::with_rotation(
-            self.mesh.clone(),
+            (*self.mesh).clone(),
             voxel_resolution,
             rotation_quat,
         ));
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn the_grid_is_reused_until_the_resolution_or_rotation_changes() {
-        let source = HollowSource::new(cube());
+        let source = HollowSource::new(Arc::new(cube()));
         let first = source.session_for(24, IDENTITY);
         assert!(Arc::ptr_eq(&first, &source.session_for(24, IDENTITY)));
 
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn the_store_counts_the_parsed_source() {
-        let source = HollowSource::new(cube());
+        let source = HollowSource::new(Arc::new(cube()));
         assert_eq!(source.byte_len(), 8 * 12 + 12 * 12);
     }
 }

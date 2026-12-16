@@ -14,6 +14,7 @@ import type { HollowingPanelState } from '@/features/hollowing';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions } from '@/features/mesh-modifiers/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { snapshotGeometryPositions, geometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 import {
   getDirectionScaleFactor,
   getRadialScaleFactor,
@@ -1257,10 +1258,7 @@ export function useHolePunchManager({
           beginFinalizing('holePunch');
           await nextPaint();
 
-          const nextGeometry = new THREE.BufferGeometry();
-          nextGeometry.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
-          nextGeometry.computeVertexNormals();
-          nextGeometry.computeBoundingBox();
+          const nextGeometry = geometryFromIndexedMesh(result.mesh);
           nextGeometry.computeBoundingSphere();
 
           // The punched geometry and the modifiers that record it land as one undo step.

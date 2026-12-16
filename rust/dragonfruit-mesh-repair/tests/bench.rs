@@ -4,7 +4,7 @@
 //! flake on CI; for a real perf gate, run the `dragonfruit-mesh-repair
 //! repair` CLI and watch the `total_ms` field of the report.
 
-use dragonfruit_mesh_repair::{analyze, repair, IndexedMesh, RepairOptions};
+use dragonfruit_mesh_repair::{analyze, repair, IndexedMesh, RepairOptions, Vec3};
 
 fn build_cube(subdiv: usize) -> IndexedMesh {
     // Generate a subdivided cube as a triangle soup, deliberately without
@@ -78,7 +78,11 @@ fn build_cube(subdiv: usize) -> IndexedMesh {
         }
     }
 
-    IndexedMesh::from_triangle_soup(&positions, 1e-5)
+    IndexedMesh::weld_corners(
+        positions.len() / 3,
+        |i| Vec3::new(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]),
+        1e-5,
+    )
 }
 
 #[test]

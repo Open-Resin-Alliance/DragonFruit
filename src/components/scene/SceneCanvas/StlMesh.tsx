@@ -100,18 +100,15 @@ function createPlacementGuideMaterial(planes: THREE.Plane[]): THREE.ShaderMateri
     },
     vertexShader: `
       varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
 
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
     fragmentShader: `
       varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
       uniform float uPlaneZ;
       uniform float uLineWidthMm;
       uniform vec3 uLineColor;
@@ -120,7 +117,7 @@ function createPlacementGuideMaterial(planes: THREE.Plane[]): THREE.ShaderMateri
       void main() {
         // How steeply the surface crosses the guide plane: 1 on a vertical
         // wall, 0 on a face lying in the plane.
-        vec3 worldNormal = normalize(vWorldNormal);
+        vec3 worldNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
         float slope = sqrt(max(0.0, 1.0 - worldNormal.z * worldNormal.z));
 
         // Distance from the plane's contour measured *along the surface*, so
@@ -226,6 +223,7 @@ function createSupportDimMaterial(color: THREE.ColorRepresentation, opacity: num
     roughness: 0.55,
     metalness: 0.02,
     side: THREE.FrontSide,
+    flatShading: true,
     depthWrite: true,
   });
   // Custom cache key ensures this program is never shared with other MeshStandardMaterials.
@@ -1914,6 +1912,7 @@ function StlMeshComponent({
             metalness={0.02}
             clippingPlanes={planes}
             side={THREE.FrontSide}
+            flatShading
             depthWrite={false}
             depthTest={true}
           />
@@ -1925,6 +1924,7 @@ function StlMeshComponent({
             roughness={0.55}
             metalness={0.02}
             clippingPlanes={planes}
+            flatShading
             side={THREE.FrontSide}
             depthWrite={false}
           />
@@ -2096,6 +2096,7 @@ function StlMeshComponent({
             roughness={materialRoughness ?? 0.9}
             metalness={0.02}
             clippingPlanes={planes}
+            flatShading
             side={THREE.FrontSide}
             polygonOffset
             polygonOffsetFactor={-1}

@@ -20,9 +20,10 @@ every command that reads a mesh requires its id.
 
 - `MeshStore` with `put`, `get`, `take`, `owner_of`, `drop_ids`, `drop_other_frontend_clients`
   and `stats`; `mesh_store::global()` is the process's store.
-- Readers that check the kind: `get_soup`, `read_bytes` and `take_bytes` (a soup or a buffer),
-  `take_soup` and `take_soup_counting_copies`, `take_indexed`, `hollow_source` and
-  `organic_cut_source`.
+- Readers that check the kind: `get_indexed` (shared, the entry stays), `read_bytes` and
+  `take_bytes` (an indexed mesh as DFIM, or a buffer), `take_indexed` and
+  `take_indexed_counting_copies` (removes the entry; the latter returns an owned mesh, copied
+  only when an operation still holds it), `hollow_source` and `organic_cut_source`.
 - An upload: `begin_upload`, `append_upload` and `finish_upload` (see the commands below).
   An upload in progress is not an entry: it cannot be read, and goes with its client like an
   entry does. Its finished entry costs the budget nothing, and the budget never releases it:
@@ -30,12 +31,9 @@ every command that reads a mesh requires its id.
   push kept meshes out to make room for one that leaves a moment later. Anything kept goes
   through `put`.
 - `Entry`: what an entry holds, a closed enum.
-  - `Entry::Soup`: a little-endian `f32` triangle soup, nine floats per triangle.
-  - `Entry::Indexed`: a welded `IndexedMesh` that a Rust command built and another Rust
-    command reads, so it never crosses the IPC. About half the bytes of the same mesh as a
-    soup, and its reader skips the weld. Today only the AO bake's kept meshes are stored
-    this way; a mesh that crosses the IPC stays a soup, which is what the frontend sends and
-    reads.
+  - `Entry::Indexed`: a welded `IndexedMesh`, what every mesh command reads and delivers.
+    It crosses the IPC as DFIM (`dev/mesh-wire-formats.md`): a put or an upload is decoded
+    into it, and a read encodes it.
   - `Entry::Buffer`: an output that is not a mesh, as raw little-endian bytes. The command
     that returns its id says what is in it.
   - `Entry::Session`: what a long-lived operation keeps between calls.
@@ -51,11 +49,11 @@ every command that reads a mesh requires its id.
 
 | Command | Does |
 | --- | --- |
-| `mesh_store_put` | Stores the raw request body as a soup; the client id rides in the `x-mesh-client-id` header. Returns the id. |
-| `mesh_store_begin(clientId, totalBytes)` | Starts an upload of a soup of about `totalBytes`, sent in chunks, and returns the id its entry will have. Reserves `totalBytes` up front when it can. |
+| `mesh_store_put` | Stores the raw request body, a DFIM mesh, as an indexed mesh; the client id rides in the `x-mesh-client-id` header. Returns the id. Refuses bytes that do not decode with `mesh-store/bad-mesh: <reason>`. |
+| `mesh_store_begin(clientId, totalBytes)` | Starts an upload of a DFIM mesh of about `totalBytes`, sent in chunks, and returns the id its entry will have. Reserves `totalBytes` up front when it can. |
 | `mesh_store_append` | Appends the raw request body to the upload named in the `x-mesh-upload-id` header. Returns the bytes received. |
-| `mesh_store_finish(meshId)` | Makes the upload an entry under its id. Returns `meshId` and `bytes`. Refuses a byte count that is not whole triangles. |
-| `mesh_store_read(meshId, release?)` | Returns the bytes of a soup or a buffer. With `release` the entry is dropped as it is read, without a copy when no operation holds it. A session fails with `wrong_kind` and stays. |
+| `mesh_store_finish(meshId)` | Decodes the upload into an indexed mesh under its id. Returns `meshId` and `bytes`. Refuses bytes that do not decode with `mesh-store/bad-mesh: <reason>`. |
+| `mesh_store_read(meshId, release?)` | Returns an indexed mesh as DFIM, or a buffer's bytes. With `release` the entry is dropped as it is read. A session fails with `wrong_kind` and stays. |
 | `mesh_store_drop(meshIds)` | Drops ids, returns how many were still there. A missing id is not an error. |
 | `mesh_store_open_client(clientId)` | Announces a page load's client and drops the entries of earlier ones. |
 | `mesh_store_stats` | `entries`, `bytes`, `peakBytes`, `budgetBytes`, `evictions`, `expiredReads`. |
@@ -73,6 +71,20 @@ its id comes back as `meshId` in the command's JSON.
 | `mesh_repair_from_path`, `mesh_repair_parts_from_path` | a file path | `meshId` in the report, with `clientId` |
 | `mesh_load_from_path` | a file path | the id itself, with `clientId` |
 
+**Input ownership.** A staged command takes, borrows, clones or shares its input, by what its
+caller does with the input afterwards. None copies a mesh it does not have to.
+
+| Command | Input | Why |
+| --- | --- | --- |
+| `mesh_repair_staged`, `mesh_classify_staged`, `mesh_hollow_staged` | taken (`take_indexed_counting_copies`): the id is gone afterwards | the caller runs them inside `withNativeMesh`, which only drops the input afterwards |
+| `mesh_analyze_staged`, `mesh_shrinkwrap_staged`, `mesh_tet_surface_staged`, `mesh_solid_remesh_staged` | borrowed (`get_indexed`), left as it was | read-only passes |
+| `mesh_punch_staged` | cloned from `get_indexed`, left as it was | the punch consumes its input, and the preview re-punches the stored source on every change |
+| `mesh_hollow_session_open`, `mesh_organic_cut_session_open` | shared: the session holds the stored `Arc` | entries never change, so sharing needs no copy |
+| the scans, `scan_mesh_minima`, `slice_solid_native_to_temp_path`, `export_mesh_file`, `bake_vertex_occlusion` | taken | the frontend put the mesh for that one command |
+
+A command that takes its input copies it only when another operation still holds the same
+entry; the slice reports that as `meshInput.takeCopied`.
+
 **Hollowing** requires its ids. Every result belongs to the owner of the input, or of the session.
 
 | Command | Input | Result |
@@ -88,7 +100,7 @@ per voxel) and `removedVoxelIndicesId` and `blockedVoxelIndicesId` (`u32`). `cav
 `infillId` appear only when the mode produces them.
 
 **Hole punching** runs on the store only, and its command requires the id too. It keeps
-nothing between runs, so it has no session: the preview keeps its source as a stored soup
+nothing between runs, so it has no session: the preview keeps its source as a stored mesh
 and punches it again by id on every change.
 
 | Command | Input | Result |
@@ -96,23 +108,23 @@ and punches it again by id on every change.
 | `mesh_punch_staged(optionsJson, meshId)` | `meshId`, left in the store as it was | `meshId`, owned by the input's owner |
 
 **Organic cut** runs on a session only. Every call the cut tool makes, from the seam to the
-cut itself, names the session, and every soup it returns belongs to the session's owner.
+cut itself, names the session, and every mesh it returns belongs to the session's owner.
 
 | Command | Input | Result |
 | --- | --- | --- |
 | `mesh_organic_cut_session_open(meshId)` | `meshId` | the session's id |
 | `mesh_organic_cut_session_geodesic_loop(sessionId, requestJson)` | `sessionId` | the seam's points (`f32`, three per point), directly |
-| `mesh_organic_cut_session_membrane_preview(sessionId, requestJson)` | `sessionId` | `membraneId`, and `tenonId` when a tenon was built |
+| `mesh_organic_cut_session_membrane_preview(sessionId, requestJson)` | `sessionId` | `membraneId`, and `tenonId` when a tenon was built; `tenonTriangleCount` counts the tenon's triangles, which come first in that mesh, before the mortise's |
 | `mesh_organic_cut_session_plane_tenon_preview(sessionId, requestJson)` | `sessionId` | `tenonId` when a tenon was built |
-| `mesh_organic_cut_session_apply(sessionId, optionsJson)` | `sessionId`, left as it was | `partIds`, one soup per part, largest first |
+| `mesh_organic_cut_session_apply(sessionId, optionsJson)` | `sessionId`, left as it was | `partIds`, one mesh per part, largest first |
 
 The seam comes back in the response because it is asked for on every frame of a waypoint drag,
 and a second round trip to read it would double that. A cut that refused (`engine: "noop"`)
 returns no parts.
 
 **Island and overhang scans** run on the store only, and require their ids. Each scan takes
-its soup out of the store, so the id is gone once the scan has it; the frontend puts the
-rendered world-space soup for one scan and has nothing to collect afterwards.
+its mesh out of the store, so the id is gone once the scan has it; the frontend puts the
+world-space mesh for one scan and has nothing to collect afterwards.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -120,6 +132,7 @@ rendered world-space soup for one scan and has nothing to collect afterwards.
 | `scan_islands_staged(meshId, …)` | `meshId`, taken | the scan, directly |
 | `scan_islands_from_path(filePath, …, overhangMeshId?)` | a file path, and `overhangMeshId`, taken, for the overhang pass | the scan, directly |
 | `scan_overhangs_staged(meshId, …)` | `meshId`, taken | the regions and the topple report, directly |
+| `scan_mesh_minima(meshId, k?)` | `meshId`, taken | the local minima, directly; `vertex_index` and `seed_triangle_id` address that mesh |
 
 `scan_islands_from_path` classifies overhang on the file mesh when `overhangMeshId` is absent,
 and also when the store no longer has it, which it logs.
@@ -127,7 +140,7 @@ and also when the store no longer has it, which it logs.
 **Surfacing** (the three remesh modes, see `dev/shrink-wrap.md`) runs on the store only, and
 requires the id. The input stays for the caller to drop; the rebuilt mesh belongs to the input's
 owner. The frontend runs both modes the app reaches through `withNativeMesh` and collects the
-result with `takeResultPositions`.
+result with `takeResultMesh`.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -138,11 +151,12 @@ result with `takeResultPositions`.
 `mesh_repair_read_positions`, which read the register back after these commands, is gone.
 
 **Slicing** runs on the store only. The slice mesh always goes in as an upload, so it never
-pushes kept meshes out of the budget: up to 256 MB it is sent whole once built, and anything
-larger in chunks while it is built, so the whole soup is never held twice. The slice takes its
-entry, so the id is spent once the command starts; an export that fails or is aborted before
-then drops it. Nothing bounds the slice mesh but the machine's memory, as it was on the
-register.
+pushes kept meshes out of the budget. The frontend builds it once as one indexed mesh
+(`IndexedSliceMeshBuilder` in `rasterLayerZipExport.ts`, model sections first) and sends it as
+DFIM chunks. The slice takes its entry, so the id is spent once the command starts; an export
+that fails or is aborted before then drops it. It builds the rasterizer's triangles from the
+mesh and drops the mesh before rasterizing. Nothing bounds the slice mesh but the machine's
+memory.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -152,27 +166,26 @@ register.
 The slice metrics modal shows the store before the upload and after the slice, the evictions
 and expired reads in between, and `meshInput`.
 
-**Mesh export** (STL and 3MF from the desktop app) sends the scene's soup the same way, as an
-upload, and the export takes it. The output file is written in Rust; it never went through the
-register, but the staging file it used to read shared the writer's single appender, which is
-gone too (`file_writer.rs`, see `dev/tauri-ipc-bridge.md`).
+**Mesh export** (STL and 3MF from the desktop app) sends the scene's mesh as DFIM the same way,
+as an upload (`exportMeshToFile`), and the export takes it. The output file is written in Rust
+from the index: STL facet by facet, 3MF with each vertex once.
 
 | Command | Input | Result |
 | --- | --- | --- |
 | `export_mesh_file(meshId, destPath, format)` | `meshId`, taken | `destPath` |
 
-**The AO bake's kept meshes** replace the bake registry (eight meshes by `u32` token, shared by
-the whole process). A loader that has a model's welded mesh in hand keeps it as an `Indexed`
-entry when the caller says a bake will follow, and writes its id into the `DFMX` payload
-(`dev/mesh-wire-formats.md`); the bake names the id instead of being sent the soup back.
+**The AO bake's kept meshes.** A loader that has a model's welded mesh in hand keeps it as an
+`Indexed` entry when the caller says a bake will follow, and writes its id into the `DFMX`
+payload (`dev/mesh-wire-formats.md`); the bake names the id instead of being sent the mesh
+again.
 
 | Command | Input | Result |
 | --- | --- | --- |
 | `load_mesh_range(…, bakeClientId?)` | a file range, and the client to keep the mesh for | `DFMX`, naming the kept mesh when a single body was kept |
-| `refine_mesh_soup` | a soup, and the client in `x-mesh-client-id` | `DFMX`, naming the kept display mesh |
-| `bake_vertex_occlusion({ meshId, expectedCorners, rays? })` | `meshId`, taken | one `f32` per corner, directly |
+| `refine_display_mesh` | a DFIM mesh, and the client in `x-mesh-client-id` | `DFMX`, naming the kept display mesh |
+| `bake_vertex_occlusion({ meshId, expectedVertices, rays? })` | `meshId`, taken: a kept mesh or an upload | one `f32` per vertex, in vertex order, directly |
 
-The bake takes the entry whether or not it can use it: the corner-count guard that refuses a
+The bake takes the entry whether or not it can use it: the vertex-count guard that refuses a
 geometry that moved on leaves nothing a later bake could use. The frontend asks for a kept
 mesh only when a bake will follow (`bakeClientForLoad`: a discrete GPU and the Ambient
 Occlusion slider above zero), and drops it itself when the bake does not take it
@@ -183,17 +196,18 @@ left after that, a model deleted before its bake, goes with the page load or the
 primitives:
 
 - `withNativeMesh(core, geometry, pass)` stores a geometry for the length of `pass` and drops it
-  afterwards, whether the pass succeeds or not. `withNativeSoup(core, soup, pass)` does the
-  same for a soup; a scan that takes its input leaves it nothing to drop.
-- `takeResultPositions(core, commandResult, command)` reads a command's result and drops it.
+  afterwards, whether the pass succeeds or not. `withNativeIndexedMesh(core, mesh, pass)` does
+  the same for an `IndexedMeshArrays`; a command that takes its input leaves it nothing to drop.
+- `takeResultMesh(core, commandResult, command)` reads a command's result as
+  `IndexedMeshArrays` and drops it.
 - `openNativeMeshClient(core)` returns this page load's client id, opening it on first use.
 - `beginNativeUpload(core, totalBytes)` starts an upload and returns its `meshId` with
-  `append(chunk)` and `finish()`; the slice and the mesh export (`exportSoupToMeshFile`) send
+  `append(chunk)` and `finish()`; the slice and the mesh export (`exportMeshToFile`) send
   their mesh this way.
-- `putNativeMesh`, `putNativeSoup`, `readNativeMesh`, `readNativeBuffer`, `dropNativeMeshes`,
-  `nativeMeshStoreStats` for the cases the two helpers above do not cover. `putNativeSoup`
-  takes a soup the caller has already changed, such as the organic cut's, scaled to printed
-  size.
+- `putNativeMesh`, `putNativeIndexedMesh`, `readNativeMesh`, `readNativeBuffer`,
+  `dropNativeMeshes`, `nativeMeshStoreStats` for the cases the two helpers above do not cover.
+  `putNativeIndexedMesh` takes a mesh the caller has already changed, such as the organic
+  cut's, scaled to printed size.
 - `NativeMeshStoreError` with `code` `expired`, `unknown` or `wrong_kind`, and
   `asNativeMeshStoreError` to recognise one in a rejected command.
 
@@ -230,10 +244,10 @@ builds, and the grid is rebuilt only when the resolution or the rotation changes
 shell, the infill or the blockers reuses it. The organic cut opens one the same way and keeps
 the geodesic solver it builds for the first seam, so dragging a waypoint only walks the graph.
 
-- **A session keeps its own copy of the source.** Once it is open, the mesh it was opened from
-  can be dropped; `openHollowSession` drops it straight away. Nothing pins a stored entry: a
-  family that only re-reads its source, as hole punching does, holds it as a plain soup, which
-  no command changes.
+- **A session shares its source.** It holds the stored mesh's `Arc`, which no command changes.
+  Once it is open, the entry it was opened from can be dropped; `openHollowSession` drops it
+  straight away. A family that only re-reads its source, as hole punching does, holds it as a
+  plain stored mesh.
 - **A session is dropped like any id.** `openHollowSession` drops the previous session when
   the source changes. Commands already running on the old one hold their own reference and
   finish; a command sent with its id afterwards fails with `unknown`.
@@ -252,8 +266,8 @@ A pass on a geometry, from `classifyFromGeometry` in `src/utils/meshRepair.ts`:
 return withNativeMesh(core, geometry, async (meshId) => {
   const reportJson = await core.invoke<string>('mesh_classify_staged', { optionsJson, meshId });
   const raw: unknown = JSON.parse(reportJson);
-  const positions = await takeResultPositions(core, raw, 'mesh_classify_staged');
-  return { report: normalizeMeshHealthReport(raw), positions };
+  const mesh = await takeResultMesh(core, raw, 'mesh_classify_staged');
+  return { report: normalizeMeshHealthReport(raw), mesh };
 });
 ```
 
@@ -264,13 +278,13 @@ const clientId = await openNativeMeshClient(core);
 const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
 ```
 
-On the Rust side, a repair command reads its input with `stored_input`, picks its result's
-owner with `result_owner` (or `client_owner` for a command that reads a file) and stores the
-result with `deliver_result` (all in `mesh_repair.rs`).
+On the Rust side, a repair command reads its input as the table under **Input ownership**
+says, picks its result's owner with `result_owner` (or `client_owner` for a command that reads
+a file) and stores the result with `deliver_result` (all in `mesh_repair.rs`).
 
 ## Constraints
 
-- **Drop what you put.** Use `withNativeMesh` for inputs and `takeResultPositions` (or
+- **Drop what you put.** Use `withNativeMesh` for inputs and `takeResultMesh` (or
   `readNativeMesh` with `release`) for results. A command that returns several ids needs each
   one read or dropped, sessions included. A forgotten id is held until the budget releases it
   or the page reloads.
@@ -280,10 +294,10 @@ result with `deliver_result` (all in `mesh_repair.rs`).
   logged and reaches the caller; re-uploading silently would hide that.
 - **Keep the store free of Tauri types.** It is driven directly by `cargo test`, and it moves to
   a crate once the mesh operations leave `src-tauri`.
-- **Results indexed against geometry still travel with the geometry.** A stored mesh is the
-  same bytes the frontend put, so it is safe to index against, but a command that returns
-  per-element values for a mesh the frontend renders should keep taking that mesh in the
-  request until its family moves; see the rule in `tauri-ipc-bridge.md`.
+- **Results indexed against geometry still travel with the geometry.** A stored mesh has the
+  frontend's vertices and triangles in the frontend's order, so it is safe to index against,
+  but a command that returns per-element values for a mesh the frontend renders should keep
+  taking that mesh in the request until its family moves; see the rule in `tauri-ipc-bridge.md`.
 - **The budget is provisional.** `DEFAULT_BUDGET_BYTES` is 2 GiB until `mesh_store_stats` has
   measured the peak on a dense multi-plate scene.
 

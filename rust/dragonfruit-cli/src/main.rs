@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use dragonfruit_cli::io::*;
+use dragonfruit_islands::geometry::mesh_triangles;
 use dragonfruit_islands::model::*;
 use dragonfruit_islands::rasterize::rasterize_for_island_scan;
 use dragonfruit_islands::rle;
 use dragonfruit_islands::scan::scan_layer;
 use dragonfruit_islands::tracker::IslandTracker;
-use dragonfruit_slicing_engine::geometry::parse_triangles;
 
 #[derive(Parser)]
 #[command(
@@ -90,12 +90,12 @@ enum Commands {
 }
 
 // ===========================================================================
-// Mesh subcommands — wraps cli.rs STL I/O + geometry::parse_triangles
+// Mesh subcommands — wraps cli.rs STL I/O + geometry::build_triangles
 // ===========================================================================
 
 #[derive(Subcommand)]
 enum MeshCommands {
-    /// Parse binary STL to positions.bin + mesh-info.json
+    /// Parse binary STL to mesh.dfim + mesh-info.json
     ReadStl {
         /// Input STL file
         input: PathBuf,
@@ -113,9 +113,9 @@ enum MeshCommands {
         json: bool,
     },
 
-    /// Export positions.bin back to binary STL
+    /// Export mesh.dfim back to binary STL
     ExportStl {
-        /// Input directory (with positions.bin)
+        /// Input directory (with mesh.dfim)
         #[arg(short, long)]
         input: PathBuf,
         /// Output STL file path
@@ -123,10 +123,10 @@ enum MeshCommands {
         output: PathBuf,
     },
 
-    /// Export positions.bin to 3MF
+    /// Export mesh.dfim to 3MF
     #[command(name = "export-3mf")]
     Export3mf {
-        /// Input directory (with positions.bin)
+        /// Input directory (with mesh.dfim)
         #[arg(short, long)]
         input: PathBuf,
         /// Output 3MF file path
@@ -298,9 +298,9 @@ enum IslandCommands {
 // Parsed once per run; boxing the large variant would need its own `Args` struct.
 #[allow(clippy::large_enum_variant)]
 enum SliceCommands {
-    /// Slice STL or positions.bin → rasterize → encode → archive file
+    /// Slice STL, VOXL or mesh.dfim → rasterize → encode → archive file
     Run {
-        /// Input file (STL or raw positions.bin from mesh read-stl / scene merge)
+        /// Input file (STL, VOXL, or mesh.dfim from mesh read-stl / scene merge)
         input: PathBuf,
         /// Output archive path (extension determines format)
         #[arg(short, long)]
@@ -483,11 +483,11 @@ enum PrintCommands {
 fn cmd_mesh_read_stl(input: &PathBuf, output: &Path) -> Result<(), String> {
     ensure_dir(output)?;
 
-    let flat = load_binary_stl(input)?;
-    let triangles = parse_triangles(&flat);
+    let mesh = load_binary_stl(input)?;
+    let triangles = mesh_triangles(&mesh);
     let bbox = compute_bbox(&triangles);
 
-    write_positions_bin(&output.join("positions.bin"), &flat)?;
+    write_mesh_dfim(&output.join("mesh.dfim"), &mesh)?;
 
     let info = serde_json::json!({
         "triangles": triangles.len(),
@@ -510,22 +510,15 @@ fn cmd_mesh_read_stl(input: &PathBuf, output: &Path) -> Result<(), String> {
 }
 
 fn cmd_mesh_info(input: &Path, json_output: bool) -> Result<(), String> {
-    let (flat, source) = if input.is_dir() {
-        (
-            read_positions_bin(&input.join("positions.bin"))?,
-            "directory",
-        )
+    let (mesh, source) = if input.is_dir() {
+        (read_mesh_dfim(&input.join("mesh.dfim"))?, "directory")
     } else if is_voxl_file(input) {
-        let (positions, used_orig) = load_voxl_triangles(input)?;
-        if !json_output {
-            eprintln!("voxl info: used_orig_chunk={}", used_orig);
-        }
-        (positions, "voxl")
+        (load_voxl_triangles(input)?.mesh, "voxl")
     } else {
         (load_binary_stl(input)?, "stl")
     };
 
-    let triangles = parse_triangles(&flat);
+    let triangles = mesh_triangles(&mesh);
     let bbox = compute_bbox(&triangles);
 
     // Volume via signed-volume divergence theorem (same geometry crate)
@@ -543,7 +536,7 @@ fn cmd_mesh_info(input: &Path, json_output: bool) -> Result<(), String> {
     let info = serde_json::json!({
         "source": source,
         "triangles": triangles.len(),
-        "vertices": triangles.len() * 3,
+        "vertices": mesh.positions.len(),
         "bbox": {
             "min": [bbox.min_x, bbox.min_y, bbox.min_z],
             "max": [bbox.max_x, bbox.max_y, bbox.max_z],
@@ -573,22 +566,22 @@ fn cmd_mesh_info(input: &Path, json_output: bool) -> Result<(), String> {
 }
 
 fn cmd_mesh_export_stl(input: &Path, output: &Path) -> Result<(), String> {
-    let positions = read_positions_bin(&input.join("positions.bin"))?;
-    write_binary_stl(output, &positions)?;
+    let mesh = read_mesh_dfim(&input.join("mesh.dfim"))?;
+    write_binary_stl(output, &mesh)?;
     eprintln!(
         "export-stl: {} triangles -> {}",
-        positions.len() / 9,
+        mesh.triangles.len(),
         output.display()
     );
     Ok(())
 }
 
 fn cmd_mesh_export_3mf(input: &Path, output: &Path) -> Result<(), String> {
-    let positions = read_positions_bin(&input.join("positions.bin"))?;
-    write_3mf(output, &positions)?;
+    let mesh = read_mesh_dfim(&input.join("mesh.dfim"))?;
+    write_3mf(output, &mesh)?;
     eprintln!(
         "export-3mf: {} triangles -> {}",
-        positions.len() / 9,
+        mesh.triangles.len(),
         output.display()
     );
     Ok(())
@@ -602,12 +595,12 @@ fn cmd_rasterize(input: &Path, output: &Path, px_mm: f64, layer_height: f64) -> 
     ensure_dir(output)?;
     ensure_dir(&output.join("layers"))?;
 
-    let flat = read_positions_bin(&input.join("positions.bin"))?;
+    let mesh = read_mesh_dfim(&input.join("mesh.dfim"))?;
     let info: serde_json::Value = read_json(&input.join("mesh-info.json"))?;
     let bbox: BBox =
         serde_json::from_value(info["bbox"].clone()).map_err(|e| format!("Parse bbox: {e}"))?;
 
-    let triangles = parse_triangles(&flat);
+    let triangles = mesh_triangles(&mesh);
 
     let t0 = Instant::now();
     let (masks, grid_width, grid_height, num_layers, origin_x, origin_z) =
@@ -918,11 +911,11 @@ fn cmd_island_full(
             )
         };
 
-    let flat = load_binary_stl(input)?;
-    let triangles = parse_triangles(&flat);
+    let mesh = load_binary_stl(input)?;
+    let triangles = mesh_triangles(&mesh);
     let bbox = compute_bbox(&triangles);
 
-    write_positions_bin(&output.join("positions.bin"), &flat)?;
+    write_mesh_dfim(&output.join("mesh.dfim"), &mesh)?;
     write_json(
         &output.join("mesh-info.json"),
         &serde_json::json!({
@@ -1106,8 +1099,7 @@ fn cmd_island_bench(
     iterations: u32,
     json_output: bool,
 ) -> Result<(), String> {
-    let flat = load_binary_stl(input)?;
-    let triangles = parse_triangles(&flat);
+    let triangles = mesh_triangles(&load_binary_stl(input)?);
     let bbox = compute_bbox(&triangles);
     let conn = if connectivity == 8 {
         Connectivity::Eight
@@ -1142,8 +1134,7 @@ fn cmd_island_bench(
 
     for iter in 0..iterations {
         let t0 = Instant::now();
-        let flat2 = load_binary_stl(input)?;
-        let tris = parse_triangles(&flat2);
+        let tris = mesh_triangles(&load_binary_stl(input)?);
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let t1 = Instant::now();
@@ -1548,52 +1539,44 @@ fn cmd_slice_run(
             ));
         }
     };
-    use dragonfruit_slicing_engine::engine::slice_with_progress_v3_to_path;
+    use dragonfruit_slicing_engine::engine::slice_with_progress_v3_to_path_from_triangles;
     use dragonfruit_slicing_engine::types::SliceJobV3;
 
     // Same flow as Tauri's slice_solid_native_to_temp_path:
-    // load STL or positions.bin → build SliceJobV3 → dispatch to engine
-    // Load STL, positions.bin, or .voxl container
-    let is_positions_bin = input
+    // load STL, mesh.dfim or .voxl → build SliceJobV3 → dispatch to engine
+    let is_dfim = input
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e == "bin")
+        .map(|e| e == "dfim")
         .unwrap_or(false);
     let is_voxl = is_voxl_file(input);
 
-    let (flat, model_tri_count, mesh_encoding) = if is_positions_bin {
-        let f = read_positions_bin(input)?;
-        let count = (f.len() / 9) as u32;
-        (f, count, "positions_bin".to_string())
+    let (mesh, model_tri_count) = if is_dfim {
+        let mesh = read_mesh_dfim(input)?;
+        let count = mesh.triangles.len() as u32;
+        (mesh, count)
     } else if is_voxl {
         let voxl = load_voxl(input)?;
         if !json_output {
             eprintln!(
-                "slice: read VOXL file with {} triangles (model_triangles={}, mesh_encoding={})",
-                voxl.total_triangle_count, voxl.model_triangle_count, voxl.mesh_encoding
+                "slice: read VOXL file with {} triangles (model_triangles={})",
+                voxl.total_triangle_count, voxl.model_triangle_count
             );
         }
-        (
-            voxl.triangles_xyz,
-            voxl.model_triangle_count as u32,
-            voxl.mesh_encoding,
-        )
+        (voxl.mesh, voxl.model_triangle_count as u32)
     } else {
-        let f = load_binary_stl(input)?;
-        let count = (f.len() / 9) as u32;
-        (f, count, "stl".to_string())
+        let mesh = load_binary_stl(input)?;
+        let count = mesh.triangles.len() as u32;
+        (mesh, count)
     };
-
-    if !flat.len().is_multiple_of(9) {
-        return Err(format!("Invalid triangle buffer length: {}", flat.len()));
-    }
+    let triangles = mesh_triangles(&mesh);
+    drop(mesh);
 
     let job = if let Some(path) = job_path {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read --job {}: {e}", path.display()))?;
-        slice_job_from_json(&text, flat, model_tri_count)?
+        slice_job_from_json(&text, model_tri_count)?
     } else {
-        let triangles = parse_triangles(&flat);
         let bbox = compute_bbox(&triangles);
 
         let model_height = bbox.max_z - bbox.min_z;
@@ -1647,7 +1630,6 @@ fn cmd_slice_run(
             dither_enabled: dither,
             dither_bit_depth,
             dither_device_gamma,
-            triangles_xyz: flat,
             metadata_json: metadata_json.to_string(),
             format_version: format_version.clone(),
             minimum_aa_alpha_percent: min_aa_alpha,
@@ -1712,7 +1694,8 @@ fn cmd_slice_run(
     };
 
     let t0 = Instant::now();
-    let slice_result = slice_with_progress_v3_to_path(&job, output, None, None);
+    let slice_result =
+        slice_with_progress_v3_to_path_from_triangles(&job, triangles, output, None, None);
     let wall_s = t0.elapsed().as_secs_f64();
 
     // Stop the sampler regardless of slice success, then surface any error.
@@ -1735,7 +1718,6 @@ fn cmd_slice_run(
         "resolution_px": [job.source_width_px, job.source_height_px],
         "x_packing_mode": job.x_packing_mode,
         "model_triangle_count": job.model_triangle_count,
-        "mesh_encoding": mesh_encoding,
         "anti_aliasing": { "level": job.anti_aliasing_level, "mode": job.anti_aliasing_mode,
             "blur_brush_radius_px": job.blur_brush_radius_px,
             "z_blur_radius_layers": job.z_blur_radius_layers,

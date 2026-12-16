@@ -1,21 +1,17 @@
 //! Replay an organic cut captured from the app, outside the app.
 //!
-//! The Tauri command writes `cut-<n>.bin` (the staged mesh as raw LE f32 soup)
-//! and `cut-<n>.json` (the cut options, loop points included) when `DF_CUT_DUMP`
+//! The Tauri command writes `cut-<n>.dfim` (the session's mesh as DFIM) and
+//! `cut-<n>.json` (the cut options, loop points included) when `DF_CUT_DUMP`
 //! names a directory. Together they are the whole input of a cut, so running them
 //! here reproduces exactly what the user saw — with the `DF_CUT_DEBUG` trace on.
 //!
-//!     cargo run --features manifold --bin cut_replay -- /tmp/cuts/cut-0.bin /tmp/cuts/cut-0.json
+//!     cargo run --features manifold --bin cut_replay -- /tmp/cuts/cut-0.dfim /tmp/cuts/cut-0.json
 
 use std::path::Path;
 
+use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::IndexedMesh;
 use dragonfruit_organic_cut::{organic_cut, OrganicCutOptions};
-
-/// Vertex merge distance the app's staged loader uses
-/// (`dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON`). Must match, or the
-/// replayed mesh is welded differently from the one the cut ran on.
-const MERGE_EPSILON: f32 = 1e-5;
 
 /// The triangle count of each connected shell of `mesh`, joined through shared
 /// vertices.
@@ -48,13 +44,11 @@ fn main() -> Result<(), String> {
     let (mesh_path, options_path, out_prefix) = match args.as_slice() {
         [m, o] => (m, o, None),
         [m, o, p] => (m, o, Some(p)),
-        _ => return Err("usage: cut_replay <cut-N.bin> <cut-N.json> [out-prefix]".to_string()),
+        _ => return Err("usage: cut_replay <cut-N.dfim> <cut-N.json> [out-prefix]".to_string()),
     };
 
     let bytes = std::fs::read(Path::new(mesh_path)).map_err(|e| format!("{mesh_path}: {e}"))?;
-    let floats: &[f32] =
-        bytemuck::try_cast_slice(&bytes).map_err(|e| format!("{mesh_path}: {e}"))?;
-    let mesh = IndexedMesh::from_triangle_soup(floats, MERGE_EPSILON);
+    let mesh = dfim::decode(&bytes).map_err(|e| format!("{mesh_path}: {e}"))?;
     let json = std::fs::read_to_string(Path::new(options_path))
         .map_err(|e| format!("{options_path}: {e}"))?;
     let options: OrganicCutOptions =
@@ -104,14 +98,12 @@ fn main() -> Result<(), String> {
         );
     }
 
-    // Each resulting part as raw LE f32 soup, the same format the dump uses, so the
-    // pieces can be rendered or diffed outside the app.
+    // Each resulting part as DFIM, the same format the dump uses, so the pieces can
+    // be rendered or diffed outside the app.
     if let Some(prefix) = out_prefix {
         for (i, part) in outcome.parts.iter().enumerate() {
-            let path = format!("{prefix}-part{i}.bin");
-            let soup = part.to_triangle_soup();
-            std::fs::write(&path, bytemuck::cast_slice::<f32, u8>(&soup))
-                .map_err(|e| format!("{path}: {e}"))?;
+            let path = format!("{prefix}-part{i}.dfim");
+            std::fs::write(&path, dfim::encode(part)).map_err(|e| format!("{path}: {e}"))?;
             eprintln!("[cut] wrote {path} ({} tris)", part.triangle_count());
         }
     }

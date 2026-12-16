@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use dragonfruit_mesh_repair::{
-    analyze, io::write_positions_file, repair_path, repair_separate_parts, repair_with_progress,
+    analyze, io::write_dfim_file, repair_path, repair_separate_parts, repair_with_progress,
     IndexedMesh, MeshRepairError, RepairOptions,
 };
 
@@ -107,9 +107,9 @@ enum Command {
         /// Output binary STL path. If omitted, only the JSON report is produced.
         #[arg(long)]
         out_stl: Option<PathBuf>,
-        /// Output raw staged positions (LE f32, 9 per tri). Optional.
+        /// Output DFIM indexed mesh. Optional.
         #[arg(long)]
-        out_positions: Option<PathBuf>,
+        out_dfim: Option<PathBuf>,
         /// Output JSON report path. If omitted, the report is printed to stdout.
         #[arg(long)]
         out_report: Option<PathBuf>,
@@ -358,7 +358,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Repair {
             input,
             out_stl,
-            out_positions,
+            out_dfim,
             out_report,
             pretty,
             weld_tolerance_mm,
@@ -400,8 +400,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(p) = &out_stl {
                 dragonfruit_mesh_repair::io::stl::write_binary(&outcome.mesh, p)?;
             }
-            if let Some(p) = &out_positions {
-                write_positions_file(&outcome.mesh, p)?;
+            if let Some(p) = &out_dfim {
+                write_dfim_file(&outcome.mesh, p)?;
             }
             let s = if pretty {
                 serde_json::to_string_pretty(&outcome.report)?

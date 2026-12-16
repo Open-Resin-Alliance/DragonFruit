@@ -8,6 +8,7 @@
 //! without pulling in repair/cut logic.
 
 pub mod bvh;
+pub mod dfim;
 pub mod halfedge;
 pub mod mesh;
 pub mod normals;

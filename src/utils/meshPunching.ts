@@ -10,9 +10,10 @@ import {
   asNativeMeshStoreError,
   dropNativeMeshes,
   putNativeMesh,
-  takeResultPositions,
+  takeResultMesh,
   withNativeMesh,
 } from './nativeMeshStore';
+import type { IndexedMeshArrays } from './dfim';
 import { type TauriCoreModule, loadTauriCore } from './tauriMeshBridge';
 
 export interface PunchSpec {
@@ -36,7 +37,7 @@ export interface PunchReport {
 
 export interface PunchResult {
   report: PunchReport;
-  positions: Float32Array;
+  mesh: IndexedMeshArrays;
 }
 
 /** Runs `mesh_punch_staged` on a stored mesh and collects its result. */
@@ -50,9 +51,9 @@ async function punchStored(
     meshId,
   });
   const report = JSON.parse(reportJson) as PunchReport & { meshId?: string };
-  const positions = await takeResultPositions(core, report, 'mesh_punch_staged');
+  const mesh = await takeResultMesh(core, report, 'mesh_punch_staged');
   delete report.meshId;
-  return { report, positions };
+  return { report, mesh };
 }
 
 /** Punches a geometry once. Returns null outside the Tauri runtime. */
