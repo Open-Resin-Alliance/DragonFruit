@@ -13,6 +13,7 @@ import {
   originModeShift,
   plateCanBeRemoved,
   plateLocalRect,
+  plateTrashAction,
   relaidPlateShifts,
   plateSliceScope,
   resolveModelPlateId,
@@ -73,6 +74,40 @@ test('models on a plate keep their order', () => {
   const models = [at('a', 0, 0), at('b', 242.88, 0), at('c', -50, 20), at('d', 300, 0)];
   assert.deepEqual(modelsOnPlate({ models, plateId: 'p1', frames }).map((m) => m.id), ['a', 'c']);
   assert.deepEqual(modelsOnPlate({ models, plateId: 'p2', frames }).map((m) => m.id), ['b', 'd']);
+});
+
+test('the bin deletes a plate that can go, and clears the last one', () => {
+  const models = [at('a', 0, 0), at('b', 242.88, 0)];
+
+  assert.deepEqual(plateTrashAction({ plates: twoPlates, plateId: 'p1', models, frames }), {
+    intent: 'delete', plateId: 'p1', modelIds: ['a'], confirm: true,
+  });
+
+  const one = [{ id: 'p1' }];
+  const oneFrame = computePlateFrames({ plates: one, footprint, ordering: DYNAMIC_PLATE_ORDERING });
+  assert.deepEqual(plateTrashAction({ plates: one, plateId: 'p1', models: [at('a', 0, 0)], frames: oneFrame }), {
+    intent: 'clear', plateId: 'p1', modelIds: ['a'], confirm: true,
+  });
+});
+
+test('the bin needs no confirmation for an empty plate, and clearing one does nothing', () => {
+  // A delete takes the empty bed straight away.
+  assert.deepEqual(plateTrashAction({ plates: twoPlates, plateId: 'p2', models: [at('a', 0, 0)], frames }), {
+    intent: 'delete', plateId: 'p2', modelIds: [], confirm: false,
+  });
+
+  // The last plate, already empty: nothing to delete and nothing to clear.
+  const one = [{ id: 'p1' }];
+  const oneFrame = computePlateFrames({ plates: one, footprint, ordering: DYNAMIC_PLATE_ORDERING });
+  assert.equal(plateTrashAction({ plates: one, plateId: 'p1', models: [], frames: oneFrame }), null);
+});
+
+test('the bin acts on the plate it was given, not the one models were dragged to', () => {
+  // `b` stands on p2 whatever it was stored with, so clearing p1 must not take it.
+  const models = [at('a', 0, 0, 'p2'), at('b', 242.88, 0, 'p1')];
+  const action = plateTrashAction({ plates: twoPlates, plateId: 'p1', models, frames });
+  assert.deepEqual(action?.modelIds, ['a']);
+  assert.equal(action?.plateId, 'p1');
 });
 
 test('a slice scope carries the plate\'s models, volume and offset', () => {

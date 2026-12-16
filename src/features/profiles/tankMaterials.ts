@@ -1,6 +1,22 @@
 import type { MaterialProfile, PrinterProfile } from './profileStore';
 
 /**
+ * Whether a scene carries tank assignments, on a model or one of its bodies.
+ * Such a scene cannot print on a single-material printer.
+ */
+export function sceneUsesMultiTankMaterials(
+  // `null` as well as `undefined`: a VOXL entry round-trips through JSON.
+  models: readonly {
+    materialProfileId?: string | null;
+    bodyMaterialProfileIds?: ReadonlyArray<string | null | undefined>;
+  }[],
+): boolean {
+  return models.some((model) => (
+    !!model.materialProfileId || (model.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
+  ));
+}
+
+/**
  * The materials a multi-tank printer can actually print with: the profiles its
  * tanks hold, in tank order, each once.
  *

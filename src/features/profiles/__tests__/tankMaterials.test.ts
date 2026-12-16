@@ -2,9 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { MaterialProfile } from '../profileStore';
-import { matchSceneMaterialsToTanks, resolveTankMaterialProfiles } from '../tankMaterials';
+import { matchSceneMaterialsToTanks, resolveTankMaterialProfiles, sceneUsesMultiTankMaterials } from '../tankMaterials';
 
 const material = (id: string, name: string) => ({ id, name } as MaterialProfile);
+
+test('a scene uses multi-tank materials when any model or body is assigned one', () => {
+  assert.equal(sceneUsesMultiTankMaterials([]), false);
+  assert.equal(sceneUsesMultiTankMaterials([{}]), false);
+  assert.equal(sceneUsesMultiTankMaterials([{ materialProfileId: 'blue' }]), true);
+  assert.equal(sceneUsesMultiTankMaterials([{ bodyMaterialProfileIds: ['grey'] }]), true);
+
+  // An empty slot is not an assignment: a split body with nothing chosen yet
+  // must not make the scene look multi-tank.
+  assert.equal(sceneUsesMultiTankMaterials([{ bodyMaterialProfileIds: [undefined, ''] }]), false);
+  assert.equal(sceneUsesMultiTankMaterials([{ bodyMaterialProfileIds: [undefined, 'red'] }]), true);
+  assert.equal(sceneUsesMultiTankMaterials([{}, { materialProfileId: 'blue' }]), true);
+
+  // A VOXL entry round-trips through JSON, so its empty slots are null.
+  assert.equal(sceneUsesMultiTankMaterials([{ materialProfileId: null, bodyMaterialProfileIds: [null] }]), false);
+  assert.equal(sceneUsesMultiTankMaterials([{ bodyMaterialProfileIds: [null, 'grey'] }]), true);
+});
 
 test('tank materials come in tank order, once each, and only when real', () => {
   const materials = [

@@ -272,6 +272,39 @@ export function modelsOnPlate<M extends PlateMember>({
   return models.filter((model) => resolveModelPlateId({ model, frames }) === plateId);
 }
 
+/** `confirm` is false when nothing would be lost: the caller acts at once. */
+export interface PlateTrashAction {
+  intent: 'delete' | 'clear';
+  plateId: string;
+  modelIds: string[];
+  confirm: boolean;
+}
+
+/**
+ * The bin's decision, taken once so the button and its confirmation cannot
+ * disagree about which plate they act on. A plate that can go is deleted with
+ * its models; the last one is cleared instead.
+ */
+export function plateTrashAction<M extends PlateMember & { id: string }>({
+  plates,
+  plateId,
+  models,
+  frames,
+}: {
+  plates: readonly { id: string }[];
+  plateId: string;
+  models: readonly M[];
+  frames: readonly PlateFrame[];
+}): PlateTrashAction | null {
+  const intent = plateCanBeRemoved({ plates, plateId }) ? 'delete' : 'clear';
+  const modelIds = modelsOnPlate({ models, plateId, frames }).map((model) => model.id);
+
+  if (modelIds.length === 0) {
+    return intent === 'delete' ? { intent, plateId, modelIds, confirm: false } : null;
+  }
+  return { intent, plateId, modelIds, confirm: true };
+}
+
 /** What a slice of one plate covers: its models, its volume, and the shift that brings it to the origin. */
 export interface PlateSliceScope {
   plateId: string;
