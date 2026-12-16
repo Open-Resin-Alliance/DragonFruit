@@ -1675,10 +1675,10 @@ function buildHostedBranch(
         ?? getSettings().autoSupport?.memberHostShaftRatio
         ?? AUTO_SUPPORT_CONSTRAINTS.memberHostShaftRatio.defaultValue;
     const flooredShaftMm = memberShaftDiameterMm(bandShaftMm, hostDiameterMm, hostRatio);
-    const floored = buildBranchData({ ...input, shaftDiameterMm: flooredShaftMm });
+    const floored = buildBranchData({ ...input, manual: false, shaftDiameterMm: flooredShaftMm });
     if (!rejected(floored)) return floored;
     if (flooredShaftMm <= bandShaftMm) return null;
-    const atBand = buildBranchData({ ...input, shaftDiameterMm: bandShaftMm });
+    const atBand = buildBranchData({ ...input, manual: false, shaftDiameterMm: bandShaftMm });
     return rejected(atBand) ? null : atBand;
 }
 
@@ -2334,10 +2334,9 @@ function startContactCandidates(
     return candidates;
 }
 
-function trunkContactConeRejectionMessage(
+function trunkContactConeRejectionKind(
     cone: ContactCone | undefined,
-    candidateId: string,
-): string | null {
+): 'side-wall' | 'above-tip' | null {
     if (!cone) return null;
     // A standoff disk is part of the rendered contact: when it is lengthened,
     // the tip->socket chord leans too, not only the cone body past the disk.
@@ -2360,7 +2359,7 @@ function trunkContactConeRejectionMessage(
             )
             : false));
     if (isSideWall) {
-        return `Rejected ${candidateId}: side-wall trunk too shallow (cone within ${90 - MAX_SIDE_WALL_CONTACT_LEAN_DEG}° of flat)`;
+        return 'side-wall';
     }
     // The axis policy's side-wall bound is not the whole geometry: a socket
     // moved by the disk/standoff pass can still lift the cone's body rim over
@@ -2371,6 +2370,20 @@ function trunkContactConeRejectionMessage(
         tipPos: cone.pos,
         bodyDiameterMm: cone.profile.bodyDiameterMm,
     })) {
+        return 'above-tip';
+    }
+    return null;
+}
+
+function trunkContactConeRejectionMessage(
+    cone: ContactCone | undefined,
+    candidateId: string,
+): string | null {
+    const kind = trunkContactConeRejectionKind(cone);
+    if (kind === 'side-wall') {
+        return `Rejected ${candidateId}: side-wall trunk too shallow (cone within ${90 - MAX_SIDE_WALL_CONTACT_LEAN_DEG}° of flat)`;
+    }
+    if (kind === 'above-tip') {
         return `Rejected ${candidateId}: contact cone rises above its tip after socket placement`;
     }
     return null;
@@ -2990,7 +3003,7 @@ function placeOneCandidate(
         ? selectTypeForPlacement('tipHeight', tipPos.z)
         : null;
     const deferToTypeOverride = claimedType ? Boolean(buildContactOverride(claimedType)) : false;
-    const tryFanLeafRescue = (tag: string): {
+    const tryFanLeafRescue = (tag: string, maxRadiusMm: number = CAVITY_FAN_RADIUS_MM): {
         outcome?: { kind: PlacementOutcomeKind; draft: SupportState; rejectedReason?: RejectReason; preset?: SizingPreset; entityId?: string; stickCount?: number; fanRefusal?: FanLeafRefusal; mergeRefusal?: 'noHost' | 'rejected'; cavityFanRefusal?: string; gridFallback?: boolean };
         fanRefusalDetail?: string;
     } => {
@@ -3007,8 +3020,8 @@ function placeOneCandidate(
                 // model-to-model bridge, which leaves a second scar on the
                 // model, and the grid forest's 2.5 mm limit is there to keep
                 // ordinary fan leaves off it, not to strand a cavity tip.
-                CAVITY_FAN_RADIUS_MM,
-                CAVITY_FAN_RADIUS_MM,
+                maxRadiusMm,
+                maxRadiusMm,
                 auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
                 auto.maxAttachmentsPerTrunk ?? 12,
                 draft,
@@ -3285,9 +3298,10 @@ function placeOneCandidate(
 
             if (deferToTypeOverride) {
                 // Non-recursive 4-rung fallback ladder when a near-plate override (stump) refuses:
-                // Rung 1: Fan leaf/branch onto an adjacent host within cavity reach.
+                // Rung 1: Fan leaf/branch onto an adjacent host within compact near-plate reach.
                 if (mesh && tipPos.z > 0.15) {
-                    const fanRescue = tryFanLeafRescue('near-plate-fan');
+                    const nearPlateRadius = Math.min(3.2, Math.max(1.8, tipPos.z * 0.9));
+                    const fanRescue = tryFanLeafRescue('near-plate-fan', nearPlateRadius);
                     if (fanRescue.outcome) return fanRescue.outcome;
                 }
                 // Rung 2: Valid routed Trunk bypassing the stump contact override (`skipContactOverride: true`).
@@ -5710,6 +5724,7 @@ export function fanLeafToHost(
         preResolvedTip?: boolean;
         preResolvedNormal?: Vec3;
         skipSurfaceRaycast?: boolean;
+        minKnotZ?: number;
     },
 ): FanLeafResult {
     if (shaftPoints.length === 0) {
@@ -6143,6 +6158,7 @@ export function fanLeafToHost(
                         band.shaftDiameterMm,
                         sp.diameter,
                         (attempt) => Boolean(attempt.supportData.error)
+                            || trunkContactConeRejectionKind(attempt.branch.contactCone) !== null
                             || Boolean(mesh && branchCollidesWithSDF(attempt.branch, mesh)),
                         autoSettings,
                     );
@@ -6220,6 +6236,10 @@ export function fanLeafToHost(
                 leaf = built.leaf;
                 if (cappedTip !== undefined) {
                     leaf.contactCone = applyExplicitTipCapToCone(leaf.contactCone, cappedTip)!;
+                }
+                if (trunkContactConeRejectionKind(leaf.contactCone) !== null) {
+                    lastBlockedReason = 'angle';
+                    continue;
                 }
             } catch {
                 lastBlockedReason = 'build';
@@ -13623,6 +13643,12 @@ export function closeResidualSliceIslands(
             tipContactDiameterMm: tipDiameterMm,
         });
         if (bridge) {
+            if (
+                bridge.kind === 'stick'
+                && trunkContactConeRejectionMessage((bridge.entity as Stick).contactConeA, `slice-${island.id}${suffix}`)
+            ) {
+                return false;
+            }
             draft = draftAddEntity(draft, bridge.kind, bridge.entity);
             placedCounts[bridge.kind]++;
             placedHere++;

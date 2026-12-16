@@ -15,7 +15,7 @@ import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/cont
 // React hooks, which a server route cannot import.
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getJointDiameter } from '../../constants';
-import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
+import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { getSettings } from '../../Settings/state';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import type { SupportData } from '../../rendering/SupportBuilder';
@@ -125,13 +125,8 @@ function renderedConeStart(cone: ContactCone): Vec3 {
 function sizedConeClipsModel(
     cone: ContactCone,
     mesh: THREE.Mesh | undefined,
-    baseBodyDiameterMm: number,
 ): boolean {
     if (!mesh) return false;
-    // The router's SDF gate already cleared the base body. Only a cone whose
-    // sizing override made it materially wider needs the exact recheck; applying
-    // it to every near-surface start rejects valid supports (v39).
-    if (cone.profile.bodyDiameterMm <= baseBodyDiameterMm + 0.2) return false;
     const start = renderedConeStart(cone);
     const socket = getFinalSocketPosition(cone);
     const dx = socket.x - start.x;
@@ -141,15 +136,28 @@ function sizedConeClipsModel(
     if (length < 1e-6) return false;
     const contactR = cone.profile.contactDiameterMm / 2;
     const bodyR = cone.profile.bodyDiameterMm / 2;
-    const skip = Math.min(0.95, Math.max(1.2, contactR + 0.3) / length);
-    if (skip >= 1) return false;
-    return isCollisionFrustumBlocked(
-        { x: start.x + dx * skip, y: start.y + dy * skip, z: start.z + dz * skip },
-        socket,
-        contactR + (bodyR - contactR) * skip + 0.05,
-        bodyR + 0.05,
-        mesh,
-    );
+    // The disk owns the first millimetre: it is the surface the tip lands on.
+    const skipMm = Math.max(0.9, contactR + 0.3);
+    if (skipMm >= length) return false;
+    // Exact samples, not the collision grid: a cone that sinks millimetres into
+    // the part reads as clear in a 0.5 mm cell wherever the cell straddles the
+    // wall it is cutting through.
+    const sdf = getOrCreateSDFCache(mesh);
+    const STEP_MM = 0.4;
+    const steps = Math.max(1, Math.ceil((length - skipMm) / STEP_MM));
+    for (let i = 0; i <= steps; i++) {
+        const along = skipMm + ((length - skipMm) * i) / steps;
+        const t = along / length;
+        const radius = contactR + (bodyR - contactR) * t;
+        const d = sdf.exactSignedDistanceAt(
+            start.x + dx * t,
+            start.y + dy * t,
+            start.z + dz * t,
+            2.0,
+        );
+        if (d < radius * 0.85) return true;
+    }
+    return false;
 }
 
 function buildTipProfile(
@@ -279,7 +287,8 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides));
     const tipProfile = buildTipProfile(settings, overrides);
     const tipDiskLengthOverrideMm = overrides?.tipDiskLengthOverrideMm;
-    const shaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const rawShaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(tipProfile.contactDiameterMm, rawShaftDiameter);
     const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
     const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
     const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
@@ -511,7 +520,7 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
     };
 
     const finalError: LimitationCode | undefined = error
-        ?? (sizedConeClipsModel(contactCone, input.mesh, settings.tip.bodyDiameterMm)
+        ?? (sizedConeClipsModel(contactCone, input.mesh)
             ? 'COLLISION_WITH_MODEL'
             : undefined);
 

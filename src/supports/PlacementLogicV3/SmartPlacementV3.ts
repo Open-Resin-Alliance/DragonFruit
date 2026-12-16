@@ -667,7 +667,7 @@ export function calculateSmartPlacementV3(
         sdf.segmentBlocked(from.x, from.y, from.z, to.x, to.y, to.z, clearanceMm)
     );
     const coneBlockedAt = (socketPos: Vec3): boolean => (
-        sdf.distanceAt(socketPos.x, socketPos.y, socketPos.z) < clearanceMm
+        sdf.exactSignedDistanceAt(socketPos.x, socketPos.y, socketPos.z, clearanceMm + 0.5) < clearanceMm
     );
     /**
      * The cone body, not just the socket point: a cone can lean sideways into
@@ -787,7 +787,12 @@ export function calculateSmartPlacementV3(
         });
     };
 
-    const straightPreflightClear = !segmentBlockedBetween(socketPos, { x: socketPos.x, y: socketPos.y, z: rootTopZ });
+    // The cone occupies the last `tipProfile.lengthMm` below the socket, so the
+    // column test starts under it: sampling at the socket reads the model the
+    // tip hangs from as an obstruction and refuses a straight drop that fits.
+    const columnClearTopZ = Math.max(rootTopZ + 0.5, socketPos.z - Math.max(0, input.tipProfile.lengthMm));
+    const columnClearTop = { x: socketPos.x, y: socketPos.y, z: columnClearTopZ };
+    const straightPreflightClear = !segmentBlockedBetween(columnClearTop, { x: socketPos.x, y: socketPos.y, z: rootTopZ });
     const rootsFitStraightDown = !rootsBlockedAt(socketPos.x, socketPos.y);
 
     // 1. Straight: the column below the socket is clear and a root fits there.
@@ -811,7 +816,10 @@ export function calculateSmartPlacementV3(
         if (contactConeBlockedAt(candidate.coneStartPos, candidate.socketPos)) continue;
         if (!coneKeepsContactOnTop(candidate)) continue;
         const columnEnd = { x: candidate.socketPos.x, y: candidate.socketPos.y, z: rootTopZ };
-        if (segmentBlockedBetween(candidate.socketPos, columnEnd)) continue;
+        if (segmentBlockedBetween(
+            { x: candidate.socketPos.x, y: candidate.socketPos.y, z: Math.max(rootTopZ + 0.5, candidate.socketPos.z - Math.max(0, input.tipProfile.lengthMm)) },
+            columnEnd,
+        )) continue;
         if (rootsBlockedAt(candidate.socketPos.x, candidate.socketPos.y)) continue;
         perfMark('router:base');
         const base = resolveBase({
