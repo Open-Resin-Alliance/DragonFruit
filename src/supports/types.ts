@@ -369,6 +369,12 @@ export interface SupportState extends SupportCollections {
      * views over this, partitioned by `typeId`. Optional on input only.
      */
     supports?: Record<string, SupportEntityAny>;
+    /**
+     * Island ids the last auto-support run intentionally left uncovered, keyed by
+     * model id (placement-policy suppressions and the load-aware cull). Printability
+     * skips these islands instead of reporting them as missing supports.
+     */
+    intentionallyUncoveredIslandIdsByModel?: Record<string, string[]>;
     // Interaction State
     selectedId: string | null;
     selectedCategory?: SupportSelectionCategory | null;

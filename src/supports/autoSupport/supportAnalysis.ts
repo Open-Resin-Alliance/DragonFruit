@@ -115,9 +115,11 @@ export function runSupportAnalysis(
         tipContactDiameterMm: activeSizingBand(autoSettings).tipContactDiameterMm,
         layerHeightMm: policyLayerHeightMm,
     });
+    const excludedIslandIds = payload.baseState?.intentionallyUncoveredIslandIdsByModel?.[payload.modelId];
     const printability = evaluatePrintability({
         islands: deserializeIslands(payload.islands),
         placementPolicy,
+        excludedIslandIds,
         snapshot: payload.baseState,
         modelId: payload.modelId,
         areaPerSupportMm2,

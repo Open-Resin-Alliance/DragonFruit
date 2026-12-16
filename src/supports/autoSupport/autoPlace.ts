@@ -13479,6 +13479,14 @@ export function computeAutoSupportPlan(
         placed[descriptor.id] = netRunCount;
     }
 
+    // Persist which islands the run intentionally left uncovered (policy
+    // suppressions, skipped micro noise, load-aware cull) so printability scores
+    // the forest against the same population instead of flagging them.
+    draft.intentionallyUncoveredIslandIdsByModel = {
+        ...(draft.intentionallyUncoveredIslandIdsByModel ?? {}),
+        [modelId]: Array.from(new Set<string>([...intentionallyUncoveredIds, ...skippedMicroIds])),
+    };
+
     const result: AutoPlaceResult = {
         ...makeResult(placed, rejectedCount, changed, 'placed'),
         analytics,

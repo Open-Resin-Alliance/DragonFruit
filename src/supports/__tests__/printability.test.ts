@@ -222,6 +222,16 @@ test('islands the placement policy suppresses are not scored', () => {
     });
     assert.equal(skipped.regions.length, 0);
     assert.equal(skipped.verdict, 'ready');
+
+    const excluded = evaluatePrintability({
+        islands: [ledge],
+        snapshot: emptyState(),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        excludedIslandIds: ['ledge'],
+    });
+    assert.equal(excluded.regions.length, 0);
+    assert.equal(excluded.verdict, 'ready');
 });
 
 test('the model overlay is the Stefan adhesion only', () => {

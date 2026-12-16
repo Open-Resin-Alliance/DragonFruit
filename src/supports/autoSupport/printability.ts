@@ -157,6 +157,8 @@ export interface PrintabilityInput {
     mesh?: THREE.Mesh;
     /** The placement policy the run used: islands it suppresses are not scored. */
     placementPolicy?: Partial<IslandPlacementPolicySettings> | ResolvedIslandPlacementPolicy | null;
+    /** Island ids intentionally left uncovered by the run (cull, policy, micro). */
+    excludedIslandIds?: ReadonlySet<string> | readonly string[];
 }
 
 interface HoldingTip {
@@ -372,11 +374,17 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
  */
 export function evaluatePrintability(input: PrintabilityInput): PrintabilityReport {
     const { snapshot, modelId, areaPerSupportMm2 } = input;
-    // Islands the placement policy suppresses are intentionally uncovered: they are not
-    // scored and their demand is not charged to the load budget.
-    const islands = input.placementPolicy
+    // Islands the run intentionally left uncovered (placement policy, load cull,
+    // micro noise) are not scored and their demand is not charged to the budget.
+    const policySelected = input.placementPolicy
         ? selectIslandsForPlacement(input.islands, input.placementPolicy).selected
         : input.islands;
+    const excluded = input.excludedIslandIds
+        ? new Set(input.excludedIslandIds)
+        : null;
+    const islands = excluded
+        ? policySelected.filter((island) => !excluded.has(island.id))
+        : policySelected;
     const { tips, contacts } = collectHoldingTips(snapshot, modelId);
     const tipIndex = new HoldingTipIndex(tips.map((t) => t.tip));
     const coverageTips = tips.map((t) => t.tip);
