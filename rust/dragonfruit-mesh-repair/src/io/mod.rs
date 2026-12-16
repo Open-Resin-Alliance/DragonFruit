@@ -100,6 +100,18 @@ pub fn refine_coarse_faces(mesh: IndexedMesh) -> IndexedMesh {
 /// faster because they have less to repair.
 pub const DEFAULT_MERGE_EPSILON: f32 = 1e-6;
 
+/// Write a mesh's triangle soup to `path` as raw little-endian f32 positions,
+/// matching the staging format used by `src-tauri`.
+pub fn write_positions_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
+    use std::io::Write;
+    let soup = mesh.to_triangle_soup();
+    let bytes: &[u8] = bytemuck::cast_slice(&soup);
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,7 +165,8 @@ mod tests {
             }
             stl.extend_from_slice(&[0u8; 2]);
         }
-        let path = std::env::temp_dir().join(format!("df-coarse-as-written-{}.stl", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("df-coarse-as-written-{}.stl", std::process::id()));
         std::fs::write(&path, &stl).unwrap();
 
         let single = load_mesh_from_path(&path).unwrap();
@@ -203,16 +216,4 @@ mod tests {
             "subdividing planar faces must not change the shape: {volume_before} -> {volume_after}",
         );
     }
-}
-
-/// Write a mesh's triangle soup to `path` as raw little-endian f32 positions,
-/// matching the staging format used by `src-tauri`.
-pub fn write_positions_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
-    use std::io::Write;
-    let soup = mesh.to_triangle_soup();
-    let bytes: &[u8] = bytemuck::cast_slice(&soup);
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    Ok(())
 }

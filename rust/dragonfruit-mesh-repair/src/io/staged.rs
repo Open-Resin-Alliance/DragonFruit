@@ -9,7 +9,7 @@ use crate::core::mesh::IndexedMesh;
 use crate::MeshRepairError;
 
 pub fn load_positions_le(bytes: &[u8]) -> Result<IndexedMesh, MeshRepairError> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(MeshRepairError::Parse(format!(
             "staged positions not f32-aligned: {} bytes",
             bytes.len()
@@ -17,7 +17,7 @@ pub fn load_positions_le(bytes: &[u8]) -> Result<IndexedMesh, MeshRepairError> {
     }
     let floats: &[f32] = bytemuck::try_cast_slice(bytes)
         .map_err(|e| MeshRepairError::Parse(format!("staged positions cast: {e}")))?;
-    if floats.len() % 9 != 0 {
+    if !floats.len().is_multiple_of(9) {
         return Err(MeshRepairError::Parse(format!(
             "staged positions not a multiple of 9 floats: {}",
             floats.len()

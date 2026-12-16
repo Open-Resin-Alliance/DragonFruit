@@ -193,11 +193,11 @@ fn merge_bodies(bodies: &mut [IndexedMesh]) -> IndexedMesh {
     for body in bodies.iter() {
         let offset = merged.positions.len() as u32;
         merged.positions.extend_from_slice(&body.positions);
-        merged
-            .triangles
-            .extend(body.triangles.iter().map(|[a, b, c]| {
-                [a + offset, b + offset, c + offset]
-            }));
+        merged.triangles.extend(
+            body.triangles
+                .iter()
+                .map(|[a, b, c]| [a + offset, b + offset, c + offset]),
+        );
     }
     merged
 }
@@ -212,7 +212,7 @@ mod tests {
     fn a_box_imports_as_one_closed_solid() {
         let bodies = parse_bytes(BOX_STEP).unwrap();
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].triangles.len() > 0);
+        assert!(!bodies[0].triangles.is_empty());
 
         let mesh = &bodies[0];
         let edge_use = |triangles: &[[u32; 3]]| {
@@ -226,8 +226,11 @@ mod tests {
             counts
         };
         let counts = edge_use(&mesh.triangles);
-        assert!(counts.values().all(|count| *count == 1), "each directed edge used once");
-        for ((from, to), _) in counts.iter() {
+        assert!(
+            counts.values().all(|count| *count == 1),
+            "each directed edge used once"
+        );
+        for (from, to) in counts.keys() {
             assert_eq!(counts.get(&(*to, *from)), Some(&1), "reverse edge present");
         }
     }
@@ -249,9 +252,18 @@ mod tests {
         let default = StepTolerance::default();
         assert_eq!(StepTolerance::new(0.0, 0.0), default);
         assert_eq!(StepTolerance::new(f64::NAN, f64::INFINITY), default);
-        assert_eq!(StepTolerance::new(0.0001, 0.001), StepTolerance::new(0.001, 0.01));
+        assert_eq!(
+            StepTolerance::new(0.0001, 0.001),
+            StepTolerance::new(0.001, 0.01)
+        );
         assert_eq!(StepTolerance::new(10.0, 10.0), StepTolerance::new(1.0, 1.0));
-        assert_eq!(StepTolerance::new(0.02, 0.2), StepTolerance { linear_mm: 0.02, angular_rad: 0.2 });
+        assert_eq!(
+            StepTolerance::new(0.02, 0.2),
+            StepTolerance {
+                linear_mm: 0.02,
+                angular_rad: 0.2
+            }
+        );
     }
 
     #[test]
@@ -269,6 +281,6 @@ mod tests {
     fn the_fallback_meshes_a_box() {
         let bodies = occt_bodies(BOX_STEP, StepTolerance::default()).unwrap();
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].triangles.len() > 0);
+        assert!(!bodies[0].triangles.is_empty());
     }
 }

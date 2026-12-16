@@ -131,16 +131,9 @@ pub struct HolePunchSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
 pub struct HolePunchOptions {
     pub punches: Vec<HolePunchSpec>,
-}
-
-impl Default for HolePunchOptions {
-    fn default() -> Self {
-        Self {
-            punches: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1017,9 +1010,9 @@ impl HollowSession {
 
         let mut keep = vec![false; self.solid.len()];
         let mut kept_shell = 0usize;
-        for i in 0..keep.len() {
+        for (i, kept) in keep.iter_mut().enumerate() {
             if self.solid[i] && self.dist[i] <= shell_voxels_f {
-                keep[i] = true;
+                *kept = true;
                 kept_shell += 1;
             }
         }
@@ -1439,7 +1432,7 @@ fn project_world_to_pixel(
     if !ndc_x.is_finite() || !ndc_y.is_finite() || !ndc_z.is_finite() {
         return None;
     }
-    if ndc_z < -1.0 || ndc_z > 1.0 {
+    if !(-1.0..=1.0).contains(&ndc_z) {
         return None;
     }
     let px = (ndc_x + 1.0) * 0.5 * rect_w;
@@ -1865,6 +1858,8 @@ fn build_smoothed_cavity_scalar_field(
     field
 }
 
+// The voxel grid, its fields and the options go in one parameter each, like the other builders.
+#[allow(clippy::too_many_arguments)]
 fn build_hollow_output_mesh(
     source_mesh: &IndexedMesh,
     source_bbox: &Aabb,
@@ -1904,6 +1899,8 @@ fn build_hollow_output_mesh(
 /// Build only the internal cavity (+ infill) mesh without the outer shell.
 /// This is the portion that depends on the smoothing profile and must be
 /// rebuilt on manifold retries. The outer shell is invariant.
+// The voxel grid, its fields and the options go in one parameter each, like the other builders.
+#[allow(clippy::too_many_arguments)]
 fn build_cavity_inner_mesh(
     source_bbox: &Aabb,
     grid: &GridSpec,
@@ -2690,6 +2687,8 @@ fn stabilize_hollow_mesh_for_manifold(mesh: IndexedMesh) -> HollowManifoldStabil
 }
 
 #[cfg(feature = "manifold")]
+// The voxel grid, its fields and the options go in one parameter each, like the other builders.
+#[allow(clippy::too_many_arguments)]
 fn finalize_hollow_output_mesh_for_manifold(
     source_mesh: &IndexedMesh,
     source_bbox: &Aabb,
@@ -2971,7 +2970,7 @@ fn filter_source_mesh_for_openings(
 fn point_in_drain_hole_cylinder(p: Vec3, hole: &DrainHoleSpec, bbox: &Aabb, voxel_mm: f32) -> bool {
     // If the hole center is outside the bbox, the cylinder cannot contain
     // any point inside the mesh — bail early.
-    if hole.center_norm.iter().any(|&c| c < 0.0 || c > 1.0) {
+    if hole.center_norm.iter().any(|&c| !(0.0..=1.0).contains(&c)) {
         return false;
     }
     let cx = hole.center_norm[0];
@@ -3010,7 +3009,7 @@ fn apply_drain_hole_corridor(
     voxel_mm: f32,
 ) {
     // If the hole center is outside the bbox, no corridor to carve.
-    if hole.center_norm.iter().any(|&c| c < 0.0 || c > 1.0) {
+    if hole.center_norm.iter().any(|&c| !(0.0..=1.0).contains(&c)) {
         return;
     }
     let cx = hole.center_norm[0];
@@ -3201,6 +3200,8 @@ fn build_smooth_infill_mesh(
     normalize_mesh_for_boolean(IndexedMesh::from_triangle_soup(&soup, 1e-6))
 }
 
+// One scalar per beam dimension.
+#[allow(clippy::too_many_arguments)]
 fn append_infill_beam_segment(
     soup: &mut Vec<f32>,
     line_origin: Vec3,
@@ -3315,7 +3316,7 @@ pub fn punch_cylinders(mesh: IndexedMesh, options: &HolePunchOptions) -> HolePun
         eprintln!(
             "[dragonfruit-mesh-repair] hole punch: all manifold attempts failed; refusing voxel fallback and returning original mesh unchanged"
         );
-        return HolePunchOutcome {
+        HolePunchOutcome {
             mesh,
             report: HolePunchReport {
                 source_triangle_count,
@@ -3323,7 +3324,7 @@ pub fn punch_cylinders(mesh: IndexedMesh, options: &HolePunchOptions) -> HolePun
                 removed_triangle_count: 0,
                 punch_count: options.punches.len(),
             },
-        };
+        }
     }
 
     #[cfg(not(feature = "manifold"))]
@@ -4178,6 +4179,69 @@ fn vec3_normalize(v: Vec3) -> Option<Vec3> {
     }
 }
 
+#[cfg(not(feature = "manifold"))]
+#[inline]
+fn emit_quad(out: &mut Vec<f32>, v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3) {
+    // Tri 1: v0, v1, v2
+    out.extend_from_slice(&[v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z]);
+    // Tri 2: v0, v2, v3
+    out.extend_from_slice(&[v0.x, v0.y, v0.z, v2.x, v2.y, v2.z, v3.x, v3.y, v3.z]);
+}
+
+#[inline]
+fn point_triangle_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+    // Real-Time Collision Detection (Christer Ericson), closest point on triangle.
+    let ab = b.sub(a);
+    let ac = c.sub(a);
+    let ap = p.sub(a);
+
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.length();
+    }
+
+    let bp = p.sub(b);
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.length();
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let proj = a.add(ab.scale(v));
+        return p.sub(proj).length();
+    }
+
+    let cp = p.sub(c);
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.length();
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let proj = a.add(ac.scale(w));
+        return p.sub(proj).length();
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let edge = c.sub(b);
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let proj = b.add(edge.scale(w));
+        return p.sub(proj).length();
+    }
+
+    let n = ab.cross(ac);
+    let n_len = n.length().max(1e-20);
+    (p.sub(a).dot(n)).abs() / n_len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4273,7 +4337,7 @@ mod tests {
         let topo = crate::core::halfedge::Topology::build(mesh);
         let n = mesh.triangles.len();
         let mut parent: Vec<usize> = (0..n).collect();
-        fn find(parent: &mut Vec<usize>, mut i: usize) -> usize {
+        fn find(parent: &mut [usize], mut i: usize) -> usize {
             while parent[i] != i {
                 parent[i] = parent[parent[i]];
                 i = parent[i];
@@ -4928,7 +4992,7 @@ mod tests {
         };
 
         let before = crate::core::halfedge::Topology::build(&mesh);
-        assert!(before.boundary_edges().len() > 0);
+        assert!(!before.boundary_edges().is_empty());
 
         let repaired = stabilize_cavity_mesh_for_boolean(mesh, 1.0);
         let after = crate::core::halfedge::Topology::build(&repaired);
@@ -4991,12 +5055,14 @@ mod tests {
     #[test]
     fn infill_mode_keeps_more_material_than_plain_cavity() {
         let mesh = box_mesh(0.0, 10.0, false);
-        let mut cavity_options = HollowOptions::default();
-        cavity_options.mode = HollowMode::Cavity;
-        cavity_options.voxel_resolution = 64;
-        cavity_options.shell_thickness_mm = 1.6;
-        cavity_options.smooth_internal_surfaces = false;
-        cavity_options.internal_chamfer_passes = 0;
+        let cavity_options = HollowOptions {
+            mode: HollowMode::Cavity,
+            voxel_resolution: 64,
+            shell_thickness_mm: 1.6,
+            smooth_internal_surfaces: false,
+            internal_chamfer_passes: 0,
+            ..HollowOptions::default()
+        };
 
         let mut infill_options = cavity_options.clone();
         infill_options.mode = HollowMode::Infill;
@@ -5013,67 +5079,4 @@ mod tests {
             "infill should generate additional internal lattice surfaces"
         );
     }
-}
-
-#[cfg(not(feature = "manifold"))]
-#[inline]
-fn emit_quad(out: &mut Vec<f32>, v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3) {
-    // Tri 1: v0, v1, v2
-    out.extend_from_slice(&[v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z]);
-    // Tri 2: v0, v2, v3
-    out.extend_from_slice(&[v0.x, v0.y, v0.z, v2.x, v2.y, v2.z, v3.x, v3.y, v3.z]);
-}
-
-#[inline]
-fn point_triangle_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
-    // Real-Time Collision Detection (Christer Ericson), closest point on triangle.
-    let ab = b.sub(a);
-    let ac = c.sub(a);
-    let ap = p.sub(a);
-
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return ap.length();
-    }
-
-    let bp = p.sub(b);
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return bp.length();
-    }
-
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        let proj = a.add(ab.scale(v));
-        return p.sub(proj).length();
-    }
-
-    let cp = p.sub(c);
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return cp.length();
-    }
-
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        let proj = a.add(ac.scale(w));
-        return p.sub(proj).length();
-    }
-
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let edge = c.sub(b);
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        let proj = b.add(edge.scale(w));
-        return p.sub(proj).length();
-    }
-
-    let n = ab.cross(ac);
-    let n_len = n.length().max(1e-20);
-    (p.sub(a).dot(n)).abs() / n_len
 }

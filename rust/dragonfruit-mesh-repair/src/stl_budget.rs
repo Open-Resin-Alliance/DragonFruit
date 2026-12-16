@@ -62,17 +62,17 @@ mod tests {
     #[test]
     fn test_compute_triangle_budget_1_5m() {
         let budget = compute_triangle_budget(1_500_000, 150.0, None);
-        assert_eq!(budget.is_decimated, false);
+        assert!(!budget.is_decimated);
         assert_eq!(budget.budget_tris, 4_000_000);
         assert!((budget.target_error - 0.0375).abs() < 1e-6);
         assert_eq!(budget.bbox_diagonal_mm, 150.0);
-        assert_eq!(budget.enable_per_section_decimation, true);
+        assert!(budget.enable_per_section_decimation);
     }
 
     #[test]
     fn test_compute_triangle_budget_6m() {
         let budget = compute_triangle_budget(6_000_000, 250.0, None);
-        assert_eq!(budget.is_decimated, true);
+        assert!(budget.is_decimated);
         assert_eq!(budget.budget_tris, 4_000_000);
         assert!((budget.target_error - 0.050).abs() < 1e-6); // Clamped to 0.050 mm
     }
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn test_compute_triangle_budget_12m() {
         let budget = compute_triangle_budget(12_000_000, 100.0, None);
-        assert_eq!(budget.is_decimated, true);
+        assert!(budget.is_decimated);
         assert_eq!(budget.budget_tris, 4_000_000);
         assert!((budget.target_error - 0.025).abs() < 1e-6);
     }
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn test_compute_triangle_budget_small_model_clamp() {
         let budget = compute_triangle_budget(5_000_000, 5.0, None);
-        assert_eq!(budget.is_decimated, true);
+        assert!(budget.is_decimated);
         assert!((budget.target_error - 0.003).abs() < 1e-6); // Clamped to 0.003 minimum
     }
 }
