@@ -1,29 +1,22 @@
 /**
  * Frontend dispatcher for the DragonFruit mesh-repair engine.
  *
- * Under Tauri every pass works on the native mesh store (`nativeMeshStore.ts`): a
- * geometry goes in under an id, the command is told that id, and its result comes back
- * under an id of its own that is read once and dropped. Passes in flight at the same
- * time each work on their own mesh, so nothing here queues them.
+ * Under Tauri every pass works on the native mesh store (`nativeMeshStore.ts`): the command
+ * is told a mesh's id, and its result comes back under an id of its own, which stays
+ * resident. Passes in flight at the same time each work on their own mesh, so nothing here
+ * queues them.
  *   - `repairFromPath(filePath)` — Rust reads the file directly (STL/OBJ/3MF),
- *     runs analyze + repair, and returns the repaired mesh.
- *   - `repairFromGeometry(geometry)` — Stores the geometry and runs
- *     `mesh_repair_staged` on it.
- *   - `classifyFromGeometry(geometry)` — Stores the geometry and runs
- *     `mesh_classify_staged`, a lightweight model/support section classifier
- *     that does not execute the heavy repair pipeline.
+ *     runs analyze + repair, and returns the repaired mesh's id.
+ *   - `repairStoredMesh(core, meshId)` — Runs `mesh_repair_staged` on a stored mesh.
+ *   - `classifyStoredMesh(core, meshId)` — Runs `mesh_classify_staged`, a lightweight
+ *     model/support section classifier that does not execute the heavy repair pipeline.
  *
  * In the browser (non-Tauri) this module is inert — call sites fall back to
  * the WASM Manifold repair path.
  */
-import * as THREE from 'three';
-import type { IndexedMeshArrays } from './dfim';
 import { loadTauriCore } from './tauriMeshBridge';
-import {
-  openNativeMeshClient,
-  takeResultMesh,
-  withNativeMesh,
-} from './nativeMeshStore';
+import { openNativeMeshClient, resultMeshId } from './nativeMeshStore';
+import type { TauriCoreModule } from './tauriMeshBridge';
 
 export interface MeshAnalysisJson {
   triangle_count: number;
@@ -119,11 +112,10 @@ export interface MeshRepairOptions {
   assumeSupportGeometry?: boolean;
 }
 
-export interface MeshRepairResult {
-  /** Report JSON emitted by the Rust engine */
+/** A pass's report and the id of its result, left resident in the native mesh store. */
+export interface StoredRepairResult {
   report: MeshHealthReport;
-  /** Repaired indexed mesh — ready for `applyRepairedMesh` */
-  mesh: IndexedMeshArrays;
+  meshId: string;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -279,7 +271,7 @@ export async function repairFromPath(
   filePath: string,
   options: MeshRepairOptions = {},
   sink?: MeshRepairProgressSink,
-): Promise<MeshRepairResult | null> {
+): Promise<StoredRepairResult | null> {
   const core = await loadTauriCore();
   if (!core) return null;
   const optionsPayload = {
@@ -308,9 +300,7 @@ export async function repairFromPath(
       clientId,
     });
     const raw: unknown = JSON.parse(reportJson);
-    const report = normalizeMeshHealthReport(raw);
-    const mesh = await takeResultMesh(core, raw, 'mesh_repair_from_path');
-    return { report, mesh };
+    return { report: normalizeMeshHealthReport(raw), meshId: resultMeshId(raw, 'mesh_repair_from_path') };
   } finally {
     unlisten?.();
   }
@@ -330,7 +320,7 @@ export async function repairPartsFromPath(
   filePath: string,
   options: MeshRepairOptions = {},
   sink?: MeshRepairProgressSink,
-): Promise<MeshRepairResult | null> {
+): Promise<StoredRepairResult | null> {
   const core = await loadTauriCore();
   if (!core) return null;
   const optionsPayload = {
@@ -359,45 +349,16 @@ export async function repairPartsFromPath(
       clientId,
     });
     const raw: unknown = JSON.parse(reportJson);
-    const report = normalizeMeshHealthReport(raw);
-    const mesh = await takeResultMesh(core, raw, 'mesh_repair_parts_from_path');
-    return { report, mesh };
+    return { report: normalizeMeshHealthReport(raw), meshId: resultMeshId(raw, 'mesh_repair_parts_from_path') };
   } finally {
     unlisten?.();
   }
 }
 
-/**
- * Loads a mesh from a file path and returns it, repairing nothing.
- *
- * The webview refuses a `file://` fetch, so a path goes through Rust the way `repairFromPath` does
- * and stops before the repair. Used to put a model back to how it arrived.
- */
-export async function loadMeshFromPath(filePath: string): Promise<IndexedMeshArrays | null> {
-  const core = await loadTauriCore();
-  if (!core) return null;
-  const clientId = await openNativeMeshClient(core);
-  const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
-  return takeResultMesh(core, { meshId }, 'mesh_load_from_path');
-}
-
-/**
- * Runs analysis only on a geometry: no repair is performed.
- * Returns null if not running under Tauri.
- */
-export async function analyzeFromGeometry(
-  geometry: THREE.BufferGeometry,
-): Promise<MeshAnalysisJson | null> {
-  const core = await loadTauriCore();
-  if (!core) return null;
-
-  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!posAttr) throw new Error('analyzeFromGeometry: geometry has no position attribute');
-
-  return withNativeMesh(core, geometry, async (meshId) => {
-    const analysisJson = await core.invoke<string>('mesh_analyze_staged', { meshId });
-    return normalizeMeshAnalysis(JSON.parse(analysisJson));
-  });
+/** Runs analysis only on the stored mesh `meshId`. */
+export async function analyzeStoredMesh(core: TauriCoreModule, meshId: string): Promise<MeshAnalysisJson> {
+  const analysisJson = await core.invoke<string>('mesh_analyze_staged', { meshId });
+  return normalizeMeshAnalysis(JSON.parse(analysisJson));
 }
 
 /**
@@ -420,11 +381,6 @@ export function isHeavyRepair(analysis: MeshAnalysisJson): boolean {
   );
 }
 
-/**
- * Runs the native mesh-repair engine over an existing THREE.BufferGeometry
- * by staging its position buffer and invoking the staged-repair command.
- * Returns null if not running under Tauri.
- */
 /**
  * One stage of a repair, as the engine announces it.
  *
@@ -461,17 +417,13 @@ export async function cancelMeshRepair(token: string): Promise<boolean> {
   return core.invoke<boolean>('mesh_repair_cancel', { progressToken: token });
 }
 
-export async function repairFromGeometry(
-  geometry: THREE.BufferGeometry,
+/** Runs `mesh_repair_staged` on the stored mesh `meshId`; the input stays as it was. */
+export async function repairStoredMesh(
+  core: TauriCoreModule,
+  meshId: string,
   options: MeshRepairOptions = {},
   sink?: MeshRepairProgressSink,
-): Promise<MeshRepairResult | null> {
-  const core = await loadTauriCore();
-  if (!core) return null;
-
-  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!posAttr) throw new Error('repairFromGeometry: geometry has no position attribute');
-
+): Promise<StoredRepairResult> {
   const optionsPayload = {
     ...options,
     assume_support_geometry: options.assumeSupportGeometry,
@@ -489,65 +441,32 @@ export async function repairFromGeometry(
   }
 
   try {
-    return await withNativeMesh(core, geometry, async (meshId) => {
-      const reportJson = await core.invoke<string>('mesh_repair_staged', {
-        optionsJson,
-        progressToken: token,
-        meshId,
-      });
-      const raw: unknown = JSON.parse(reportJson);
-      const report = normalizeMeshHealthReport(raw);
-      const mesh = await takeResultMesh(core, raw, 'mesh_repair_staged');
-      return { report, mesh };
+    const reportJson = await core.invoke<string>('mesh_repair_staged', {
+      optionsJson,
+      progressToken: token,
+      meshId,
     });
+    const raw: unknown = JSON.parse(reportJson);
+    return { report: normalizeMeshHealthReport(raw), meshId: resultMeshId(raw, 'mesh_repair_staged') };
   } finally {
     unlisten?.();
   }
 }
 
-/**
- * Runs a lightweight model/support section classifier over an existing
- * THREE.BufferGeometry by storing it and invoking `mesh_classify_staged` on it.
- * This does not run the expensive repair pipeline.
- */
-export async function classifyFromGeometry(
-  geometry: THREE.BufferGeometry,
+/** Runs `mesh_classify_staged` on the stored mesh `meshId`; the input stays as it was. */
+export async function classifyStoredMesh(
+  core: TauriCoreModule,
+  meshId: string,
   options: MeshRepairOptions = {},
-): Promise<MeshRepairResult | null> {
-  const core = await loadTauriCore();
-  if (!core) return null;
-
-  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!posAttr) throw new Error('classifyFromGeometry: geometry has no position attribute');
-
+): Promise<StoredRepairResult> {
   const optionsPayload = {
     ...options,
     assume_support_geometry: options.assumeSupportGeometry,
   };
-  const optionsJson = JSON.stringify(optionsPayload);
-  return withNativeMesh(core, geometry, async (meshId) => {
-    const reportJson = await core.invoke<string>('mesh_classify_staged', {
-      optionsJson,
-      meshId,
-    });
-    const raw: unknown = JSON.parse(reportJson);
-    const report = normalizeMeshHealthReport(raw);
-    const mesh = await takeResultMesh(core, raw, 'mesh_classify_staged');
-    return { report, mesh };
+  const reportJson = await core.invoke<string>('mesh_classify_staged', {
+    optionsJson: JSON.stringify(optionsPayload),
+    meshId,
   });
+  const raw: unknown = JSON.parse(reportJson);
+  return { report: normalizeMeshHealthReport(raw), meshId: resultMeshId(raw, 'mesh_classify_staged') };
 }
-
-/** Replaces the geometry's content with `mesh`, dropping every attribute keyed to the old vertices. */
-export function applyRepairedMesh(
-  geometry: THREE.BufferGeometry,
-  mesh: IndexedMeshArrays,
-): void {
-  for (const name of Object.keys(geometry.attributes)) {
-    geometry.deleteAttribute(name);
-  }
-  geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-  geometry.setIndex(new THREE.BufferAttribute(mesh.index, 1));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-}
-

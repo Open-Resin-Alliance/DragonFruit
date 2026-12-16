@@ -13,15 +13,14 @@
  * nothing, so it has nothing to derive.
  */
 import * as THREE from 'three';
-import { decodeDfmx } from '@/utils/dfmx';
-import { encodeGeometryDfim } from '@/utils/indexedGeometry';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
-import { bakeClientForLoad, releaseKeptMesh, rememberKeptMesh } from './bakedOcclusion';
+import { forgetResidentMesh, geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
+import { openNativeMeshClient } from '@/utils/nativeMeshStore';
 
 /**
  * The largest mesh worth deriving a display mesh for.
  *
- * The refine round trip sends the whole mesh, so it costs the mesh in traffic. A mesh
+ * The refined mesh comes back whole, so the refine costs the mesh in traffic. A mesh
  * with faces too long for the AO is a mesh with few of them — the target is a fraction
  * of the model's own diagonal, so a coarse face is a big face — which is what makes
  * this gate cheap in practice: the meshes that need refining are the ones small enough
@@ -83,9 +82,8 @@ export function wantsDisplayGeometry(geometry: THREE.BufferGeometry): boolean {
  * nothing to split, too large to send, no native side (the web build), or the refine
  * failed. The model mesh is never changed.
  *
- * The result is indexed and carries its bounding box. When the AO will be baked, the
- * native side also keeps the display mesh for that bake and names it in the payload,
- * so the bake does not upload it again.
+ * The result is indexed, carries its bounding box, and stays resident in the native
+ * mesh store, so its AO bake names it instead of uploading it.
  */
 export async function deriveDisplayGeometry(
   geometry: THREE.BufferGeometry,
@@ -95,22 +93,11 @@ export async function deriveDisplayGeometry(
   if (!core) return null;
 
   try {
-    const bakeClient = await bakeClientForLoad();
-    const payload = await core.invoke<ArrayBuffer | Uint8Array>(
-      'refine_display_mesh',
-      encodeGeometryDfim(geometry),
-      {
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          ...(bakeClient ? { 'x-mesh-client-id': bakeClient } : {}),
-        },
-      },
-    );
-    const decoded = await decodeDfmx(payload);
-    const [display] = decoded.bodies;
-    if (!display) return null;
-    if (decoded.keptMeshId) rememberKeptMesh(display, decoded.keptMeshId);
-    return display;
+    const clientId = await openNativeMeshClient(core);
+    const refined = await withResidentMesh(core, geometry, (meshId) => (
+      core.invoke<{ meshId: string | null }>('refine_display_mesh', { meshId, clientId })
+    ));
+    return refined.meshId ? await geometryFromResident(core, refined.meshId) : null;
   } catch (error) {
     console.warn('[displayMesh] drawing the model mesh: the refine failed', error);
     return null;
@@ -200,7 +187,7 @@ export function requestDisplayGeometry(
       inFlight.delete(geometry);
       if ((editions.get(geometry) ?? 0) !== edition) {
         // Edited while it was being refined: what came back is the old shape.
-        if (display) releaseKeptMesh(display);
+        if (display) forgetResidentMesh(display);
         display?.dispose();
         return requestDisplayGeometry(geometry);
       }

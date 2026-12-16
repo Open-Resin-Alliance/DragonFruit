@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import type { IndexedMeshArrays } from '@/utils/dfim';
-import { withNativeIndexedMesh } from '@/utils/nativeMeshStore';
+import { withResidentMesh, type ResidentWorldTransform } from '@/utils/residentMesh';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { DetectedIsland } from './types';
 
@@ -12,14 +11,19 @@ interface RawLocalMinimum {
 }
 
 /**
- * Runs the Rust mesh-minima scanner on a world-space (build-plate) mesh, mapped to
- * {@link DetectedIsland}s (source 'minima'). Rejects outside Tauri; callers treat that as "no minima".
+ * Runs the Rust mesh-minima scanner on the geometry's resident mesh placed in world space
+ * (build plate) by `world`, mapped to {@link DetectedIsland}s (source 'minima'). Rejects
+ * outside Tauri; callers treat that as "no minima".
  */
-export async function scanMeshMinima(mesh: IndexedMeshArrays, k?: number): Promise<DetectedIsland[]> {
+export async function scanMeshMinima(
+  geometry: THREE.BufferGeometry,
+  world: ResidentWorldTransform,
+  k?: number,
+): Promise<DetectedIsland[]> {
   const core = await loadTauriCore();
   if (!core) throw new Error('scanMeshMinima: the Tauri runtime is not available');
-  const raw = await withNativeIndexedMesh(core, mesh, (meshId) => (
-    core.invoke<RawLocalMinimum[]>('scan_mesh_minima', { meshId, k })
+  const raw = await withResidentMesh(core, geometry, (meshId) => (
+    core.invoke<RawLocalMinimum[]>('scan_mesh_minima', { meshId, world, k })
   ));
   return raw.map((m, i) => ({
     id: `m${i}`,

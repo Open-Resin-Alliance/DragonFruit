@@ -84,6 +84,8 @@
             "dragonfruit_desktop",
             "load_stl_file",
             "encode_stl_response",
+            "IS_PREVIEW",
+            "load_mesh_range",
             "mockIPC",
             "remove_non_manifold_faces",
             "split_non_manifold_vertices",
@@ -99,6 +101,7 @@
             "UnknownError",
             "set_current_dir",
             "withStagedMesh",
+            "withNativeMesh",
             "mesh_hollow_preview",
             "mesh_hollow_apply",
             "_read_cavity_positions",
@@ -127,7 +130,7 @@
       "_reasons": {
             "sideloaded plugin contract": "minAppVersion and protoVersion are field names of the .dfplugin manifest and the plugin protocol defined by docs/dev/plugins-sideloaded.md (ADR-0047). They are named before the implementation lands because the document IS the contract a partner builds against; when the loader exists these entries come out.",
             "CompressionStream": "a platform API, not an app symbol. docs/dev/backlog.md names it as the compressor the reverted soup-packing attempt used and the decomposer the shipped container parse uses, and docs/dev/performance-debugging.md names it in the same two places. It is deliberately absent from the tree.",
-            "removed with DFST": "load_stl_file and encode_stl_response were deleted when the STL load path folded into load_mesh_file and the DFST payload was replaced by DFMX. ADR-0027 names them because the record IS their protocol and its supersession note says they are gone; rewriting the ADR's body to today's names would misstate what it decided.",
+            "removed with DFST": "load_stl_file and encode_stl_response were deleted when the STL load path folded into load_mesh_file and the DFST payload was replaced by DFMX. ADR-0027 names them because the record IS their protocol and its supersession note says they are gone; rewriting the ADR's body to today's names would misstate what it decided. IS_PREVIEW was the preview flag of DFST and DFMX, and load_mesh_range the DFMX range loader; both went when the loaders started keeping their bodies resident (mesh_load_resident). ADR-0027 names the flag as part of the protocol it records, and the docs/dev/backlog.md entry citing load_mesh_range is a measurement of that command.",
             "dragonfruit_desktop": "the Rust log target name (the crate is dragonfruit-desktop, so its module paths use an underscore), cited by performance-debugging.md for where the AO path's own log records appear. It is a log module path, not an identifier anywhere in the tree.",
             "tauri test mocks": "mockIPC is exported by @tauri-apps/api/mocks; docs/dev/dom-tests.md names it as the way a DOM test fakes the native bridge, and no test uses it yet.",
             "schematic names": "registerX/subscribeX/getX* and the Gadget* family are invented stand-ins in walkthroughs (registration-seams.md, state-and-stores.md, support-type-extension.md), not real symbols.",
@@ -152,7 +155,8 @@
             "sourceInverse": "ADR-0046 names the removed per-entry inverse to record why the merged Prepare geometry was baked model-local and why the world-space store made it necessary; it is deliberately absent from the code.",
             "VisualSettingsPanel": "Renamed to CrossSliderPanel when the strip became a fixed sidebar. docs/internal/backlog.md cites the old name in a historical cleanup finding, so rewriting it to today's name would misstate what that entry listed.",
             "UnknownError": "Get-AuthenticodeSignature's SignatureStatus value for a signature whose chain terminates in a root the local store does not trust. docs/dev/releases.md names it because that is exactly what a clean CI runner reports for a good Artifact Signing signature, and the release gate deliberately does not treat it as a failure. It is a .NET enum member, not a symbol in this tree.",
-            "set_current_dir": "Rust's std::env::set_current_dir, called by the Tauri CLI's bundle command to chdir into src-tauri before bundling. docs/dev/releases.md names it to explain why the signing overlay uses a path relative to src-tauri rather than the repository root. It is a standard-library function in a dependency, not a symbol in this tree."
+            "set_current_dir": "Rust's std::env::set_current_dir, called by the Tauri CLI's bundle command to chdir into src-tauri before bundling. docs/dev/releases.md names it to explain why the signing overlay uses a path relative to src-tauri rather than the repository root. It is a standard-library function in a dependency, not a symbol in this tree.",
+            "removed with resident meshes": "withNativeMesh was the nativeMeshStore.ts helper that put a geometry for one command and dropped it afterwards. ADR-0048 names it as how callers scoped an input when the store was adopted; it went when model meshes became resident (residentMesh.ts), so the ADR keeps the name it recorded."
       },
       "_comment_webkit_symbols": "The eight WebKit/JavaScriptCore internals above (javascript_gc_object_count through operationMapHash) are cited by docs/dev/performance-debugging.md as they appear in `sample` output and WebKit's own logs. They belong to the platform, not to this codebase, and will never be found here.",
       "_comment_anchor_constants": "ANCHOR_MIN_* / ANCHOR_SHAFT_MULTIPLIER: removed constants, cited by name in support-registry-findings.md because the finding IS their removal. The values live on the anchor descriptor's autoPlacement and are pinned by __tests__/autoPlacementPolicy.test.ts.",

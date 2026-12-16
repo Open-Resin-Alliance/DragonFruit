@@ -1,17 +1,15 @@
 /**
  * Native (Rust) island scan bridge via Tauri IPC.
  *
- * Two IPC calls:
- *   1. mesh_store_put — send the geometry as a DFIM indexed mesh; returns an id
- *   2. run_island_scan_native(meshId) — run the scan on that id, which it consumes
+ * The scan runs on the geometry's resident mesh (uploaded first when it has none),
+ * placed in world space by `run_island_scan_native`; the resident copy stays in the store.
  *
  * Returns a `ScanResults`-compatible object so all existing overlay/voxel
  * rendering works unchanged.
  */
 
 import type * as THREE from 'three';
-import { indexedMeshFromGeometry } from '@/utils/indexedGeometry';
-import { withNativeIndexedMesh } from '@/utils/nativeMeshStore';
+import { withResidentMesh, type ResidentWorldTransform } from '@/utils/residentMesh';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { ScanResults, ScanParams, GridRef, ScanLayerResult } from './ScanOrchestrator';
 import type { Island } from './types';
@@ -116,17 +114,17 @@ function toIsland(native: NativeIsland): Island {
 /**
  * Run island scan on the Rust backend via Tauri IPC.
  *
- * Drop-in replacement for `runIslandScan()` / `runScanlineScan()`.
+ * Drop-in replacement for `runIslandScan()` / `runScanlineScan()`. `bbox` is the
+ * bounds of the geometry as `world` places it.
  */
 export async function runIslandScanNative(
-  geom: { geometry: THREE.BufferGeometry; bbox: THREE.Box3 },
+  geom: { geometry: THREE.BufferGeometry; world: ResidentWorldTransform; bbox: THREE.Box3 },
   layerHeightMm: number,
   params: ScanParams,
   onProgress?: (done: number, total: number) => void,
 ): Promise<ScanResults> {
   const core = await loadTauriCore();
   if (!core) throw new Error('The native island scan needs the Tauri runtime');
-  const mesh = indexedMeshFromGeometry(geom.geometry);
 
   let unlisten: (() => void) | null = null;
   if (onProgress) {
@@ -154,8 +152,8 @@ export async function runIslandScanNative(
       bbox_max_z: bb.max.z,
     });
 
-    const native = await withNativeIndexedMesh(core, mesh, (meshId) => (
-      core.invoke<NativeIslandScanResult>('run_island_scan_native', { paramsJson, meshId })
+    const native = await withResidentMesh(core, geom.geometry, (meshId) => (
+      core.invoke<NativeIslandScanResult>('run_island_scan_native', { paramsJson, meshId, world: geom.world })
     ));
 
     console.log(

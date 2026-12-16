@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { invoke } from '@tauri-apps/api/core';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
-import { dropNativeMeshes, openNativeMeshClient, putNativeMesh } from '@/utils/nativeMeshStore';
-import { logToNativeFile } from '@/utils/nativeLog';
+import { withResidentMesh } from '@/utils/residentMesh';
 
 /**
  * Model ambient occlusion, baked per vertex by the native side and attached to
@@ -106,7 +105,7 @@ export function isOcclusionUnavailable(geometry: THREE.BufferGeometry): boolean 
  * vertices, or the returned count does not line up with the geometry. Throws
  * only on a real IPC failure, which the caller logs and degrades from.
  *
- * Bakes the loader's kept mesh while it is still this geometry's, otherwise uploads the geometry.
+ * Bakes the geometry's resident copy, uploading the geometry when it has none.
  */
 export async function bakeOcclusionForGeometry(
   geometry: THREE.BufferGeometry,
@@ -114,38 +113,17 @@ export async function bakeOcclusionForGeometry(
   if (!canBakeOcclusion()) return null;
   if (!(await canBakeOcclusionAsync())) {
     aoUnavailableGeometries.add(geometry);
-    releaseKeptMesh(geometry);
     return null;
   }
 
   const positions = geometry.getAttribute('position');
   const core = positions && positions.count > 0 ? await loadTauriCore() : null;
-  if (!positions || !core) {
-    releaseKeptMesh(geometry);
-    return null;
-  }
+  if (!positions || !core) return null;
   const expectedVertices = positions.count;
 
-  // A refused kept mesh (expired, or no longer this geometry's) falls through to an upload.
-  let payload: ArrayBuffer | Uint8Array | number[] | null = null;
-  const kept = takeKeptMesh(geometry);
-  if (kept) {
-    try {
-      payload = await core.invoke<ArrayBuffer | Uint8Array | number[]>(
-        'bake_vertex_occlusion',
-        { meshId: kept.meshId, expectedVertices },
-      );
-      const note = `[ao] baked via the loader's mesh (${kept.meshId}, ${expectedVertices} vertices)`;
-      console.log(note);
-      void logToNativeFile('info', note);
-    } catch (error) {
-      console.warn('[ao] the loader\'s mesh was not usable for this bake; uploading the geometry', error);
-    }
-  }
-  payload ??= await core.invoke<ArrayBuffer | Uint8Array | number[]>(
-    'bake_vertex_occlusion',
-    { meshId: await putNativeMesh(core, geometry), expectedVertices },
-  );
+  const payload = await withResidentMesh(core, geometry, (meshId) => (
+    core.invoke<ArrayBuffer | Uint8Array | number[]>('bake_vertex_occlusion', { meshId, expectedVertices })
+  ));
 
   // A geometry whose positions were replaced while its bake was in flight (a
   // repair landing late, a swap) would take these values onto vertices they were
@@ -178,113 +156,6 @@ export function setBakedOcclusionIntensity(intensity: number): void {
   currentIntensity = intensity;
 }
 
-/**
- * Bake this geometry's occlusion and attach it, before it reaches the scene.
- *
- * Geometry prep is the one place every import goes through, and the model is not
- * added to the scene until prep resolves, so baking here means the first frame a
- * model appears in already has its occlusion. Baking after the fact instead, on an
- * idle callback, is what made it pop in a moment after the model showed up. The
- * caller can start this before the rest of prep and await it at the end: the bake
- * is native work while prep is synchronous, so most of it overlaps.
- *
- * Returns whether an attribute was attached.
- */
-/**
- * A mesh the *loader* kept in the native mesh store, which the bake can name instead of
- * having the geometry uploaded again.
- *
- * `positions` is the point of the record: a geometry whose position array is no longer
- * the one the loader produced is a different mesh — a repair installs a new attribute,
- * a swap is a new geometry, a clone copies the arrays, and a smoothing pass that writes
- * in place replaces the attribute too — so the kept mesh must not be used for it. The
- * native side checks the vertex count as well, and the caller falls back to uploading
- * the geometry when either disagrees.
- */
-type KeptMesh = { meshId: string; positions: ArrayLike<number> };
-const keptMeshes = new WeakMap<THREE.BufferGeometry, KeptMesh>();
-
-/**
- * The native mesh store client a loader should keep a model's mesh for, or `undefined`
- * when no bake will follow: the web build, a machine without a discrete GPU, or the
- * Ambient Occlusion slider at zero. Pass it to `load_mesh_range` or `refine_display_mesh`;
- * a mesh kept with no bake to take it would sit in the store until the page reloads.
- */
-export async function bakeClientForLoad(): Promise<string | undefined> {
-  if (!canBakeOcclusion() || !(currentIntensity > 0)) return undefined;
-  try {
-    if (!(await canBakeOcclusionAsync())) return undefined;
-    const core = await loadTauriCore();
-    return core ? await openNativeMeshClient(core) : undefined;
-  } catch (error) {
-    console.warn('[ao] no store client for the loader to keep the mesh for', error);
-    return undefined;
-  }
-}
-
-/**
- * Record that `geometry` still holds the mesh the loader kept under `meshId`, as the
- * loader produced it.
- *
- * Call this in the loader, immediately after the geometry is built and *before* any
- * prep pass runs; the new position attribute a classify, repair or refine pass installs
- * invalidates the record.
- *
- * A translate (the centering in prep) mutates the array in place and correctly keeps
- * the record: occlusion does not change when the whole mesh moves.
- */
-export function rememberKeptMesh(geometry: THREE.BufferGeometry, meshId: string): void {
-  const position = geometry.getAttribute('position');
-  if (!position) {
-    dropKeptMeshId(meshId);
-    return;
-  }
-  keptMeshes.set(geometry, { meshId, positions: position.array });
-}
-
-/**
- * The kept mesh `geometry` can be baked with, or null when it must be uploaded.
- *
- * Exported for its test: the identity check is the whole guard, and it is the one
- * thing that must not regress (a stale record means a field computed for a mesh that
- * is no longer there).
- */
-export function keptMeshForGeometry(geometry: THREE.BufferGeometry): KeptMesh | null {
-  const entry = keptMeshes.get(geometry);
-  if (!entry) return null;
-  const position = geometry.getAttribute('position');
-  if (!position || position.array !== entry.positions) return null;
-  return entry;
-}
-
-/**
- * Take the kept mesh for this geometry's bake: the record goes either way, and a stale
- * one's entry is dropped from the store, since no bake can use it.
- */
-function takeKeptMesh(geometry: THREE.BufferGeometry): KeptMesh | null {
-  const usable = keptMeshForGeometry(geometry);
-  if (!usable) releaseKeptMesh(geometry);
-  keptMeshes.delete(geometry);
-  return usable;
-}
-
-/**
- * Let go of the mesh the loader kept for `geometry`, for a geometry that will not be
- * baked by it: the slider went to zero, the load failed after it, the guard refused it.
- */
-export function releaseKeptMesh(geometry: THREE.BufferGeometry): void {
-  const entry = keptMeshes.get(geometry);
-  if (!entry) return;
-  keptMeshes.delete(geometry);
-  dropKeptMeshId(entry.meshId);
-}
-
-function dropKeptMeshId(meshId: string): void {
-  void loadTauriCore()
-    .then((core) => (core ? dropNativeMeshes(core, [meshId]) : undefined))
-    .catch((error: unknown) => console.warn('[ao] could not drop a kept mesh', meshId, error));
-}
-
 /** One `f32` per vertex; an IPC `ArrayBuffer` is viewed in place, anything else copied. */
 function toVertexValues(
   payload: ArrayBuffer | Uint8Array | number[],
@@ -300,16 +171,25 @@ function toVertexValues(
   return new Float32Array(copy.buffer);
 }
 
+/**
+ * Bake this geometry's occlusion and attach it, before it reaches the scene.
+ *
+ * Geometry prep is the one place every import goes through, and the model is not
+ * added to the scene until prep resolves, so baking here means the first frame a
+ * model appears in already has its occlusion. Baking after the fact instead, on an
+ * idle callback, is what made it pop in a moment after the model showed up. The
+ * caller can start this before the rest of prep and await it at the end: the bake
+ * is native work while prep is synchronous, so most of it overlaps.
+ *
+ * Returns whether an attribute was attached.
+ */
 export async function bakeAndAttachOcclusionForGeometry(
   geometry: THREE.BufferGeometry,
 ): Promise<boolean> {
   // Not an experiment any more: what is left is a capability check, since the
   // bake is native and the plain web build has no command to call.
   if (!canBakeOcclusion()) return false;
-  if (!(currentIntensity > 0) || !geometry.getAttribute('position')) {
-    releaseKeptMesh(geometry);
-    return false;
-  }
+  if (!(currentIntensity > 0) || !geometry.getAttribute('position')) return false;
 
   const occlusion = await bakeOcclusionForGeometry(geometry);
   if (!occlusion) return false;

@@ -29,8 +29,9 @@ import {
 } from '@/features/slicing/sliceJobAssembly';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { JOINT_DIAMETER_OFFSET_MM } from '@/supports/constants';
-import { DFIM_HEADER_BYTES, dfimByteLength, writeDfimHeader, type IndexedMeshArrays } from '@/utils/dfim';
-import { weldExactGeometry } from '@/utils/indexedGeometry';
+import { DFIM_HEADER_BYTES, dfimByteLength, mergeIndexedMeshes, writeDfimHeader, type IndexedMeshArrays } from '@/utils/dfim';
+import { indexedMeshFromGeometry, weldExactGeometry } from '@/utils/indexedGeometry';
+import { encodeDfsp, type DfspRecord } from '@/features/slicing/dfsp';
 
 export type RasterLayerZipExportOptions = {
   models: LoadedModel[];
@@ -542,19 +543,113 @@ function createFrustumGeometryBetween(
   return geom;
 }
 
+/** Receives the support walk's primitives with every placement value resolved. */
+export interface SupportPrimitiveSink {
+  /** `createFrustumGeometryBetween`. */
+  frustum(start: THREE.Vector3, end: THREE.Vector3, radiusStart: number, radiusEnd: number, radialSegments: number): void;
+  /** A `SphereGeometry` moved to `center`. */
+  sphere(center: Vec3, radius: number, widthSegments: number, heightSegments: number): void;
+  /** A contact disk's cylinder, then its cap sphere. */
+  disk(
+    pos: Vec3,
+    surfaceNormal: Vec3,
+    thickness: number,
+    radius: number,
+    penetration: number,
+    cylinderSegments: number,
+    sphereWidthSegments: number,
+    sphereHeightSegments: number,
+  ): void;
+  /** A raft mesh, in world space. */
+  mesh(geometry: THREE.BufferGeometry): void;
+}
+
+/** Builds each primitive with three.js into the builder's support section. */
+export function threeGeometrySink(builder: IndexedSliceMeshBuilder): SupportPrimitiveSink {
+  const append = (geometry: THREE.BufferGeometry, matrix: THREE.Matrix4) => {
+    geometry.applyMatrix4(matrix);
+    appendGeometryTriangles(builder, geometry);
+    geometry.dispose();
+  };
+  return {
+    frustum(start, end, radiusStart, radiusEnd, radialSegments) {
+      const geometry = createFrustumGeometryBetween(start, end, radiusStart, radiusEnd, radialSegments);
+      if (!geometry) return;
+      appendGeometryTriangles(builder, geometry);
+      geometry.dispose();
+    },
+    sphere(center, radius, widthSegments, heightSegments) {
+      append(
+        new THREE.SphereGeometry(radius, widthSegments, heightSegments),
+        new THREE.Matrix4().makeTranslation(center.x, center.y, center.z),
+      );
+    },
+    disk(pos, surfaceNormal, thickness, radius, penetration, cylinderSegments, sphereWidthSegments, sphereHeightSegments) {
+      const center = getDiskCenter(pos, surfaceNormal, thickness);
+      const groupMatrix = new THREE.Matrix4().compose(
+        new THREE.Vector3(center.x, center.y, center.z),
+        getDiskRotation(surfaceNormal),
+        new THREE.Vector3(1, 1, 1),
+      );
+      append(
+        new THREE.CylinderGeometry(radius, radius, thickness + penetration, cylinderSegments),
+        groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, -penetration / 2, 0)),
+      );
+      append(
+        new THREE.SphereGeometry(radius, sphereWidthSegments, sphereHeightSegments),
+        groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, thickness / 2, 0)),
+      );
+    },
+    mesh(geometry) {
+      appendGeometryTriangles(builder, geometry);
+    },
+  };
+}
+
+export type DfspSupportPrimitives = { dfsp: Uint8Array; raft: IndexedMeshArrays | null };
+
+/** Records each primitive for the native slicer; the raft meshes are joined in order. */
+export function dfspSink(): SupportPrimitiveSink & { finish(): DfspSupportPrimitives } {
+  const records: DfspRecord[] = [];
+  const rafts: IndexedMeshArrays[] = [];
+  const point = (p: Vec3): Vec3 => ({ x: p.x, y: p.y, z: p.z });
+  return {
+    frustum(start, end, radiusStart, radiusEnd, radialSegments) {
+      records.push({ kind: 'frustum', start: point(start), end: point(end), radiusStart, radiusEnd, radialSegments });
+    },
+    sphere(center, radius, widthSegments, heightSegments) {
+      records.push({ kind: 'sphere', center: point(center), radius, widthSegments, heightSegments });
+    },
+    disk(pos, surfaceNormal, thickness, radius, penetration, cylinderSegments, sphereWidthSegments, sphereHeightSegments) {
+      records.push({
+        kind: 'disk',
+        pos: point(pos),
+        surfaceNormal: point(surfaceNormal),
+        thickness,
+        radius,
+        penetration,
+        cylinderSegments,
+        sphereWidthSegments,
+        sphereHeightSegments,
+      });
+    },
+    mesh(geometry) {
+      if (!geometry.getAttribute('position')) return;
+      rafts.push(indexedMeshFromGeometry(geometry.getIndex() ? geometry : weldExactGeometry(geometry)));
+    },
+    finish: () => ({ dfsp: encodeDfsp(records), raft: rafts.length > 0 ? mergeIndexedMeshes(rafts) : null }),
+  };
+}
+
 function appendJointSphere(
-  sink: IndexedSliceMeshBuilder,
+  sink: SupportPrimitiveSink,
   pos: { x: number; y: number; z: number },
   diameter: number,
   radialSegments: number,
 ): void {
   const radius = Math.max(0.001, diameter * 0.5);
   const heightSegments = Math.max(3, Math.floor(radialSegments * 0.75));
-  const geom = new THREE.SphereGeometry(radius, radialSegments, heightSegments);
-  const matrix = new THREE.Matrix4().makeTranslation(pos.x, pos.y, pos.z);
-  geom.applyMatrix4(matrix);
-  appendGeometryTriangles(sink, geom);
-  geom.dispose();
+  sink.sphere(pos, radius, radialSegments, heightSegments);
 }
 
 type SupportSliceTessellation = {
@@ -635,7 +730,7 @@ export function resolveSupportSliceTessellation(
 }
 
 function appendSegmentPrimitive(
-  sink: IndexedSliceMeshBuilder,
+  sink: SupportPrimitiveSink,
   start: THREE.Vector3,
   end: THREE.Vector3,
   diameter: number,
@@ -658,24 +753,17 @@ function appendSegmentPrimitive(
       const t = i / bezierSteps;
       const p = getBezierPointAtT(p0, p1, p2, p3, t);
       const cur = new THREE.Vector3(p.x, p.y, p.z);
-      const g = createFrustumGeometryBetween(prev, cur, radius, radius, bezierRadialSegments);
-      if (g) {
-        appendGeometryTriangles(sink, g);
-        g.dispose();
-      }
+      sink.frustum(prev, cur, radius, radius, bezierRadialSegments);
       prev = cur;
     }
     return;
   }
 
-  const geom = createFrustumGeometryBetween(start, end, radius, radius, shaftRadialSegments);
-  if (!geom) return;
-  appendGeometryTriangles(sink, geom);
-  geom.dispose();
+  sink.frustum(start, end, radius, radius, shaftRadialSegments);
 }
 
 function appendContactConePrimitive(
-  sink: IndexedSliceMeshBuilder,
+  sink: SupportPrimitiveSink,
   cone: {
     pos: { x: number; y: number; z: number };
     normal: { x: number; y: number; z: number };
@@ -695,20 +783,17 @@ function appendContactConePrimitive(
     cone.pos.z - effectiveNormal.z * penetrationMm,
   );
   const end = new THREE.Vector3(socket.x, socket.y, socket.z);
-  const g = createFrustumGeometryBetween(
+  sink.frustum(
     start,
     end,
     Math.max(0.05, cone.profile.contactDiameterMm * 0.5 * tipScale),
     Math.max(0.05, cone.profile.bodyDiameterMm * 0.5),
     Math.max(4, Math.floor(radialSegments)),
   );
-  if (!g) return;
-  appendGeometryTriangles(sink, g);
-  g.dispose();
 }
 
 function appendContactDiskPrimitive(
-  sink: IndexedSliceMeshBuilder,
+  sink: SupportPrimitiveSink,
   disk: ContactDisk,
   radialSegments: number,
   penetrationMm = 0.05,
@@ -717,31 +802,9 @@ function appendContactDiskPrimitive(
   const thickness = disk.diskLengthOverride ?? calculateDiskThickness(disk.surfaceNormal, disk.coneAxis, disk.profile);
   const radius = Math.max(0.01, disk.contactDiameterMm * 0.5 * tipScale);
 
-  const center = getDiskCenter(disk.pos, disk.surfaceNormal, thickness);
-  const rotation = getDiskRotation(disk.surfaceNormal);
-
-  const cylinderHeight = thickness + penetrationMm;
-  const cylinderGeom = new THREE.CylinderGeometry(radius, radius, cylinderHeight, Math.max(4, Math.floor(radialSegments)));
-
-  const groupMatrix = new THREE.Matrix4().compose(
-    new THREE.Vector3(center.x, center.y, center.z),
-    rotation,
-    new THREE.Vector3(1, 1, 1),
-  );
-
-  const cylinderMatrix = groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, -penetrationMm / 2, 0));
-  cylinderGeom.applyMatrix4(cylinderMatrix);
-  appendGeometryTriangles(sink, cylinderGeom);
-  cylinderGeom.dispose();
-
-  const sphereSegments = Math.max(4, Math.floor(radialSegments));
-  const heightSegments = Math.max(3, Math.floor(sphereSegments * 0.75));
-  const sphereGeom = new THREE.SphereGeometry(radius, sphereSegments, heightSegments);
-
-  const sphereMatrix = groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, thickness / 2, 0));
-  sphereGeom.applyMatrix4(sphereMatrix);
-  appendGeometryTriangles(sink, sphereGeom);
-  sphereGeom.dispose();
+  const segments = Math.max(4, Math.floor(radialSegments));
+  const heightSegments = Math.max(3, Math.floor(segments * 0.75));
+  sink.disk(disk.pos, disk.surfaceNormal, thickness, radius, penetrationMm, segments, segments, heightSegments);
 }
 
 /** Exported for `local-only/slice-goldens/`; not part of the public surface. */
@@ -751,6 +814,17 @@ export function buildSupportAndRaftWorldTriangles(
   supportTipShrinkPercent = 0,
   /** Visible models, whose plate footprint the raft has to clear. */
   plateClearanceModels: readonly PlateFootprintSource[] = [],
+): void {
+  walkSupportPrimitives(visibleModelIds, supportTipShrinkPercent, plateClearanceModels, threeGeometrySink(sink));
+}
+
+/** Every visible support's primitives, then the raft meshes, in slice mesh order. */
+export function walkSupportPrimitives(
+  visibleModelIds: ReadonlySet<string>,
+  supportTipShrinkPercent: number,
+  /** Visible models, whose plate footprint the raft has to clear. */
+  plateClearanceModels: readonly PlateFootprintSource[],
+  sink: SupportPrimitiveSink,
 ): void {
   if (visibleModelIds.size === 0) return;
 
@@ -828,17 +902,8 @@ export function buildSupportAndRaftWorldTriangles(
     const diskTop = base.clone().add(new THREE.Vector3(0, 0, effectiveDiskHeight));
     const coneTop = diskTop.clone().add(new THREE.Vector3(0, 0, Math.max(0.01, root.coneHeight)));
 
-    const diskGeom = createFrustumGeometryBetween(base, diskTop, rootRadius, rootRadius, tessellation.rootRadialSegments);
-    if (diskGeom) {
-      appendGeometryTriangles(sink, diskGeom);
-      diskGeom.dispose();
-    }
-
-    const coneGeom = createFrustumGeometryBetween(diskTop, coneTop, rootRadius, topRadius, tessellation.rootRadialSegments);
-    if (coneGeom) {
-      appendGeometryTriangles(sink, coneGeom);
-      coneGeom.dispose();
-    }
+    sink.frustum(base, diskTop, rootRadius, rootRadius, tessellation.rootRadialSegments);
+    sink.frustum(diskTop, coneTop, rootRadius, topRadius, tessellation.rootRadialSegments);
   }
 
   /**
@@ -896,17 +961,13 @@ export function buildSupportAndRaftWorldTriangles(
           (entity.rootPos as Vec3).z,
         );
         const top = base.clone().add(new THREE.Vector3(0, 0, Math.max(0.01, entity.rootHeight as number)));
-        const rootGeom = createFrustumGeometryBetween(
+        sink.frustum(
           base,
           top,
           Math.max(0.05, (entity.rootBaseDiameter as number) * 0.5),
           Math.max(0.05, (entity.rootTopDiameter as number) * 0.5),
           tessellation.rootRadialSegments,
         );
-        if (rootGeom) {
-          appendGeometryTriangles(sink, rootGeom);
-          rootGeom.dispose();
-        }
         emitJoint(entity.joint as Parameters<typeof emitJoint>[0]);
       }
 
@@ -988,7 +1049,7 @@ export function buildSupportAndRaftWorldTriangles(
       // The one raft builder: base (or line beams) then wall, as the estimate
       // measures them. A model in the way drops whole beams, never cuts them.
       for (const mesh of buildRaftMeshesForCircles({ circles, raft, clearance })) {
-        appendGeometryTriangles(sink, mesh.geometry);
+        sink.mesh(mesh.geometry);
       }
     }
   }
@@ -1285,11 +1346,10 @@ function readTriangleCorners(mesh: WorldMesh, triangle: number, out: TriangleCor
  *  When the repair report has identified a clear model/support split this
  *  is the split point; when the mesh is flagged as entirely support-dominant
  *  the count is zero. */
-export function effectiveModelTriangleCount(model: LoadedModel): number {
+export function effectiveModelTriangleCount(model: LoadedModel, totalTriCount = getModelTriangleCount(model)): number {
   if (model.isSupportGeometry === true) {
     return 0;
   }
-  const totalTriCount = getModelTriangleCount(model);
   if (model.isSupportGeometry === false) {
     return totalTriCount;
   }
@@ -1836,6 +1896,80 @@ export async function rasterizeLayersForWasm(options: RasterLayerZipExportOption
   };
 }
 
+/** The tank list of a printer that splits its resin across tanks; empty otherwise. */
+export function multiTankMaterials(printerProfile: PrinterProfile): string[] {
+  const tankMaterials = printerProfile.tankMaterials ?? [];
+  return printerProfile.materialMode === 'multiTank' && tankMaterials.length > 1 ? tankMaterials : [];
+}
+
+/** A model to slice and the triangle count of the mesh it is sliced from. */
+export type SliceMeshItem = { model: LoadedModel; triangleCount: number };
+
+export type SliceMeshPart = {
+  /** The item the part comes from. */
+  item: number;
+  /** The split body the part is, by index into the model's `splitBodies`; absent for the model's own mesh. */
+  body?: number;
+  geometry: THREE.BufferGeometry;
+  matrix: THREE.Matrix4;
+  center: THREE.Vector3;
+  ranges: IndexedSliceMeshRange[];
+};
+
+/** The models' meshes as the slice mesh takes them, in order, each with its section ranges. */
+export function sliceMeshParts(items: readonly SliceMeshItem[], printerProfile: PrinterProfile): SliceMeshPart[] {
+  // A multi-tank printer prints a body from the tank its material sits in. The
+  // mapping is the material's position in the printer's tank list; anything
+  // unassigned (or a single-tank printer) falls back to Tank 1.
+  const tankMaterials = multiTankMaterials(printerProfile);
+  const multiTank = tankMaterials.length > 0;
+  const tankForMaterial = (materialId: string | undefined): number => {
+    if (!multiTank || !materialId) return 0;
+    const index = tankMaterials.indexOf(materialId);
+    return index >= 0 ? index : 0;
+  };
+  const usesBodyTanks = (model: LoadedModel): boolean => (
+    multiTank
+    && (model.splitBodies?.length ?? 0) > 1
+    && (model.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
+  );
+
+  const parts: SliceMeshPart[] = [];
+  items.forEach(({ model, triangleCount: totalTris }, item) => {
+    const matrix = composeModelMatrix(model.transform);
+    const center = model.geometry.center;
+    const modelTriCount = effectiveModelTriangleCount(model, totalTris);
+    const supportRange = { start: modelTriCount, end: totalTris, section: 'support', tank: 0 } as const;
+    if (usesBodyTanks(model)) {
+      // Bodies live in the merged model's space, so its center and matrix apply.
+      model.splitBodies?.forEach((body, index) => {
+        const materialId = model.bodyMaterialProfileIds?.[index] ?? model.materialProfileId;
+        parts.push({
+          item,
+          body: index,
+          geometry: body.geometry,
+          matrix,
+          center,
+          ranges: [{ start: 0, end: geometryTriangleCount(body.geometry), section: 'model', tank: tankForMaterial(materialId) }],
+        });
+      });
+      if (modelTriCount < totalTris) parts.push({ item, geometry: model.geometry.geometry, matrix, center, ranges: [supportRange] });
+      return;
+    }
+    parts.push({
+      item,
+      geometry: model.geometry.geometry,
+      matrix,
+      center,
+      ranges: [
+        { start: 0, end: modelTriCount, section: 'model', tank: tankForMaterial(model.materialProfileId) },
+        supportRange,
+      ],
+    });
+  });
+  return parts;
+}
+
 export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOptions): Promise<SolidSliceMeshForWasm> {
   const visibleModels = options.models.filter((model) => model.visible);
   if (visibleModels.length === 0) {
@@ -1875,44 +2009,13 @@ export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOp
   // rasterizer needs those crossings to determine winding at the plate edge.
   const builder = new IndexedSliceMeshBuilder(options.plateOffsetMm);
 
-  // A multi-tank printer prints a body from the tank its material sits in. The
-  // mapping is the material's position in the printer's tank list; anything
-  // unassigned (or a single-tank printer) falls back to Tank 1.
-  const tankMaterials = options.printerProfile.tankMaterials ?? [];
-  const multiTank = options.printerProfile.materialMode === 'multiTank' && tankMaterials.length > 1;
-  const tankForMaterial = (materialId: string | undefined): number => {
-    if (!multiTank || !materialId) return 0;
-    const index = tankMaterials.indexOf(materialId);
-    return index >= 0 ? index : 0;
-  };
-  const usesBodyTanks = (model: LoadedModel): boolean => (
-    multiTank
-    && (model.splitBodies?.length ?? 0) > 1
-    && (model.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
-  );
+  const tankMaterials = multiTankMaterials(options.printerProfile);
+  const multiTank = tankMaterials.length > 0;
 
   // Model section first (the native side takes it as the prefix), then support.
-  for (const model of visibleModels) {
-    const matrix = composeModelMatrix(model.transform);
-    const center = model.geometry.center;
-    const totalTris = getModelTriangleCount(model);
-    const modelTriCount = effectiveModelTriangleCount(model);
-    const supportRange = { start: modelTriCount, end: totalTris, section: 'support', tank: 0 } as const;
-    if (usesBodyTanks(model)) {
-      // Bodies live in the merged model's space, so its center and matrix apply.
-      model.splitBodies?.forEach((body, index) => {
-        const materialId = model.bodyMaterialProfileIds?.[index] ?? model.materialProfileId;
-        builder.addGeometry(body.geometry, matrix, center, [
-          { start: 0, end: geometryTriangleCount(body.geometry), section: 'model', tank: tankForMaterial(materialId) },
-        ]);
-      });
-      if (modelTriCount < totalTris) builder.addGeometry(model.geometry.geometry, matrix, center, [supportRange]);
-      continue;
-    }
-    builder.addGeometry(model.geometry.geometry, matrix, center, [
-      { start: 0, end: modelTriCount, section: 'model', tank: tankForMaterial(model.materialProfileId) },
-      supportRange,
-    ]);
+  const items = visibleModels.map((model) => ({ model, triangleCount: getModelTriangleCount(model) }));
+  for (const part of sliceMeshParts(items, options.printerProfile)) {
+    builder.addGeometry(part.geometry, part.matrix, part.center, part.ranges);
   }
   const modelTriangleCount = builder.modelTriangleCount;
   emitMeshPrepDiagnostic('Mesh prep: models', 1, 4, {

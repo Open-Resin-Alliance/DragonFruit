@@ -5,7 +5,6 @@ import * as THREE from 'three';
 
 import { ExportManager } from '../ExportManager';
 import { MeshChunkStore } from '@/features/scene/voxl/meshChunkStore';
-import { applyRepairedMesh } from '@/utils/meshRepair';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 
 /**
@@ -89,7 +88,8 @@ test('the chunk store refuses the bytes it baked before a reorder', async () => 
   const reordered = new Uint32Array(index);
   reordered.set(index.subarray(3), 0);
   reordered.set(index.subarray(0, 3), 15);
-  applyRepairedMesh(geometry, { positions: new Float32Array(positions), index: reordered });
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
 
   const after = ExportManager.computeModelGeometrySignature(model);
   assert.equal(store.lookup('m1', after), null, 'the reorder must force a fresh bake');
