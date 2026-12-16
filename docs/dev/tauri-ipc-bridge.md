@@ -79,8 +79,8 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   `request: tauri::ipc::Request` has no JSON body, so any sibling parameter is
   rejected at the call site — *"expected a value for key … but the IPC call used
   a bytes payload"*. Put options in request headers, or keep them as crate
-  constants; `mesh_store_put`, `mesh_load_resident_bytes` and `file_write_append` carry their
-  client and file handles in headers for this reason.
+  constants; `mesh_store_put`, `mesh_load_resident_bytes`, `plugin_native_import_bytes` and
+  `file_write_append` carry their client and file handles in headers for this reason.
 - **Header values are visible ASCII: keep user text out of them.** An HTTP
   header value may only hold bytes `0x20`–`0x7E`; `HeaderValue::to_str` rejects
   the rest, so a header carrying a *path* breaks the moment the path has an
@@ -405,6 +405,15 @@ the same JSON. Its client, `classify` flag and STEP quality ride in `x-mesh-clie
 `x-mesh-classify`, `x-mesh-step-linear` and `x-mesh-step-angular` headers, because a raw-body
 command cannot also take JSON arguments. The TS seam is `loadResidentMeshBytes`.
 
+Both loaders run on the mesh pool (`mesh_pool()`, `src-tauri/src/mesh_pool.rs`), as do the
+staged analyze, classify and repair passes and the VOXL mesh loads. The pool has one thread per
+hardware thread (`available_parallelism`), and it is what bounds a batch: a multi-file import,
+a VOXL scene's meshes and a plugin scene's models are handed over at once and the pool queues
+them. Only large files go one or two at a time, to bound the memory of parses in flight
+(`computeImportBatchConcurrency` in `src/utils/runWithConcurrency.ts`). The light store
+operations (concat, transform, bbox) stay on the blocking pool, so they never wait behind a
+parse.
+
 Both loaders classify a single-body load when asked, so an import that will not
 repair has nothing left to run: the mesh is kept section-ordered, the report
 comes back with the ids, and the frontend passes it to `processResidentMesh` as
@@ -431,6 +440,41 @@ several files at once) takes the wait once for the whole batch instead of per mo
 `finalizeModelGeometryPostProcessing` and the AO sweep remain for the paths that
 genuinely need them: a geometry swapped in by a repair, a boolean cut or a hole
 punch, and a model restored from a project.
+
+## Native plugin import (`plugin_native_import`, `plugin_native_import_bytes`)
+
+A compiled-in plugin with `nativeFileType` imports its files in Rust
+(`plugins-complex-contributing.md`, 4.1.1). `src-tauri/src/plugin_native_import.rs` looks the
+plugin's `NativeFileImporter` up in `generated_native_importers`, runs it on the mesh pool,
+and keeps every model it returns resident for the caller's client. The TS seam is
+`src/features/plugins/nativePluginImport.ts` (`importWithNativePlugin`, `nativeScenePayloads`,
+`readResidentSnapshot`).
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `plugin_native_import` | `pluginId`, `path`, `clientId` | the import JSON below |
+| `plugin_native_import_bytes` | the file's bytes, with `x-plugin-id`, `x-file-name` (percent-encoded) and `x-mesh-client-id` | the same JSON |
+| `mesh_store_snapshot_bytes` | `meshId` | the mesh's corners in triangle order, x, y, z as little-endian `f32`, raw |
+
+```json
+{ "leaseId": "plugin-import:1", "models": [{
+  "meshId": "m7", "vertexCount": 8, "triangleCount": 12, "repairedFloats": 0,
+  "shell": { "meshId": "m8", "vertexCount": 4, "triangleCount": 4 },
+  "cavity": { "meshId": "m9", "vertexCount": 4, "triangleCount": 4 },
+  "modelId": "a", "objName": null,
+  "transform": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0}, "scale": {"x":1,"y":1,"z":1} },
+  "supportData": { "roots": [] }, "meshModifiers": { "hollowing": { "enabled": true } },
+  "skipClassification": false }] }
+```
+
+`meshId` is the whole model. For a hollowed model, `shell` and `cavity` are its two triangle
+ranges, each stored on its own; both are `null` otherwise. Every id is leased under `leaseId`
+as soon as it is stored, so a later model's put packs it rather than evicting it. The
+frontend releases the lease once the import has prepped its models, and drops the ids it does
+not keep. It reads the cavity's snapshot with `mesh_store_snapshot_bytes` either way; baking
+the hollowing also reads the shell's and drops `shell` and `cavity`, and keeping the model
+solid drops `meshId` and `cavity`. A failed import releases its lease and drops what it
+stored before returning the error.
 
 ## Opening a scene file natively (`voxl_open_file`)
 
@@ -496,6 +540,9 @@ Where the TS side is a set of wrappers, the native side keeps little state acros
 commands, and none of it is a single slot that two calls could share by accident:
 
 - `SLICER_POOL: OnceLock<ThreadPool>` in `main.rs` — the Rayon pool jobs run on.
+- `MESH_POOL` in `mesh_pool.rs` — the Rayon pool mesh loads, the import's repair passes and
+  plugin importers run on. `on_mesh_pool` runs a command's work there and returns a panic as
+  the command's error, since a panic inside a Rayon `spawn` would abort the app.
 - Meshes that operations read and produce live in the native mesh store
   (`native-mesh-store.md`, ADR-0048), under ids the caller passes back.
 - Open output files live in the file writer (`file_writer.rs`), one handle per file.

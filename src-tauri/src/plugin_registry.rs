@@ -120,6 +120,7 @@ pub fn initialize_plugins() -> Result<(), String> {
 /// Scene file extensions contributed by built-in fileType-capable plugins.
 /// Auto-generated from plugin definitions; do not hard-code separately.
 pub use generated_builtin_plugins::GENERATED_BUILTIN_PLUGIN_SCENE_FILE_EXTENSIONS;
+pub use generated_builtin_plugins::generated_native_importers;
 
 fn computed_allowlist_sha256_hex() -> String {
     let mut hasher = Sha256::new();

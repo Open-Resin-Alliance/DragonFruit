@@ -17,6 +17,7 @@ use dragonfruit_mesh_repair::io;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use crate::mesh_pool::on_mesh_pool;
 use crate::mesh_resident::{
     blocking, classified, keep_resident, response_json, LoadResidentResponse, ResidentBody,
 };
@@ -257,7 +258,7 @@ pub async fn voxl_load_mesh(
     client_id: String,
 ) -> Result<String, String> {
     let owner = Owner::client(&client_id, "voxl_load_mesh")?;
-    blocking("voxl_load_mesh", move || {
+    on_mesh_pool("voxl_load_mesh", move || {
         response_json(&load_mesh(
             mesh_store::global(),
             &owner,
@@ -279,7 +280,7 @@ pub async fn voxl_load_bodies(
     client_id: String,
 ) -> Result<Vec<ResidentBody>, String> {
     let owner = Owner::client(&client_id, "voxl_load_bodies")?;
-    blocking("voxl_load_bodies", move || {
+    on_mesh_pool("voxl_load_bodies", move || {
         load_bodies(
             mesh_store::global(),
             &owner,

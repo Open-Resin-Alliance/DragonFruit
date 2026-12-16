@@ -21,6 +21,7 @@ use dragonfruit_slicing_engine::geometry::PixelProjection;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
 
+use crate::mesh_pool::on_mesh_pool;
 use crate::mesh_store::{self, Entry, EntryKind, MeshStore, Owner, StoreError};
 
 /// How a scan places a resident model mesh in world space.
@@ -106,13 +107,12 @@ pub async fn mesh_load_resident(
 ) -> Result<String, String> {
     let owner = Owner::client(&client_id, "mesh_load_resident")?;
     let step = step_tolerance(step_linear_mm, step_angular_rad);
-    tauri::async_runtime::spawn_blocking(move || {
+    on_mesh_pool("mesh_load_resident", move || {
         let LoadSource::Path { path } = source;
         let loaded = load_path(&path, classify, step)?;
         response_json(&keep_resident(mesh_store::global(), &owner, loaded))
     })
     .await
-    .map_err(|e| format!("mesh load task panicked: {e}"))?
 }
 
 /// `mesh_load_resident` for a file's bytes sent as the raw request body: a VOXL's embedded mesh
@@ -142,8 +142,13 @@ pub async fn mesh_load_resident_bytes(request: Request<'_>) -> Result<String, St
             .and_then(|value| value.trim().parse::<f64>().ok())
     };
     let step = step_tolerance(number("x-mesh-step-linear"), number("x-mesh-step-angular"));
-    let loaded = load_bytes(bytes, classify, step)?;
-    response_json(&keep_resident(mesh_store::global(), &owner, loaded))
+    // `Request` only lends its body.
+    let bytes = bytes.clone();
+    on_mesh_pool("mesh_load_resident_bytes", move || {
+        let loaded = load_bytes(&bytes, classify, step)?;
+        response_json(&keep_resident(mesh_store::global(), &owner, loaded))
+    })
+    .await
 }
 
 fn step_tolerance(linear_mm: Option<f64>, angular_rad: Option<f64>) -> io::step::StepTolerance {

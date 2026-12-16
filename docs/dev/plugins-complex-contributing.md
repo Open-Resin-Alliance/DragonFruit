@@ -81,6 +81,7 @@ Do not edit generated files manually.
 | `tauriRuntimePlugin: true` | `plugins/<vendor>/rust/plugin.rs` + `plugins/<vendor>/rust/network.rs` | runtime registration/dispatch symbols |
 | `slicerEncoder: true`      | `plugins/<vendor>/slicing/rust/encoder_impl.rs`                        | `create_plugin_encoder()`             |
 | `fileType: true`           | `plugins/<vendor>/fileTypeHandlers.ts`                                 | `handleFileTypeImport`                |
+| `nativeFileType: true`     | `plugins/<vendor>/import/rust/importer_impl.rs`                        | `create_plugin_importer()`            |
 
 If capabilities and files disagree, generation fails intentionally.
 
@@ -153,6 +154,95 @@ export const handleFileTypeImport: PluginFileTypeHandler = async (
 The host reads `GENERATED_BUILTIN_COMPLEX_PLUGIN_FILE_TYPE_HANDLERS` from the generated registry to dispatch file imports to the correct plugin at runtime. The host also reads the `fileTypes` metadata (from the definition) to build OS-level file picker filters and drive scene file routing.
 
 **Naming rule**: File-type plugin code must use the format's technical acronym (e.g. `LYS`), never brand or product names.
+
+### 4.1.1) Native file type import (optional)
+
+Set `nativeFileType: true` to run the whole import in Rust, the way the app's own STL, 3MF
+and STEP loaders do. Rust parses the file, every model stays resident in the native mesh
+store (`native-mesh-store.md`), and the frontend receives only store ids and JSON: no mesh
+crosses IPC. Use it when a format's meshes are large enough that parsing them in TypeScript
+and uploading them costs more than the rest of the import.
+
+The plugin provides:
+
+1. `fileTypes` entries, as in 4.1. They drive the pickers and the routing for both tiers.
+2. `plugins/<vendor>/import/rust/importer_impl.rs`, exporting
+   `create_plugin_importer() -> Box<dyn NativeFileImporter>`.
+
+The file compiles inside `src-tauri`: the generator includes it with `#[path]` from
+`src-tauri/src/generated_builtin_plugins.rs`, so it uses `crate::` paths and that crate's
+dependencies. Add no Cargo crate for it.
+
+```rust
+use dragonfruit_mesh_core::mesh::IndexedMesh;
+
+use crate::plugin_native_import::{
+    NativeFileImporter, NativeImportSource, NativeSceneModel, NativeTransform, NativeVec3,
+};
+
+struct MyFormatImporter;
+
+impl NativeFileImporter for MyFormatImporter {
+    fn import(&self, source: &NativeImportSource<'_>) -> Result<Vec<NativeSceneModel>, String> {
+        let bytes = source.read()?;
+        let mesh: IndexedMesh = parse_my_format(&bytes)?;
+        let zero = NativeVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        Ok(vec![NativeSceneModel {
+            model_id: None,
+            obj_name: Some(source.file_name().to_string()),
+            mesh,
+            cavity_triangle_start: None,
+            transform: NativeTransform {
+                position: zero,
+                rotation: zero,
+                scale: NativeVec3 { x: 1.0, y: 1.0, z: 1.0 },
+            },
+            support_data: None,
+            mesh_modifiers: None,
+            skip_classification: false,
+        }])
+    }
+}
+
+pub fn create_plugin_importer() -> Box<dyn NativeFileImporter> {
+    Box::new(MyFormatImporter)
+}
+```
+
+`NativeImportSource` is `Path` for a file the app opened from disk and `Bytes` for one
+without a path (a file out of a zip, a browser drop). `read()` returns the bytes either way;
+`file_name()` returns the name.
+
+| `NativeSceneModel` field | Meaning |
+| --- | --- |
+| `model_id`, `obj_name` | the model's id and name, as a TS payload's `modelId` / `objName` |
+| `mesh` | the model's indexed mesh; a hollowed model's shell triangles come first |
+| `cavity_triangle_start` | a hollowed model's first cavity triangle; `None` otherwise |
+| `transform` | position, rotation (a three.js Euler in radians, order XYZ) and scale |
+| `support_data` | DragonFruit's support document, passed through untouched |
+| `mesh_modifiers` | the model's `ModelMeshModifiers`, without snapshots |
+| `skip_classification` | as a TS payload's `skipClassification` |
+
+**Hollowed models.** Return the baked model: shell triangles `0..start`, cavity triangles
+`start..`, the order `mergeCavityIntoShell` gives a TS handler's cavity. Set
+`mesh_modifiers.hollowing.enabled` to `true` and leave the snapshots out. The host keeps the
+shell and the cavity resident and asks the user whether to bake the hollowing, then writes
+the modifier as it does for a TS handler: the cavity snapshot either way (baked in, or kept
+for Interior View and a later bake), and the shell snapshot only when the cavity is baked,
+so Remove Hollowing has a solid to put back.
+
+The host refuses an import that returns no models, a model without triangles, an index past
+the model's vertices, a cavity start outside its triangles, or a cavity without an enabled
+hollowing modifier. It replaces non-finite coordinates with 0, as the app's loaders do.
+
+**Threading.** `import` runs on the mesh pool (`mesh_pool()` in `src-tauri/src/mesh_pool.rs`),
+so a `par_iter` inside it spreads over that pool. Never hold a lock across a rayon call: a
+waiting pool thread can pick up another import that needs the same lock.
+
+**Web build.** Native import is desktop only. A plugin that also sets `fileType: true` and
+ships `fileTypeHandlers.ts` serves the web build from its TS handler; on desktop the Rust
+importer runs. Without `fileType`, the web build refuses the file with
+`<display name> import needs the desktop app.`
 
 ---
 

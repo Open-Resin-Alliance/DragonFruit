@@ -5,6 +5,7 @@ mod file_writer;
 mod file_writer_ipc;
 mod mesh_export;
 mod mesh_minima;
+mod mesh_pool;
 mod mesh_repair;
 mod mesh_resident;
 mod hollow_source;
@@ -78,6 +79,7 @@ fn default_true() -> bool {
 mod experiments;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod mallinfo_shim;
+mod plugin_native_import;
 mod plugin_registry;
 mod plugin_sideload;
 mod plugin_sideload_encoder;
@@ -3998,6 +4000,9 @@ fn main() {
             mesh_store_ipc::mesh_store_release_lease,
             mesh_resident::mesh_load_resident,
             mesh_resident::mesh_load_resident_bytes,
+            plugin_native_import::plugin_native_import,
+            plugin_native_import::plugin_native_import_bytes,
+            plugin_native_import::mesh_store_snapshot_bytes,
             mesh_resident::mesh_store_sanitize,
             mesh_resident::mesh_store_concat,
             mesh_resident::mesh_store_extract_ranges,

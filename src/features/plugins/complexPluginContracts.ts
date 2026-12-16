@@ -433,6 +433,8 @@ export type ComplexPluginCapabilities = {
     slicerEncoder?: boolean;
     tauriRuntimePlugin?: boolean;
     fileType?: boolean;
+    /** Imports this plugin's fileTypes in Rust: import/rust/importer_impl.rs exports create_plugin_importer(). Desktop only; a plugin that also sets fileType serves the web build from its TS handler. */
+    nativeFileType?: boolean;
 };
 
 /**
@@ -568,6 +570,8 @@ export type PluginJobMetadataPayloadDefinition = {
  * Plugins that set `capabilities.fileType = true` must include at least one
  * entry in `ComplexPluginDefinition.fileTypes` and export a `handleFileTypeImport`
  * function from `fileTypeHandlers.ts` (see `docs/dev/plugins-complex-contributing.md`).
+ * `capabilities.nativeFileType = true` needs the entries too, with `create_plugin_importer()`
+ * from `import/rust/importer_impl.rs` in place of the TS handler.
  */
 export type PluginFileTypeDefinition = {
     /** File extension including the leading dot, e.g. '.lys'. Must be lowercase. */
@@ -609,7 +613,7 @@ export type ComplexPluginDefinition = {
     localMaterialSettingsByOutput?: Record<string, PluginLocalMaterialSettingsAdapterContract>;
     localMaterialSettingsByOutputAndMode?: PluginLocalMaterialSettingsByModeContract;
     sceneOverlayLoader?: PluginSceneOverlayLoaderContract;
-    /** File types this plugin can import. Required when `capabilities.fileType` is true. */
+    /** File types this plugin can import. Required when capabilities.fileType or capabilities.nativeFileType is true. */
     fileTypes?: PluginFileTypeDefinition[];
     /** Scene data the host bakes into a job's metadata when these settings ask for it. */
     jobMetadataPayloads?: PluginJobMetadataPayloadDefinition[];

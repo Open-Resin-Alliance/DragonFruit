@@ -29,6 +29,7 @@ function parseCapabilitiesFromPluginDefinitionSource(sourceText) {
             slicerEncoder: hasTrueFlag('slicerEncoder'),
             tauriRuntimePlugin: hasTrueFlag('tauriRuntimePlugin'),
             fileType: hasTrueFlag('fileType'),
+            nativeFileType: hasTrueFlag('nativeFileType'),
       };
 }
 
@@ -106,6 +107,10 @@ async function main() {
                   throw new Error(`[plugin-registry-smoke] ${path.basename(generatedFileTypeTsPath)} missing file-type handler entry for '${id}'`);
             }
 
+            if (capabilities.nativeFileType && !generatedRust.includes(`plugins/${id}/import/rust/importer_impl.rs`)) {
+                  throw new Error(`[plugin-registry-smoke] ${path.basename(generatedRustPath)} missing native importer include for '${id}'`);
+            }
+
             if (capabilities.tauriRuntimePlugin && !generatedRust.includes(`"${id}"`)) {
                   throw new Error(`[plugin-registry-smoke] ${path.basename(generatedRustPath)} missing rust runtime plugin id '${id}'`);
             }
@@ -125,6 +130,13 @@ async function main() {
             !generatedEncoderRust.includes('create_plugin_encoder()')
       ) {
             throw new Error(`[plugin-registry-smoke] ${path.basename(generatedEncoderRustPath)} missing create_plugin_encoder() invocation`);
+      }
+
+      if (
+            capabilityEntries.some((entry) => entry.capabilities.nativeFileType) &&
+            !generatedRust.includes('create_plugin_importer()')
+      ) {
+            throw new Error(`[plugin-registry-smoke] ${path.basename(generatedRustPath)} missing create_plugin_importer()`);
       }
 
       console.log(`[plugin-registry-smoke] OK (${locallyAvailableIds.length} local plugin id(s), ${missingIds.length} missing)`);

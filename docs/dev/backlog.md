@@ -1010,8 +1010,10 @@ parallel and four builds in flight, on the same 15-model scene:
 
 So the build pass is a *three*-way contention: the wire, one main thread that must
 receive, decode, accelerate and measure every model, and the bakes' own CPU work
-(each bake welds its soup and builds a BVH on the shared rayon pool). Raising
-`VOXL_BUILD_CONCURRENCY` from 2 to 4 took the pass from 19.3 s to 17.1 s and is kept;
+(each bake welds its soup and builds a BVH on the shared rayon pool). Raising the VOXL
+build concurrency from 2 to 4 took the pass from 19.3 s to 17.1 s and was kept (the build
+now hands every model over at once and the mesh pool runs one per thread,
+`computeImportBatchConcurrency`);
 the remaining levers, in the order the numbers put them, are the payload volume (fewer
 bytes a model — see the correction above), the main-thread work a model costs (the BVH
 at 228 ms is the largest single piece), and the bakes' contention. Everything after

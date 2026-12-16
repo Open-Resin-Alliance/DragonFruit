@@ -52,6 +52,7 @@ function parseCapabilitiesFromPluginDefinitionSource(sourceText) {
             slicerEncoder: hasTrueFlag('slicerEncoder'),
             tauriRuntimePlugin: hasTrueFlag('tauriRuntimePlugin'),
             fileType: hasTrueFlag('fileType'),
+            nativeFileType: hasTrueFlag('nativeFileType'),
       };
 }
 
@@ -98,6 +99,18 @@ function enforceCapabilityConsistency(discovered) {
             if (!capabilities.slicerEncoder && plugin.hasRustSlicingEncoder) {
                   throw new Error(
                         `[plugin-registry] Plugin "${id}" has slicing/rust/encoder_impl.rs but capabilities.slicerEncoder is not true`,
+                  );
+            }
+
+            if (capabilities.nativeFileType && !plugin.hasRustNativeImporter) {
+                  throw new Error(
+                        `[plugin-registry] Plugin "${id}" declares nativeFileType=true but is missing import/rust/importer_impl.rs`,
+                  );
+            }
+
+            if (!capabilities.nativeFileType && plugin.hasRustNativeImporter) {
+                  throw new Error(
+                        `[plugin-registry] Plugin "${id}" has import/rust/importer_impl.rs but capabilities.nativeFileType is not true`,
                   );
             }
 
@@ -529,6 +542,7 @@ async function discoverPlugins() {
             const tsUploadHandlerPath = path.join(pluginDir, 'network', 'index.ts');
             const tsFileTypeHandlerPath = path.join(pluginDir, 'fileTypeHandlers.ts');
             const rustSlicerEncoderPath = path.join(pluginDir, 'slicing', 'rust', 'encoder_impl.rs');
+            const rustNativeImporterPath = path.join(pluginDir, 'import', 'rust', 'importer_impl.rs');
             const formatsJsonPath = path.join(pluginDir, 'slicing', 'formats.json');
             const requiredCratesPath = path.join(pluginDir, 'slicing', 'rust', 'requiredCrates.toml');
             const hasPluginDefinition = await fs.access(pluginDefinitionPath).then(() => true).catch(() => false);
@@ -543,10 +557,11 @@ async function discoverPlugins() {
             const hasTsUploadHandler = await fs.access(tsUploadHandlerPath).then(() => true).catch(() => false);
             const hasRustSlicingEncoder = await fs.access(rustSlicerEncoderPath).then(() => true).catch(() => false);
             const hasTsFileTypeHandler = await fs.access(tsFileTypeHandlerPath).then(() => true).catch(() => false);
+            const hasRustNativeImporter = await fs.access(rustNativeImporterPath).then(() => true).catch(() => false);
 
             // Extract file extensions (without leading dot) from the pluginDefinition source for Rust generation.
             // Matches fileExtension: '.ext' or fileExtension: ".ext" patterns.
-            const fileTypeExtensions = capabilities.fileType
+            const fileTypeExtensions = capabilities.fileType || capabilities.nativeFileType
                   ? [...pluginDefinitionSource.matchAll(/fileExtension\s*:\s*['"]\.([a-zA-Z0-9]+)['"]/g)]
                         .map((m) => m[1].toLowerCase())
                   : [];
@@ -585,6 +600,7 @@ async function discoverPlugins() {
                   hasTsUploadHandler,
                   hasRustSlicingEncoder,
                   hasTsFileTypeHandler,
+                  hasRustNativeImporter,
                   fileTypeExtensions,
                   capabilities,
                   hasFormatsJson,
@@ -811,10 +827,25 @@ function buildRustGeneratedFile(discovered, allowlistHash) {
 
       const ids = rustCapable.map((plugin) => `"${plugin.id}"`).join(', ');
 
+      const nativeImporters = discovered.filter((plugin) => plugin.capabilities.nativeFileType && plugin.hasRustNativeImporter);
+      const importerModules = nativeImporters
+            .map((plugin) => {
+                  const safe = plugin.id.replace(/[^a-zA-Z0-9]+/g, '_');
+                  return `#[path = "../../plugins/${plugin.id}/import/rust/importer_impl.rs"]\npub mod ${safe}_importer;`;
+            })
+            .join('\n\n');
+      const importerEntries = nativeImporters
+            .map((plugin) => {
+                  const safe = plugin.id.replace(/[^a-zA-Z0-9]+/g, '_');
+                  return `        ("${plugin.id}", ${safe}_importer::create_plugin_importer()),`;
+            })
+            .join('\n');
+      const importerVec = importerEntries ? `vec![\n${importerEntries}\n    ]` : 'vec![]';
+
       // Collect all scene file extensions from fileType-capable plugins (de-duplicated, sorted)
       const allSceneExts = [...new Set(
             discovered
-                  .filter((p) => p.capabilities.fileType && p.fileTypeExtensions.length > 0)
+                  .filter((p) => (p.capabilities.fileType || p.capabilities.nativeFileType) && p.fileTypeExtensions.length > 0)
                   .flatMap((p) => p.fileTypeExtensions),
       )].sort();
       const sceneExtsLiteral = allSceneExts.map((e) => `"${e}"`).join(', ');
@@ -826,11 +857,17 @@ use super::{PluginNetworkResponse, register_plugin};
 
 ${pathModules}
 
+${importerModules}
+
 #[allow(dead_code)]
 pub const GENERATED_BUILTIN_PLUGIN_IDS: &[&str] = &[${ids}];
 pub const GENERATED_COMPLEX_PLUGIN_ALLOWLIST_SHA256: &str = "${allowlistHash}";
 /// Scene file extensions contributed by built-in fileType plugins (without leading dot).
 pub const GENERATED_BUILTIN_PLUGIN_SCENE_FILE_EXTENSIONS: &[&str] = &[${sceneExtsLiteral}];
+
+pub fn generated_native_importers() -> Vec<(&'static str, Box<dyn crate::plugin_native_import::NativeFileImporter>)> {
+    ${importerVec}
+}
 
 pub fn register_generated_plugins() -> Result<(), String> {
 ${registerCalls}

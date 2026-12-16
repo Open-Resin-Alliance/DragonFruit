@@ -98,6 +98,7 @@ separate process over a versioned protocol. See
 - Monitoring adapters
 - Native Rust/Tauri runtime integration
 - Native slicer container encoders
+- Native (Rust) file type importers
 
 ### Registration architecture (generated)
 
@@ -150,6 +151,9 @@ Optional entrypoints (gated by capabilities):
 - Native slicer encoder
   - `plugins/<vendor>/slicing/rust/encoder_impl.rs`
   - export: `create_plugin_encoder()`
+- Native file type importer
+  - `plugins/<vendor>/import/rust/importer_impl.rs`
+  - export: `create_plugin_importer()`
 
 Capability/file mismatches fail generation by design.
 
@@ -195,6 +199,7 @@ Paths in the table below are relative to the plugin root (`plugins/<vendor>/`).
 | `tauriRuntimePlugin` | `<plugin>/rust/plugin.rs`, `<plugin>/rust/network.rs` | runtime registration symbols   |
 | `slicerEncoder`      | `slicing/rust/encoder_impl.rs`      | `create_plugin_encoder()`      |
 | `fileType`           | `fileTypeHandlers.ts`               | `handleFileTypeImport`         |
+| `nativeFileType`     | `import/rust/importer_impl.rs`      | `create_plugin_importer()`     |
 
 Capability/file mismatches intentionally fail generation.
 
@@ -206,6 +211,7 @@ Capability/file mismatches intentionally fail generation.
 - Generic network API route: `src/app/api/network/plugin/route.ts`
 - Tauri plugin registry: `src-tauri/src/plugin_registry.rs`
 - Native encoder registry: `rust/dragonfruit-slicing-engine/src/encoders/registry.rs`
+- Native importer registry: `src-tauri/src/plugin_native_import.rs`
 - Plugin settings UI: `src/components/settings/PluginsSettingsTab.tsx`
 
 ---

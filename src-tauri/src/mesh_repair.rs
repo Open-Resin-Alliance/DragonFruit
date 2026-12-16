@@ -325,16 +325,16 @@ pub async fn mesh_repair_from_path(
     let source_path = file_path.clone();
     let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
-    let (mesh, mut report, load_ms) = tauri::async_runtime::spawn_blocking(move || {
-        let started = std::time::Instant::now();
-        let mesh = io::load_mesh_from_path(&path).map_err(|e| e.to_string())?;
-        let load_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let mut sink = progress_sink("mesh-repair-progress", token, cancel, app);
-        let outcome = repair_auto_with_progress(mesh, &options, Some(&mut sink));
-        Ok::<_, String>((outcome.mesh, outcome.report, load_ms))
-    })
-    .await
-    .map_err(|e| format!("repair task panicked: {e}"))??;
+    let (mesh, mut report, load_ms) =
+        crate::mesh_pool::on_mesh_pool("mesh_repair_from_path", move || {
+            let started = std::time::Instant::now();
+            let mesh = io::load_mesh_from_path(&path).map_err(|e| e.to_string())?;
+            let load_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let mut sink = progress_sink("mesh-repair-progress", token, cancel, app);
+            let outcome = repair_auto_with_progress(mesh, &options, Some(&mut sink));
+            Ok::<_, String>((outcome.mesh, outcome.report, load_ms))
+        })
+        .await?;
     crate::cancel_tokens::release(progress_token.as_deref());
     report.source_path = Some(source_path);
     log_repair_report("mesh_repair_from_path", &report, Some(load_ms));
@@ -395,7 +395,7 @@ pub async fn mesh_repair_parts_from_path(
     let source_path = file_path.clone();
     let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
-    let parts = tauri::async_runtime::spawn_blocking(move || {
+    let parts = crate::mesh_pool::on_mesh_pool("mesh_repair_parts_from_path", move || {
         let mesh = io::load_mesh_from_path(&path).map_err(|e| e.to_string())?;
         let mut announced = 0usize;
         let mut sink = |index: usize, name: &str| {
@@ -415,8 +415,7 @@ pub async fn mesh_repair_parts_from_path(
         let _ = announced;
         Ok::<_, String>(parts)
     })
-    .await
-    .map_err(|e| format!("repair parts task panicked: {e}"))??;
+    .await?;
     let cancelled = cancel
         .as_ref()
         .map(|flag| flag.load(Ordering::SeqCst))
@@ -454,15 +453,14 @@ pub async fn mesh_repair_staged(
     let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
 
-    let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
+    let (mesh, report) = crate::mesh_pool::on_mesh_pool("mesh_repair_staged", move || {
         let mesh = (*input).clone();
         drop(input);
         let mut sink = progress_sink("mesh-repair-progress", token, cancel, app);
         let outcome = repair_auto_with_progress(mesh, &options, Some(&mut sink));
         Ok::<_, String>((outcome.mesh, outcome.report))
     })
-    .await
-    .map_err(|e| format!("repair task panicked: {e}"))??;
+    .await?;
     crate::cancel_tokens::release(progress_token.as_deref());
     log_repair_report("mesh_repair_staged", &report, None);
 
@@ -481,14 +479,13 @@ pub async fn mesh_classify_staged(
     let options = parse_options(&options_json.unwrap_or_default())?;
     let owner = mesh_store::global().result_owner(&mesh_id, client_id.as_deref())?;
     let input = mesh_store::global().get_indexed(&mesh_id)?;
-    let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
+    let (mesh, report) = crate::mesh_pool::on_mesh_pool("mesh_classify_staged", move || {
         let mesh = (*input).clone();
         drop(input);
         let outcome = classify_support_split(mesh, &options);
         Ok::<_, String>((outcome.mesh, outcome.report))
     })
-    .await
-    .map_err(|e| format!("classify task panicked: {e}"))??;
+    .await?;
 
     let result_id = deliver_result(mesh, &owner);
     report_json(&report, result_id)
@@ -499,11 +496,10 @@ pub async fn mesh_classify_staged(
 #[tauri::command]
 pub async fn mesh_analyze_staged(mesh_id: String) -> Result<String, String> {
     let input = mesh_store::global().get_indexed(&mesh_id)?;
-    let analysis = tauri::async_runtime::spawn_blocking(move || {
+    let analysis = crate::mesh_pool::on_mesh_pool("mesh_analyze_staged", move || {
         Ok::<_, String>(analyze(&input))
     })
-    .await
-    .map_err(|e| format!("analyze task panicked: {e}"))??;
+    .await?;
     serde_json::to_string(&analysis).map_err(|e| format!("serialize analysis: {e}"))
 }
 

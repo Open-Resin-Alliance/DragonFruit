@@ -194,13 +194,18 @@ parses as an `Indexed` entry of the caller's client and reports the ids; prep (c
 repair, centring) runs on those ids, and the frontend reads only the final mesh back, with
 `geometryFromResident` (`src/utils/residentMesh.ts`), which records the id against the
 geometry. The bake and the display-mesh refine then name that id through `withResidentMesh`
-instead of uploading the geometry. A mesh parsed in TypeScript (a plugin import, a file the
-native loader cannot read) is uploaded once by `processGeometry` and takes the same path.
+instead of uploading the geometry. A mesh parsed in TypeScript (a TS plugin handler's import,
+a file the native loader cannot read) is uploaded once by `processGeometry` and takes the
+same path. A plugin with a native importer parses in Rust and keeps its models resident, as
+the loader does (`plugin_native_import`, `dev/tauri-ipc-bridge.md`).
 
 | Command | Input | Result |
 | --- | --- | --- |
 | `mesh_load_resident({ source, classify, clientId, stepLinearMm?, stepAngularRad? })` | `source`: `{ kind: "path", path }` | JSON: `bodies: [{ meshId, vertexCount, triangleCount }]`, `isPreview`, `originalTriangleCount`, `modelTriangleCount`, `report`, `repairedFloats`, `totalVertices` |
 | `mesh_load_resident_bytes` | the file's bytes, with `x-mesh-client-id`, `x-mesh-classify` and, for a STEP, `x-mesh-step-linear` / `x-mesh-step-angular` | the same JSON |
+| `plugin_native_import({ pluginId, path, clientId })` | a file a plugin's native importer reads | JSON: `leaseId`, and per model `meshId`, `shell` and `cavity` (`null` unless hollowed), the counts and the payload fields; every id is leased under `leaseId` (`dev/tauri-ipc-bridge.md`) |
+| `plugin_native_import_bytes` | the file's bytes, with `x-plugin-id`, `x-file-name` and `x-mesh-client-id` | the same JSON |
+| `mesh_store_snapshot_bytes({ meshId })` | `meshId`, left as it was | the mesh's corners in triangle order as little-endian `f32`, raw: the bytes a corner snapshot base64-encodes |
 | `voxl_open_file({ path })` | a `.voxl` path | the scene's JSON chunks and the ranges of the chunks left in the file; nothing is stored (`dev/tauri-ipc-bridge.md`) |
 | `voxl_load_mesh({ sourceId, range, classify, clientId })` | a `MESH` chunk of an opened scene file | the `mesh_load_resident` JSON |
 | `voxl_load_bodies({ sourceId, range, targetCenter, clientId })` | a `BODY` chunk of an opened scene file | `[{ meshId, vertexCount, triangleCount }]` |
@@ -290,7 +295,9 @@ the geodesic solver it builds for the first seam, so dragging a waypoint only wa
 ## Pinned meshes
 
 A lease pins its meshes: undo history leases the meshes only it holds under
-`history:<stepKey>`. Over budget, the store relieves pressure one step at a time
+`history:<stepKey>`, and a native plugin import leases its models under `plugin-import:<n>`
+until the import has prepped them. Dropping a leased id frees it at once; the lease skips
+it. Over budget, the store relieves pressure one step at a time
 (`relieve_pressure` in `mesh_store.rs`), least recently used first:
 
 1. Evict an unleased entry. This is free, so a leased mesh is not packed while one remains.

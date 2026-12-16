@@ -28,3 +28,26 @@ export async function runWithConcurrency<T>(
     }),
   );
 }
+
+const MIB = 1024 * 1024;
+
+/**
+ * How many items of one import batch to hand to native at once. The mesh pool runs
+ * one per thread and queues the rest, so every item goes at once; only files large
+ * enough that parsing several together strains memory go one or two at a time, and
+ * each of those spreads over the pool on its own.
+ */
+export function computeImportBatchConcurrency(itemCount: number, byteSizes?: readonly number[]): number {
+  let cap = itemCount;
+  if (byteSizes) {
+    let largest = 0;
+    let total = 0;
+    for (const size of byteSizes) {
+      largest = Math.max(largest, size);
+      total += size;
+    }
+    if (largest > 250 * MIB) cap = 1;
+    else if (largest > 100 * MIB || total > 250 * MIB) cap = 2;
+  }
+  return Math.max(1, Math.min(itemCount, cap));
+}

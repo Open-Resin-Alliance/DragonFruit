@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { runWithConcurrency } from '../runWithConcurrency';
+import { computeImportBatchConcurrency, runWithConcurrency } from '../runWithConcurrency';
 
 /** Yield without a clock: a resolved promise is enough for the pool to hand the
  *  other worker its item. */
@@ -54,4 +54,23 @@ test('a rejected task rejects the batch', async () => {
     }),
     /item 2 failed/,
   );
+});
+
+const MIB = 1024 * 1024;
+
+test('large files throttle the batch to two, and one file over 250 MiB to one', () => {
+  assert.equal(computeImportBatchConcurrency(6, [101 * MIB, MIB]), 2);
+  assert.equal(computeImportBatchConcurrency(6, [90 * MIB, 90 * MIB, 90 * MIB]), 2, 'over 250 MiB in total');
+  assert.equal(computeImportBatchConcurrency(6, [251 * MIB, MIB]), 1);
+  assert.equal(computeImportBatchConcurrency(6, [Number.POSITIVE_INFINITY, MIB]), 1, 'an unread size');
+});
+
+test('without large files the whole batch goes at once, for the mesh pool to queue', () => {
+  assert.equal(computeImportBatchConcurrency(40, Array.from({ length: 40 }, () => 5 * MIB)), 40);
+  assert.equal(computeImportBatchConcurrency(40), 40, 'no sizes');
+});
+
+test('the result is clamped to at least one', () => {
+  assert.equal(computeImportBatchConcurrency(0), 1);
+  assert.equal(computeImportBatchConcurrency(0, []), 1);
 });

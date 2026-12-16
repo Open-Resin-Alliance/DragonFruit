@@ -55,7 +55,7 @@ import { forgetCenteredPositions } from '@/utils/modelBounds';
 import { releasePrepareMergedSupportsFor } from '@/supports/prepare/mergedSupportCache';
 import { releaseGeometryStorage as releaseGeometryStorageBase, releasePositionAndIndex } from '@/utils/releaseGeometry';
 import { ensureResidentMesh, pinResidentMeshes, refreshResidentRecord, unpinResidentMeshes } from '@/utils/residentMesh';
-import { readNativeMesh } from '@/utils/nativeMeshStore';
+import { dropNativeMeshes, readNativeMesh } from '@/utils/nativeMeshStore';
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { invalidateMeshTopology } from '@/features/mesh-smoothing/topologyCache';
 import { bakeWithFlips } from '@/features/mirror/logic/bakeWithFlips';
@@ -66,6 +66,7 @@ import { getBuiltinComplexPluginDefinitions } from '@/features/plugins/builtinCo
 import { getBuiltinComplexPluginFileTypeHandlers } from '@/features/plugins/builtinComplexPluginFileTypeHandlers';
 import type { PluginFileTypeDefinition } from '@/features/plugins/complexPluginContracts';
 import type { PluginFileTypeHandler } from '@/features/plugins/pluginFileTypeBridge';
+import { importWithNativePlugin, nativeScenePayloads, readResidentSnapshot, type NativeSceneMesh } from '@/features/plugins/nativePluginImport';
 import {
   createSideloadedFileTypeHandler,
   getSideloadedFileTypesSnapshot,
@@ -73,7 +74,7 @@ import {
   subscribeSideloadedFileTypes,
 } from '@/features/plugins/sideloadedFileTypes';
 import { accelerateGeometry, disposeGeometryBVH } from '@/utils/bvh';
-import { runWithConcurrency } from '@/utils/runWithConcurrency';
+import { computeImportBatchConcurrency, runWithConcurrency } from '@/utils/runWithConcurrency';
 import { logToNativeFile } from '@/utils/nativeLog';
 import { BAKED_OCCLUSION_ATTRIBUTE, DEFAULT_BAKED_OCCLUSION_INTENSITY, bakeAndAttachOcclusionForGeometry, bakeOcclusionForGeometry, bumpBakedOcclusionVersion, canBakeOcclusion, canBakeOcclusionAsync, isOcclusionUnavailable, occlusionAttribute, setBakedOcclusionIntensity } from '@/features/scene/bakedOcclusion';
 import { geometryFromIndexedMesh, indexedMeshFromGeometry, weldExactPositions } from '@/utils/indexedGeometry';
@@ -298,21 +299,13 @@ type FootprintContact = { pos?: FootprintPoint; contactDiameterMm?: number; prof
  */
 const AO_BAKE_CONCURRENCY = 2;
 
-/**
- * VOXL meshes built at once.
- *
- * Was two, on the reasoning that each build is a native round trip whose serial
- * phases want overlapping. Measured on the 13-model scene, two left both workers
- * stalled: the native load is only 0.17-0.25 s (`[load_mesh_bytes] parsed and
- * encoded in …`, measured when it also refined) while the round trip a build waits on is 1.4-2.3 s, because
- * the wire (65-81 MB a model at ~125 MB/s) and the *single main thread* that
- * decodes, accelerates and computes planes for each model are shared resources. A
- * build's own work is ~1.2 s of that, so the rest is one worker waiting for the
- * other's turn. Four in flight keeps the wire busy and gives the main thread a
- * queue to work through instead of handing it one model at a time. The cost is
- * memory: each in-flight build holds its payload (52-81 MB here) and its geometry.
- */
-const VOXL_BUILD_CONCURRENCY = 4;
+/** How far one file of a multi-file import has come at each native stage. */
+const MESH_IMPORT_STAGE_PROGRESS = {
+  analyzing: 0.25,
+  repairing: 0.5,
+  classifying: 0.5,
+  postprocess: 0.75,
+} as const;
 
 /**
  * How many beds a paste will add for the copies that do not fit the plate being worked
@@ -1277,7 +1270,9 @@ function applyImportDefaultsToRaftState() {
 }
 
 type PluginSceneImportPayload = {
-  geometry: THREE.BufferGeometry;
+  /** Null for a native import, whose meshes are `resident`. */
+  geometry: THREE.BufferGeometry | null;
+  resident: NativeSceneMesh | null;
   transform: {
     position: THREE.Vector3;
     rotation: THREE.Euler;
@@ -1357,7 +1352,10 @@ function asDragonfruitImportFormat(value: unknown): DragonfruitImportFormat | nu
   return candidate as DragonfruitImportFormat;
 }
 
-function normalizePluginSceneImportPayload(payload: unknown): PluginSceneImportPayload | null {
+function normalizePluginSceneImportPayload(
+  payload: unknown,
+  resident: NativeSceneMesh | null = null,
+): PluginSceneImportPayload | null {
   if (!payload || typeof payload !== 'object') return null;
 
   const source = payload as {
@@ -1370,7 +1368,7 @@ function normalizePluginSceneImportPayload(payload: unknown): PluginSceneImportP
     skipClassification?: unknown;
   };
 
-  if (!(source.geometry instanceof THREE.BufferGeometry)) return null;
+  if (!resident && !(source.geometry instanceof THREE.BufferGeometry)) return null;
   if (!source.transform || typeof source.transform !== 'object') return null;
 
   const transformSource = source.transform as {
@@ -1392,7 +1390,8 @@ function normalizePluginSceneImportPayload(payload: unknown): PluginSceneImportP
   }
 
   return {
-    geometry: source.geometry,
+    geometry: resident ? null : source.geometry as THREE.BufferGeometry,
+    resident,
     transform: {
       position,
       rotation,
@@ -1800,7 +1799,10 @@ export function useSceneCollectionManager(options?: {
   type ScenePluginImportEntry = {
     pluginId: string;
     fileType: PluginFileTypeDefinition;
-    handler: PluginFileTypeHandler;
+    /** Null for a native-only plugin, which imports on desktop alone. */
+    handler: PluginFileTypeHandler | null;
+    /** The plugin's Rust importer runs this file type on desktop. */
+    native: boolean;
   };
 
   const getMeshExtension = useCallback((name: string): '.stl' | '.obj' | '.3mf' | '.step' | '.stp' | null => {
@@ -1843,13 +1845,15 @@ export function useSceneCollectionManager(options?: {
         if (!fileType.isSceneFile) continue;
 
         const extension = fileType.fileExtension.toLowerCase();
-        const handler = handlersByPluginId.get(definition.id);
-        if (!handler) continue;
+        const handler = handlersByPluginId.get(definition.id) ?? null;
+        const native = definition.capabilities?.nativeFileType === true;
+        if (!handler && !native) continue;
 
         out.set(extension, {
           pluginId: definition.id,
           fileType,
           handler,
+          native,
         });
       }
     }
@@ -1866,6 +1870,7 @@ export function useSceneCollectionManager(options?: {
           isSceneFile: true,
         },
         handler: createSideloadedFileTypeHandler(fileType),
+        native: false,
       });
     }
 
@@ -3471,119 +3476,185 @@ export function useSceneCollectionManager(options?: {
     const repairReports: MeshRepairReportEntry[] = [];
     const hadActiveModelAtStart = Boolean(activeModelIdRef.current);
     let firstLoadedModelId: string | null = null;
+    // One heavy-repair prompt at a time: a second prompt would answer the open one.
+    let repairPromptTurn: Promise<unknown> = Promise.resolve();
+    const confirmHeavyRepairInTurn = (prompt: MeshRepairConfirmPrompt) => {
+      const answer = repairPromptTurn.then(() => requestMeshRepairConfirmation(prompt));
+      repairPromptTurn = answer.catch(() => undefined);
+      return answer;
+    };
+
+    type BuiltMeshImport =
+      | { kind: '3mf'; url: string; merged: GeometryWithBounds; splitBodies: GeometryWithBounds[] }
+      | { kind: 'mesh'; url: string; geom: GeometryWithBounds };
 
     return withCleanupAsync(async () => {
-      // Process sequentially to avoid freezing UI too much
+      // Files load several at a time and are placed afterwards, in file order.
+      const built: Array<BuiltMeshImport | null> = files.map(() => null);
+      const progressByIndex = files.map(() => 0);
+      let finished = 0;
+      /** Batch progress in percent once file `i` has come `fraction` of its way; never moves back. */
+      const batchProgress = (i: number, fraction: number): number | null => {
+        if (files.length === 1) return null;
+        progressByIndex[i] = Math.max(progressByIndex[i], fraction);
+        return Math.round((progressByIndex.reduce((sum, value) => sum + value, 0) / files.length) * 100);
+      };
+
+      await runWithConcurrency(
+        [...files.keys()],
+        // An unread size counts as huge, so that batch loads one file at a time, as before.
+        computeImportBatchConcurrency(files.length, meshFileSizes.map((size) => size ?? Number.POSITIVE_INFINITY)),
+        async (i) => {
+          const file = files[i];
+          const url = URL.createObjectURL(file);
+
+          setImportProgress({
+            active: true,
+            type: 'mesh',
+            label: importLabelLoadingMesh(files.length, _),
+            detail: files.length > 1
+              ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+              : importDetailLoadingFile(file.name, _),
+            progress: batchProgress(i, 0),
+          });
+
+          console.log(`[SceneCollection] Loading ${file.name}... (${(file.size / 1_000_000).toFixed(0)} MB)`);
+
+          const outcome = await attemptAsync(async () => {
+            console.log(`[SceneCollection] Loading ${file.name}...`);
+
+            // Shared loading options for all mesh types
+            const importDefaults = getSavedImportDefaultsSettings();
+            const loadOptions = {
+              nativeProcessingMode: importDefaults.autoRepair ? 'auto' : 'none',
+              filePath: (file as File & { filePath?: string }).filePath,
+              stepTolerance: STEP_QUALITY_TOLERANCE[importDefaults.stepQuality],
+              onNativeProcessingStage: (stage: keyof typeof MESH_IMPORT_STAGE_PROGRESS) => {
+                const progress = batchProgress(i, MESH_IMPORT_STAGE_PROGRESS[stage]);
+                if (stage === 'repairing') {
+                  setImportProgress({
+                    active: true,
+                    type: 'mesh',
+                    label: importLabelAutoRepairing(files.length, _),
+                    detail: files.length > 1
+                      ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+                      : importDetailAutoRepairingFile(file.name, _),
+                    progress,
+                  });
+                  return;
+                }
+
+                if (stage === 'analyzing') {
+                  setImportProgress({
+                    active: true,
+                    type: 'mesh',
+                    label: importLabelInspecting(files.length, _),
+                    detail: files.length > 1
+                      ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+                      : importDetailInspectingFile(file.name, _),
+                    progress,
+                  });
+                  return;
+                }
+
+                if (stage === 'classifying') {
+                  setImportProgress({
+                    active: true,
+                    type: 'mesh',
+                    label: importLabelClassifying(files.length, _),
+                    detail: files.length > 1
+                      ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+                      : importDetailClassifyingFile(file.name, _),
+                    progress,
+                  });
+                }
+              },
+              onConfirmHeavyRepair: async (analysis: MeshAnalysisJson) => {
+                const choice = await confirmHeavyRepairInTurn({
+                  fileName: file.name,
+                  analysis,
+                  canRepairParts: Boolean((file as File & { filePath?: string }).filePath),
+                });
+                if (choice === 'cancel_import') {
+                  throw new Error('MESH_IMPORT_CANCELLED_BY_USER');
+                }
+                if (choice === 'repair_parts') {
+                  setImportProgress({
+                    active: true,
+                    type: 'mesh',
+                    label: importLabelAutoRepairing(files.length, _),
+                    detail: files.length > 1
+                      ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+                      : importDetailAutoRepairingFile(file.name, _),
+                    progress: batchProgress(i, 0),
+                  });
+                  return 'repair_parts';
+                }
+                if (choice === 'repair') {
+                  setImportProgress({
+                    active: true,
+                    type: 'mesh',
+                    label: importLabelAutoRepairing(files.length, _),
+                    detail: files.length > 1
+                      ? importDetailIndexedFile(i + 1, files.length, file.name, _)
+                      : importDetailAutoRepairingFile(file.name, _),
+                    progress: batchProgress(i, 0),
+                  });
+                }
+                return choice === 'load_as_is' ? 'skip' : choice;
+              },
+            } satisfies ProcessGeometryOptions;
+
+            if (file.name.toLowerCase().endsWith('.3mf')) {
+              // Use the merged+split loader: returns a single merged geometry
+              // (preserving body positions) and pre-processed individual bodies
+              // for instant "Split to Bodies".
+              const { merged, splitBodies } = await load3mfGeometryMergedWithSplitData(url, loadOptions);
+              built[i] = { kind: '3mf', url, merged, splitBodies };
+            } else {
+              built[i] = { kind: 'mesh', url, geom: await loadMeshGeometry(url, file.name, loadOptions) };
+            }
+          });
+          if (!outcome.ok) {
+            const err = outcome.error;
+            const message = err instanceof Error ? err.message : String(err);
+            if (message === 'MESH_IMPORT_CANCELLED_BY_USER') {
+              console.log(`[SceneCollection] Import cancelled for ${file.name}`);
+            } else {
+              console.error(`Failed to load ${file.name}`, err);
+              // A STEP has no renderer fallback, and its refusal names the face that
+              // failed, so the reason has to reach the user instead of the console.
+              const meshExtension = getMeshExtension(file.name);
+              if (meshExtension === '.step' || meshExtension === '.stp') {
+                emitSceneImportReport(reportMeshImportFailed(file.name, message, _), 'error', { durationMs: 8000 });
+              }
+            }
+            URL.revokeObjectURL(url);
+          }
+
+          finished += 1;
+          setImportProgress({
+            active: true,
+            type: 'mesh',
+            label: importLabelLoadingMesh(files.length, _),
+            detail: files.length > 1
+              ? importDetailProcessedCount(finished, files.length, _)
+              : importDetailFinalizingModel(_),
+            progress: batchProgress(i, 1),
+          });
+        },
+      );
+
       for (const [i, file] of files.entries()) {
-        const multiTankImportDefault = resolveMultiTankImportDefault();
-        const url = URL.createObjectURL(file);
-
-        setImportProgress({
-          active: true,
-          type: 'mesh',
-          label: importLabelLoadingMesh(files.length, _),
-          detail: files.length > 1
-            ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-            : importDetailLoadingFile(file.name, _),
-          progress: null,
-        });
-
-        console.log(`[SceneCollection] Loading ${file.name}... (${(file.size / 1_000_000).toFixed(0)} MB)`);
-
-        const outcome = await attemptAsync(async () => {
-          console.log(`[SceneCollection] Loading ${file.name}...`);
-
-          // Shared loading options for all mesh types
-          const importDefaults = getSavedImportDefaultsSettings();
-          const loadOptions = {
-            nativeProcessingMode: importDefaults.autoRepair ? 'auto' : 'none',
-            filePath: (file as File & { filePath?: string }).filePath,
-            stepTolerance: STEP_QUALITY_TOLERANCE[importDefaults.stepQuality],
-            onNativeProcessingStage: (stage: string) => {
-              if (stage === 'repairing') {
-                setImportProgress({
-                  active: true,
-                  type: 'mesh',
-                  label: importLabelAutoRepairing(files.length, _),
-                  detail: files.length > 1
-                    ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-                    : importDetailAutoRepairingFile(file.name, _),
-                  progress: null,
-                });
-                return;
-              }
-
-              if (stage === 'analyzing') {
-                setImportProgress({
-                  active: true,
-                  type: 'mesh',
-                  label: importLabelInspecting(files.length, _),
-                  detail: files.length > 1
-                    ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-                    : importDetailInspectingFile(file.name, _),
-                  progress: null,
-                });
-                return;
-              }
-
-              if (stage === 'classifying') {
-                setImportProgress({
-                  active: true,
-                  type: 'mesh',
-                  label: importLabelClassifying(files.length, _),
-                  detail: files.length > 1
-                    ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-                    : importDetailClassifyingFile(file.name, _),
-                  progress: null,
-                });
-              }
-            },
-            onConfirmHeavyRepair: async (analysis: MeshAnalysisJson) => {
-              const choice = await requestMeshRepairConfirmation({
-                fileName: file.name,
-                analysis,
-                canRepairParts: Boolean((file as File & { filePath?: string }).filePath),
-              });
-              if (choice === 'cancel_import') {
-                throw new Error('MESH_IMPORT_CANCELLED_BY_USER');
-              }
-              if (choice === 'repair_parts') {
-                setImportProgress({
-                  active: true,
-                  type: 'mesh',
-                  label: importLabelAutoRepairing(files.length, _),
-                  detail: files.length > 1
-                    ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-                    : importDetailAutoRepairingFile(file.name, _),
-                  progress: null,
-                });
-                return 'repair_parts';
-              }
-              if (choice === 'repair') {
-                setImportProgress({
-                  active: true,
-                  type: 'mesh',
-                  label: importLabelAutoRepairing(files.length, _),
-                  detail: files.length > 1
-                    ? importDetailIndexedFile(i + 1, files.length, file.name, _)
-                    : importDetailAutoRepairingFile(file.name, _),
-                  progress: null,
-                });
-              }
-              return choice === 'load_as_is' ? 'skip' : choice;
-            },
-          } satisfies ProcessGeometryOptions;
-
-          // Determine if this is a 3MF file for multi-body import
-          const is3mf = file.name.toLowerCase().endsWith('.3mf');
-
+        const entry = built[i];
+        if (!entry) continue;
+        const { url } = entry;
+        const outcome = attempt(() => {
+          const multiTankImportDefault = resolveMultiTankImportDefault();
           const color = preferredMeshColor;
 
-          if (is3mf) {
-            // Use the merged+split loader: returns a single merged geometry
-            // (preserving body positions) and pre-processed individual bodies
-            // for instant "Split to Bodies".
-            const { merged, splitBodies } = await load3mfGeometryMergedWithSplitData(url, loadOptions);
+          if (entry.kind === '3mf') {
+            const { merged, splitBodies } = entry;
 
             const bbox = merged.bbox;
             const center = merged.center;
@@ -3642,7 +3713,7 @@ export function useSceneCollectionManager(options?: {
               });
             }
           } else {
-            const geom = await loadMeshGeometry(url, file.name, loadOptions);
+            const { geom } = entry;
             const bbox = geom.bbox;
             const center = geom.center;
             const initialZ = center.z - bbox.min.z;
@@ -3692,33 +3763,9 @@ export function useSceneCollectionManager(options?: {
           }
         });
         if (!outcome.ok) {
-          const err = outcome.error;
-          const message = err instanceof Error ? err.message : String(err);
-          if (message === 'MESH_IMPORT_CANCELLED_BY_USER') {
-            console.log(`[SceneCollection] Import cancelled for ${file.name}`);
-            URL.revokeObjectURL(url); // Cleanup if cancelled
-            continue;
-          } else {
-            console.error(`Failed to load ${file.name}`, err);
-            // A STEP has no renderer fallback, and its refusal names the face that
-            // failed, so the reason has to reach the user instead of the console.
-            const meshExtension = getMeshExtension(file.name);
-            if (meshExtension === '.step' || meshExtension === '.stp') {
-              emitSceneImportReport(reportMeshImportFailed(file.name, message, _), 'error', { durationMs: 8000 });
-            }
-          }
-          URL.revokeObjectURL(url); // Cleanup if failed
+          console.error(`Failed to load ${file.name}`, outcome.error);
+          URL.revokeObjectURL(url);
         }
-
-        setImportProgress({
-          active: true,
-          type: 'mesh',
-          label: importLabelLoadingMesh(files.length, _),
-          detail: files.length > 1
-            ? importDetailProcessedCount(Math.min(i + 1, files.length), files.length, _)
-            : importDetailFinalizingModel(_),
-          progress: null,
-        });
       }
 
       if (firstLoadedModelId) {
@@ -6667,23 +6714,44 @@ export function useSceneCollectionManager(options?: {
 
     await waitForUiYield();
 
+    // Holds a native import's meshes until the scene has them.
+    let nativeLease: { core: TauriCoreModule; leaseId: string } | null = null;
+
     return withCleanupAsync(async () => {
       const outcome = await attemptAsync(async () => {
         const autoRepairScenes = shouldAutoRepairSceneImports(options);
-        const importResult = await pluginImport.handler(file, pluginImport.fileType);
+        const core = pluginImport.native ? await loadTauriCore() : null;
+        let normalizedPayloads: PluginSceneImportPayload[];
+        if (core) {
+          const result = await importWithNativePlugin(
+            core,
+            pluginImport.pluginId,
+            file,
+            filePathOf(file) || options?.sourcePath || undefined,
+          );
+          nativeLease = { core, leaseId: result.leaseId };
+          normalizedPayloads = nativeScenePayloads(result)
+            .map(({ payload, resident }) => normalizePluginSceneImportPayload(payload, resident))
+            .filter((p): p is PluginSceneImportPayload => p !== null);
+        } else {
+          if (!pluginImport.handler) {
+            throw new Error(`${pluginImport.fileType.displayName} import needs the desktop app.`);
+          }
+          const importResult = await pluginImport.handler(file, pluginImport.fileType);
 
-        if (!importResult.success) {
-          throw new Error(importResult.error || `${pluginImport.fileType.displayName} import failed.`);
+          if (!importResult.success) {
+            throw new Error(importResult.error || `${pluginImport.fileType.displayName} import failed.`);
+          }
+
+          // Support both single-payload and array-payload plugins (e.g. multi-model LYS import).
+          const rawPayloads = Array.isArray(importResult.payload)
+            ? (importResult.payload as unknown[])
+            : [importResult.payload];
+
+          normalizedPayloads = rawPayloads
+            .map((p) => normalizePluginSceneImportPayload(p))
+            .filter((p): p is PluginSceneImportPayload => p !== null);
         }
-
-        // Support both single-payload and array-payload plugins (e.g. multi-model LYS import).
-        const rawPayloads = Array.isArray(importResult.payload)
-          ? (importResult.payload as unknown[])
-          : [importResult.payload];
-
-        const normalizedPayloads = rawPayloads
-          .map((p) => normalizePluginSceneImportPayload(p))
-          .filter((p): p is PluginSceneImportPayload => p !== null);
 
         if (normalizedPayloads.length === 0) {
           throw new Error(`Plugin "${pluginImport.pluginId}" returned an unsupported scene payload.`);
@@ -6694,7 +6762,7 @@ export function useSceneCollectionManager(options?: {
         // the answer decides the geometry every stage below works on, so it is
         // settled here, before any of it runs.
         const hollowedPayloads = normalizedPayloads.filter(
-          (p) => readPayloadCavity(p) !== null,
+          (p) => (p.resident ? p.resident.shell !== null : readPayloadCavity(p) !== null),
         );
         let bakeImportedHollowing = true;
         if (hollowedPayloads.length > 0 && !options?.suppressPlacementPrompt) {
@@ -6707,19 +6775,110 @@ export function useSceneCollectionManager(options?: {
           bakeImportedHollowing = choice === 'bake';
         }
 
-        // Process all geometries sequentially
-        const processedItems: Array<{
+        // Indexed by payload, so the stages below keep the file's order.
+        const processedItems = new Array<{
           normalized: PluginSceneImportPayload;
           processed: GeometryWithBounds;
-        }> = [];
+        }>(normalizedPayloads.length);
         // Each baked model's shell as it was before the cavity joined it, read
         // back below when the modifiers are stored.
         const shellSnapshotByPayload = new Map<
           PluginSceneImportPayload,
           { sourcePositionsBase64: string; sourcePositionCount: number }
         >();
-        for (const normalized of normalizedPayloads) {
-          let geometry = normalized.geometry;
+        await runWithConcurrency([...normalizedPayloads.keys()], computeImportBatchConcurrency(normalizedPayloads.length), async (i) => {
+          const normalized = normalizedPayloads[i];
+          const prepOptions: ProcessGeometryOptions = {
+            center: false,
+            nativeProcessingMode: autoRepairScenes ? 'auto' : 'none',
+            skipClassification: skipsNativePassForModelOnly(
+              normalized.skipClassification === true,
+              autoRepairScenes,
+            ),
+            onNativeProcessingStage: (stage) => {
+              if (options?.suppressProgress) return;
+
+              if (stage === 'repairing') {
+                setImportProgress({
+                  active: true,
+                  type: 'scene',
+                  label: importLabelFileType(pluginImport.fileType.displayName, _),
+                  detail: normalizedPayloads.length > 1
+                    ? importDetailAutoRepairingMesh(i + 1, normalizedPayloads.length, _)
+                    : importDetailAutoRepairingFile(file.name, _),
+                  progress: null,
+                });
+                return;
+              }
+
+              if (stage === 'analyzing') {
+                setImportProgress({
+                  active: true,
+                  type: 'scene',
+                  label: importLabelFileType(pluginImport.fileType.displayName, _),
+                  detail: normalizedPayloads.length > 1
+                    ? importDetailInspectingMesh(i + 1, normalizedPayloads.length, _)
+                    : importDetailInspectingFile(file.name, _),
+                  progress: null,
+                });
+                return;
+              }
+
+              if (stage === 'classifying') {
+                setImportProgress({
+                  active: true,
+                  type: 'scene',
+                  label: importLabelFileType(pluginImport.fileType.displayName, _),
+                  detail: normalizedPayloads.length > 1
+                    ? importDetailClassifyingMesh(i + 1, normalizedPayloads.length, _)
+                    : importDetailClassifyingFile(file.name, _),
+                  progress: null,
+                });
+              }
+            },
+          };
+
+          const { resident } = normalized;
+          if (resident && core) {
+            const { shell, cavity } = resident;
+            let meshId = resident.meshId;
+            let source = resident.source;
+            if (shell && cavity) {
+              // The hollowing modifier keeps the cavity either way, as for a TS handler:
+              // baked in, or kept for Interior View and a later bake.
+              const cavitySnapshot = await readResidentSnapshot(core, cavity.meshId, cavity.triangleCount);
+              const hollowing = normalized.meshModifiers?.hollowing;
+              if (hollowing) {
+                normalized.meshModifiers = {
+                  ...normalized.meshModifiers,
+                  hollowing: {
+                    ...hollowing,
+                    cavityPositionsBase64: cavitySnapshot.base64,
+                    cavityPositionCount: cavitySnapshot.count,
+                  },
+                };
+              }
+              if (bakeImportedHollowing) {
+                // The shell is what Remove Hollowing restores.
+                const shellSnapshot = await readResidentSnapshot(core, shell.meshId, shell.source.triangleCount);
+                shellSnapshotByPayload.set(normalized, {
+                  sourcePositionsBase64: shellSnapshot.base64,
+                  sourcePositionCount: shellSnapshot.count,
+                });
+                await dropNativeMeshes(core, [shell.meshId, cavity.meshId])
+                  .catch((error: unknown) => console.warn('[SceneCollection] could not drop', error));
+              } else {
+                await dropNativeMeshes(core, [resident.meshId, cavity.meshId])
+                  .catch((error: unknown) => console.warn('[SceneCollection] could not drop', error));
+                meshId = shell.meshId;
+                source = shell.source;
+              }
+            }
+            processedItems[i] = { normalized, processed: await processResidentMesh(core, [meshId], source, prepOptions) };
+            return;
+          }
+
+          let geometry = normalized.geometry!;
           // Bake the cavity in first, so classification and the BVH describe the
           // hollow solid rather than the shell that encloses it.
           if (bakeImportedHollowing) {
@@ -6741,57 +6900,8 @@ export function useSceneCollectionManager(options?: {
               );
             }
           }
-          const processed = await processGeometry(geometry, {
-            center: false,
-            nativeProcessingMode: autoRepairScenes ? 'auto' : 'none',
-            skipClassification: skipsNativePassForModelOnly(
-              normalized.skipClassification === true,
-              autoRepairScenes,
-            ),
-            onNativeProcessingStage: (stage) => {
-              if (options?.suppressProgress) return;
-
-              if (stage === 'repairing') {
-                setImportProgress({
-                  active: true,
-                  type: 'scene',
-                  label: importLabelFileType(pluginImport.fileType.displayName, _),
-                  detail: normalizedPayloads.length > 1
-                    ? importDetailAutoRepairingMesh(processedItems.length + 1, normalizedPayloads.length, _)
-                    : importDetailAutoRepairingFile(file.name, _),
-                  progress: null,
-                });
-                return;
-              }
-
-              if (stage === 'analyzing') {
-                setImportProgress({
-                  active: true,
-                  type: 'scene',
-                  label: importLabelFileType(pluginImport.fileType.displayName, _),
-                  detail: normalizedPayloads.length > 1
-                    ? importDetailInspectingMesh(processedItems.length + 1, normalizedPayloads.length, _)
-                    : importDetailInspectingFile(file.name, _),
-                  progress: null,
-                });
-                return;
-              }
-
-              if (stage === 'classifying') {
-                setImportProgress({
-                  active: true,
-                  type: 'scene',
-                  label: importLabelFileType(pluginImport.fileType.displayName, _),
-                  detail: normalizedPayloads.length > 1
-                    ? importDetailClassifyingMesh(processedItems.length + 1, normalizedPayloads.length, _)
-                    : importDetailClassifyingFile(file.name, _),
-                  progress: null,
-                });
-              }
-            },
-          });
-          processedItems.push({ normalized, processed });
-        }
+          processedItems[i] = { normalized, processed: await processGeometry(geometry, prepOptions) };
+        });
 
         // Determine if any model is off-plate (check all)
         const sourceCandidates = processedItems.map(({ normalized, processed }) => ({
@@ -7151,6 +7261,7 @@ export function useSceneCollectionManager(options?: {
       }
       return false;
     }, () => {
+      if (nativeLease) void nativeLease.core.invoke('mesh_store_release_lease', { leaseId: nativeLease.leaseId }).catch(() => undefined);
       if (!options?.suppressProgress) {
         setImportProgress({
           active: false,
@@ -7331,7 +7442,7 @@ export function useSceneCollectionManager(options?: {
           // model is placed, so each one's first frame still carries its occlusion
           // — the pop-in that baking after the fact produced.
           const pendingOcclusionBakes: Array<Promise<boolean>> = [];
-          await runWithConcurrency([...uniqueBuilds], VOXL_BUILD_CONCURRENCY, async ([hash, spec]) => {
+          await runWithConcurrency([...uniqueBuilds], computeImportBatchConcurrency(buildCount), async ([hash, spec]) => {
             const outcome = await attemptAsync(async () => {
               const options = {
                 ...buildOptionsFor(spec.model),
