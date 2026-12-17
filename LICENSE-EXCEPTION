@@ -1,0 +1,32 @@
+Additional permission under section 7 of the GNU Affero General Public License,
+version 3
+
+DragonFruit is licensed under the GNU Affero General Public License, version 3 or
+later (the "License"). As an additional permission under section 7 of version 3
+of the License, or the equivalent provision of a later version, you may convey
+the Program through an application distribution platform operated by a third
+party, where accepting that platform's terms is a condition of distributing the
+Program there — for example the Apple App Store, Google Play, the Microsoft Store,
+or the Samsung Galaxy Store — even where a term of the License would otherwise be
+violated by conveying it there, including the requirement in section 6 to provide
+Installation Information.
+
+For SPDX purposes this file is the definition of
+`LicenseRef-ApplicationStoreException`, so a file so licensed is expressed as
+`AGPL-3.0-or-later WITH LicenseRef-ApplicationStoreException`.
+
+This permission does not:
+
+- relieve you of the obligation in section 6 of the License to convey the
+  Corresponding Source to recipients, by any means;
+- permit conveying a modified version otherwise than under the License: sections 2
+  and 4 apply unchanged;
+- extend to conveying the Program as part of the firmware or software of a device
+  that you sell, lease or place in service, rather than through a store where its
+  users choose what to install;
+- apply to any part of the Program whose copyright holder has not licensed it
+  under terms permitting this permission;
+- grant any right in any trademark, including a platform's or the project's.
+
+Nothing else in the License changes. A recipient may, as section 7 permits,
+remove this permission when conveying the Program.
