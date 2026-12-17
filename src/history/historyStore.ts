@@ -323,6 +323,11 @@ export function getHistoryStackBytes(): { undo: number; redo: number; total: num
   return { undo, redo, total: undo + redo };
 }
 
+/** Entries held by each stack. */
+export function getHistoryStackCounts(): { undo: number; redo: number } {
+  return { undo: undoStack.length, redo: redoStack.length };
+}
+
 export function getUndoCount() {
   return undoStack.length;
 }

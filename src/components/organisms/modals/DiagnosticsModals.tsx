@@ -1,61 +1,62 @@
+import React from 'react';
 import { DiagnosticsModal } from '@/components/modals/DiagnosticsModal';
 import { HistoryDebugModal } from '@/components/modals/HistoryDebugModal';
 import { SliceMetricsDebugModal } from '@/features/slicing/components/SliceMetricsDebugModal';
 import { getSavedCameraProjectionSettings } from '@/components/settings/cameraProjectionPreferences';
-import type { HistoryDebugEvent } from '@/history/types';
+import { clearHistory, clearHistoryDebugEvents } from '@/history/historyStore';
+import { useDebugPanelHotkeys } from '@/hotkeys/useDebugPanelHotkeys';
+import { useHistoryDebugState } from './useHistoryDebugState';
 import type { SliceExportArtifact, SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
 import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 
 export type DiagnosticsModalsProps = {
-  clearHistory: () => void;
-  clearHistoryDebugEvents: () => void;
-  handleHistoryCancelPreview: () => void;
-  handleHistoryJumpToEvent: (event: HistoryDebugEvent) => void;
-  historyDebugEvents: HistoryDebugEvent[];
-  historyPreviewTargetEventId: number | null;
-  historyStackCounts: { undo: number; redo: number; };
-  historyStackBytes: { undo: number; redo: number; total: number };
-  sceneSnapshotBytes: number;
-  isDiagnosticsOpen: boolean;
-  isHistoryDebugOpen: boolean;
-  isHistoryPreviewActive: boolean;
-  isSliceMetricsDebugOpen: boolean;
   printingArtifact: SliceExportArtifact | null;
   printingOutputSizeLabel: string;
   printingSlicingBenchmark: SliceExportResult['benchmark'] | null;
   scene: ReturnType<typeof useSceneCollectionManager>;
-  selectedPolygons: number;
-  setIsDiagnosticsOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsHistoryDebugOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsSliceMetricsDebugOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  totalPolygons: number;
 };
 
 /** Editor modal organism: DiagnosticsModal, HistoryDebugModal, SliceMetricsDebugModal. */
 export function DiagnosticsModals({
-  clearHistory,
-  clearHistoryDebugEvents,
-  handleHistoryCancelPreview,
-  handleHistoryJumpToEvent,
-  historyDebugEvents,
-  historyPreviewTargetEventId,
-  historyStackCounts,
-  historyStackBytes,
-  sceneSnapshotBytes,
-  isDiagnosticsOpen,
-  isHistoryDebugOpen,
-  isHistoryPreviewActive,
-  isSliceMetricsDebugOpen,
   printingArtifact,
   printingOutputSizeLabel,
   printingSlicingBenchmark,
   scene,
-  selectedPolygons,
-  setIsDiagnosticsOpen,
-  setIsHistoryDebugOpen,
-  setIsSliceMetricsDebugOpen,
-  totalPolygons,
 }: DiagnosticsModalsProps) {
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = React.useState(false);
+  const [isHistoryDebugOpen, setIsHistoryDebugOpen] = React.useState(false);
+  const [isSliceMetricsDebugOpen, setIsSliceMetricsDebugOpen] = React.useState(false);
+
+  const history = useHistoryDebugState(isHistoryDebugOpen);
+
+  const onToggleDiagnostics = React.useCallback(() => {
+    setIsDiagnosticsOpen((prev) => !prev);
+  }, []);
+
+  const onToggleHistory = React.useCallback(() => {
+    setIsHistoryDebugOpen((prev) => !prev);
+  }, []);
+
+  const hasBenchmark = printingSlicingBenchmark != null;
+  const onToggleSliceMetrics = React.useCallback(() => {
+    if (!hasBenchmark) return;
+    setIsSliceMetricsDebugOpen((prev) => !prev);
+  }, [hasBenchmark]);
+
+  useDebugPanelHotkeys({ onToggleDiagnostics, onToggleHistory, onToggleSliceMetrics });
+
+  const totalPolygons = React.useMemo(() => {
+    return scene.models.reduce((sum, model) => sum + (model.polygonCount || 0), 0);
+  }, [scene.models]);
+
+  const selectedPolygons = React.useMemo(() => {
+    if (scene.selectedModelIds.length === 0) return 0;
+    const selectedIdSet = new Set(scene.selectedModelIds);
+    return scene.models
+      .filter((model) => selectedIdSet.has(model.id))
+      .reduce((sum, model) => sum + (model.polygonCount || 0), 0);
+  }, [scene.models, scene.selectedModelIds]);
+
   return (
     <>
       <DiagnosticsModal
@@ -73,14 +74,14 @@ export function DiagnosticsModals({
       <HistoryDebugModal
         isOpen={isHistoryDebugOpen}
         onClose={() => setIsHistoryDebugOpen(false)}
-        historyDebugEvents={historyDebugEvents}
-        historyStackCounts={historyStackCounts}
-        historyStackBytes={historyStackBytes}
-        sceneSnapshotBytes={sceneSnapshotBytes}
-        selectedPreviewEventId={historyPreviewTargetEventId}
-        isPreviewActive={isHistoryPreviewActive}
-        onJumpToEvent={handleHistoryJumpToEvent}
-        onCancelPreview={handleHistoryCancelPreview}
+        historyDebugEvents={history.events}
+        historyStackCounts={history.stackCounts}
+        historyStackBytes={history.stackBytes}
+        sceneSnapshotBytes={history.sceneSnapshotBytes}
+        selectedPreviewEventId={history.previewTargetEventId}
+        isPreviewActive={history.isPreviewActive}
+        onJumpToEvent={history.jumpToEvent}
+        onCancelPreview={history.cancelPreview}
         onClearEventLog={() => {
           clearHistoryDebugEvents();
         }}

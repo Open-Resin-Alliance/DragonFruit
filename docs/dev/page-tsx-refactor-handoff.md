@@ -126,12 +126,14 @@ slicing manager with the (in-Home) monitor domain. Best tackled together with
 the printing-monitor split.
 
 ### 4. History / hotkeys / context-menu / diagnostics
-`handleEditorMenuAction` (5370), `jumpHistoryToCounts` (5652),
-`handleHistoryJumpToEvent`/`handleHistoryCancelPreview` (5672/5684), the
-diagnostics/history/slice-metrics **debug-hotkey effect** (~5695, now a single
-`hotkeyStore.subscribe` after dev's #297), and `useUndoRedoHotkeys({…})` /
-`usePrepareTransformHotkeys({…})` (7262/7272).
-Candidate for a small `useEditorHotkeys` / `useHistoryControls` hook later.
+`handleEditorMenuAction`, `useUndoRedoHotkeys({…})` /
+`usePrepareTransformHotkeys({…})`.
+Candidate for a small `useEditorHotkeys` hook later.
+
+The history readout and the diagnostics/history/slice-metrics toggles have
+moved out (#1118): `useHistoryDebugState` and `useDebugPanelHotkeys`. The
+remaining `hotkeyStore.subscribe` effect in Home still carries the transform,
+print-monitor, print-RTSP and render-profiler toggles.
 
 ### 5. Orchestration glue
 The manager-hook calls, the three `deps`-ref declarations + their late
