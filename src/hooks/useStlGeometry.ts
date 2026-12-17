@@ -16,7 +16,7 @@ import {
 } from '@/utils/tauriMeshBridge';
 import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
 import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
-import { accelerateGeometry } from '@/utils/bvh';
+import { accelerateGeometryOffThread } from '@/utils/bvhWorkerClient';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
   extractTriangleRange,
@@ -833,15 +833,16 @@ async function finishGeometryPrep(
       + (nativeMs > 0 ? ` (plus ${nativeMs.toFixed(0)}ms in the native analyze/repair pass)` : ''),
   );
 
-  // Yield before BVH (expensive synchronous tree build)
+  // Yield before the BVH and the main-thread work around it
   await new Promise<void>(r => setTimeout(r, 0));
 
   // The occlusion bake starts here, not at the end of prep: it is native work —
   // a GPU kernel where the machine has one, 0.4-1.2 s per model on the scene
-  // measured below — while the BVH, the flattening planes and the edge overlay
-  // are main-thread work. Both are wanted before the model reaches the scene, and
-  // in that order they were one after the other; started here the bake runs during
-  // them. It reads the geometry's final mesh; the indirect BVH leaves the index as it is.
+  // measured below — while the flattening planes and the edge overlay are
+  // main-thread work and the BVH builds in a worker. All of it is wanted before the
+  // model reaches the scene, and in that order it ran one after the other; started
+  // here the bake runs during the rest. It reads the geometry's final mesh; the
+  // indirect BVH leaves the index as it is.
   //
   // Deferring the bake to idle was tried and reverted: paying it while the user is
   // already waiting beats stuttering while they are interacting. Moving the *wait*
@@ -852,17 +853,15 @@ async function finishGeometryPrep(
     return false;
   });
 
-  // Add BVH acceleration for fast raycasting (critical for support placement)
+  // The BVH (raycasts, support placement) builds in a worker while this thread computes
+  // the flattening planes. It is the tree `accelerateGeometry` builds: same options, same arrays.
   console.log(`[${new Date().toISOString()}] [processGeometry] Starting BVH Construction`);
   const startBVH = performance.now();
-  accelerateGeometry(geometry);
-  const bvhMs = performance.now() - startBVH;
-  console.log(`[${new Date().toISOString()}] [processGeometry] BVH Construction finished. Took ${bvhMs.toFixed(2)}ms`);
-  void logToNativeFile('info', `[processGeometry] bvh ${bvhMs.toFixed(0)}ms`);
-
-  const bbox = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
-  const center = bbox.getCenter(new THREE.Vector3());
-  const size = bbox.getSize(new THREE.Vector3());
+  const bvhBuilt = accelerateGeometryOffThread(geometry).then((builtOn) => {
+    const bvhMs = performance.now() - startBVH;
+    console.log(`[${new Date().toISOString()}] [processGeometry] BVH Construction finished (${builtOn}). Took ${bvhMs.toFixed(2)}ms`);
+    void logToNativeFile('info', `[processGeometry] bvh ${bvhMs.toFixed(0)}ms (${builtOn})`);
+  });
 
   // Yield before ConvexHull / flattening planes computation
   await new Promise<void>(r => setTimeout(r, 0));
@@ -885,6 +884,11 @@ async function finishGeometryPrep(
   console.log(`[${new Date().toISOString()}] [processGeometry] Flattening Planes finished. Took ${planesMs.toFixed(2)}ms`);
   void logToNativeFile('info', `[processGeometry] planes ${planesMs.toFixed(0)}ms`);
   }
+
+  await bvhBuilt;
+  const bbox = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
+  const center = bbox.getCenter(new THREE.Vector3());
+  const size = bbox.getSize(new THREE.Vector3());
 
   // Yield before the optional edge overlay build
   await new Promise<void>(r => setTimeout(r, 0));
