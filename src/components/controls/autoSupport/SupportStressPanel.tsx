@@ -234,8 +234,8 @@ function formatMinorVoxelIslandsSubtitle(
   translate: (descriptor: MessageDescriptor) => string,
 ): string {
   return translate(msg`${plural(count, {
-    one: '# minor voxel island remains unsupported; low risk',
-    other: '# minor voxel islands remain unsupported; low risk',
+    one: '# minor island (low risk)',
+    other: '# minor islands (low risk)',
   })}`);
 }
 

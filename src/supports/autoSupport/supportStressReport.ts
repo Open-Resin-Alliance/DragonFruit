@@ -300,8 +300,8 @@ function primaryIssueSentence(summary: SupportStressSummary, input: SupportStres
         case 'minorVoxelIslands': {
             const count = input.islandBreakdown?.minorResidualVoxel ?? input.islandBreakdown?.residualVoxel ?? 0;
             return count === 1
-                ? '1 minor voxel island remains unsupported; low risk'
-                : `${count} minor voxel islands remain unsupported; low risk`;
+                ? '1 minor island (low risk)'
+                : `${count} minor islands (low risk)`;
         }
         case 'pastBearingEdge':
             return topple
