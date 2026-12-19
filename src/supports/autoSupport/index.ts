@@ -128,6 +128,7 @@ export {
 } from "./printability";
 export {
   FLOATING_Z_THRESHOLD_MM,
+  UTILIZATION_WARN_THRESHOLD_PCT,
   summarizeSupportStress,
   supportStressReportToText,
   type SupportStressPrimaryIssue,

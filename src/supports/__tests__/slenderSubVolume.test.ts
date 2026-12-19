@@ -609,3 +609,28 @@ test('O1: plateZMm grounding (K2), regime-jump checkpointing (S3), J_perp 60-deg
     assert.ok(rootB && minorB);
     assert.equal(minorB.parentBranchId, rootB.id);
 });
+
+test('detectSlenderSubVolumes caches per mesh pose, isolates mutations, and invalidates on move', () => {
+    const rod = boxAt(0, 1.5, 0, 1.5, 0, 8);
+    const mesh = makeMesh(rod);
+    const first = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05, plateZMm: 0 });
+    assert.equal(first.length, 1);
+    const origBirthZ = first[0].zBirthMm;
+    const origSliceCount = first[0].slices.length;
+
+    first[0].zBirthMm = 999;
+    first[0].cBirthXy[0] = 999;
+    first[0].slices.length = 0;
+
+    const second = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05, plateZMm: 0 });
+    assert.equal(second.length, 1);
+    assert.equal(second[0].zBirthMm, origBirthZ);
+    assert.equal(second[0].slices.length, origSliceCount);
+    assert.notEqual(second[0].cBirthXy[0], 999);
+
+    mesh.position.set(0, 0, 5);
+    mesh.updateMatrixWorld(true);
+    const moved = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05, plateZMm: 0 });
+    assert.equal(moved.length, 1);
+    assert.ok(Math.abs(moved[0].zBirthMm - (origBirthZ + 5)) < 0.5);
+});

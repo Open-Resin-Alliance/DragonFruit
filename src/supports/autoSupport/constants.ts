@@ -105,13 +105,17 @@ export function influenceRadiusMm(diffZMm: number): number {
  *  never dedup each other (staircase shelves keep their own supports),
  *  mirroring Prusa's removing_delta. */
 export const SUPPORT_RESTSTACK_DELTA_MM = 5.0;
-/**
- * Longest cavity bridge auto-placement will keep.
- *
- * Currently inert -- the span it is compared against measures ~0. See the
- * note at the comparison in `autoPlace.ts`.
- */
+/** Baseline maximum cavity bridge length (mm) for short/medium models. */
 export const MAX_CAVITY_BRIDGE_MM = 12;
+
+/** Upper ceiling for height-scaled cavity bridges (mm) on tall models. */
+export const MAX_CAVITY_BRIDGE_TALL_MM = 35;
+
+/** Scale the allowed cavity bridge span with oriented model height. */
+export function maxCavityBridgeMm(modelHeightMm = 0): number {
+    if (!(modelHeightMm > 0) || !Number.isFinite(modelHeightMm)) return MAX_CAVITY_BRIDGE_MM;
+    return Math.min(MAX_CAVITY_BRIDGE_TALL_MM, Math.max(MAX_CAVITY_BRIDGE_MM, modelHeightMm * 0.35));
+}
 
 /**
  * Reach of the cavity fallback's fan search, in plan. A tip with no plate route
@@ -137,6 +141,13 @@ export const MINIMA_RING_RADIUS_MM = 2.5;
 
 /** Minima reinforcement: contact directions sampled on the ring (tripod base plane). */
 export const MINIMA_RING_COUNT = 3;
+
+/** Tighter reinforcement ring radius around initial islands and minima (mm). */
+export const INITIAL_ISLAND_RING_RADIUS_MM = 1.25;
+export const INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM = 2.0;
+export const INITIAL_ISLAND_RING_COUNT = 4;
+export const INITIAL_ISLAND_LOWEST_BAND_MM = 1.5;
+export const REINFORCEMENT_DEDUP_RADIUS_MM = 0.9;
 
 /** Minima reinforcement: least rise (mm) at the ring radius for a contact to
  *  count as the feature's flank. Below it the surface around the minima is flat

@@ -432,7 +432,6 @@ function buildGroupPairs(
                 const firstTierZ = ladderFilter.initialDistanceMm + kMin * interval;
                 if (firstTierZ + minNeededRise >= overlapHigh - 0.1) continue;
             }
-            if (dryRunTierValid && !dryRunTierValid(group[i], group[j])) continue;
 
             const edge: Edge = {
                 a: group[i],
@@ -473,6 +472,15 @@ function buildGroupPairs(
         }
     }
     const addedEdges = new Set<number>();
+    const edgeValidState = new Int8Array(edges.length);
+    const isEdgeValid = (ei: number): boolean => {
+        if (!dryRunTierValid) return true;
+        const state = edgeValidState[ei];
+        if (state !== 0) return state > 0;
+        const valid = dryRunTierValid(edges[ei].a, edges[ei].b);
+        edgeValidState[ei] = valid ? 1 : -1;
+        return valid;
+    };
 
     const link = (ei: number): void => {
         const e = edges[ei];
@@ -489,7 +497,7 @@ function buildGroupPairs(
 
     for (let ei = 0; ei < edges.length; ei++) {
         const e = edges[ei];
-        if (find(e.a.supportId) !== find(e.b.supportId)) {
+        if (find(e.a.supportId) !== find(e.b.supportId) && isEdgeValid(ei)) {
             parent.set(find(e.a.supportId), find(e.b.supportId));
             link(ei);
         }
@@ -507,6 +515,7 @@ function buildGroupPairs(
                 && e.a.supportKind === 'trunk'
                 && e.b.supportKind === 'trunk'
                 && e.hDist <= oneHopMaxDist
+                && isEdgeValid(ei)
             ) {
                 link(ei);
             }
@@ -553,7 +562,7 @@ function buildGroupPairs(
                         ? 120
                         : (ei < cardinalCount ? (isMultiCellCardinal ? 80 : 140) : 0);
                     const score = tierBonus + (90 - Math.abs(90 - sep));
-                    if (score > bestScore) {
+                    if (score > bestScore && isEdgeValid(ei)) {
                         bestScore = score;
                         bestCandidate = ei;
                     }
@@ -777,10 +786,17 @@ export function buildAutoBracedSnapshot(
         patternIntervalMm: settings.patternIntervalMm,
         isZigZag: settings.initialPattern === 'zigZag' || settings.repeatingPattern === 'zigZag',
     };
+    const dryRunTierMemo = new Map<string, boolean>();
     const dryRunPairHasValidTier = (a: SupportSample, b: SupportSample): boolean => {
+        const memoKey = `${a.supportId}|${b.supportId}`;
+        const cached = dryRunTierMemo.get(memoKey);
+        if (cached !== undefined) return cached;
         const overlapLow = Math.max(a.bottomReferenceZ, b.bottomReferenceZ);
         const overlapHigh = Math.min(a.topReferenceZ, b.topReferenceZ) - BRACE_CANOPY_KEEP_OUT_MM;
-        if (overlapHigh <= overlapLow + 0.1) return false;
+        if (overlapHigh <= overlapLow + 0.1) {
+            dryRunTierMemo.set(memoKey, false);
+            return false;
+        }
         const interval = Math.max(EPS, settings.patternIntervalMm);
         const startZ = ladderFilter.isZigZag
             ? Math.max(settings.initialDistanceMm, overlapLow)
@@ -805,9 +821,11 @@ export function buildAutoBracedSnapshot(
             const span3d = Math.hypot(dx, dy, dz);
             if (hSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5) continue;
             if (linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) {
+                dryRunTierMemo.set(memoKey, true);
                 return true;
             }
         }
+        dryRunTierMemo.set(memoKey, false);
         return false;
     };
     for (const modelTrunks of trunksByModel.values()) {

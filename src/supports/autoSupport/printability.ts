@@ -414,6 +414,12 @@ function severityFor(region: PrintabilityRegion): PrintabilitySeverity {
         region.uncoveredAreaMm2 >= CRITICAL_UNCOVERED_AREA_MM2
         && region.freeSpanMm >= HIGH_LEVERAGE_SPAN_MM
     ) return 'critical';
+    if (
+        region.uncoveredAreaMm2 < MIN_MATERIAL_UNCOVERED_MM2
+        && region.coverage >= 0.90
+    ) {
+        return 'ok';
+    }
     if (region.freeSpanMm < HIGH_LEVERAGE_SPAN_MM
         && (region.coverage >= REGION_COVERAGE_TARGET
             || region.uncoveredAreaMm2 < MIN_MATERIAL_UNCOVERED_MM2)) {

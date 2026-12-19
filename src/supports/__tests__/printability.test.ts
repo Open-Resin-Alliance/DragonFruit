@@ -388,3 +388,26 @@ test('summarizeUnsupportedIslands splits structural, >0.5mm2 voxel, and minor vo
     assert.equal(filtered.minorResidualVoxel, 1);
     assert.equal(filtered.total, 2);
 });
+
+test('a 94%-covered overhang with <0.5 mm² sliver stays ok even at >=4.0 mm corner span', () => {
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -1; x <= 1; x += 0.25) {
+        for (let y = -0.75; y <= 0.75; y += 0.25) {
+            pts.push({ x, y, z: 10 });
+        }
+    }
+    pts.push({ x: 4.5, y: 0, z: 10 });
+    const region = overhang('o5', 10, footprintFromPoints(pts));
+    region.areaMm2 = 3.2;
+    const report = evaluatePrintability({
+        islands: [region],
+        snapshot: stateWithTip(0, 0, 10),
+        modelId: 'm',
+        areaPerSupportMm2: 10,
+    });
+    assert.ok(report.regions[0].coverage >= 0.90, `expected >= 90% coverage (got ${report.regions[0].coverage})`);
+    assert.ok(report.regions[0].uncoveredAreaMm2 < 0.5, `expected < 0.5 mm² uncovered (got ${report.regions[0].uncoveredAreaMm2})`);
+    assert.ok(report.regions[0].freeSpanMm >= 4.0, `expected >= 4.0 mm free span (got ${report.regions[0].freeSpanMm})`);
+    assert.equal(report.regions[0].severity, 'ok');
+    assert.equal(report.verdict, 'ready');
+});

@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { maxCavityBridgeMm } from '../autoSupport/constants';
 
 import { computeLoadBudget } from '../autoSupport/loadBudget';
 import { footprintFromPoints, type VoxelFootprint } from '../../volumeAnalysis/Islands/voxelFootprint';
@@ -254,4 +255,42 @@ test('sloped overhang credits contacts across [baseZ, maxZ] over co-located micr
     assert.equal(ovRow.capacityMm2, AREA_PER_SUPPORT_MM2);
     assert.ok(ovRow.deficitMm2 <= 0.05, `expected near-zero deficit, got ${ovRow.deficitMm2}`);
     assert.equal(budget.islandsInDeficit, 0);
+});
+
+test('stacked upper shelf wins exact loadBudget tie over tall lower face', () => {
+    const lowerTallFace = island({
+        id: 'lower-tall',
+        source: 'overhang',
+        baseZ: 5.0,
+        maxZ: 85.0,
+        areaMm2: 1000,
+        contactVoxels: square(0, 0, 10, 5.0),
+    });
+    const upperShelf = island({
+        id: 'upper-shelf',
+        source: 'overhang',
+        baseZ: 30.0,
+        maxZ: 31.0,
+        areaMm2: 25,
+        contactVoxels: square(0, 0, 4, 30.0),
+    });
+
+    const budget = computeLoadBudget({
+        islands: [lowerTallFace, upperShelf],
+        contacts: [{ tip: { x: 0, y: 0, z: 30.5 }, preset: 'structure' }],
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        toppleCoverageNeeded: false,
+    });
+
+    const upperRow = budget.rows.find((r) => r.islandId === 'upper-shelf')!;
+    const lowerRow = budget.rows.find((r) => r.islandId === 'lower-tall')!;
+    assert.equal(upperRow.capacityMm2, AREA_PER_SUPPORT_MM2);
+    assert.equal(lowerRow.capacityMm2, 0);
+});
+
+test('maxCavityBridgeMm scales from 12 mm baseline to 35 mm cap on tall models', () => {
+    assert.equal(maxCavityBridgeMm(0), 12);
+    assert.equal(maxCavityBridgeMm(20), 12);
+    assert.equal(maxCavityBridgeMm(100), 35);
+    assert.equal(maxCavityBridgeMm(200), 35);
 });

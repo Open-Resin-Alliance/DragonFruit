@@ -237,6 +237,7 @@ import {
     MAX_LEAF_FALLBACK_SPAN_MM,
     MERGE_HOST_LOAD_WEIGHT,
     MAX_CAVITY_BRIDGE_MM,
+    maxCavityBridgeMm,
     MAX_CONSOLIDATION_CONTACTS_PER_CHUNK,
     MIN_TRUNK_SPACING_MM,
 } from './constants';
@@ -3142,9 +3143,16 @@ function placeOneCandidate(
             if (dist > maxSpanMm) maxSpanMm = dist;
         }
         const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
-        if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
-            logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
+        const effectiveMaxCavityBridgeMm = maxCavityBridgeMm(mesh ? meshWorldZBounds(mesh).heightMm : 0);
+        if (bridgeLen !== null && bridgeLen > effectiveMaxCavityBridgeMm) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${effectiveMaxCavityBridgeMm.toFixed(1)}mm) ${candidate.id}`);
             return null;
+        }
+        if (cavityResult.kind === 'stick' && bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
+            const minLongStickDia = Math.min(1.5, Number((1.0 + (bridgeLen - MAX_CAVITY_BRIDGE_MM) * 0.02).toFixed(2)));
+            for (const seg of entity.segments ?? []) {
+                if (seg.diameter < minLongStickDia) seg.diameter = minLongStickDia;
+            }
         }
         if (tipIndex && extractBridgeConflict(tipIndex, cavityResult.kind, entity, cappedBridgeTip, supersededExcludeIds)) {
             logPlacement(`Cavity ${cavityResult.kind} rejected (endpoint already supported) ${candidate.id}`);
@@ -4708,6 +4716,7 @@ function applyEdgeSafeguardsToDraftCones(
     modelId: string,
     mesh: THREE.Mesh,
     effective: { mode: PlacementNormalSynthesisMode },
+    onlyEntityIds?: ReadonlySet<string>,
 ): { draft: SupportState; concaveFloorCount: number } {
     let changed = false;
     let concaveFloorCount = 0;
@@ -4797,6 +4806,7 @@ function applyEdgeSafeguardsToDraftCones(
     let trunksChanged = false;
     const nextTrunks: SupportState['trunks'] = { ...trunks };
     for (const [tid, t] of Object.entries(trunks)) {
+        if (onlyEntityIds && !onlyEntityIds.has(tid)) continue;
         if (t.modelId !== modelId || !t.contactCone) continue;
         const topSeg = t.segments[t.segments.length - 1];
         const fixedSocket = topSeg?.topJoint?.pos ?? getFinalSocketPosition(t.contactCone);
@@ -4825,6 +4835,7 @@ function applyEdgeSafeguardsToDraftCones(
     let branchesChanged = false;
     const nextBranches: SupportState['branches'] = { ...branches };
     for (const [bid, b] of Object.entries(branches)) {
+        if (onlyEntityIds && !onlyEntityIds.has(bid)) continue;
         if (b.modelId !== modelId || !b.contactCone) continue;
         const topSeg = b.segments[b.segments.length - 1];
         const fixedSocket = topSeg?.topJoint?.pos ?? getFinalSocketPosition(b.contactCone);
@@ -4854,6 +4865,7 @@ function applyEdgeSafeguardsToDraftCones(
     let leavesChanged = false;
     const nextLeaves: SupportState['leaves'] = { ...leaves };
     for (const [lid, l] of Object.entries(leaves)) {
+        if (onlyEntityIds && !onlyEntityIds.has(lid)) continue;
         if (l.modelId !== modelId) continue;
         const fixedSocket = knots[l.parentKnotId]?.pos ?? getFinalSocketPosition(l.contactCone);
         const nextCone = safeguardCone(l.contactCone, fixedSocket);
@@ -4881,6 +4893,7 @@ function applyEdgeSafeguardsToDraftCones(
     let stumpsChanged = false;
     const nextStumps: SupportState['stumps'] = { ...stumps };
     for (const [spid, sp] of Object.entries(stumps)) {
+        if (onlyEntityIds && !onlyEntityIds.has(spid)) continue;
         if (sp.modelId !== modelId) continue;
         const fixedSocket = sp.joint?.pos ?? getFinalSocketPosition(sp.contactCone);
         const nextCone = safeguardCone(sp.contactCone, fixedSocket);
@@ -4898,6 +4911,7 @@ function applyEdgeSafeguardsToDraftCones(
     let sticksChanged = false;
     const nextSticks: SupportState['sticks'] = { ...sticks };
     for (const [sid, st] of Object.entries(sticks)) {
+        if (onlyEntityIds && !onlyEntityIds.has(sid)) continue;
         if (st.modelId !== modelId) continue;
         const coneA = applyConeThinWallPenetrationCap(st.contactConeA, mesh);
         const coneB = applyConeThinWallPenetrationCap(st.contactConeB, mesh);
@@ -4916,6 +4930,7 @@ function applyEdgeSafeguardsToDraftCones(
     let twigsChanged = false;
     const nextTwigs: SupportState['twigs'] = { ...twigs };
     for (const [twid, tw] of Object.entries(twigs)) {
+        if (onlyEntityIds && !onlyEntityIds.has(twid)) continue;
         if (tw.modelId !== modelId) continue;
         const diskA = applyDiskThinWallPenetrationCap(tw.contactDiskA, mesh);
         const diskB = applyDiskThinWallPenetrationCap(tw.contactDiskB, mesh);
@@ -8605,8 +8620,17 @@ export function computeAutoSupportPlan(
     let stabilizationAnchors = 0;
     if (autoSettings.stabilizationEnabled !== false && resolvedMesh) {
         const anchors = computeStabilizationAnchors(resolvedMesh, { hasRaft, toppleCoverageNeeded, poseStability });
-        if (anchors.length > 0) {
-            const stabilizationCandidates: CandidatePoint[] = anchors.map((a, i) => ({
+        const STAB_COVERED_RADIUS_SQ = 9.0; // 3.0 mm
+        const uncoveredAnchors = candidates.length > 0
+            ? anchors.filter((a) => !candidates.some((c) => {
+                const dx = c.tipPos.x - a.x;
+                const dy = c.tipPos.y - a.y;
+                const dz = c.tipPos.z - a.z;
+                return dx * dx + dy * dy + dz * dz <= STAB_COVERED_RADIUS_SQ;
+            }))
+            : anchors;
+        if (uncoveredAnchors.length > 0) {
+            const stabilizationCandidates: CandidatePoint[] = uncoveredAnchors.map((a, i) => ({
                 id: `stab-${i}`,
                 tipPos: { x: a.x, y: a.y, z: a.z },
                 tipNormal: { x: 0, y: 0, z: -1 }, // placeholder — caller raycasts for the real normal
@@ -8618,37 +8642,6 @@ export function computeAutoSupportPlan(
             }));
             stabilizationAnchors = stabilizationCandidates.length;
             candidates = [...candidates, ...stabilizationCandidates];
-        }
-    }
-
-    // Minima reinforcement pass: a mesh minima is the first point of a
-    // section, so its own tip support holds a POINT while the section's whole
-    // cross-section hangs off it. Ring that minima with contacts on its own
-    // flank (see `minimaReinforcement.ts`). Standalone trunks like the
-    // stabilization anchors — broadening the section's base IS the job, so
-    // they must not fan onto the tip support they ring. Gated on
-    // `minimaOnly` islands: a minima the voxel mask already saw sits on a
-    // surface the island/overhang passes cover.
-    let reinforcementPoints = 0;
-    if (autoSettings.minimaReinforcementEnabled !== false && resolvedMesh) {
-        const points = computeMinimaReinforcementPoints(
-            islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
-            resolvedMesh,
-            autoSettings,
-        );
-        if (points.length > 0) {
-            const reinforcementCandidates: CandidatePoint[] = points.map((p, i) => ({
-                id: `reinf-${p.islandId}-${i}`,
-                tipPos: { x: p.x, y: p.y, z: p.z },
-                tipNormal: { x: 0, y: 0, z: -1 }, // placeholder — caller raycasts for the real normal
-                modelId,
-                source: 'reinforcement',
-                islandAreaMm2: 0.05,
-                zHeight: p.z,
-                priority: 0,
-            }));
-            reinforcementPoints = reinforcementCandidates.length;
-            candidates = [...candidates, ...reinforcementCandidates];
         }
     }
 
@@ -8664,6 +8657,7 @@ export function computeAutoSupportPlan(
     // surface. They are eligible for force-budget additions only.
     const forceBudgetSurfaces = collectForceBudgetSurfaces(islands, overhangIslands);
     const { minZ: modelMinZ, heightMm: modelHeightMm } = meshWorldZBounds(resolvedMesh);
+    const effectiveMaxCavityBridgeMm = maxCavityBridgeMm(modelHeightMm);
     const baseWindowMm = baseOverhangWindowMm(modelHeightMm);
     const eligible = overhangIslands.filter((i) => shouldUseDensityGrid(i, autoSettings, modelMinZ, baseWindowMm));
     if (eligible.length > 0) {
@@ -8695,6 +8689,33 @@ export function computeAutoSupportPlan(
                 ...generated,
                 ...candidates.filter((c) => !generatedRegionIds.has(c.id)),
             ];
+        }
+    }
+
+    let reinforcementPoints = 0;
+    if (autoSettings.minimaReinforcementEnabled !== false && resolvedMesh) {
+        const points = computeMinimaReinforcementPoints(
+            islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
+            resolvedMesh,
+            autoSettings,
+            {
+                existingContacts: candidates.map((c) => c.tipPos),
+                lowestZMm: modelMinZ,
+            },
+        );
+        if (points.length > 0) {
+            const reinforcementCandidates: CandidatePoint[] = points.map((p, i) => ({
+                id: `reinf-${p.islandId}-${i}`,
+                tipPos: { x: p.x, y: p.y, z: p.z },
+                tipNormal: { x: 0, y: 0, z: -1 }, // placeholder — caller raycasts for the real normal
+                modelId,
+                source: 'reinforcement',
+                islandAreaMm2: 0.05,
+                zHeight: p.z,
+                priority: 0,
+            }));
+            reinforcementPoints = reinforcementCandidates.length;
+            candidates = [...candidates, ...reinforcementCandidates];
         }
     }
 
@@ -9291,12 +9312,27 @@ export function computeAutoSupportPlan(
         clusterCandidates.push(...candidates);
     }
 
+    const peakPeelAreaMm2 = tractionProfile?.peakAreaMm2 ?? 0;
+    const maxOverhangAreaMm2 = overhangIslands.reduce((m, isl) => Math.max(m, isl.areaMm2 ?? 0), 0);
+    const areaSignalMm2 = Math.max(peakPeelAreaMm2, maxOverhangAreaMm2);
+    const largeFaceLoadFactor = Math.max(0, Math.min(1, (areaSignalMm2 - 200) / 800));
+    const baseOrganicFanReachMm = Math.max(autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM, CONSOLIDATION_FAN_RADIUS_MM);
+    const dynamicFanReachMm = baseOrganicFanReachMm
+        - (baseOrganicFanReachMm - Math.min(baseOrganicFanReachMm, 5.0)) * largeFaceLoadFactor;
+    const baseMaxChunk = Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
+    const dynamicGridMaxChunk = Math.max(
+        4,
+        Math.round(baseMaxChunk - (baseMaxChunk - Math.min(baseMaxChunk, 5)) * largeFaceLoadFactor),
+    );
+
     const treePlan = synthesizeTreeClusters(clusterCandidates, {
         maxAngleFromVerticalDeg: synthesisMaxAngleDeg,
         maxReachMm: gridEnabled
             ? Math.max(GRID_HOST_FAN_RADIUS_MM, (liveGrid?.spacingMm ?? 2.0) * 1.5)
-            : Math.max(autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM, CONSOLIDATION_FAN_RADIUS_MM),
-        maxAttachmentsPerTrunk: autoSettings.maxAttachmentsPerTrunk,
+            : dynamicFanReachMm,
+        maxAttachmentsPerTrunk: gridEnabled
+            ? autoSettings.maxAttachmentsPerTrunk
+            : Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
         minTrunkSpacingMm: MIN_TRUNK_SPACING_MM,
         shaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm,
         grid: synthesisGridConfig,
@@ -9443,7 +9479,7 @@ export function computeAutoSupportPlan(
     // (trying their assigned cluster trunk first, then any clear skeleton host)
     // instead of spawning redundant standalone trunks.
     let clusterSkeletonPool: FanShaftPoint[] | null = null;
-    const clusterFanRadiusMm = Math.max(autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM, CONSOLIDATION_FAN_RADIUS_MM);
+    const clusterFanRadiusMm = dynamicFanReachMm;
     const clusterFanMaxAngleDeg = Math.min(
         autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
         synthesisMaxAngleDeg,
@@ -9472,7 +9508,7 @@ export function computeAutoSupportPlan(
                     clusterFanRadiusMm,
                     clusterFanRadiusMm,
                     clusterFanMaxAngleDeg,
-                    autoSettings.maxAttachmentsPerTrunk,
+                    Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
                     draft,
                     resolvedMesh ?? undefined,
                     attachOrigin,
@@ -9987,7 +10023,12 @@ export function computeAutoSupportPlan(
                     || entity.origin === 'standalone'
                     || entity.origin === 'reinforcement');
             if (!isConvertible) continue;
-            const hostConRadiusMm = isDensityGridHost ? conEffectiveRadiusMm : conFanRadiusMm;
+            const hostConRadiusMm = isDensityGridHost
+                ? (gridEnabled ? conEffectiveRadiusMm : dynamicFanReachMm)
+                : conFanRadiusMm;
+            const hostMaxChunk = isDensityGridHost
+                ? Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk)
+                : Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
             if (countAttachmentsOnHost(hostTypeId, hostId, draft) > 0) continue;
             const tip = entity.contactCone?.pos;
             if (!tip) continue;
@@ -10011,7 +10052,7 @@ export function computeAutoSupportPlan(
                 hostConRadiusMm,
                 hostConRadiusMm,
                 conFanMaxAngleDeg,
-                Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK),
+                hostMaxChunk,
                 draft,
                 resolvedMesh ?? undefined,
                 consolidatedOrigin,
@@ -10456,6 +10497,11 @@ export function computeAutoSupportPlan(
             }
         };
 
+        const peakPeelForceN = Math.max(0, tractionProfile.peakAreaMm2) * 0.045;
+        const forceBudgetAddCap = Math.min(128, Math.max(MAX_FORCE_BUDGET_ADDS_PER_PASS, Math.ceil(peakPeelForceN * 0.65)));
+        const maxForceBudgetTipDiaMm = peakPeelForceN > 50
+            ? Math.min(0.55, Number((0.44 + Math.min(1, (peakPeelForceN - 50) / 150) * 0.11).toFixed(2)))
+            : 0.44;
         let budgetGraph = buildSupportGraph(draft, modelId);
         if (budgetGraph.tipCount > 0) {
             const initialDeficits = computeCausalComponentDeficits(
@@ -10465,10 +10511,9 @@ export function computeAutoSupportPlan(
                 supportStrengthMpa,
             );
 
-            // Step 1: Upsize existing overhang tip diameters (up to min(localFreeWidthCap, 0.44 mm))
+            // Step 1: Upsize existing overhang tip diameters (up to min(localFreeWidthCap, maxForceBudgetTipDiaMm))
             // on under-capacity cured components before spawning additional contacts.
             const upsizedIds = new Set<string>();
-            const MAX_FORCE_BUDGET_TIP_DIA_MM = 0.44;
             for (const def of initialDeficits) {
                 if (!(def.deficitN > 1e-4) || def.tipEntityIds.length === 0) continue;
                 const scale = Math.sqrt(def.targetCapacityN / Math.max(1e-4, def.capacityN));
@@ -10483,7 +10528,7 @@ export function computeAutoSupportPlan(
                     if (entity.origin && entity.origin !== 'overhang' && entity.origin !== 'standalone') continue;
                     const profile = entity.contactCone.profile;
                     const curDia = profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
-                    const localCap = Math.min(profile.maxContactDiameterMm ?? MAX_FORCE_BUDGET_TIP_DIA_MM, MAX_FORCE_BUDGET_TIP_DIA_MM);
+                    const localCap = Math.min(profile.maxContactDiameterMm ?? maxForceBudgetTipDiaMm, maxForceBudgetTipDiaMm);
                     if (curDia >= localCap - 0.005) continue;
                     const newDia = Math.min(localCap, Math.max(curDia, Number((curDia * scale).toFixed(2))));
                     if (newDia <= curDia + 0.005) continue;
@@ -10513,14 +10558,14 @@ export function computeAutoSupportPlan(
 
             const existingTips = collectSupportTips(draft, modelId, spikeTwigExclude);
             const fbCandidates: CandidatePoint[] = [];
-            const addTipDiaMm = Math.min(MAX_FORCE_BUDGET_TIP_DIA_MM, Math.max(activeBand.tipContactDiameterMm, 0.38));
+            const addTipDiaMm = Math.min(maxForceBudgetTipDiaMm, Math.max(activeBand.tipContactDiameterMm, 0.38));
             const perNewTipCapN = (supportStrengthMpa * Math.PI * 0.25 * addTipDiaMm * addTipDiaMm) / VON_MISES_SHEAR_FACTOR;
 
             for (const def of remainingDeficits) {
-                if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                if (fbCandidates.length >= forceBudgetAddCap) break;
                 if (!(def.deficitN > 1e-4) || def.ancestorSurfaces.length === 0) continue;
                 let needed = Math.min(
-                    MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length,
+                    forceBudgetAddCap - fbCandidates.length,
                     Math.ceil(def.deficitN / Math.max(1e-4, perNewTipCapN)),
                 );
                 if (needed <= 0) continue;
@@ -10539,8 +10584,8 @@ export function computeAutoSupportPlan(
                 ];
 
                 for (const island of orderedSurfaces) {
-                    if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
-                    const take = Math.min(needed, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
+                    if (needed <= 0 || fbCandidates.length >= forceBudgetAddCap) break;
+                    const take = Math.min(needed, forceBudgetAddCap - fbCandidates.length);
                     const points = island.contactVoxels && island.contactVoxels.count > 0
                         ? selectForceCoveragePoints(
                             island,
@@ -10554,7 +10599,7 @@ export function computeAutoSupportPlan(
                         )
                         : [];
                     for (const point of points) {
-                        if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        if (needed <= 0 || fbCandidates.length >= forceBudgetAddCap) break;
                         const augmented = Boolean(island.steepFlat);
                         const candidate: CandidatePoint = {
                             id: `force-${island.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
@@ -10566,7 +10611,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: !augmented,
+                            gridPoint: false,
                             tipDiameterMm: addTipDiaMm,
                         };
                         if (augmented) {
@@ -10582,7 +10627,7 @@ export function computeAutoSupportPlan(
             }
 
             // Also honor any local over-budget Voronoi rows if capacity budget still has headroom.
-            if (fbCandidates.length < MAX_FORCE_BUDGET_ADDS_PER_PASS) {
+            if (fbCandidates.length < forceBudgetAddCap) {
                 const budget = computeForceBudgetFromGraph(
                     budgetGraph,
                     tractionProfile,
@@ -10618,10 +10663,10 @@ export function computeAutoSupportPlan(
                     ...fbCandidates.map((c) => c.tipPos),
                 ];
                 for (const [islandId, group] of groups) {
-                    if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                    if (fbCandidates.length >= forceBudgetAddCap) break;
                     const needed = forceDrivenContactCount(group.deficitN, group.capacityN);
                     if (needed <= 0) continue;
-                    const remaining = MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length;
+                    const remaining = forceBudgetAddCap - fbCandidates.length;
                     const seedRows = group.rows;
                     const firstPoint = seedRows[0].addPoint!;
                     const island = group.island;
@@ -10654,7 +10699,7 @@ export function computeAutoSupportPlan(
                     }
 
                     for (const point of points) {
-                        if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        if (fbCandidates.length >= forceBudgetAddCap) break;
                         const augmented = firstPoint.steepFlat;
                         const candidate: CandidatePoint = {
                             id: `force-${islandId}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
@@ -10668,7 +10713,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island?.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: !augmented,
+                            gridPoint: false,
                         };
                         if (augmented) {
                             preResolvedCandidates.add(candidate);
@@ -10688,7 +10733,7 @@ export function computeAutoSupportPlan(
                     if (placeOne(candidate) === 'reject') continue;
                     stampForceBudgetGeneratedBy(ledgerBefore);
                     forceBudgetAdds++;
-                    if (!candidate.gridPoint) forceBudgetAugmentedPlaced++;
+                    if (preResolvedCandidates.has(candidate)) forceBudgetAugmentedPlaced++;
                 }
             }
         }
@@ -10711,7 +10756,8 @@ export function computeAutoSupportPlan(
     let trunkErrorRetriesRescued = 0;
     if (trunkErrorBacklog.length > 0 && resolvedMesh) {
         let retryPool: FanShaftPoint[] | null = null;
-        for (const candidate of trunkErrorBacklog.slice(0, MAX_TRUNK_ERROR_RETRIES)) {
+        const retryLimit = Math.min(128, Math.max(MAX_TRUNK_ERROR_RETRIES, Math.ceil(trunkErrorBacklog.length * 0.6)));
+        for (const candidate of trunkErrorBacklog.slice(0, retryLimit)) {
             trunkErrorRetriesAttempted++;
             const preset = presetForArea(candidate.islandAreaMm2);
             const isProtectedRetry = isPolicyProtectedCandidate(candidate, placementPolicy);
@@ -10851,6 +10897,68 @@ export function computeAutoSupportPlan(
                                 rejectedCount = Math.max(0, rejectedCount - 1);
                             }
                             break;
+                        }
+                    }
+                }
+                const retryTipDia = candidate.tipDiameterMm ?? activeBand.tipContactDiameterMm;
+                const retryBridge = buildCavityBridge(
+                    candidate.tipPos,
+                    candidate.tipNormal,
+                    candidate.modelId,
+                    resolvedMesh,
+                    {
+                        shaftDiameterMm: activeBand.shaftDiameterMm,
+                        tipContactDiameterMm: retryTipDia,
+                        origin: hostedOriginForSource(candidate.source),
+                    },
+                );
+                if (retryBridge) {
+                    const crosses = cavityTester
+                        && crossesCavityBoundary(memberCavityPaths(draft, retryBridge.kind, retryBridge.entity), cavityTester, candidate.modelId);
+                    if (!crosses) {
+                        const record = retryBridge.entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+                        let maxSpanMm = 0;
+                        for (const { field } of contactEndpointsFor(retryBridge.kind)) {
+                            const p = record[field]?.pos;
+                            if (!p) continue;
+                            maxSpanMm = Math.max(
+                                maxSpanMm,
+                                Math.hypot(candidate.tipPos.x - p.x, candidate.tipPos.y - p.y, candidate.tipPos.z - p.z),
+                            );
+                        }
+                        if (
+                            maxSpanMm <= effectiveMaxCavityBridgeMm
+                            && !extractBridgeConflict(tipIndex, retryBridge.kind, retryBridge.entity, retryTipDia)
+                        ) {
+                            if (retryBridge.kind === 'stick' && maxSpanMm > MAX_CAVITY_BRIDGE_MM) {
+                                const minLongStickDia = Math.min(1.5, Number((1.0 + (maxSpanMm - MAX_CAVITY_BRIDGE_MM) * 0.02).toFixed(2)));
+                                for (const seg of retryBridge.entity.segments ?? []) {
+                                    if (seg.diameter < minLongStickDia) seg.diameter = minLongStickDia;
+                                }
+                            }
+                            draft = draftAddEntity(draft, retryBridge.kind, retryBridge.entity);
+                            registerEntityTips(tipIndex, retryBridge.kind, retryBridge.entity, retryTipDia);
+                            trunkErrorRetriesRescued++;
+                            placed[retryBridge.kind]++;
+                            presets[preset]++;
+                            diagnostics.candidatesBySource[candidate.source] =
+                                (diagnostics.candidatesBySource[candidate.source] ?? 0) + 1;
+                            if (rejectionReasons.trunk_build_error) {
+                                rejectionReasons.trunk_build_error--;
+                                rejectedCount = Math.max(0, rejectedCount - 1);
+                            }
+                            if (isLedgerKind(retryBridge.kind)) {
+                                forestLedger.push({
+                                    displayId: candidate.id,
+                                    kind: retryBridge.kind,
+                                    entityId: retryBridge.entity.id,
+                                    ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
+                                    areaMm2: candidate.islandAreaMm2,
+                                    zHeight: candidate.zHeight,
+                                    preset,
+                                    bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                                });
+                            }
                         }
                     }
                 }
@@ -12021,7 +12129,7 @@ export function computeAutoSupportPlan(
                                     if (!p) continue;
                                     maxSpanMm = Math.max(maxSpanMm, Math.hypot(contact.tipPos.x - p.x, contact.tipPos.y - p.y, contact.tipPos.z - p.z));
                                 }
-                                if (maxSpanMm > MAX_CAVITY_BRIDGE_MM) return null;
+                                if (maxSpanMm > effectiveMaxCavityBridgeMm) return null;
                                 if (extractBridgeConflict(tipIndex, built.kind, entity, conTipDia, excludeConflictIds)) {
                                     return null;
                                 }
@@ -12833,6 +12941,7 @@ export function computeAutoSupportPlan(
             if (supportGraph.rootCount > 0 && supportGraph.tipCount > 0) {
                 const STRESS_TARGET_UTIL_PCT = 85;
                 const plateContacts = plateContactsFromStability(poseStability);
+                perfMark('bracing:stress:solve');
                 let frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
                     areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                     supportStrengthMpa,
@@ -12840,6 +12949,7 @@ export function computeAutoSupportPlan(
                     ...(plateContacts ? { plateContacts } : {}),
                     taperedConeStress: true,
                 });
+                perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
                 // Close the loop with the stress solver: brace / kickstand /
                 // tip-and-cone reinforcement first, re-solve, and thicken
                 // remaining shafts up to the structure cap.
@@ -12851,12 +12961,15 @@ export function computeAutoSupportPlan(
                 let stressTipUpsizes = 0;
                 let stressFlankSpawns = 0;
                 const struttedEntityIds = new Set<string>();
+                const stressTouchedEntityIds = new Set<string>();
                 const autoBracingSettings = getSettings().autoBracing;
                 for (let pass = 0; pass < MAX_STRESS_REINFORCE_PASSES; pass++) {
                     const tipOverTarget = frameStress.maxTipUtilizationPct > STRESS_TARGET_UTIL_PCT;
                     const memberOverTarget = frameStress.maxMemberUtilizationPct > STRESS_TARGET_UTIL_PCT;
                     const rockingOver = frameStress.maxTipRockingMm > ROCKING_THRESHOLD_MM;
                     if (!tipOverTarget && !memberOverTarget && !rockingOver) break;
+
+                    perfMark('bracing:stress:actions');
 
                     let changedThisPass = false;
                     let reinforcedThisPass = 0;
@@ -12879,6 +12992,7 @@ export function computeAutoSupportPlan(
                                 rockingLimitMm: ROCKING_THRESHOLD_MM,
                                 memberTargetPct: STRESS_TARGET_UTIL_PCT,
                                 includeConeMembers: true,
+                                rockingRequiresOverload: false,
                             },
                         )) {
                             if (action.kind === 'brace-rocking') {
@@ -13127,8 +13241,9 @@ export function computeAutoSupportPlan(
                                 if (!p) continue;
                                 maxSpanMm = Math.max(maxSpanMm, Math.hypot(p.x - cone.pos.x, p.y - cone.pos.y, p.z - cone.pos.z));
                             }
-                            if (maxSpanMm > MAX_CAVITY_BRIDGE_MM) continue;
+                            if (maxSpanMm > effectiveMaxCavityBridgeMm) continue;
                             draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+                            stressTouchedEntityIds.add(bridge.entity.id);
                             struttedEntityIds.add(target.entityId);
                             twigStrutsThisPass++;
                             stressTwigStruts++;
@@ -13255,6 +13370,7 @@ export function computeAutoSupportPlan(
                     }
 
                     if (resolvedMesh && flankSpawnTargets.length > 0) {
+                        perfMark('bracing:stress:flanks');
                         const MAX_FLANK_SPAWNS_PER_PASS = 6;
                         const MAX_FLANK_SPAWNS_PER_HOTSPOT = 2;
                         let spawnedThisPass = 0;
@@ -13268,7 +13384,7 @@ export function computeAutoSupportPlan(
                             const minSpacing = Math.max(0.85, 1.35 * spawnTipDia);
                             const minSpacingSq = minSpacing * minSpacing;
 
-                            const ringCandidates: Array<{ pos: Vec3; normal: Vec3; minDistSq: number }> = [];
+                            const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
                             for (const radius of [1.2, 1.8, 2.3]) {
                                 for (let k = 0; k < 12; k++) {
                                     const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
@@ -13277,7 +13393,7 @@ export function computeAutoSupportPlan(
                                         y: target.pos.y + Math.sin(theta) * radius,
                                         z: target.pos.z,
                                     };
-                                    const res = resolveSurfaceNormal(probe, resolvedMesh, synthesisOpts);
+                                    const res = resolveSurfaceNormal(probe, resolvedMesh);
                                     if (!res.hit) continue;
                                     const rawNz = res.rawNormal?.z ?? res.normal.z;
                                     if (rawNz > -0.15) continue;
@@ -13291,7 +13407,6 @@ export function computeAutoSupportPlan(
                                     if (minD2 < minSpacingSq) continue;
                                     ringCandidates.push({
                                         pos: res.point,
-                                        normal: res.normal,
                                         minDistSq: minD2,
                                     });
                                 }
@@ -13307,13 +13422,14 @@ export function computeAutoSupportPlan(
                                 )) {
                                     continue;
                                 }
+                                const rcNormal = resolveSurfaceNormal(rc.pos, resolvedMesh, synthesisOpts).normal;
 
                                 // 1. Try independent load-sharing Trunk
                                 let placedFlank = false;
                                 try {
                                     const straight = buildTrunkData({
                                         tipPos: rc.pos,
-                                        tipNormal: rc.normal,
+                                        tipNormal: rcNormal,
                                         modelId,
                                         mesh: resolvedMesh,
                                         overrides: {
@@ -13348,6 +13464,7 @@ export function computeAutoSupportPlan(
                                             };
                                             draft = draftAddPrimitive(draft, 'roots', straight.root);
                                             draft = draftAddEntity(draft, 'trunk', nextTrunk);
+                                            stressTouchedEntityIds.add(nextTrunk.id);
                                             existingTips.push(rc.pos);
                                             fanPool = null;
                                             placedFlank = true;
@@ -13384,13 +13501,14 @@ export function computeAutoSupportPlan(
                                                 autoSettings,
                                                 spawnTipDia,
                                                 undefined,
-                                                { relaxedProtectedPacking: true },
+                                                { relaxedProtectedPacking: true, preResolvedNormal: rcNormal, skipSurfaceRaycast: true },
                                             );
                                             if (fan.ok && fan.entityId) {
                                                 draft = fan.draft;
                                                 const colKey = getSupportTypeDescriptor(fan.kind).location.key;
                                                 const col = draft[colKey] as unknown as Record<string, { generatedBy?: string }> | undefined;
                                                 if (col?.[fan.entityId]) col[fan.entityId].generatedBy = 'stressReinforce';
+                                                stressTouchedEntityIds.add(fan.entityId);
                                                 existingTips.push(rc.pos);
                                                 placedFlank = true;
                                             }
@@ -13404,7 +13522,7 @@ export function computeAutoSupportPlan(
                                     try {
                                         const bridge = buildCavityBridge(
                                             rc.pos,
-                                            rc.normal,
+                                            rcNormal,
                                             modelId,
                                             resolvedMesh,
                                             {
@@ -13416,6 +13534,7 @@ export function computeAutoSupportPlan(
                                         if (bridge) {
                                             (bridge.entity as { generatedBy?: string }).generatedBy = 'stressReinforce';
                                             draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+                                            stressTouchedEntityIds.add(bridge.entity.id);
                                             existingTips.push(rc.pos);
                                             placedFlank = true;
                                         }
@@ -13432,6 +13551,7 @@ export function computeAutoSupportPlan(
                                 }
                             }
                         }
+                        perfMeasure('bracing:stress:flanks', 'bracing:stress:flanks');
                     }
                     }
 
@@ -13457,8 +13577,10 @@ export function computeAutoSupportPlan(
                         }
                     }
 
+                    perfMeasure('bracing:stress:actions', 'bracing:stress:actions');
                     if (!changedThisPass) break;
                     supportGraph = buildSupportGraph(draft, modelId);
+                    perfMark('bracing:stress:solve');
                     frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
                         areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                         supportStrengthMpa,
@@ -13466,6 +13588,7 @@ export function computeAutoSupportPlan(
                         ...(plateContacts ? { plateContacts } : {}),
                         taperedConeStress: true,
                     });
+                    perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
                     console.log(LOG_PREFIX,
                         `Stress feedback pass ${pass + 1}: reinforced ${reinforcedThisPass} member(s), `
                         + `braced ${bracedThisPass} pair/member(s), buttressed ${kickstandsThisPass} trunk(s) → `
@@ -13479,13 +13602,16 @@ export function computeAutoSupportPlan(
                 // Leaf promotions, flank spawns, and stress struts build cones after the
                 // resize pass safeguarded them: re-run the edge safeguards.
                 if (effective.edgeSafeguards && resolvedMesh && (stressLeafPromotions > 0 || stressTwigStruts > 0 || stressFlankSpawns > 0)) {
-                    const safeguarded = applyEdgeSafeguardsToDraftCones(draft, modelId, resolvedMesh, effective);
+                    perfMark('bracing:stress:safeguards');
+                    const safeguarded = applyEdgeSafeguardsToDraftCones(draft, modelId, resolvedMesh, effective, stressTouchedEntityIds);
+                    perfMeasure('bracing:stress:safeguards', 'bracing:stress:safeguards');
                     if (safeguarded.draft !== draft) {
                         bumpDraftVersion(safeguarded.draft);
                         draft = safeguarded.draft;
                         const reinforcedCount = frameStress.reinforcedCount;
                         supportGraph = buildSupportGraph(draft, modelId);
                         if (supportGraph.rootCount > 0 && supportGraph.tipCount > 0) {
+                            perfMark('bracing:stress:solve');
                             frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
                                 areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                                 supportStrengthMpa,
@@ -13493,12 +13619,13 @@ export function computeAutoSupportPlan(
                                 ...(plateContacts ? { plateContacts } : {}),
                                 taperedConeStress: true,
                             });
+                            perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
                             if (reinforcedCount !== undefined) {
                                 frameStress = { ...frameStress, reinforcedCount };
                             }
                         }
                     }
-                    concaveFloorCount = safeguarded.concaveFloorCount;
+                    concaveFloorCount = (concaveFloorCount ?? 0) + safeguarded.concaveFloorCount;
                 }
                 if (
                     stressBracesAdded > 0
@@ -13528,13 +13655,22 @@ export function computeAutoSupportPlan(
                     if (localCentroid) {
                         const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
                             .applyMatrix4(resolvedMesh.matrixWorld);
+                        const placedTips = supportGraph.nodes
+                            .filter((n) => n.kind === 'tip')
+                            .map((n) => ({
+                                pos: n.pos,
+                                contactDiameterMm: n.tipContactDiameterMm ?? 0.28,
+                            }));
                         const toppleRisk = evaluateToppleRisk({
                             profile: tractionProfile,
                             centroid: { x: worldCentroid.x, y: worldCentroid.y },
                             edge: { point: poseStability.worstEdgePoint, normal: edgeNormal },
                             bearingAreaMm2: poseStability.bearingAreaMm2,
+                            bearingHull: poseStability.bearingHull,
                             contactDepthMm: poseStability.contactDepthMm,
                             frameRockingMm: frameStress.maxTipRockingMm,
+                            placedTips,
+                            supportStrengthMpa,
                         });
                         analytics.forestReport.toppleRisk = toppleRisk;
                         console.log(LOG_PREFIX,

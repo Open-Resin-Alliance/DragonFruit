@@ -76,6 +76,8 @@ export function isElasticRockingSummary(summary: SupportStressSummary): boolean 
  * Distill structural frame stress, live printability coverage, and pose topple
  * risk into one ordered overall verdict for both UI banners and text reports.
  */
+export const UTILIZATION_WARN_THRESHOLD_PCT = 85;
+
 export function summarizeSupportStress(input: SupportStressReportInput): SupportStressSummary {
     const { frame, printability, topple, floatingUnsupported, hasScan } = input;
     const peakUtilizationPct = frame
@@ -171,7 +173,7 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
         }
     }
 
-    if (peakUtilizationPct >= 75) {
+    if (peakUtilizationPct > UTILIZATION_WARN_THRESHOLD_PCT) {
         return {
             level: 'attention',
             primaryIssue: 'highLoad',
@@ -306,7 +308,7 @@ function primaryIssueSentence(summary: SupportStressSummary, input: SupportStres
                 ? `Centre of mass sits ${Math.abs(topple.comDepthMm).toFixed(2)}mm past the bearing edge.`
                 : 'Centre of mass sits past the bearing edge.';
         case 'highLoad':
-            return `Peak support utilization is ${summary.peakUtilizationPct.toFixed(0)}% (>= 75% warning band).`;
+            return `Peak support utilization is ${summary.peakUtilizationPct.toFixed(0)}% (> ${UTILIZATION_WARN_THRESHOLD_PCT}% warning band).`;
         case 'rocking':
             return topple
                 ? `Part rocking (${topple.complianceMm.toFixed(3)}mm differential) exceeds the ${ROCKING_THRESHOLD_MM.toFixed(2)}mm layer-shift limit.`

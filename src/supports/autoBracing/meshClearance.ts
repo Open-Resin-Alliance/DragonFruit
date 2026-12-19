@@ -45,6 +45,13 @@ type CachedWorldBox = {
     matrixElements: Float64Array;
     positionVersion: number;
     box: THREE.Box3;
+    invMatrix: THREE.Matrix4;
+};
+
+type BoundsTreeRaycastFirst = {
+    boundsTree?: {
+        raycastFirst?: (ray: THREE.Ray, side: THREE.Side) => { distance: number } | null;
+    };
 };
 
 const worldBoxCache = new WeakMap<THREE.Mesh, CachedWorldBox>();
@@ -56,7 +63,7 @@ function matrixMatches(a: Float64Array, b: ArrayLike<number>): boolean {
     return true;
 }
 
-function getMeshWorldBox(mesh: THREE.Mesh): THREE.Box3 | null {
+function getMeshWorldCache(mesh: THREE.Mesh): CachedWorldBox | null {
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const posAttr = geometry.getAttribute('position') as
         | THREE.BufferAttribute
@@ -73,7 +80,7 @@ function getMeshWorldBox(mesh: THREE.Mesh): THREE.Box3 | null {
         cached.positionVersion === posVersion &&
         matrixMatches(cached.matrixElements, mw)
     ) {
-        return cached.box;
+        return cached;
     }
 
     if (
@@ -89,10 +96,12 @@ function getMeshWorldBox(mesh: THREE.Mesh): THREE.Box3 | null {
     }
 
     const box = geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+    const invMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
     const matrixElements = new Float64Array(16);
     for (let i = 0; i < 16; i += 1) matrixElements[i] = mw[i];
-    worldBoxCache.set(mesh, { geometry, posAttr, matrixElements, positionVersion: posVersion, box });
-    return box;
+    const entry: CachedWorldBox = { geometry, posAttr, matrixElements, positionVersion: posVersion, box, invMatrix };
+    worldBoxCache.set(mesh, entry);
+    return entry;
 }
 
 let scopedAllowedModelIds: ReadonlySet<string> | undefined;
@@ -115,6 +124,8 @@ const scratchDir = new THREE.Vector3();
 type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
 const scratchOrigin = new THREE.Vector3();
+const scratchEnd = new THREE.Vector3();
+const scratchLocalRay = new THREE.Ray();
 const scratchPerp1 = new THREE.Vector3();
 const scratchPerp2 = new THREE.Vector3();
 const scratchRaycaster: BvhRaycaster = new THREE.Raycaster();
@@ -174,7 +185,8 @@ export function linePassesMeshClearance(
     };
 
     const passesSingleMesh = (mesh: THREE.Mesh): boolean => {
-        const worldBox = getMeshWorldBox(mesh);
+        const worldCache = getMeshWorldCache(mesh);
+        const worldBox = worldCache?.box;
         if (
             worldBox &&
             (segMaxX < worldBox.min.x ||
@@ -189,12 +201,34 @@ export function linePassesMeshClearance(
 
         ensureRayFrame();
 
+        const bvh = (mesh.geometry as BoundsTreeRaycastFirst).boundsTree;
+        const canUseDirectBvh = Boolean(
+            worldCache
+            && bvh?.raycastFirst
+            && !Array.isArray(mesh.material),
+        );
+        const raySide: THREE.Side = canUseDirectBvh
+            ? ((mesh.material as THREE.Material | undefined)?.side ?? THREE.FrontSide)
+            : THREE.FrontSide;
+        const rayFar = scratchRaycaster.far;
+
         const castRay = (ox: number, oy: number, oz: number): boolean => {
             scratchOrigin.set(
                 scratchStart.x + ox + scratchDir.x * eps,
                 scratchStart.y + oy + scratchDir.y * eps,
                 scratchStart.z + oz + scratchDir.z * eps,
             );
+            if (canUseDirectBvh && worldCache && bvh?.raycastFirst) {
+                scratchEnd.copy(scratchOrigin).addScaledVector(scratchDir, rayFar);
+                scratchLocalRay.origin.copy(scratchOrigin).applyMatrix4(worldCache.invMatrix);
+                scratchEnd.applyMatrix4(worldCache.invMatrix);
+                scratchLocalRay.direction.subVectors(scratchEnd, scratchLocalRay.origin);
+                const localLen = scratchLocalRay.direction.length();
+                if (localLen <= 1e-12) return false;
+                scratchLocalRay.direction.divideScalar(localLen);
+                const hit = bvh.raycastFirst(scratchLocalRay, raySide);
+                return hit !== null && hit.distance >= 0 && hit.distance <= localLen;
+            }
             scratchRaycaster.set(scratchOrigin, scratchDir);
             return scratchRaycaster.intersectObject(mesh, false).length > 0;
         };

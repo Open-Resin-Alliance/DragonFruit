@@ -146,6 +146,62 @@ function scoreBranchConeCandidate(args: {
     return surfaceAlignmentPenalty + desiredDirectionPenalty + socketDistancePenalty + extraLengthPenalty;
 }
 
+interface BranchConePlacementResult {
+    cone: ContactCone;
+    socketPos: Vec3;
+    rerouted: boolean;
+    blocked: boolean;
+}
+
+const BRANCH_CONE_CACHE_MAX_ENTRIES = 4096;
+
+const _branchConePlacementCache = new WeakMap<
+    THREE.BufferGeometry,
+    { elements: Float64Array; version: number; entries: Map<string, BranchConePlacementResult> }
+>();
+
+function cloneConePlacementResult(res: BranchConePlacementResult): BranchConePlacementResult {
+    return {
+        cone: {
+            ...res.cone,
+            pos: { x: res.cone.pos.x, y: res.cone.pos.y, z: res.cone.pos.z },
+            normal: { x: res.cone.normal.x, y: res.cone.normal.y, z: res.cone.normal.z },
+            ...(res.cone.surfaceNormal
+                ? { surfaceNormal: { x: res.cone.surfaceNormal.x, y: res.cone.surfaceNormal.y, z: res.cone.surfaceNormal.z } }
+                : {}),
+            profile: { ...res.cone.profile },
+        },
+        socketPos: { x: res.socketPos.x, y: res.socketPos.y, z: res.socketPos.z },
+        rerouted: res.rerouted,
+        blocked: res.blocked,
+    };
+}
+
+function buildBranchConeCacheKey(
+    tipPos: Vec3,
+    tipNormal: Vec3,
+    effectiveConeAxis: Vec3,
+    tipProfile: SupportTipProfile,
+    edgeSafeguards: boolean,
+    manual: boolean,
+): string {
+    return [
+        tipPos.x, tipPos.y, tipPos.z,
+        tipNormal.x, tipNormal.y, tipNormal.z,
+        effectiveConeAxis.x, effectiveConeAxis.y, effectiveConeAxis.z,
+        tipProfile.type,
+        tipProfile.contactDiameterMm,
+        tipProfile.bodyDiameterMm,
+        tipProfile.lengthMm,
+        tipProfile.penetrationMm,
+        tipProfile.type === 'disk' ? (tipProfile.diskThicknessMm ?? '') : '',
+        tipProfile.type === 'disk' ? (tipProfile.maxStandoffMm ?? '') : '',
+        tipProfile.type === 'disk' ? (tipProfile.standoffAngleThreshold ?? '') : '',
+        edgeSafeguards ? 1 : 0,
+        manual ? 1 : 0,
+    ].join('|');
+}
+
 function findBestBranchConePlacement(args: {
     tipPos: Vec3;
     tipNormal: Vec3;
@@ -154,7 +210,7 @@ function findBestBranchConePlacement(args: {
     mesh?: THREE.Mesh;
     edgeSafeguards?: boolean;
     manual?: boolean;
-}): { cone: ContactCone; socketPos: Vec3; rerouted: boolean; blocked: boolean } {
+}): BranchConePlacementResult {
     const {
         tipPos,
         tipNormal,
@@ -164,6 +220,52 @@ function findBestBranchConePlacement(args: {
         edgeSafeguards = false,
         manual = true,
     } = args;
+
+    let cacheEntries: Map<string, BranchConePlacementResult> | null = null;
+    let cacheKey = '';
+    if (mesh?.geometry) {
+        mesh.updateMatrixWorld(true);
+        const m = mesh.matrixWorld.elements;
+        const posAttr = mesh.geometry.getAttribute('position');
+        const version = posAttr && 'version' in posAttr ? posAttr.version : 0;
+        let bucket = _branchConePlacementCache.get(mesh.geometry);
+        if (!bucket || bucket.version !== version) {
+            bucket = {
+                elements: Float64Array.from(m),
+                version,
+                entries: new Map(),
+            };
+            _branchConePlacementCache.set(mesh.geometry, bucket);
+        } else {
+            let same = true;
+            for (let i = 0; i < 16; i++) {
+                if (bucket.elements[i] !== m[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (!same) {
+                bucket.elements.set(m);
+                bucket.entries.clear();
+            }
+        }
+        cacheKey = buildBranchConeCacheKey(tipPos, tipNormal, effectiveConeAxis, tipProfile, edgeSafeguards, manual);
+        const hit = bucket.entries.get(cacheKey);
+        if (hit) {
+            return cloneConePlacementResult(hit);
+        }
+        cacheEntries = bucket.entries;
+    }
+
+    const storeAndReturn = (result: BranchConePlacementResult): BranchConePlacementResult => {
+        if (cacheEntries) {
+            if (cacheEntries.size >= BRANCH_CONE_CACHE_MAX_ENTRIES) {
+                cacheEntries.clear();
+            }
+            cacheEntries.set(cacheKey, cloneConePlacementResult(result));
+        }
+        return result;
+    };
     const nominalSocketTarget = buildNominalBranchSocketTarget(
         tipPos,
         tipNormal,
@@ -247,12 +349,12 @@ function findBestBranchConePlacement(args: {
     }
 
     if (best.preferred !== null && best.preferred.score <= 1e-4) {
-        return {
+        return storeAndReturn({
             cone: best.preferred.cone,
             socketPos: best.preferred.socketPos,
             rerouted: false,
             blocked: false,
-        };
+        });
     }
 
     for (const polarDeg of BRANCH_SOCKET_POLAR_DEG) {
@@ -357,12 +459,12 @@ function findBestBranchConePlacement(args: {
     // cones; manual placement keeps the best clear candidate unblocked.
     if (!manual && !best.preferred) {
         const fallback = best.candidate;
-        return {
+        return storeAndReturn({
             cone: fallback ? fallback.cone : directCone,
             socketPos: fallback ? fallback.socketPos : directSocketPos,
             rerouted: false,
             blocked: true,
-        };
+        });
     }
 
     // The steepest cone that clears wins over the nearest one that does not:
@@ -376,22 +478,22 @@ function findBestBranchConePlacement(args: {
             || Math.abs(chosen.socketPos.y - directSocketPos.y) > 0.0001
             || Math.abs(chosen.socketPos.z - directSocketPos.z) > 0.0001;
 
-        return {
+        return storeAndReturn({
             cone: chosen.cone,
             socketPos: chosen.socketPos,
             rerouted,
             blocked: false,
-        };
+        });
     }
 
     // Nothing cleared: the direct cone stands in, reported as blocked when a
     // mesh was there to block it.
-    return {
+    return storeAndReturn({
         cone: directCone,
         socketPos: directSocketPos,
         rerouted: false,
         blocked: mesh !== undefined,
-    };
+    });
 }
 
 export interface BranchBuildInput {

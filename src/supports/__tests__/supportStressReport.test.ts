@@ -134,8 +134,16 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
     assert.equal(uncovered.level, 'attention');
     assert.equal(uncovered.primaryIssue, 'uncoveredOverhangs');
 
+    const withinTarget = summarizeSupportStress({
+        frame: makeFrame({ maxTipUtilizationPct: 84 }),
+        printability: makePrintability(),
+        topple: makeTopple({ outcome: 'rocking', complianceMm: ROCKING_THRESHOLD_MM + 0.05 }),
+    });
+    assert.equal(withinTarget.level, 'ready');
+    assert.equal(withinTarget.primaryIssue, 'none');
+
     const highLoad = summarizeSupportStress({
-        frame: makeFrame({ maxTipUtilizationPct: 82 }),
+        frame: makeFrame({ maxTipUtilizationPct: 88 }),
         printability: makePrintability(),
         topple: makeTopple({ outcome: 'rocking', complianceMm: ROCKING_THRESHOLD_MM + 0.05 }),
     });

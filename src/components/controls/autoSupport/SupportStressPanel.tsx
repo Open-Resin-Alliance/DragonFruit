@@ -43,6 +43,7 @@ import {
   setStressOverlayEnabled,
   subscribeFrameStress,
   subscribeModelMesh,
+  UTILIZATION_WARN_THRESHOLD_PCT,
   summarizeSupportStress,
   summarizeUnsupportedIslands,
   supportStressReportToText,
@@ -160,7 +161,7 @@ type LocaleFmt = ReturnType<typeof useLocaleFormat>;
 
 function utilizationColor(utilizationPct: number): string {
   if (utilizationPct > 100) return 'var(--danger)';
-  if (utilizationPct >= 75) return '#f59e0b';
+  if (utilizationPct > UTILIZATION_WARN_THRESHOLD_PCT) return '#f59e0b';
   return 'var(--success)';
 }
 
@@ -804,20 +805,29 @@ function SupportStressPanelImpl({
        per-report UI state; the report is the external value this effect syncs. */
     setHoveredIdx(null);
     setCopiedReport(false);
-    if (!report || report !== lastOwnReportRef.current) {
+    const isOwnReport = Boolean(report && report === lastOwnReportRef.current);
+    if (!isOwnReport) {
       setReinforceFeedback(null);
     }
-    if (report) {
+    if (isOwnReport) {
       if (autoRefreshTimerRef.current !== null) {
         window.clearTimeout(autoRefreshTimerRef.current);
         autoRefreshTimerRef.current = null;
       }
       lastSolvedRefsRef.current = captureStructuralRefs(getSnapshot());
+    } else if (report) {
+      if (autoRefreshTimerRef.current !== null) {
+        window.clearTimeout(autoRefreshTimerRef.current);
+        autoRefreshTimerRef.current = null;
+      }
+      lastSolvedRefsRef.current = null;
+      lastOwnReportRef.current = null;
+      void runAnalysis(report.reinforcedCount);
     } else {
       lastSolvedRefsRef.current = null;
     }
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [activeModelId, report]);
+  }, [activeModelId, report, runAnalysis]);
 
   const handleReinforce = React.useCallback(() => {
     if (!activeModelId || !report || report.overloadedMembers === 0) return;
@@ -921,7 +931,7 @@ function SupportStressPanelImpl({
     () => summarizeUnsupportedIslands(islands, {
       placementPolicy: getSettings().autoSupport,
       excludedIslandIds: activeModelId
-        ? supportSnap.intentionallyUncoveredIslandIdsByModel?.[activeModelId]
+        ? (supportSnap as { intentionallyUncoveredIslandIdsByModel?: Record<string, string[] | undefined> }).intentionallyUncoveredIslandIdsByModel?.[activeModelId]
         : undefined,
     }),
     [islands, activeModelId, supportSnap],
@@ -984,7 +994,7 @@ function SupportStressPanelImpl({
   const showHotspots = Boolean(
     report
     && report.hotspots.length > 0
-    && (report.overloadedMembers > 0 || report.overloadedTips > 0 || report.hotspots[0].utilizationPct >= 75),
+    && (report.overloadedMembers > 0 || report.overloadedTips > 0 || report.hotspots[0].utilizationPct > UTILIZATION_WARN_THRESHOLD_PCT),
   );
   const modalTone = summary.level === 'critical'
     ? 'danger'

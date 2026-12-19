@@ -679,6 +679,12 @@ export function sampleBoundary2D(
  * own weight and peel.
  */
 export const STEEP_FLAT_SPACING_MULTIPLIER = 2.5;
+export const STEEP_FLAT_FULL_SPARSE_ANGLE_DEG = 62;
+export const STEEP_FLAT_ANCHOR_BAND_MIN_ANGLE_DEG = 58;
+export const STEEP_FLAT_LARGE_AREA_START_MM2 = 400;
+export const STEEP_FLAT_LARGE_AREA_FULL_MM2 = 1500;
+export const STEEP_FLAT_LARGE_AREA_MAX_MULT = 1.35;
+export const STEEP_FLAT_FULL_HEIGHT_AREA_MM2 = 600;
 
 /** How much of a steep flat's height its anchoring contacts may occupy: the
  *  lowest third, or 6mm, whichever is more, so a thin region still gets a line
@@ -697,17 +703,38 @@ export const STEEP_FLAT_ANCHOR_BAND_MM = 6.0;
  * the whole knob. There the flat gets the formation density.
  */
 export function steepFlatSpacingMultiplier(
-    island: { steepFlat?: boolean },
+    island: { steepFlat?: boolean; overhangAngleDeg?: number; areaMm2?: number },
     baseSpacingMm: number,
     partThicknessMm = 0,
 ): number {
     if (!island.steepFlat) return 1;
-    // The rung spacing up a face is a beam span: the sag between two contacts
-    // goes as the span to the fourth power, so it has to stay under the part's
-    // own thickness whatever the sparse field would like to do. That makes the
-    // density a function of the part rather than a switch on its shape: a 7mm
-    // wall lands at 7mm and a 30mm-thick one keeps the full sparse field.
-    const sparse = STEEP_FLAT_SPACING_MULTIPLIER;
+    let angleSparse = STEEP_FLAT_SPACING_MULTIPLIER;
+    if (island.overhangAngleDeg !== undefined && Number.isFinite(island.overhangAngleDeg)) {
+        const t = Math.min(
+            1,
+            Math.max(
+                0,
+                (island.overhangAngleDeg - OVERHANG_SELF_SUPPORT_ANGLE_DEG)
+                    / (STEEP_FLAT_FULL_SPARSE_ANGLE_DEG - OVERHANG_SELF_SUPPORT_ANGLE_DEG),
+            ),
+        );
+        angleSparse = 1 + (STEEP_FLAT_SPACING_MULTIPLIER - 1) * t;
+    }
+    let areaCap = STEEP_FLAT_SPACING_MULTIPLIER;
+    if (
+        island.areaMm2 !== undefined
+        && Number.isFinite(island.areaMm2)
+        && island.areaMm2 > STEEP_FLAT_LARGE_AREA_START_MM2
+    ) {
+        const aT = Math.min(
+            1,
+            (island.areaMm2 - STEEP_FLAT_LARGE_AREA_START_MM2)
+                / (STEEP_FLAT_LARGE_AREA_FULL_MM2 - STEEP_FLAT_LARGE_AREA_START_MM2),
+        );
+        areaCap = STEEP_FLAT_SPACING_MULTIPLIER
+            - (STEEP_FLAT_SPACING_MULTIPLIER - STEEP_FLAT_LARGE_AREA_MAX_MULT) * aT;
+    }
+    const sparse = Math.min(angleSparse, areaCap);
     if (!(partThicknessMm > 0) || !(baseSpacingMm > 0)) return sparse;
     return Math.max(1, Math.min(sparse, partThicknessMm / baseSpacingMm));
 }
@@ -719,15 +746,24 @@ export function steepFlatSpacingMultiplier(
  * tall one does not sprout supports up to where the print is nearly finished.
  */
 export function steepFlatAnchorBandTop(
-    island: { steepFlat?: boolean; baseZ: number; maxZ?: number },
+    island: { steepFlat?: boolean; baseZ: number; maxZ?: number; overhangAngleDeg?: number; areaMm2?: number },
     slenderPart = false,
 ): number {
-    if (!island.steepFlat) return Infinity;
-    // A slender part sways under the peel's lateral load, and a contact only
-    // stops the sway at its own height. Anchoring a wall therefore wants a
-    // ladder up its face, not a band at the bottom: the band is for parts whose
-    // problem is rigid-body motion.
-    if (slenderPart) return Infinity;
+    if (!island.steepFlat || slenderPart) return Infinity;
+    if (
+        island.overhangAngleDeg !== undefined
+        && Number.isFinite(island.overhangAngleDeg)
+        && island.overhangAngleDeg < STEEP_FLAT_ANCHOR_BAND_MIN_ANGLE_DEG
+    ) {
+        return Infinity;
+    }
+    if (
+        island.areaMm2 !== undefined
+        && Number.isFinite(island.areaMm2)
+        && island.areaMm2 >= STEEP_FLAT_FULL_HEIGHT_AREA_MM2
+    ) {
+        return Infinity;
+    }
     const top = island.maxZ ?? island.baseZ;
     return (
         island.baseZ +
@@ -1029,6 +1065,59 @@ function sampleCenterline1D(
     return points;
 }
 
+/** Detect dominant straight-edge angle in [0, pi/2) for rotated planar faces. */
+function detectDominantGridAngleRad(loops: Array<Array<[number, number, number]>>): number {
+    const halfPi = Math.PI * 0.5;
+    const bins = new Float64Array(90);
+    let totalLen = 0;
+
+    for (const loop of loops) {
+        const n = loop.length;
+        if (n < 2) continue;
+        for (let i = 0; i < n; i++) {
+            const a = loop[i];
+            const b = loop[(i + 1) % n];
+            const dx = b[0] - a[0];
+            const dy = b[1] - a[1];
+            const len = Math.hypot(dx, dy);
+            totalLen += len;
+            if (len < 1.5) continue;
+            const raw = Math.atan2(dy, dx);
+            const ang = ((raw % halfPi) + halfPi) % halfPi;
+            const bin = Math.floor((ang / halfPi) * 90) % 90;
+            bins[bin] += len;
+        }
+    }
+
+    if (totalLen <= 0) return 0;
+    let bestBin = 0;
+    let bestSum = -1;
+    for (let b = 0; b < 90; b++) {
+        const sum = bins[(b + 89) % 90] + bins[b] + bins[(b + 1) % 90];
+        if (sum > bestSum) {
+            bestSum = sum;
+            bestBin = b;
+        }
+    }
+    if (bestSum < 8.0 || bestSum / totalLen < 0.35) return 0;
+
+    let sumSin = 0;
+    let sumCos = 0;
+    for (const off of [-1, 0, 1]) {
+        const b = (bestBin + off + 90) % 90;
+        const w = bins[b];
+        if (w <= 0) continue;
+        const ang4 = (((b + 0.5) / 90) * halfPi) * 4;
+        sumSin += Math.sin(ang4) * w;
+        sumCos += Math.cos(ang4) * w;
+    }
+    const meanRaw = Math.atan2(sumSin, sumCos) * 0.25;
+    const meanAng = ((meanRaw % halfPi) + halfPi) % halfPi;
+    const snapTol = (0.5 * Math.PI) / 180;
+    if (meanAng <= snapTol || halfPi - meanAng <= snapTol) return 0;
+    return meanAng;
+}
+
 export function generateGridCandidates(
     overhangIslands: DetectedIsland[],
     settings: AutoSupportSettings,
@@ -1102,7 +1191,7 @@ export function generateGridCandidates(
         let spacing = baseSpacing
             * steepFlatSpacingMultiplier(island, baseSpacing, partThicknessMm)
             * (island.interior ? INTERIOR_CAVITY_SPACING_SCALE : 1);
-        if (island.interior && !island.steepFlat && (island.overhangAngleDeg ?? 0) <= 20) {
+        if (island.interior && !island.steepFlat) {
             spacing = Math.min(spacing, 5.4);
         }
         const nearPlateFlat = !island.interior
@@ -1171,7 +1260,7 @@ export function generateGridCandidates(
         const inset = minDim < 1.0 ? Math.min(targetInsetMm, 0.25 * minDim) : PERIMETER_CONTACT_INSET_MM;
         const spanX = Math.max(0.5, width - 2 * inset);
         const spanY = Math.max(0.5, height - 2 * inset);
-        let stride = 1;
+        const stride = 1;
         let nx: number;
         let ny: number;
         const estimate = (Math.floor(spanX / spacing) + 2) * (Math.floor(spanY / spacing) + 2);
@@ -1185,10 +1274,16 @@ export function generateGridCandidates(
             ny = Math.max(1, Math.round(spanY / spacing));
             const baseEstimate = (Math.floor(spanX / fallbackSpacing) + 2) * (Math.floor(spanY / fallbackSpacing) + 2);
             if (baseEstimate > MAX_GRID_CANDIDATES_PER_REGION) {
-                stride = Math.ceil(Math.sqrt(baseEstimate / MAX_GRID_CANDIDATES_PER_REGION));
-            }
-            while ((Math.floor(nx / stride) + 1) * (Math.floor(ny / stride) + 1) > MAX_GRID_CANDIDATES_PER_REGION) {
-                stride += 1;
+                spacing = fallbackSpacing * Math.sqrt(baseEstimate / MAX_GRID_CANDIDATES_PER_REGION);
+                nx = Math.max(1, Math.round(spanX / spacing));
+                ny = Math.max(1, Math.round(spanY / spacing));
+                let hexNy = Math.max(1, Math.round(spanY / (spacing * Math.sqrt(3) / 2)));
+                while ((nx + 1) * (Math.max(ny, hexNy) + 1) > MAX_GRID_CANDIDATES_PER_REGION) {
+                    spacing *= 1.04;
+                    nx = Math.max(1, Math.round(spanX / spacing));
+                    ny = Math.max(1, Math.round(spanY / spacing));
+                    hexNy = Math.max(1, Math.round(spanY / (spacing * Math.sqrt(3) / 2)));
+                }
             }
         } else {
             nx = Math.max(1, Math.round(spanX / spacing));
@@ -1390,7 +1485,7 @@ export function generateGridCandidates(
 
         const majorDim = Math.max(width, height);
         const narrowRibMode = minDim >= 0.6
-            && minDim < Math.max(2.0, ringSpacing * 1.1)
+            && minDim < Math.min(2.6, ringSpacing * 0.9)
             && majorDim >= Math.max(3.0, minDim * 2.2);
         let centerlineUsed = false;
         if (narrowRibMode) {
@@ -1537,43 +1632,101 @@ export function generateGridCandidates(
 
             if (!isSliver && Math.min(width, height) >= spacing) {
                 const hexRowTarget = spacing * Math.sqrt(3) * 0.5;
-                const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
-                const hexRowStep = spanY / nyHex;
-                const stepY = hexRowStep * stride;
-                const stepX = spacingX * stride;
                 const centerX = (minX + maxX) * 0.5;
                 const centerY = (minY + maxY) * 0.5;
-                const xLo = minX + inset - 1e-6;
-                const xHi = maxX - inset + 1e-6;
-                const yLo = minY + inset - 1e-6;
-                const yHi = maxY - inset + 1e-6;
-                const maxRj = stepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / stepY) : 0;
-                const maxRi = stepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / stepX) : 0;
-                const ringExclusionSq = (ringSpacing * 0.62) ** 2;
+                const ringExclusionSq = (ringSpacing * 0.50) ** 2;
+                const gridAngleRad = detectDominantGridAngleRad(island.perimeterLoops!);
+
+                const isNearRing = (x: number, y: number): boolean => {
+                    for (const rp of ringPoints) {
+                        const dx = x - rp.x;
+                        const dy = y - rp.y;
+                        if (dx * dx + dy * dy <= ringExclusionSq) return true;
+                    }
+                    return false;
+                };
+
                 let emittedInfill = 0;
-                for (let rj = -maxRj; rj <= maxRj; rj++) {
-                    const y = centerY + rj * stepY;
-                    if (y < yLo || y > yHi) continue;
-                    const oddRow = (Math.abs(rj) % 2) === 1;
-                    const iStart = oddRow ? -maxRi - 1 : -maxRi;
-                    const iEnd = maxRi;
-                    for (let ri = iStart; ri <= iEnd; ri++) {
-                        const x = centerX + (oddRow ? (ri + 0.5) * stepX : ri * stepX);
-                        if (x < xLo || x > xHi) continue;
-                        let nearRing = false;
-                        for (const rp of ringPoints) {
-                            const dx = x - rp.x;
-                            const dy = y - rp.y;
-                            if (dx * dx + dy * dy <= ringExclusionSq) {
-                                nearRing = true;
-                                break;
+                if (gridAngleRad !== 0) {
+                    const cosA = Math.cos(gridAngleRad);
+                    const sinA = Math.sin(gridAngleRad);
+                    let uMin = Infinity;
+                    let uMax = -Infinity;
+                    let vMin = Infinity;
+                    let vMax = -Infinity;
+                    for (const loop of island.perimeterLoops!) {
+                        for (let i = 0; i < loop.length; i++) {
+                            const dx = loop[i][0] - centerX;
+                            const dy = loop[i][1] - centerY;
+                            const u = dx * cosA + dy * sinA;
+                            const v = -dx * sinA + dy * cosA;
+                            if (u < uMin) uMin = u;
+                            if (u > uMax) uMax = u;
+                            if (v < vMin) vMin = v;
+                            if (v > vMax) vMax = v;
+                        }
+                    }
+                    const uDim = uMax - uMin;
+                    const vDim = vMax - vMin;
+                    if (Math.min(uDim, vDim) >= spacing) {
+                        const spanU = Math.max(0.5, uDim - 2 * inset);
+                        const spanV = Math.max(0.5, vDim - 2 * inset);
+                        const nu = Math.max(1, Math.round(spanU / spacing));
+                        const nv = Math.max(1, Math.round(spanV / hexRowTarget));
+                        const stepU = (spanU / nu) * stride;
+                        const stepV = (spanV / nv) * stride;
+                        const uCenter = (uMin + uMax) * 0.5;
+                        const vCenter = (vMin + vMax) * 0.5;
+                        const uLo = uMin + inset - 1e-6;
+                        const uHi = uMax - inset + 1e-6;
+                        const vLo = vMin + inset - 1e-6;
+                        const vHi = vMax - inset + 1e-6;
+                        const maxRj = stepV > 1e-6 ? Math.floor((0.5 * spanV + 1e-6) / stepV) : 0;
+                        const maxRi = stepU > 1e-6 ? Math.floor((0.5 * spanU + 1e-6) / stepU) : 0;
+                        for (let rj = -maxRj; rj <= maxRj; rj++) {
+                            const v = vCenter + rj * stepV;
+                            if (v < vLo || v > vHi) continue;
+                            const oddRow = (Math.abs(rj) % 2) === 1;
+                            const iStart = oddRow ? -maxRi - 1 : -maxRi;
+                            for (let ri = iStart; ri <= maxRi; ri++) {
+                                const u = uCenter + (oddRow ? (ri + 0.5) * stepU : ri * stepU);
+                                if (u < uLo || u > uHi) continue;
+                                const x = centerX + u * cosA - v * sinA;
+                                const y = centerY + u * sinA + v * cosA;
+                                if (isNearRing(x, y)) continue;
+                                const s = surfaceAt(x, y);
+                                if (s && !isNearPinnedAnchor(x, y, s.z)) {
+                                    emitPoint(x, y, s.z, 'grid', s.faceIndex);
+                                    emittedInfill++;
+                                }
                             }
                         }
-                        if (nearRing) continue;
-                        const s = surfaceAt(x, y);
-                        if (s && !isNearPinnedAnchor(x, y, s.z)) {
-                            emitPoint(x, y, s.z, 'grid', s.faceIndex);
-                            emittedInfill++;
+                    }
+                } else {
+                    const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
+                    const hexRowStep = spanY / nyHex;
+                    const stepY = hexRowStep * stride;
+                    const stepX = spacingX * stride;
+                    const xLo = minX + inset - 1e-6;
+                    const xHi = maxX - inset + 1e-6;
+                    const yLo = minY + inset - 1e-6;
+                    const yHi = maxY - inset + 1e-6;
+                    const maxRj = stepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / stepY) : 0;
+                    const maxRi = stepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / stepX) : 0;
+                    for (let rj = -maxRj; rj <= maxRj; rj++) {
+                        const y = centerY + rj * stepY;
+                        if (y < yLo || y > yHi) continue;
+                        const oddRow = (Math.abs(rj) % 2) === 1;
+                        const iStart = oddRow ? -maxRi - 1 : -maxRi;
+                        for (let ri = iStart; ri <= maxRi; ri++) {
+                            const x = centerX + (oddRow ? (ri + 0.5) * stepX : ri * stepX);
+                            if (x < xLo || x > xHi) continue;
+                            if (isNearRing(x, y)) continue;
+                            const s = surfaceAt(x, y);
+                            if (s && !isNearPinnedAnchor(x, y, s.z)) {
+                                emitPoint(x, y, s.z, 'grid', s.faceIndex);
+                                emittedInfill++;
+                            }
                         }
                     }
                 }

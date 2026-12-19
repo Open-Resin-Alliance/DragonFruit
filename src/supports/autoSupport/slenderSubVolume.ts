@@ -219,10 +219,11 @@ function stitchSliceSegments(segments: readonly number[]): ContourLoop[] {
     const rawSegCount = Math.floor(segments.length / 4);
     if (rawSegCount < 3) return [];
 
-    const pxArr: number[] = [];
-    const pyArr: number[] = [];
-    const qxArr: number[] = [];
-    const qyArr: number[] = [];
+    const pxArr = new Float64Array(rawSegCount);
+    const pyArr = new Float64Array(rawSegCount);
+    const qxArr = new Float64Array(rawSegCount);
+    const qyArr = new Float64Array(rawSegCount);
+    let segCount = 0;
     for (let s = 0; s < rawSegCount; s++) {
         const base = s * 4;
         const px = segments[base];
@@ -230,28 +231,36 @@ function stitchSliceSegments(segments: readonly number[]): ContourLoop[] {
         const qx = segments[base + 2];
         const qy = segments[base + 3];
         if (Math.hypot(qx - px, qy - py) > 1e-7) {
-            pxArr.push(px);
-            pyArr.push(py);
-            qxArr.push(qx);
-            qyArr.push(qy);
+            pxArr[segCount] = px;
+            pyArr[segCount] = py;
+            qxArr[segCount] = qx;
+            qyArr[segCount] = qy;
+            segCount++;
         }
     }
 
-    const segCount = pxArr.length;
     if (segCount < 3) return [];
 
     const used = new Uint8Array(segCount);
     const useHash = segCount > 64;
-    const startBuckets = new Map<number, number[]>();
-    if (useHash) {
+    const bucketHead = new Map<number, number>();
+    const bucketTail = new Map<number, number>();
+    const bucketNext = useHash ? new Int32Array(segCount) : null;
+    if (useHash && bucketNext) {
+        bucketNext.fill(-1);
         for (let i = 0; i < segCount; i++) {
             const key = packHashCell(
                 Math.floor(pxArr[i] / HASH_CELL_MM),
                 Math.floor(pyArr[i] / HASH_CELL_MM),
             );
-            const list = startBuckets.get(key);
-            if (list) list.push(i);
-            else startBuckets.set(key, [i]);
+            const tail = bucketTail.get(key);
+            if (tail !== undefined) {
+                bucketNext[tail] = i;
+                bucketTail.set(key, i);
+            } else {
+                bucketHead.set(key, i);
+                bucketTail.set(key, i);
+            }
         }
     }
 
@@ -292,15 +301,15 @@ function stitchSliceSegments(segments: readonly number[]): ContourLoop[] {
             }
         };
 
-        if (useHash) {
+        if (useHash && bucketNext) {
             const cx = Math.floor(tx / HASH_CELL_MM);
             const cy = Math.floor(ty / HASH_CELL_MM);
             for (let ox = -1; ox <= 1; ox++) {
                 for (let oy = -1; oy <= 1; oy++) {
-                    const bucket = startBuckets.get(packHashCell(cx + ox, cy + oy));
-                    if (!bucket) continue;
-                    for (let k = 0; k < bucket.length; k++) {
-                        consider(bucket[k]);
+                    let cand = bucketHead.get(packHashCell(cx + ox, cy + oy));
+                    while (cand !== undefined && cand >= 0) {
+                        consider(cand);
+                        cand = bucketNext[cand];
                     }
                 }
             }
@@ -1731,6 +1740,25 @@ function pointNearSolidComponent(
  * shells via 0.08 mm positive-winding micro-raster, links slices without bare
  * AABB bleed across 0.3–1.5 mm parallel gaps, and emits filtered branches.
  */
+const _slenderSubVolumesCache = new WeakMap<
+    THREE.BufferGeometry,
+    { elements: Float64Array; version: number; byOpts: Map<string, SubVolumeBranch[]> }
+>();
+
+function cloneSubVolumeBranches(branches: readonly SubVolumeBranch[]): SubVolumeBranch[] {
+    return branches.map((b) => ({
+        ...b,
+        cBirthXy: [b.cBirthXy[0], b.cBirthXy[1]] as [number, number],
+        ...(b.weakAxisXy ? { weakAxisXy: [b.weakAxisXy[0], b.weakAxisXy[1]] as [number, number] } : {}),
+        slices: b.slices.map((s) => ({
+            ...s,
+            cXy: [s.cXy[0], s.cXy[1]] as [number, number],
+            ...(s.weakAxisXy ? { weakAxisXy: [s.weakAxisXy[0], s.weakAxisXy[1]] as [number, number] } : {}),
+            ...(s.contourXy ? { contourXy: s.contourXy.slice() } : {}),
+        })),
+    }));
+}
+
 export function detectSlenderSubVolumes(
     mesh: THREE.Mesh | undefined | null,
     options?: DetectSlenderSubVolumesOptions,
@@ -1742,6 +1770,41 @@ export function detectSlenderSubVolumes(
     const plateZMm = options?.plateZMm !== undefined && Number.isFinite(options.plateZMm)
         ? options.plateZMm
         : 0;
+
+    let cacheMap: Map<string, SubVolumeBranch[]> | null = null;
+    const cacheKey = `${layerHeightMm}|${plateZMm}`;
+    if (mesh?.geometry) {
+        mesh.updateMatrixWorld(true);
+        const m = mesh.matrixWorld.elements;
+        const posAttr = mesh.geometry.getAttribute('position');
+        const version = posAttr && 'version' in posAttr ? posAttr.version : 0;
+        let bucket = _slenderSubVolumesCache.get(mesh.geometry);
+        if (!bucket || bucket.version !== version) {
+            bucket = {
+                elements: Float64Array.from(m),
+                version,
+                byOpts: new Map(),
+            };
+            _slenderSubVolumesCache.set(mesh.geometry, bucket);
+        } else {
+            let same = true;
+            for (let i = 0; i < 16; i++) {
+                if (bucket.elements[i] !== m[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (!same) {
+                bucket.elements.set(m);
+                bucket.byOpts.clear();
+            }
+        }
+        const hit = bucket.byOpts.get(cacheKey);
+        if (hit) {
+            return cloneSubVolumeBranches(hit);
+        }
+        cacheMap = bucket.byOpts;
+    }
 
     let sampledLayers: number[] = [];
     let worldMinZ = 0;
@@ -2405,7 +2468,7 @@ export function detectSlenderSubVolumes(
         }
     }
 
-    return finished
+    const result = finished
         .filter((b) => {
             const arcLen = b.arcLengthMm ?? b.hSpanMm;
             return (b.hSpanMm >= MIN_BRANCH_SPAN_MM && b.volMm3 >= MIN_BRANCH_VOL_MM3)
@@ -2420,4 +2483,8 @@ export function detectSlenderSubVolumes(
             || a.cBirthXy[1] - b.cBirthXy[1]
             || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
         );
+    if (cacheMap) {
+        cacheMap.set(cacheKey, cloneSubVolumeBranches(result));
+    }
+    return result;
 }

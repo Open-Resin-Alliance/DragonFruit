@@ -161,9 +161,18 @@ export interface Vec3Mm {
  * the result is independent of where the origin sits. The caller applies the
  * model's matrix (`mesh.matrixWorld`) to get the world center of mass.
  */
+const _centroidCache = new WeakMap<BufferGeometry, { key: string; centroid: Vec3Mm | null }>();
+
 export function geometryCentroidMm(geometry: BufferGeometry): Vec3Mm | null {
   const position = geometry.getAttribute('position') as unknown as ResinVolumePositionAttribute | undefined;
   if (!position) return null;
+  const cacheKey = resinVolumeCacheKey(geometry);
+  if (cacheKey !== null) {
+    const cached = _centroidCache.get(geometry);
+    if (cached && cached.key === cacheKey) {
+      return cached.centroid ? { x: cached.centroid.x, y: cached.centroid.y, z: cached.centroid.z } : null;
+    }
+  }
   const index = geometry.getIndex() as unknown as ResinVolumeIndexAttribute | null;
 
   let volume = 0;
@@ -195,12 +204,22 @@ export function geometryCentroidMm(geometry: BufferGeometry): Vec3Mm | null {
   }
 
   const scale = Math.abs(volume) > 1e-9 && Number.isFinite(volume) ? 1 / volume : 0;
-  if (scale === 0) return null;
-  const x = momentX * scale;
-  const y = momentY * scale;
-  const z = momentZ * scale;
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
-  return { x, y, z };
+  let result: Vec3Mm | null = null;
+  if (scale !== 0) {
+    const x = momentX * scale;
+    const y = momentY * scale;
+    const z = momentZ * scale;
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      result = { x, y, z };
+    }
+  }
+  if (cacheKey !== null) {
+    _centroidCache.set(geometry, {
+      key: cacheKey,
+      centroid: result ? { x: result.x, y: result.y, z: result.z } : null,
+    });
+  }
+  return result;
 }
 
 /**

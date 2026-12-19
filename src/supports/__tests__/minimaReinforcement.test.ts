@@ -4,7 +4,11 @@ import * as THREE from 'three';
 
 import { computeMinimaReinforcementPoints } from '../autoSupport/minimaReinforcement';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
-import { MINIMA_RING_COUNT, MINIMA_RING_RADIUS_MM } from '../autoSupport/constants';
+import {
+    INITIAL_ISLAND_RING_COUNT,
+    INITIAL_ISLAND_RING_RADIUS_MM,
+    MINIMA_RING_COUNT,
+} from '../autoSupport/constants';
 import { collectContactPositions, runAutoPlace } from '../autoSupport/autoPlace';
 import { setModelMesh } from '../autoSupport/meshStore';
 import { getSnapshot, resetKickstandsInState, resetStore } from '../state';
@@ -39,8 +43,8 @@ function minimaIsland(id: string, x: number, y: number, z: number, cls = 'minima
 const settings = createDefaultAutoSupportSettings();
 
 test('a minima on an overhang flank gets a full ring at the ring radius', () => {
-    // 30°-from-horizontal flank: at 2.5 mm out, the surface has risen
-    // 2.5 / tan(60°) = 1.44 mm — inside the band (≥ 0.2, ≤ 2.5 at 45°).
+    // 30°-from-horizontal flank: at 1.25 mm out, the surface has risen
+    // 1.25 / tan(60°) = 0.72 mm — inside the band (≥ 0.2, ≤ 1.25 at 45°).
     const mesh = makeDownConeMesh(60, 20);
     const points = computeMinimaReinforcementPoints(
         [minimaIsland('m0', 0, 0, 20)],
@@ -52,11 +56,11 @@ test('a minima on an overhang flank gets a full ring at the ring radius', () => 
     for (const p of points) {
         const dist = Math.hypot(p.x - 0, p.y - 0);
         assert.ok(
-            Math.abs(dist - MINIMA_RING_RADIUS_MM) < 1e-6,
+            Math.abs(dist - INITIAL_ISLAND_RING_RADIUS_MM) < 1e-6,
             `point sits on the ring (r=${dist.toFixed(3)})`,
         );
         assert.ok(
-            Math.abs(p.z - (20 + 2.5 / Math.tan(Math.PI / 3))) < 0.02,
+            Math.abs(p.z - (20 + INITIAL_ISLAND_RING_RADIUS_MM / Math.tan(Math.PI / 3))) < 0.02,
             `point sits on the flank surface (z=${p.z.toFixed(3)})`,
         );
         assert.equal(p.islandId, 'm0');
@@ -86,13 +90,8 @@ test('a flat around the minima is not a flank, and a needle is too steep to grip
     );
 });
 
-test('only minima the voxel mask missed are reinforced', () => {
+test('non-detached voxel islands are skipped while initial start islands get tight dots', () => {
     const mesh = makeDownConeMesh(60, 20);
-    assert.deepEqual(
-        computeMinimaReinforcementPoints([minimaIsland('m0', 0, 0, 20, 'intersection')], mesh, settings),
-        [],
-        'a minima coincident with a voxel island is already covered by the island passes',
-    );
     assert.deepEqual(
         computeMinimaReinforcementPoints(
             [{ ...minimaIsland('v0', 0, 0, 20), source: 'voxel', class: undefined }],
@@ -100,8 +99,36 @@ test('only minima the voxel mask missed are reinforced', () => {
             settings,
         ),
         [],
-        'non-minima islands are not reinforced',
+        'non-detached voxel islands are not reinforced',
     );
+
+    const boxGeometry = new THREE.BoxGeometry(20, 20, 10);
+    boxGeometry.translate(0, 0, 25);
+    const box = new THREE.Mesh(boxGeometry);
+    box.updateMatrixWorld();
+
+    const primaryStart: DetectedIsland = {
+        ...minimaIsland('s0', 0, 0, 20),
+        source: 'voxel',
+        class: 'intersection',
+        isDetached: true,
+        startIsland: true,
+    };
+    const primaryPts = computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 });
+    assert.equal(primaryPts.length, INITIAL_ISLAND_RING_COUNT, 'primary initial start gets 4 tight dots on flat underside');
+
+    const secondaryStart: DetectedIsland = {
+        ...primaryStart,
+        id: 's1',
+    };
+    const secondaryPts = computeMinimaReinforcementPoints([secondaryStart], box, settings, { lowestZMm: 10 });
+    assert.equal(secondaryPts.length, MINIMA_RING_COUNT, 'secondary start above lowest band gets 3 dots');
+
+    const blockedPts = computeMinimaReinforcementPoints([primaryStart], box, settings, {
+        lowestZMm: 20,
+        existingContacts: [{ x: INITIAL_ISLAND_RING_RADIUS_MM, y: 0, z: 20 }],
+    });
+    assert.equal(blockedPts.length, INITIAL_ISLAND_RING_COUNT - 1, 'existing contact within 0.9 mm suppresses only that direction');
 });
 
 test('a minima tip ends up held by its own tip plus a ring of contacts', () => {

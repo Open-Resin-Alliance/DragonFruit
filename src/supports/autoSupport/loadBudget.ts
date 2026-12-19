@@ -196,6 +196,8 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
 
         const bestOwnerIdx = new Int32Array(contacts.length).fill(-1);
         const bestScoreByContact = new Float64Array(contacts.length).fill(Infinity);
+        const bestZSpanByContact = new Float64Array(contacts.length).fill(Infinity);
+        const bestAreaByContact = new Float64Array(contacts.length).fill(Infinity);
         const bboxMarginMm = CONTACT_ASSIGNMENT_MM + 0.5;
 
         for (let ri = 0; ri < withArea.length; ri++) {
@@ -215,6 +217,8 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
             }
             const islandMaxZ = Number.isFinite(island.maxZ) ? (island.maxZ as number) : island.baseZ;
             const maxZ = Math.max(island.baseZ, island.maxZ ?? island.baseZ);
+            const islandZSpan = Math.max(0, maxZ - island.baseZ);
+            const islandArea = island.areaMm2 ?? Infinity;
             const candidateIsOverhang = island.source === 'overhang';
             const candidateIsTinyNonOverhang = !candidateIsOverhang && (island.areaMm2 ?? 0) <= 0.5;
 
@@ -245,12 +249,22 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
                         const ownerIsTinyNonOverhang =
                             owner !== null && owner.source !== 'overhang' && (owner.areaMm2 ?? 0) <= 0.5;
                         const ownerIsOverhang = owner !== null && owner.source === 'overhang';
+                        const tiedPreferNarrow = Math.abs(score - bestScoreMm) <= 1e-4
+                            && (
+                                islandZSpan < bestZSpanByContact[ci] - 1e-3
+                                || (
+                                    Math.abs(islandZSpan - bestZSpanByContact[ci]) <= 1e-3
+                                    && islandArea < bestAreaByContact[ci] - 1e-3
+                                )
+                            );
                         const wins = owner === null
                             || (candidateIsOverhang && ownerIsTinyNonOverhang && score <= bestScoreMm + 0.15)
                             || (!(ownerIsOverhang && candidateIsTinyNonOverhang && bestScoreMm <= score + 0.15)
-                                && score < bestScoreMm);
+                                && (score < bestScoreMm - 1e-4 || tiedPreferNarrow));
                         if (wins) {
                             bestScoreByContact[ci] = score;
+                            bestZSpanByContact[ci] = islandZSpan;
+                            bestAreaByContact[ci] = islandArea;
                             bestOwnerIdx[ci] = ri;
                         }
                     }

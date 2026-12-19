@@ -623,9 +623,15 @@ interface WorldMeshTriangles {
     bounds: WorldMeshBounds;
 }
 
+interface WorldMeshTrianglesCacheEntry {
+    elements: Float64Array;
+    version: number;
+    result: WorldMeshTriangles;
+}
+
 const _worldMeshTrianglesCache = new WeakMap<
     THREE.BufferGeometry,
-    { elements: Float64Array; highPrecision: boolean; version: number; result: WorldMeshTriangles }
+    { f32?: WorldMeshTrianglesCacheEntry; f64?: WorldMeshTrianglesCacheEntry }
 >();
 
 function transformWorldMeshTriangles(
@@ -638,11 +644,13 @@ function transformWorldMeshTriangles(
 
     mesh.updateMatrixWorld(true);
     const m = mesh.matrixWorld.elements;
-    const cached = _worldMeshTrianglesCache.get(mesh.geometry);
+    const posVersion = 'version' in posAttr ? posAttr.version : 0;
+    const slotKey = highPrecision ? 'f64' : 'f32';
+    const pair = _worldMeshTrianglesCache.get(mesh.geometry);
+    const cached = pair?.[slotKey];
     if (
         cached
-        && cached.highPrecision === highPrecision
-        && cached.version === (posAttr.version ?? 0)
+        && cached.version === posVersion
         && cached.elements.length === m.length
     ) {
         let same = true;
@@ -699,12 +707,14 @@ function transformWorldMeshTriangles(
         triCount,
         bounds: { minX, maxX, minY, maxY, minZ, maxZ },
     };
-    _worldMeshTrianglesCache.set(mesh.geometry, {
+    const entry: WorldMeshTrianglesCacheEntry = {
         elements: Float64Array.from(m),
-        highPrecision,
-        version: posAttr.version ?? 0,
+        version: posVersion,
         result,
-    });
+    };
+    const nextPair = pair ?? {};
+    nextPair[slotKey] = entry;
+    _worldMeshTrianglesCache.set(mesh.geometry, nextPair);
     return result;
 }
 

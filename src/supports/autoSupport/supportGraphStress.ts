@@ -17,7 +17,7 @@ const GREEN_RESIN_POISSON = 0.35;
  *  solve silently degraded to rigid-body exactly where member bending decides
  *  whether to brace or thicken. 4500 keeps the full frame solve on those runs;
  *  beyond it the rigid-body fallback (and its `solverMode` report) still hold. */
-const MAX_FRAME_SOLVE_FREE_NODES = 4500;
+const MAX_FRAME_SOLVE_FREE_NODES = 8000;
 /** Extra stages the per-component pass may add beyond the global critical layers. */
 const MAX_COMPONENT_STAGE_LAYERS = 8;
 /** Lateral peel drag fraction during release from flexible FEP film. */
@@ -935,11 +935,48 @@ interface ElementBasisAndLocalK {
     r00: number; r01: number; r02: number;
     r10: number; r11: number; r12: number;
     r20: number; r21: number; r22: number;
-    kLoc: Float64Array; // 12x12 local stiffness
+    kAx: number;
+    kTor: number;
+    ei12: number;
+    ei6: number;
+    ei4: number;
+    ei2: number;
     areaMm2: number;
     radiusMm: number;
     inertiaMm4: number;
     bucklingCritN: number;
+}
+
+function applyLocalEulerBernoulliK(
+    kAx: number,
+    kTor: number,
+    ei12: number,
+    ei6: number,
+    ei4: number,
+    ei2: number,
+    u: Float64Array,
+    out: Float64Array,
+): void {
+    const f0 = kAx * (u[0] - u[6]);
+    out[0] = f0;
+    out[6] = -f0;
+    const f3 = kTor * (u[3] - u[9]);
+    out[3] = f3;
+    out[9] = -f3;
+    const duy = u[1] - u[7];
+    const srz = u[5] + u[11];
+    const f1 = ei12 * duy + ei6 * srz;
+    out[1] = f1;
+    out[7] = -f1;
+    out[5] = ei6 * duy + ei4 * u[5] + ei2 * u[11];
+    out[11] = ei6 * duy + ei2 * u[5] + ei4 * u[11];
+    const duz = u[2] - u[8];
+    const sry = u[4] + u[10];
+    const f2 = ei12 * duz - ei6 * sry;
+    out[2] = f2;
+    out[8] = -f2;
+    out[4] = -ei6 * duz + ei4 * u[4] + ei2 * u[10];
+    out[10] = -ei6 * duz + ei2 * u[4] + ei4 * u[10];
 }
 
 function buildElementStiffness(graph: SupportGraph, memberIdx: number): ElementBasisAndLocalK {
@@ -978,32 +1015,10 @@ function buildElementStiffness(graph: SupportGraph, memberIdx: number): ElementB
     const kTor = (G * polarJ) / L;
     const L2 = L * L;
     const L3 = L2 * L;
-    const EI_12 = (12 * E * inertiaMm4) / L3;
-    const EI_6 = (6 * E * inertiaMm4) / L2;
-    const EI_4 = (4 * E * inertiaMm4) / L;
-    const EI_2 = (2 * E * inertiaMm4) / L;
-
-    // 12x12 local Euler-Bernoulli frame stiffness: [ux, uy, uz, rx, ry, rz] x 2.
-    // Note signs for (uz, ry) plane via diag(1, -1, 1, -1) since ry = -dw/dx.
-    const kLoc = new Float64Array(144);
-    const setSym = (i: number, j: number, v: number) => {
-        kLoc[i * 12 + j] = v;
-        kLoc[j * 12 + i] = v;
-    };
-    // Axial (ux: 0, 6)
-    setSym(0, 0, kAx); setSym(0, 6, -kAx); setSym(6, 6, kAx);
-    // Torsion (rx: 3, 9)
-    setSym(3, 3, kTor); setSym(3, 9, -kTor); setSym(9, 9, kTor);
-    // Bending in (e1, e2) plane (uy: 1, rz: 5, uyB: 7, rzB: 11)
-    setSym(1, 1, EI_12); setSym(1, 5, EI_6); setSym(1, 7, -EI_12); setSym(1, 11, EI_6);
-    setSym(5, 5, EI_4); setSym(5, 7, -EI_6); setSym(5, 11, EI_2);
-    setSym(7, 7, EI_12); setSym(7, 11, -EI_6);
-    setSym(11, 11, EI_4);
-    // Bending in (e1, e3) plane (uz: 2, ry: 4, uzB: 8, ryB: 10)
-    setSym(2, 2, EI_12); setSym(2, 4, -EI_6); setSym(2, 8, -EI_12); setSym(2, 10, -EI_6);
-    setSym(4, 4, EI_4); setSym(4, 8, EI_6); setSym(4, 10, EI_2);
-    setSym(8, 8, EI_12); setSym(8, 10, EI_6);
-    setSym(10, 10, EI_4);
+    const ei12 = (12 * E * inertiaMm4) / L3;
+    const ei6 = (6 * E * inertiaMm4) / L2;
+    const ei4 = (4 * E * inertiaMm4) / L;
+    const ei2 = (2 * E * inertiaMm4) / L;
 
     // A support is a strut fixed into the root disk and cured into the part at
     // its contact, so Euler's effective length is 0.5L (fixed-fixed). The former
@@ -1021,7 +1036,12 @@ function buildElementStiffness(graph: SupportGraph, memberIdx: number): ElementB
         r00: e1x, r01: e1y, r02: e1z,
         r10: e2x, r11: e2y, r12: e2z,
         r20: e3x, r21: e3y, r22: e3z,
-        kLoc,
+        kAx,
+        kTor,
+        ei12,
+        ei6,
+        ei4,
+        ei2,
         areaMm2,
         radiusMm,
         inertiaMm4,
@@ -1284,6 +1304,26 @@ function selectComponentStages(
     eligibleIndices: readonly number[],
     chosenPositions: ReadonlySet<number>,
 ): number[] {
+    const MIN_COMPONENT_STAGE_Z_GAP_MM = 1.0;
+    const isNearDuplicateStage = (candPos: number): boolean => {
+        const cand = profile.layers[eligibleIndices[candPos]];
+        const candScore = cand.stefanField?.integratedForceMm4 ?? cand.areaMm2;
+        for (const otherPos of chosenPositions) {
+            const other = profile.layers[eligibleIndices[otherPos]];
+            const otherScore = other.stefanField?.integratedForceMm4 ?? other.areaMm2;
+            if (Math.abs(other.zMm - cand.zMm) < MIN_COMPONENT_STAGE_Z_GAP_MM && candScore <= otherScore * 1.15) {
+                return true;
+            }
+        }
+        for (const otherPos of stages) {
+            const other = profile.layers[eligibleIndices[otherPos]];
+            const otherScore = other.stefanField?.integratedForceMm4 ?? other.areaMm2;
+            if (Math.abs(other.zMm - cand.zMm) < MIN_COMPONENT_STAGE_Z_GAP_MM && candScore <= otherScore * 1.15) {
+                return true;
+            }
+        }
+        return false;
+    };
     const stages = new Set<number>();
     for (const tips of tipComponents(graph)) {
         let lowestZ = Infinity;
@@ -1321,8 +1361,8 @@ function selectComponentStages(
                 bestJumpPos = pos;
             }
         }
-        if (bestForcePos >= 0) stages.add(bestForcePos);
-        if (bestJumpPos >= 0) stages.add(bestJumpPos);
+        if (bestForcePos >= 0 && !isNearDuplicateStage(bestForcePos)) stages.add(bestForcePos);
+        if (bestJumpPos >= 0 && !isNearDuplicateStage(bestJumpPos)) stages.add(bestJumpPos);
         if (stages.size >= MAX_COMPONENT_STAGE_LAYERS) break;
     }
     return [...stages];
@@ -1448,32 +1488,36 @@ function selectCriticalLayers(
  * The raw max−min of tip displacements reported ~3 mm on prints that work.
  */
 export function rigidBodyRockingMm(
-    points: ReadonlyArray<{ pos: { x: number; y: number }; dx: number; dy: number }>,
+    points: ReadonlyArray<{ pos: { x: number; y: number }; dx: number; dy: number; weight?: number }>,
 ): number {
     if (points.length < 2) return 0;
     const nx = Math.SQRT1_2;
     const ny = Math.SQRT1_2;
-    let count = 0;
-    let sumS = 0;
-    let sumP = 0;
-    let sumSS = 0;
-    let sumSP = 0;
+    let sumW = 0;
+    let sumWS = 0;
+    let sumWP = 0;
+    let sumWSS = 0;
+    let sumWSP = 0;
     let minS = Infinity;
     let maxS = -Infinity;
     for (const point of points) {
+        const w = point.weight !== undefined && Number.isFinite(point.weight) && point.weight > 0
+            ? point.weight
+            : 1;
         const s = -nx * point.pos.y + ny * point.pos.x;
         const p = point.dx * nx + point.dy * ny;
-        count++;
-        sumS += s;
-        sumP += p;
-        sumSS += s * s;
-        sumSP += s * p;
+        sumW += w;
+        sumWS += w * s;
+        sumWP += w * p;
+        sumWSS += w * s * s;
+        sumWSP += w * s * p;
         if (s < minS) minS = s;
         if (s > maxS) maxS = s;
     }
-    const denom = sumSS - (sumS * sumS) / count;
+    if (sumW <= 1e-12) return 0;
+    const denom = sumWSS - (sumWS * sumWS) / sumW;
     if (denom <= 1e-12) return 0;
-    const theta = (sumSP - (sumS * sumP) / count) / denom;
+    const theta = (sumWSP - (sumWS * sumWP) / sumW) / denom;
     return Math.abs(theta) * (maxS - minS);
 }
 
@@ -1582,12 +1626,7 @@ export function solveSupportFrameStress(
                     uGlob12.fill(0);
                     uGlob12[localOff + col] = 1.0;
                     globalToLocal12(el, uGlob12, uLoc12);
-                    for (let r = 0; r < 6; r++) {
-                        let s = 0;
-                        const rowBase = (localOff + r) * 12;
-                        for (let k = 0; k < 12; k++) s += el.kLoc[rowBase + k] * uLoc12[k];
-                        fLoc12[localOff + r] = s;
-                    }
+                    applyLocalEulerBernoulliK(el.kAx, el.kTor, el.ei12, el.ei6, el.ei4, el.ei2, uLoc12, fLoc12);
                     // R^T * fLoc slice (orthogonal transpose for translational + rotational triplets)
                     for (let blk = 0; blk < 2; blk++) {
                         const o = localOff + blk * 3;
@@ -1618,47 +1657,108 @@ export function solveSupportFrameStress(
     const uElemGlob = new Float64Array(12);
     const uElemLoc = new Float64Array(12);
     const fElemLoc = new Float64Array(12);
-    const fElemGlob = new Float64Array(12);
+
+    const nEl = elements.length;
+    const elFreeA = new Int32Array(nEl);
+    const elFreeB = new Int32Array(nEl);
+    const elRot = new Float64Array(nEl * 9);
+    const elStiff = new Float64Array(nEl * 6);
+    for (let e = 0; e < nEl; e++) {
+        const el = elements[e];
+        elFreeA[e] = freeMap[el.nodeA];
+        elFreeB[e] = freeMap[el.nodeB];
+        const ro = e * 9;
+        elRot[ro] = el.r00;
+        elRot[ro + 1] = el.r01;
+        elRot[ro + 2] = el.r02;
+        elRot[ro + 3] = el.r10;
+        elRot[ro + 4] = el.r11;
+        elRot[ro + 5] = el.r12;
+        elRot[ro + 6] = el.r20;
+        elRot[ro + 7] = el.r21;
+        elRot[ro + 8] = el.r22;
+        const so = e * 6;
+        elStiff[so] = el.kAx;
+        elStiff[so + 1] = el.kTor;
+        elStiff[so + 2] = el.ei12;
+        elStiff[so + 3] = el.ei6;
+        elStiff[so + 4] = el.ei4;
+        elStiff[so + 5] = el.ei2;
+    }
 
     const applyK = (vec: Float64Array, out: Float64Array) => {
         out.fill(0);
-        for (const el of elements) {
-            const fA = freeMap[el.nodeA];
-            const fB = freeMap[el.nodeB];
+        for (let e = 0; e < nEl; e++) {
+            const fA = elFreeA[e];
+            const fB = elFreeB[e];
+            const ro = e * 9;
+            const r00 = elRot[ro], r01 = elRot[ro + 1], r02 = elRot[ro + 2];
+            const r10 = elRot[ro + 3], r11 = elRot[ro + 4], r12 = elRot[ro + 5];
+            const r20 = elRot[ro + 6], r21 = elRot[ro + 7], r22 = elRot[ro + 8];
+
+            let u0 = 0, u1 = 0, u2 = 0, u3 = 0, u4 = 0, u5 = 0;
             if (fA >= 0) {
                 const base = fA * 6;
-                for (let k = 0; k < 6; k++) uElemGlob[k] = vec[base + k];
-            } else {
-                for (let k = 0; k < 6; k++) uElemGlob[k] = 0;
+                const gx = vec[base], gy = vec[base + 1], gz = vec[base + 2];
+                const rx = vec[base + 3], ry = vec[base + 4], rz = vec[base + 5];
+                u0 = r00 * gx + r01 * gy + r02 * gz;
+                u1 = r10 * gx + r11 * gy + r12 * gz;
+                u2 = r20 * gx + r21 * gy + r22 * gz;
+                u3 = r00 * rx + r01 * ry + r02 * rz;
+                u4 = r10 * rx + r11 * ry + r12 * rz;
+                u5 = r20 * rx + r21 * ry + r22 * rz;
             }
+            let u6 = 0, u7 = 0, u8 = 0, u9 = 0, u10 = 0, u11 = 0;
             if (fB >= 0) {
                 const base = fB * 6;
-                for (let k = 0; k < 6; k++) uElemGlob[6 + k] = vec[base + k];
-            } else {
-                for (let k = 0; k < 6; k++) uElemGlob[6 + k] = 0;
+                const gx = vec[base], gy = vec[base + 1], gz = vec[base + 2];
+                const rx = vec[base + 3], ry = vec[base + 4], rz = vec[base + 5];
+                u6 = r00 * gx + r01 * gy + r02 * gz;
+                u7 = r10 * gx + r11 * gy + r12 * gz;
+                u8 = r20 * gx + r21 * gy + r22 * gz;
+                u9 = r00 * rx + r01 * ry + r02 * rz;
+                u10 = r10 * rx + r11 * ry + r12 * rz;
+                u11 = r20 * rx + r21 * ry + r22 * rz;
             }
 
-            globalToLocal12(el, uElemGlob, uElemLoc);
-            for (let row = 0; row < 12; row++) {
-                let s = 0;
-                const rowBase = row * 12;
-                for (let k = 0; k < 12; k++) s += el.kLoc[rowBase + k] * uElemLoc[k];
-                fElemLoc[row] = s;
-            }
-            for (let blk = 0; blk < 4; blk++) {
-                const o = blk * 3;
-                const lx = fElemLoc[o], ly = fElemLoc[o + 1], lz = fElemLoc[o + 2];
-                fElemGlob[o] = el.r00 * lx + el.r10 * ly + el.r20 * lz;
-                fElemGlob[o + 1] = el.r01 * lx + el.r11 * ly + el.r21 * lz;
-                fElemGlob[o + 2] = el.r02 * lx + el.r12 * ly + el.r22 * lz;
-            }
+            const so = e * 6;
+            const kAx = elStiff[so];
+            const kTor = elStiff[so + 1];
+            const ei12 = elStiff[so + 2];
+            const ei6 = elStiff[so + 3];
+            const ei4 = elStiff[so + 4];
+            const ei2 = elStiff[so + 5];
+
+            const f0 = kAx * (u0 - u6);
+            const f3 = kTor * (u3 - u9);
+            const duy = u1 - u7;
+            const srz = u5 + u11;
+            const f1 = ei12 * duy + ei6 * srz;
+            const f5 = ei6 * duy + ei4 * u5 + ei2 * u11;
+            const f11 = ei6 * duy + ei2 * u5 + ei4 * u11;
+            const duz = u2 - u8;
+            const sry = u4 + u10;
+            const f2 = ei12 * duz - ei6 * sry;
+            const f4 = -ei6 * duz + ei4 * u4 + ei2 * u10;
+            const f10 = -ei6 * duz + ei2 * u4 + ei4 * u10;
+
             if (fA >= 0) {
                 const base = fA * 6;
-                for (let k = 0; k < 6; k++) out[base + k] += fElemGlob[k];
+                out[base] += r00 * f0 + r10 * f1 + r20 * f2;
+                out[base + 1] += r01 * f0 + r11 * f1 + r21 * f2;
+                out[base + 2] += r02 * f0 + r12 * f1 + r22 * f2;
+                out[base + 3] += r00 * f3 + r10 * f4 + r20 * f5;
+                out[base + 4] += r01 * f3 + r11 * f4 + r21 * f5;
+                out[base + 5] += r02 * f3 + r12 * f4 + r22 * f5;
             }
             if (fB >= 0) {
                 const base = fB * 6;
-                for (let k = 0; k < 6; k++) out[base + k] += fElemGlob[6 + k];
+                out[base] -= r00 * f0 + r10 * f1 + r20 * f2;
+                out[base + 1] -= r01 * f0 + r11 * f1 + r21 * f2;
+                out[base + 2] -= r02 * f0 + r12 * f1 + r22 * f2;
+                out[base + 3] += r00 * (-f3) + r10 * f10 + r20 * f11;
+                out[base + 4] += r01 * (-f3) + r11 * f10 + r21 * f11;
+                out[base + 5] += r02 * (-f3) + r12 * f10 + r22 * f11;
             }
         }
     };
@@ -1757,6 +1857,8 @@ export function solveSupportFrameStress(
         let layerMaxTipUtilPct = 0;
         let layerMaxMemberUtilPct = 0;
 
+        let layerActiveTips: number[] = tipNodes;
+        const layerLateralForceByNode = new Map<number, number>();
         if (explicitLoads) {
             for (const [nodeIdx, f6] of explicitLoads.entries()) {
                 const fIdx = freeMap[nodeIdx];
@@ -1767,6 +1869,7 @@ export function solveSupportFrameStress(
         } else {
             const activeTips = tipNodes.filter((ni) => graph.nodes[ni].pos.z <= layer.zMm + 0.5);
             if (activeTips.length === 0) continue;
+            layerActiveTips = activeTips;
 
             const rigidInput = activeTips.map((ni) => ({
                 x: graph.nodes[ni].pos.x,
@@ -1830,6 +1933,7 @@ export function solveSupportFrameStress(
                 const fz = tipForces[ti];
                 const tipDia = node.tipContactDiameterMm ?? 0.28;
                 const lateralN = Math.hypot(dragLoads.fx[ti], dragLoads.fy[ti]);
+                layerLateralForceByNode.set(ni, lateralN);
                 const tipStressMpa = biaxialContactStressMpa(fz, lateralN, tipDia);
                 const tipUtilPct = (100 * tipStressMpa) / supportStrengthMpa;
 
@@ -1871,7 +1975,8 @@ export function solveSupportFrameStress(
             solveCG();
 
             const layerTipDisplacements: NonNullable<SupportFrameStressReport['tipDisplacements']> = [];
-            for (const ni of tipNodes) {
+            const rockingPoints: Array<{ pos: { x: number; y: number }; dx: number; dy: number; weight: number }> = [];
+            for (const ni of layerActiveTips) {
                 const fIdx = freeMap[ni];
                 if (fIdx < 0) continue;
                 const base = fIdx * 6;
@@ -1888,13 +1993,19 @@ export function solveSupportFrameStress(
                     dy,
                     dz,
                 });
+                const weight = explicitLoads
+                    ? 1
+                    : (() => {
+                        const latF = layerLateralForceByNode.get(ni) ?? 0;
+                        const latDefl = Math.hypot(dx, dy);
+                        return latF > 1e-6 ? latF / Math.max(0.005, latDefl) : 1;
+                    })();
+                rockingPoints.push({ pos: node.pos, dx, dy, weight });
             }
 
-            // The part is one cured rigid layer; a support leaf bending under
-            // its own load is compliance, not the part rocking. Fit a planar
-            // rigid-body rotation to the drag-direction projection and take the
-            // fitted range; the raw max−min included each leaf's 1–3 mm sag.
-            const rocking = rigidBodyRockingMm(layerTipDisplacements);
+            // Fit only active tips weighted by lateral stiffness so stiff
+            // trunks govern the rigid-body rotation over compliant leaves.
+            const rocking = rigidBodyRockingMm(rockingPoints);
             if (rocking > maxTipRockingMm) {
                 const nx = Math.SQRT1_2;
                 const ny = Math.SQRT1_2;
@@ -1945,12 +2056,7 @@ export function solveSupportFrameStress(
                 }
 
                 globalToLocal12(el, uElemGlob, uElemLoc);
-                for (let row = 0; row < 12; row++) {
-                    let s = 0;
-                    const rowBase = row * 12;
-                    for (let k = 0; k < 12; k++) s += el.kLoc[rowBase + k] * uElemLoc[k];
-                    fElemLoc[row] = s;
-                }
+                applyLocalEulerBernoulliK(el.kAx, el.kTor, el.ei12, el.ei6, el.ei4, el.ei2, uElemLoc, fElemLoc);
 
                 // Axial: positive fElemLoc[0] pushing nodeA along +e1 toward nodeB is compression.
                 const axialMagN = Math.max(Math.abs(fElemLoc[0]), Math.abs(fElemLoc[6]));

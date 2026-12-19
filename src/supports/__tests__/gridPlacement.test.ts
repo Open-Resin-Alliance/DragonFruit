@@ -365,8 +365,8 @@ test('a long thin rib under the area threshold gets its edge supported', () => {
  */
 test('a steep flat is covered sparsely, not carpeted', () => {
     const settings = createDefaultAutoSupportSettings();
-    const face = { ...rectRegion('s0', -20, 20, -20, 20, 100), steepFlat: true };
-    const formation = { ...rectRegion('s1', -20, 20, -20, 20, 100), steepFlat: false };
+    const face = { ...rectRegion('s0', -20, 20, -20, 20, 100, 5, 70), steepFlat: true };
+    const formation = { ...rectRegion('s1', -20, 20, -20, 20, 100, 5, 70), steepFlat: false };
 
     assert.equal(shouldUseDensityGrid(face, settings), true, 'a big steep face still needs coverage');
     const sparse = generateGridCandidates([face], settings);
@@ -785,4 +785,129 @@ test('4I3-3: generateGridCandidates snaps non-primary seeds onto lowest unclaime
     assert.equal(snappedLow.gridPoint, true);
     assert.ok(Math.hypot(snappedLow.tipPos.x - 2.35, snappedLow.tipPos.y - -0.1) < 1e-6);
     assert.ok(!out.some((c) => c.snappedMicroIslandId === 'm-sub-high'), 'higher/too-close m-sub-high is not double-snapped');
+});
+
+test('engineering flange wider than narrow rib gets a 2-edge perimeter ring', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 20, gridAreaThresholdMm2: 4 };
+    const flange: DetectedIsland = {
+        ...rectRegion('flange-75x4.7', -37.5, 37.5, -2.35, 2.35, 352.5, 10, 0),
+        perimeterLoops: [[[-37.5, -2.35, 10], [37.5, -2.35, 10], [37.5, 2.35, 10], [-37.5, 2.35, 10]]],
+    };
+    const candidates = generateGridCandidates([flange], settings);
+    const bottomEdge = candidates.filter((c) => c.tipPos.y < -1.0);
+    const topEdge = candidates.filter((c) => c.tipPos.y > 1.0);
+    assert.ok(bottomEdge.length >= 6, `bottom flange edge gets perimeter supports (got ${bottomEdge.length})`);
+    assert.ok(topEdge.length >= 6, `top flange edge gets perimeter supports (got ${topEdge.length})`);
+});
+
+test('rotated planar face aligns interior hex infill along its dominant edge angle', () => {
+    const angleRad = (30 * Math.PI) / 180;
+    const cosA = Math.cos(angleRad);
+    const sinA = Math.sin(angleRad);
+    const half = 15;
+    const corners: Array<[number, number, number]> = [
+        [-half, -half, 10],
+        [half, -half, 10],
+        [half, half, 10],
+        [-half, half, 10],
+    ].map(([u, v, z]) => [u * cosA - v * sinA, u * sinA + v * cosA, z]);
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let u = -half; u <= half; u += 0.25) {
+        for (let v = -half; v <= half; v += 0.25) {
+            pts.push({ x: u * cosA - v * sinA, y: u * sinA + v * cosA, z: 10 });
+        }
+    }
+    const island: DetectedIsland = {
+        id: 'rot-square-30',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 900,
+        overhangAngleDeg: 0,
+        contactVoxels: footprintFromPoints(pts),
+        perimeterLoops: [corners],
+    };
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 20, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const candidates = generateGridCandidates([island], settings);
+    const infill = candidates.filter((c) => c.id.startsWith('grid-'));
+    assert.ok(infill.length >= 10, `expected interior grid points (got ${infill.length})`);
+
+    // Nearest neighbor from the first infill point should align with the 30 deg / 120 deg basis.
+    const p0 = infill[0]!.tipPos;
+    let bestD = Infinity;
+    let bestVec = { dx: 1, dy: 0 };
+    for (let i = 1; i < infill.length; i++) {
+        const dx = infill[i]!.tipPos.x - p0.x;
+        const dy = infill[i]!.tipPos.y - p0.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 1e-3 && d < bestD) {
+            bestD = d;
+            bestVec = { dx, dy };
+        }
+    }
+    const rawDeg = (Math.atan2(bestVec.dy, bestVec.dx) * 180) / Math.PI;
+    const mod90 = ((rawDeg % 90) + 90) % 90;
+    assert.ok(Math.abs(mod90 - 30) < 3.5, `nearest infill direction aligns with 30 deg edge (got ${mod90.toFixed(1)} deg)`);
+});
+
+test('sloped interior cavity overhang stays capped at <= 5.4 mm spacing', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 20, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const slopedInterior: DetectedIsland = {
+        ...rectRegion('int-sloped', -15, 15, -15, 15, 900, 30, 30),
+        interior: true,
+        steepFlat: false,
+    };
+    const candidates = generateGridCandidates([slopedInterior], settings);
+    const infill = candidates.filter((c) => c.id.startsWith('grid-'));
+    assert.ok(infill.length >= 9, `sloped interior cavity gets dense enough infill (got ${infill.length})`);
+});
+
+test('steepFlat spacing and anchor band adapt to angle and area', () => {
+    const base = 3.0;
+    // Moderate 46 deg steepFlat gets full height and near-formation spacing.
+    assert.equal(steepFlatAnchorBandTop({ steepFlat: true, baseZ: 5, maxZ: 85, overhangAngleDeg: 46, areaMm2: 200 }), Infinity);
+    assert.ok(
+        steepFlatSpacingMultiplier({ steepFlat: true, overhangAngleDeg: 46, areaMm2: 200 }, base) < 1.25,
+        '46 deg steepFlat stays near formation spacing',
+    );
+
+    // Small near-vertical steepFlat keeps the low anchor band and full sparse multiplier.
+    assert.equal(steepFlatAnchorBandTop({ steepFlat: true, baseZ: 5, maxZ: 55, overhangAngleDeg: 70, areaMm2: 200 }), 22.5);
+    assert.equal(
+        steepFlatSpacingMultiplier({ steepFlat: true, overhangAngleDeg: 70, areaMm2: 200 }, base),
+        STEEP_FLAT_SPACING_MULTIPLIER,
+    );
+
+    // Huge 65 deg steepFlat gets full height and capped sparse multiplier.
+    assert.equal(steepFlatAnchorBandTop({ steepFlat: true, baseZ: 5, maxZ: 85, overhangAngleDeg: 65, areaMm2: 5000 }), Infinity);
+    assert.ok(
+        steepFlatSpacingMultiplier({ steepFlat: true, overhangAngleDeg: 65, areaMm2: 5000 }, base) <= 1.4,
+        'large steepFlat caps spacing multiplier',
+    );
+});
+
+test('large 46 deg steepFlat receives full-height grid infill within candidate cap', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -50; x <= 50; x += 0.25) {
+        for (let y = -40; y <= 40; y += 0.25) {
+            const z = 5 + ((y + 40) / 80) * 80;
+            pts.push({ x, y, z });
+        }
+    }
+    const bigTiltedFace: DetectedIsland = {
+        ...rectRegion('o19-sim', -50, 50, -40, 40, 8000, 5, 46),
+        baseZ: 5,
+        maxZ: 85,
+        steepFlat: true,
+        contactVoxels: footprintFromPoints(pts),
+    };
+    const candidates = generateGridCandidates([bigTiltedFace], settings);
+    const infill = candidates.filter((c) => c.id.startsWith('grid-'));
+    const upperHalf = infill.filter((c) => c.tipPos.z > 50);
+    assert.ok(upperHalf.length > 0, `expected upper-half grid infill above Z50 (got ${upperHalf.length})`);
+    assert.ok(
+        infill.length > 200 && infill.length <= MAX_GRID_CANDIDATES_PER_REGION,
+        `expected smooth scaling in (200, ${MAX_GRID_CANDIDATES_PER_REGION}] (got ${infill.length})`,
+    );
 });

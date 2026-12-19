@@ -784,8 +784,8 @@ test('the frame report exposes the worst rocking pair and per-tip displacements'
         braceCount: 0,
     };
     const profile: RepresentativeLayerProfile = {
-        layers: [{ zMm: 10, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
-        samples: [{ zMm: 10, areaMm2: 20 }],
+        layers: [{ zMm: 12, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
+        samples: [{ zMm: 12, areaMm2: 20 }],
         peakAreaMm2: 20,
         sampledPlaneCount: 1,
     };
@@ -825,8 +825,8 @@ test('the material tensile strength scales tip utilization without moving geomet
         },
     };
     const profile: RepresentativeLayerProfile = {
-        layers: [{ zMm: 10, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
-        samples: [{ zMm: 10, areaMm2: 20 }],
+        layers: [{ zMm: 12, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
+        samples: [{ zMm: 12, areaMm2: 20 }],
         peakAreaMm2: 20,
         sampledPlaneCount: 1,
     };
@@ -872,6 +872,16 @@ test('rocking is the rigid-body fit, not a local leaf sag', () => {
     ];
     assert.ok(Math.abs(rigidBodyRockingMm(withCenterSag) - expected) < 1e-9,
         'a local contact sag at the rotation center does not become part rocking');
+
+    const withCompliantLeafOutlier = [
+        { pos: { x: 0, y: 0 }, dx: 0.01, dy: 0.01, weight: 50 },
+        { pos: { x: 10, y: 0 }, dx: 0.01, dy: 0.01, weight: 50 },
+        { pos: { x: 0, y: 10 }, dx: 0.01, dy: 0.01, weight: 50 },
+        { pos: { x: 10, y: 10 }, dx: 0.01, dy: 0.01, weight: 50 },
+        { pos: { x: 20, y: 0 }, dx: 0.8, dy: 0.8, weight: 1 },
+    ];
+    assert.ok(rigidBodyRockingMm(withCompliantLeafOutlier) < 0.1,
+        'stiffness-weighted rocking ignores a compliant outlier when stiff anchors hold the body rigid');
 });
 
 

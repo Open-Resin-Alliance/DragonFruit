@@ -3,10 +3,15 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from './settings';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
+    INITIAL_ISLAND_LOWEST_BAND_MM,
+    INITIAL_ISLAND_RING_COUNT,
+    INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM,
+    INITIAL_ISLAND_RING_RADIUS_MM,
     MINIMA_RING_COUNT,
     MINIMA_RING_MIN_RISE_MM,
     MINIMA_RING_RADIUS_MM,
     OVERHANG_SELF_SUPPORT_ANGLE_DEG,
+    REINFORCEMENT_DEDUP_RADIUS_MM,
 } from './constants';
 
 /** One reinforcement contact and the minima it rings. */
@@ -18,86 +23,122 @@ export interface MinimaReinforcementPoint {
     z: number;
 }
 
-/**
- * Radial reinforcement around mesh minima.
- *
- * A minima is the first point of a section: it is the lowest vertex of
- * whatever has just started printing, so its own tip support holds a POINT.
- * The section above it is carried by nothing until the density grid reaches
- * it, and the material that starts printing there has its whole cross-section
- * hanging off that one contact. This pass spreads the contact: a ring of
- * contacts around the minima at {@link MINIMA_RING_RADIUS_MM}, each landing on
- * the feature's own flank.
- *
- * Only islands the minima scanner found and the voxel mask did NOT see
- * (`class === 'minimaOnly'`) are reinforced. A minima coincident with a voxel
- * island (`intersection`) is on a surface the island/overhang passes already
- * cover, and ringing those would double supports on every ordinary overhang.
- *
- * A contact exists only where the ring's ray finds the feature's flank:
- *
- *  - `MINIMA_RING_MIN_RISE_MM` … `radius · tan(selfSupportAngle)` above the
- *    minima — a real upward flank, and no steeper than the classifier's own
- *    self-support angle. A flat around a sub-voxel dip has no flank (its tip
- *    is the whole feature); a needle's flanks are steeper than the angle and
- *    support themselves, and its tip support is what it needs. Both are
- *    dropped, as is a ring direction that leaves the model entirely.
- *  - The ring is drawn in XY (plan), like the density grid's boundary ring: a
- *    ring that cannot climb in Z cannot walk up a limb, and the probe's rise
- *    band is what keeps it on this feature.
- *
- * The points are emitted as `source: 'reinforcement'` candidates and placed as
- * standalone trunks — they broaden the section's base, which is the entire
- * point, so they must not fan onto the tip support they ring.
- */
+export interface MinimaReinforcementOptions {
+    existingContacts?: ReadonlyArray<{ x: number; y: number; z: number }>;
+    lowestZMm?: number;
+}
+
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
+function isStartLikeIsland(island: DetectedIsland): boolean {
+    return island.startIsland === true || (island.source === 'voxel' && island.isDetached === true);
+}
 
 export function computeMinimaReinforcementPoints(
     islands: DetectedIsland[],
     mesh: THREE.Mesh,
     settings: AutoSupportSettings,
+    options?: MinimaReinforcementOptions,
 ): MinimaReinforcementPoint[] {
     const selfSupportAngleDeg =
         settings.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
-    const maxRiseMm = MINIMA_RING_RADIUS_MM * Math.tan((selfSupportAngleDeg * Math.PI) / 180);
+    const selfSupportTan = Math.tan((selfSupportAngleDeg * Math.PI) / 180);
+    const dedupSq = REINFORCEMENT_DEDUP_RADIUS_MM * REINFORCEMENT_DEDUP_RADIUS_MM;
+
+    let lowestStartZ = options?.lowestZMm !== undefined && Number.isFinite(options.lowestZMm)
+        ? options.lowestZMm
+        : Infinity;
+    if (!Number.isFinite(lowestStartZ)) {
+        for (const island of islands) {
+            if (island.grounded || island.interior || island.source === 'overhang') continue;
+            if (!isStartLikeIsland(island)) continue;
+            if (island.contact.z < lowestStartZ) lowestStartZ = island.contact.z;
+        }
+    }
+
+    const existing = options?.existingContacts ?? [];
+    const points: MinimaReinforcementPoint[] = [];
+
+    const isTooClose = (x: number, y: number, z: number): boolean => {
+        for (let k = 0; k < existing.length; k++) {
+            const c = existing[k];
+            const dx = c.x - x;
+            const dy = c.y - y;
+            const dz = c.z - z;
+            if (dx * dx + dy * dy + dz * dz < dedupSq) return true;
+        }
+        for (let k = 0; k < points.length; k++) {
+            const p = points[k];
+            const dx = p.x - x;
+            const dy = p.y - y;
+            const dz = p.z - z;
+            if (dx * dx + dy * dy + dz * dz < dedupSq) return true;
+        }
+        return false;
+    };
 
     const raycaster = new THREE.Raycaster() as BvhRaycaster;
     raycaster.firstHitOnly = true;
     const origin = new THREE.Vector3();
     const up = new THREE.Vector3(0, 0, 1);
     raycaster.near = 0;
-    raycaster.far = maxRiseMm + 0.02;
 
-    const points: MinimaReinforcementPoint[] = [];
     const originalMaterial = mesh.material;
     mesh.material = DOUBLE_SIDED_SURFACE_MATERIAL;
     try {
         for (const island of islands) {
-            if (island.source !== 'minima' || island.class !== 'minimaOnly' || island.coveredByOverhangId != null) continue;
-            if (
-                island.basinAreaMm2 !== undefined
-                && island.basinAreaMm2 < 1.5
-                && (island.persistenceMm ?? Infinity) < 0.5
-            ) {
-                continue;
-            }
-            const { x: cx, y: cy, z: cz } = island.contact;
-            for (let i = 0; i < MINIMA_RING_COUNT; i++) {
-                const angle = (i / MINIMA_RING_COUNT) * Math.PI * 2;
-                const x = cx + Math.cos(angle) * MINIMA_RING_RADIUS_MM;
-                const y = cy + Math.sin(angle) * MINIMA_RING_RADIUS_MM;
-                // Inspect ONLY the first hit above (cz - 0.02): flat ceilings stop at hit[0]
-                // with rise ~ 0 and never tunnel through solid walls to upper overhangs.
-                origin.set(x, y, cz - 0.02);
-                raycaster.set(origin, up);
-                const firstHit = raycaster.intersectObject(mesh, false)[0];
+            if (island.grounded || island.interior || island.source === 'overhang') continue;
+            const isStart = isStartLikeIsland(island);
+            const isMinima = island.source === 'minima';
+            if (!isStart && !isMinima) continue;
+
+            if (!isStart) {
+                if (island.coveredByOverhangId != null) continue;
                 if (
-                    firstHit
-                    && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM
-                    && calculateRawWorldNormal(firstHit).z < -0.15
+                    island.basinAreaMm2 !== undefined
+                    && island.basinAreaMm2 < 1.5
+                    && (island.persistenceMm ?? Infinity) < 0.5
                 ) {
+                    continue;
+                }
+            }
+
+            const isPrimaryInitial = isStart
+                && Number.isFinite(lowestStartZ)
+                && (island.contact.z - lowestStartZ <= INITIAL_ISLAND_LOWEST_BAND_MM);
+            const ringCount = isPrimaryInitial ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT;
+            const radii = isPrimaryInitial
+                ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
+                : isStart
+                    ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
+                    : [INITIAL_ISLAND_RING_RADIUS_MM, MINIMA_RING_RADIUS_MM];
+            const minRiseMm = isPrimaryInitial
+                ? -0.05
+                : isStart
+                    ? (island.coveredByOverhangId == null ? -0.05 : 0.05)
+                    : MINIMA_RING_MIN_RISE_MM;
+
+            const { x: cx, y: cy, z: cz } = island.contact;
+            for (let i = 0; i < ringCount; i++) {
+                const angle = (i / ringCount) * Math.PI * 2;
+                const cosA = Math.cos(angle);
+                const sinA = Math.sin(angle);
+                for (const radius of radii) {
+                    const maxRiseMm = Math.max(isStart ? 0.5 : 0, radius * selfSupportTan);
+                    raycaster.far = maxRiseMm + 0.12;
+                    const x = cx + cosA * radius;
+                    const y = cy + sinA * radius;
+                    origin.set(x, y, cz - 0.10);
+                    raycaster.set(origin, up);
+                    const firstHit = raycaster.intersectObject(mesh, false)[0];
+                    if (!firstHit) continue;
+                    const rise = firstHit.point.z - cz;
+                    if (rise < minRiseMm || rise > maxRiseMm) continue;
+                    if (calculateRawWorldNormal(firstHit).z >= -0.15) continue;
+                    if (isTooClose(x, y, firstHit.point.z)) continue;
                     points.push({ islandId: island.id, x, y, z: firstHit.point.z });
+                    break;
                 }
             }
         }
