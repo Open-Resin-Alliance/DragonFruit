@@ -37,7 +37,7 @@ export const MIN_TRUNK_SPACING_MM = 2.5;
 export const MAX_CONSOLIDATION_CONTACTS_PER_CHUNK = 8;
 
 /** Lateral bridge radius (mm) a single support tip reliably covers on a flat (0–15°) overhang. */
-export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 2.3;
+export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 1.6;
 
 /**
  * Angle-dependent lateral coverage / bridge radius (mm) for an overhang region.
@@ -47,8 +47,8 @@ export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 2.3;
 export function bridgeRadiusForAngleDeg(overhangAngleDeg?: number): number {
     const angle = Number.isFinite(overhangAngleDeg) ? Math.max(0, overhangAngleDeg!) : 0;
     if (angle <= 15) return FLAT_OVERHANG_BRIDGE_RADIUS_MM;
-    if (angle < 35) {
-        const t = (angle - 15) / 20;
+    if (angle < 40) {
+        const t = (angle - 15) / 25;
         return FLAT_OVERHANG_BRIDGE_RADIUS_MM + t * (3.0 - FLAT_OVERHANG_BRIDGE_RADIUS_MM);
     }
     return 3.0;

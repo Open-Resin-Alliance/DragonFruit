@@ -624,6 +624,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
                 debugSupportOriginColors: supportSettings.autoSupport.debugSupportOriginColors,
                 debugSkipAutoBracing: supportSettings.autoSupport.debugSkipAutoBracing,
                 debugConsolidatedIslandTint: supportSettings.autoSupport.debugConsolidatedIslandTint,
+                debugSlenderProtrusionOverlay: supportSettings.autoSupport.debugSlenderProtrusionOverlay,
               }}
               onToggleDiagnostic={(key, enabled) => {
                 // Applied at once, so closing the dialog does not ask whether to

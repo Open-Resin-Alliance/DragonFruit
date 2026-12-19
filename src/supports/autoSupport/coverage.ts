@@ -16,6 +16,18 @@ export const TIP_COVERAGE_RADIUS_MM = 3.0;
 export const REGION_COVERAGE_TARGET = 0.95;
 /** Minimum uncovered cluster area (mm²) worth filling (catches bare toe pads & ledges). */
 export const MIN_GAP_CLUSTER_MM2 = 1.5;
+/** Tighter uncovered-cluster floor (mm²) on shallow overhangs (≤ 25°). */
+const SHALLOW_MIN_GAP_CLUSTER_MM2 = 0.5;
+/** Overhang angle (deg) at or below which regions stay on strict flat/shallow coverage rules. */
+const SHALLOW_OVERHANG_ANGLE_DEG = 25;
+/** Upper end of the smooth transition from zero upward influence growth (25°) to full (35°). */
+const SHALLOW_GROWTH_FULL_ANGLE_DEG = 35;
+
+function upwardGrowthScale(angleDeg: number): number {
+    if (angleDeg <= SHALLOW_OVERHANG_ANGLE_DEG) return 0;
+    if (angleDeg >= SHALLOW_GROWTH_FULL_ANGLE_DEG) return 1;
+    return (angleDeg - SHALLOW_OVERHANG_ANGLE_DEG) / (SHALLOW_GROWTH_FULL_ANGLE_DEG - SHALLOW_OVERHANG_ANGLE_DEG);
+}
 /** Max gap-fill passes per run. */
 export const MAX_GAP_FILL_PASSES = 3;
 
@@ -98,11 +110,12 @@ const MAX_INFLUENCE_GROWTH_MM = Math.max(
  *  above causal tolerance `maxTipAboveVoxelMm`: 0.20 mm on shallow regions, 0.30 mm otherwise).
  *  Flat/shallow ceilings (≤15°) do not get upward influence growth across the face,
  *  so a heel tip cannot falsely claim a forefoot 4 mm away as covered. */
-function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, shallowRegion: boolean): number {
-    const maxTipAboveVoxelMm = shallowRegion ? 0.20 : 0.30;
+function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, angleDeg: number): number {
+    const scale = upwardGrowthScale(angleDeg);
+    const maxTipAboveVoxelMm = angleDeg <= SHALLOW_OVERHANG_ANGLE_DEG ? 0.20 : 0.30;
     if (tipZ - vz > maxTipAboveVoxelMm) return -1;
-    if (shallowRegion) return radiusMm * radiusMm;
-    const growth = Math.min(1.5, Math.max(0, influenceRadiusMm(vz - tipZ) - TIP_COVERAGE_RADIUS_MM));
+    if (scale === 0) return radiusMm * radiusMm;
+    const growth = scale * Math.min(1.5, Math.max(0, influenceRadiusMm(vz - tipZ) - TIP_COVERAGE_RADIUS_MM));
     const r = radiusMm + growth;
     return r * r;
 }
@@ -588,7 +601,7 @@ function visitVoxelCoverage(
 
     const index = new TipIndex(tips, radiusMm);
     const flatRegion = (region.overhangAngleDeg ?? 0) <= 5;
-    const shallowRegion = (region.overhangAngleDeg ?? 0) <= 15;
+    const regionAngleDeg = region.overhangAngleDeg ?? 0;
     let minTipZ = Infinity;
     let maxVoxelZ = -Infinity;
     if (mesh) {
@@ -635,7 +648,7 @@ function visitVoxelCoverage(
         const probe = (tip: TipPos): boolean => {
             const dx = vx - tip.x;
             const dy = vy - tip.y;
-            const rSq = coverRadiusSq(vz ?? tip.z, tip.z, radiusMm, shallowRegion);
+            const rSq = coverRadiusSq(vz ?? tip.z, tip.z, radiusMm, regionAngleDeg);
             if (rSq < 0 || dx * dx + dy * dy > rSq) return false;
 
             const vZ = vz ?? tip.z;
@@ -946,14 +959,15 @@ function isPlanPointCovered(
     point: { x: number; y: number; z: number },
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number,
-    shallowRegion: boolean,
+    angleDeg: number,
     mesh?: THREE.Mesh,
 ): boolean {
+    const scale = upwardGrowthScale(angleDeg);
     for (const tip of tips) {
         if (tip.z - point.z > 1.0) continue;
-        const growth = shallowRegion
+        const growth = scale === 0
             ? 0
-            : Math.min(1.5, Math.max(0, influenceRadiusMm(point.z - tip.z) - TIP_COVERAGE_RADIUS_MM));
+            : scale * Math.min(1.5, Math.max(0, influenceRadiusMm(point.z - tip.z) - TIP_COVERAGE_RADIUS_MM));
         const reach = radiusMm + growth;
         const dx = point.x - tip.x;
         const dy = point.y - tip.y;
@@ -1025,7 +1039,8 @@ export function buildGapFillCandidates(
         const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
-        const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
+        const regionAngleDeg = region.overhangAngleDeg ?? 0;
+        const useTightGapCluster = regionAngleDeg <= SHALLOW_GROWTH_FULL_ANGLE_DEG;
         const checkPerPointStandoff = Boolean(
             mesh
             && minCandidatesPerRegion === 0
@@ -1057,7 +1072,7 @@ export function buildGapFillCandidates(
             const clusters = clusterUncoveredCells(
                 region,
                 uncoveredCells,
-                options.minClusterMm2 ?? MIN_GAP_CLUSTER_MM2,
+                options.minClusterMm2 ?? (useTightGapCluster ? SHALLOW_MIN_GAP_CLUSTER_MM2 : MIN_GAP_CLUSTER_MM2),
                 layerHeightMm,
                 HIGH_LEVERAGE_SPAN_MM,
             );
@@ -1071,7 +1086,7 @@ export function buildGapFillCandidates(
                         if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== region.id) continue;
                         if (Math.hypot(m.contact.x - c.x, m.contact.y - c.y) > snapReach) continue;
                         if (m.contact.z > c.z + 0.25) continue;
-                        if (isPlanPointCovered(m.contact, regionTips, radius, shallowForSnap, mesh)) continue;
+                        if (isPlanPointCovered(m.contact, regionTips, radius, regionAngleDeg, mesh)) continue;
                         if (emitted.some((other) => Math.hypot(other.x - m.contact.x, other.y - m.contact.y) < 0.75)) continue;
                         if (mesh && !hasSolidSurfaceBridge(mesh, c, m.contact)) continue;
                         claimedMicros.add(m.id);
@@ -1134,7 +1149,7 @@ export function buildGapFillCandidates(
         // uncovered point, corners included because the arc walk visits them.
         const loops = region.perimeterLoops;
         const spacingMm = Math.max(1.2, radius * 1.1);
-        const shallow = (region.overhangAngleDeg ?? 0) <= 15;
+        const regionAngle = region.overhangAngleDeg ?? 0;
         const addPoint = (point: { x: number; y: number; z: number }, suffix: string): void => {
             emitted.push(point);
             out.push({
@@ -1160,7 +1175,7 @@ export function buildGapFillCandidates(
                 for (const point of sampleLoopByArc(loop, spacingMm)) {
                     if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
                     const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
-                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow, mesh)) continue;
+                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, regionAngle, mesh)) continue;
                     if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;
                     if (isWallBackedPoint(point)) continue;
                     addPoint(point, 'perim');

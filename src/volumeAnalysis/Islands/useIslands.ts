@@ -1889,8 +1889,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setDraftMinimaK(2);
   }, []);
 
+  const showSlenderOverlay = Boolean(autoSupportSettings.debugSlenderProtrusionOverlay);
+  const slenderSelfSupportAngleDeg = autoSupportSettings.overhangSelfSupportAngleDeg ?? 45;
   const slenderPaintTriangleIds = useMemo<Uint32Array>(() => {
-    if (!geom || !subVolumeBranches || subVolumeBranches.length === 0) {
+    if (!showSlenderOverlay || !geom || !subVolumeBranches || subVolumeBranches.length === 0) {
       return new Uint32Array(0);
     }
     const g = geom.geometry;
@@ -1909,11 +1911,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     posedMesh.matrixAutoUpdate = false;
     posedMesh.matrix.copy(posedMatrix);
     posedMesh.matrixWorld.copy(posedMatrix);
-    const selfSupportAngleDeg = getSettings().autoSupport?.overhangSelfSupportAngleDeg ?? 45;
     return extractSlenderProtrusionPaintTriangles(posedMesh, subVolumeBranches, {
-      selfSupportAngleDeg,
+      selfSupportAngleDeg: slenderSelfSupportAngleDeg,
     });
-  }, [geom, subVolumeBranches, transform]);
+  }, [showSlenderOverlay, geom, subVolumeBranches, transform, slenderSelfSupportAngleDeg]);
 
   return {
     scanning,

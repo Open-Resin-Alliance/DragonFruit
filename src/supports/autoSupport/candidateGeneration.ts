@@ -495,6 +495,8 @@ export function isTrivialWallBackedOverhangLedge(
         const len = Math.hypot(n.x, n.y, n.z);
         angleDeg = len > 1e-6 ? (Math.acos(Math.min(1, Math.abs(n.z) / len)) * 180) / Math.PI : 0;
     }
+    const maxTrivialAreaMm2 = (angleDeg ?? 0) <= 25 ? 3.0 : 5.0;
+    if ((island.areaMm2 ?? 0) >= maxTrivialAreaMm2) return false;
     const wLedge = policy.maxSelfSupportingLedgeMm(angleDeg ?? 0);
     if (!(wLedge > 0)) return false;
 

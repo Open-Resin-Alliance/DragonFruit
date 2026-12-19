@@ -829,6 +829,16 @@ export function shouldUseDensityGrid(
         && ((island.areaMm2 ?? 0) >= 2.0 || major >= 2.0)) {
         return true;
     }
+    if (!island.interior
+        && !island.steepFlat
+        && (island.overhangAngleDeg ?? 0) <= 45
+        && voxels !== undefined && voxels.count > 1
+        && (
+            (island.areaMm2 ?? 0) >= Math.max(2.5, settings.gridAreaThresholdMm2 * 0.5)
+            || major >= Math.max(2.5, 1.1 * Math.sqrt(Math.max(0, settings.gridAreaThresholdMm2)))
+        )) {
+        return true;
+    }
     // Any overhang spanning at least the scaled threshold span (3mm at default
     // gridAreaThresholdMm2=4; scales with sqrt(gridAreaThresholdMm2) so higher
     // thresholds keep compact ribs/pads on the discrete path) gets perimeter sampling.
@@ -1212,6 +1222,14 @@ export function generateGridCandidates(
         const isCompactNearPlate = nearPlateFlat && (island.areaMm2 ?? 0) <= 64;
         if (isCompactNearPlate) {
             spacing = Math.max(1.8, Math.min(spacing * 0.9, 2.4));
+        } else if (
+            !island.interior
+            && !island.steepFlat
+            && (island.overhangAngleDeg ?? 0) <= 35
+            && (island.areaMm2 ?? 0) <= 25
+        ) {
+            const shallowCompactCap = 2.2 * Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5) / 10);
+            spacing = Math.max(1.5, Math.min(spacing, shallowCompactCap));
         }
 
         const voxels = island.contactVoxels;

@@ -129,6 +129,8 @@ export interface AutoSupportSettings {
      *  instead of the voxel blue. Off by default: a merged cluster reads as an
      *  ordinary island unless the clustering itself is being inspected. */
     debugConsolidatedIslandTint: boolean;
+    /** Debug: highlight slender protrusions on the model surface in the overhang overlay (default off). */
+    debugSlenderProtrusionOverlay: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -206,6 +208,7 @@ export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSupportOriginColors',
     'debugSkipAutoBracing',
     'debugConsolidatedIslandTint',
+    'debugSlenderProtrusionOverlay',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -321,6 +324,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         debugSupportOriginColors: false,
         debugSkipAutoBracing: false,
         debugConsolidatedIslandTint: false,
+        debugSlenderProtrusionOverlay: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
@@ -377,6 +381,10 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         debugConsolidatedIslandTint: normalizeBoolean(
             source.debugConsolidatedIslandTint,
             defaults.debugConsolidatedIslandTint,
+        ),
+        debugSlenderProtrusionOverlay: normalizeBoolean(
+            source.debugSlenderProtrusionOverlay,
+            defaults.debugSlenderProtrusionOverlay,
         ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(
@@ -692,9 +700,11 @@ export function selectIslandsForPlacement(
 
         if (island.source === 'overhang') {
             if (!island.steepFlat && !policy.supportAllIslands && policy.suppressTrivialOverhangLedges) {
+                const maxTrivialAreaMm2 = (island.overhangAngleDeg ?? 0) <= 25 ? 3.0 : 5.0;
                 const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
                 if (
-                    wLedge > 0
+                    (island.areaMm2 ?? 0) < maxTrivialAreaMm2
+                    && wLedge > 0
                     && island.maxCantileverStandoffMm !== undefined
                     && Number.isFinite(island.maxCantileverStandoffMm)
                     && (island.coreBackedFraction ?? 0) >= CORE_BACKED_LEDGE_FRACTION_MIN

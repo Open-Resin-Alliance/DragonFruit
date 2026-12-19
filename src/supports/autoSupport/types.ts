@@ -190,6 +190,15 @@ export interface ForestReport {
         mergeRefusals: Partial<Record<string, number>>;
         /** Candidates the grid refused and the fallback then placed without it. */
         gridFallbacks: number;
+        /** Top overhang regions (by area) with their classification and placement status. */
+        overhangSummary?: Array<{
+            id: string;
+            areaMm2: number;
+            angleDeg: number;
+            zMm: number;
+            status: string;
+            standoffMm?: number;
+        }>;
         /** Trunk-build failures retried as wide fans after gap-fill. */
         trunkErrorRetries?: { attempted: number; rescued: number };
         /** Why consolidation (chunk fanning) refused candidates — sameZ means

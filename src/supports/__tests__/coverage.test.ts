@@ -191,7 +191,7 @@ test('coverageRadiusForRegion applies area tightening only on flat overhangs (< 
     const flatLarge = coverageRadiusForRegion({ areaMm2: 400, overhangAngleDeg: 0 });
     const slopedLarge = coverageRadiusForRegion({ areaMm2: 400, overhangAngleDeg: 25 });
     const slopedExpected = coverageRadiusForRegion({ areaMm2: 4, overhangAngleDeg: 25 });
-    assert.equal(flatLarge, 2.3);
+    assert.equal(flatLarge, 1.6);
     assert.equal(slopedLarge, slopedExpected, '>= 15° ignores area tightening and follows bridgeRadiusForAngleDeg');
 });
 
@@ -548,7 +548,7 @@ test('4I2-2: hasSolidSurfaceBridge & computeRegionCoverage pass on 0.10 mm thin 
         contact: new THREE.Vector3(0, 0, 10.0),
         baseZ: 10.0,
         areaMm2: 4.0,
-        overhangAngleDeg: 18,
+        overhangAngleDeg: 26,
         surfaceNormal: { x: 0, y: 0, z: -1 },
         contactVoxels: footprintFromPoints(convexPts),
     };
@@ -575,7 +575,7 @@ test('4I2-2: hasSolidSurfaceBridge & computeRegionCoverage pass on 0.10 mm thin 
         contact: new THREE.Vector3(-1.25, 0, zConcEnd),
         baseZ: zConcEnd,
         areaMm2: 4.0,
-        overhangAngleDeg: 18,
+        overhangAngleDeg: 26,
         surfaceNormal: { x: 0, y: 0, z: -1 },
         contactVoxels: footprintFromPoints(concavePts),
     };

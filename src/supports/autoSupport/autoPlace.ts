@@ -7211,6 +7211,13 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         if ((d.gridFallbacks ?? 0) > 0) {
             lines.push(`  Grid fallbacks: ${d.gridFallbacks} — the lattice could not serve these tips, so they were placed without it`);
         }
+        if (d.overhangSummary && d.overhangSummary.length > 0) {
+            lines.push(`  Overhang regions (${d.overhangSummary.length}):`);
+            for (const o of d.overhangSummary) {
+                const standoff = o.standoffMm !== undefined ? ` · standoff ${o.standoffMm.toFixed(2)}mm` : '';
+                lines.push(`    ${o.id} ${o.areaMm2.toFixed(2)}mm² ${o.angleDeg.toFixed(0)}° Z${o.zMm.toFixed(1)} [${o.status}${standoff}]`);
+            }
+        }
         if (d.tractionOptimization) {
             const tr = d.tractionOptimization;
             lines.push(
@@ -12816,6 +12823,33 @@ export function computeAutoSupportPlan(
                         augmentedPlaced: forceBudgetAugmentedPlaced,
                     },
                 } : {}),
+                overhangSummary: (() => {
+                    const baseIds = new Set(baseIslandsToCover.map((i) => i.id));
+                    const eligibleIds = new Set(eligible.map((i) => i.id));
+                    return islands
+                        .filter((i) => i.source === 'overhang')
+                        .sort((a, b) => (b.areaMm2 ?? 0) - (a.areaMm2 ?? 0))
+                        .slice(0, 12)
+                        .map((i) => {
+                            const status = !baseIds.has(i.id)
+                                ? 'steep_skipped'
+                                : policySuppressedIds.has(i.id)
+                                    ? 'suppressed'
+                                    : i.interior
+                                        ? 'interior'
+                                        : eligibleIds.has(i.id)
+                                            ? 'grid'
+                                            : 'single';
+                            return {
+                                id: i.id,
+                                areaMm2: i.areaMm2 ?? 0,
+                                angleDeg: i.overhangAngleDeg ?? 0,
+                                zMm: i.baseZ,
+                                status,
+                                ...(i.maxCantileverStandoffMm !== undefined ? { standoffMm: i.maxCantileverStandoffMm } : {}),
+                            };
+                        });
+                })(),
             };
             // Report only: what a deficit budget would add and cull, in mm² of
             // unsupported surface. Nothing here changes the forest.
