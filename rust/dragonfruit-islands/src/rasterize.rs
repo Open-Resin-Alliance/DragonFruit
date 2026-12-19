@@ -90,17 +90,14 @@ pub fn rasterize_for_island_scan(
     use rayon::prelude::*;
     let masks: Vec<RleMask> = (0..num_layers)
         .into_par_iter()
-        .map(|l| {
+        .map_init(Vec::new, |bucket_tris, l| {
             // Match TS: z = zOffset + (idx + 1) * layerHeight + 1e-6
             let z = bbox_min_z + (l as f64 + 1.0) * layer_height_mm + 1e-6;
 
-            // Slice & rasterize only triangles from this Z-bucket
-            let bucket_tris: Vec<&Triangle> = z_buckets[l]
-                .iter()
-                .map(|&ti| &triangles[ti as usize])
-                .collect();
+            bucket_tris.clear();
+            bucket_tris.extend(z_buckets[l].iter().map(|&ti| &triangles[ti as usize]));
             rasterize_triangles_for_island_scan(
-                &bucket_tris,
+                bucket_tris,
                 z,
                 grid_width,
                 grid_height,

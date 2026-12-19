@@ -124,7 +124,9 @@ export function runSupportAnalysis(
     const tensileStrengthMpa = payload.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA;
 
     onProgress?.({ phase: 'Sampling layers', done: 0, total: 1 });
-    const profile = mesh ? getCachedRepresentativeLayers(mesh, layerHeightMm) : undefined;
+    const profile = mesh
+        ? getCachedRepresentativeLayers(mesh, layerHeightMm, undefined, { includeGrowth: false })
+        : undefined;
     onProgress?.({ phase: 'Sampling layers', done: 1, total: 1 });
 
     onProgress?.({ phase: 'Building support graph', done: 0, total: 1 });

@@ -244,24 +244,39 @@ export function solveStefanFieldFromSegments(
     const ny = Math.min(STEFAN_MAX_GRID_DIM, Math.max(5, Math.ceil(spanY / cellMm) + 4));
     const total = nx * ny;
     const solid = new Uint8Array(total);
-    const crossings: number[] = [];
 
-    // Exact half-open scanline polygon fill per row.
-    for (let j = 1; j < ny - 1; j++) {
-        const y = minY + (j + 0.5) * cellMm;
-        crossings.length = 0;
-        for (let s = 0; s < segCount; s++) {
-            const y0 = segments[s * 4 + 1];
-            const y1 = segments[s * 4 + 3];
+    // Segment-first row-bucketed half-open scanline polygon fill.
+    const rowCrossings: number[][] = Array.from({ length: ny }, () => []);
+    for (let s = 0; s < segCount; s++) {
+        const y0 = segments[s * 4 + 1];
+        const y1 = segments[s * 4 + 3];
+        if (y0 === y1) continue;
+        const x0 = segments[s * 4];
+        const x1 = segments[s * 4 + 2];
+        const yLo = y0 < y1 ? y0 : y1;
+        const yHi = y0 < y1 ? y1 : y0;
+        const jStart = Math.max(1, Math.floor((yLo - minY) / cellMm - 0.5) - 1);
+        const jEnd = Math.min(ny - 2, Math.ceil((yHi - minY) / cellMm - 0.5) + 1);
+        const slope = (x1 - x0) / (y1 - y0);
+        for (let j = jStart; j <= jEnd; j++) {
+            const y = minY + (j + 0.5) * cellMm;
             if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
-                const x0 = segments[s * 4];
-                const x1 = segments[s * 4 + 2];
-                const t = (y - y0) / (y1 - y0);
-                crossings.push(x0 + t * (x1 - x0));
+                rowCrossings[j].push(x0 + (y - y0) * slope);
             }
         }
+    }
+    for (let j = 1; j < ny - 1; j++) {
+        const crossings = rowCrossings[j];
         if (crossings.length < 2) continue;
-        crossings.sort((a, b) => a - b);
+        if (crossings.length === 2) {
+            if (crossings[0] > crossings[1]) {
+                const tmp = crossings[0];
+                crossings[0] = crossings[1];
+                crossings[1] = tmp;
+            }
+        } else {
+            crossings.sort((a, b) => a - b);
+        }
         const rowOffset = j * nx;
         for (let c = 0; c + 1 < crossings.length; c += 2) {
             const xStart = crossings[c];
@@ -275,18 +290,21 @@ export function solveStefanFieldFromSegments(
     }
 
     // Collect interior solid indices once so Red-Black SOR touches only solid cells.
-    const redIdx: number[] = [];
-    const blackIdx: number[] = [];
+    const halfCap = (total >> 1) + 2;
+    const redIdx = new Int32Array(halfCap);
+    let redLen = 0;
+    const blackIdx = new Int32Array(halfCap);
+    let blackLen = 0;
     for (let j = 1; j < ny - 1; j++) {
         const rowOffset = j * nx;
         for (let i = 1; i < nx - 1; i++) {
             const idx = rowOffset + i;
             if (!solid[idx]) continue;
-            if (((i + j) & 1) === 0) redIdx.push(idx);
-            else blackIdx.push(idx);
+            if (((i + j) & 1) === 0) redIdx[redLen++] = idx;
+            else blackIdx[blackLen++] = idx;
         }
     }
-    const solidCount = redIdx.length + blackIdx.length;
+    const solidCount = redLen + blackLen;
     if (solidCount === 0) return undefined;
 
     const pressure = new Float32Array(total);
@@ -297,12 +315,12 @@ export function solveStefanFieldFromSegments(
     const oneMinusOmega = 1 - omega;
 
     for (let iter = 0; iter < STEFAN_SOR_ITERATIONS; iter++) {
-        for (let r = 0; r < redIdx.length; r++) {
+        for (let r = 0; r < redLen; r++) {
             const idx = redIdx[r];
             const gs = (pressure[idx - 1] + pressure[idx + 1] + pressure[idx - nx] + pressure[idx + nx] + h2) * invDiag;
             pressure[idx] = oneMinusOmega * pressure[idx] + omega * gs;
         }
-        for (let b = 0; b < blackIdx.length; b++) {
+        for (let b = 0; b < blackLen; b++) {
             const idx = blackIdx[b];
             const gs = (pressure[idx - 1] + pressure[idx + 1] + pressure[idx - nx] + pressure[idx + nx] + h2) * invDiag;
             pressure[idx] = oneMinusOmega * pressure[idx] + omega * gs;
@@ -311,12 +329,12 @@ export function solveStefanFieldFromSegments(
 
     let sumP = 0;
     let peakP = 0;
-    for (let r = 0; r < redIdx.length; r++) {
+    for (let r = 0; r < redLen; r++) {
         const p = pressure[redIdx[r]];
         sumP += p;
         if (p > peakP) peakP = p;
     }
-    for (let b = 0; b < blackIdx.length; b++) {
+    for (let b = 0; b < blackLen; b++) {
         const p = pressure[blackIdx[b]];
         sumP += p;
         if (p > peakP) peakP = p;
@@ -952,7 +970,7 @@ export function isCavityBakedInMesh(
 export function extractRepresentativeLayers(
     mesh: THREE.Mesh | undefined | null,
     planeCountOverride?: number,
-    options?: { layerHeightMm?: number; cavityMesh?: THREE.Mesh },
+    options?: { layerHeightMm?: number; cavityMesh?: THREE.Mesh; includeGrowth?: boolean },
 ): RepresentativeLayerProfile {
     const world = transformWorldMeshTriangles(mesh, false);
     if (!world) {
@@ -982,10 +1000,9 @@ export function extractRepresentativeLayers(
 
     const planeZ = new Float64Array(planeCount);
     const signedArea2 = new Float64Array(planeCount);
-    const occSets: Array<Set<number>> = new Array(planeCount);
+    const layerIoU = new Float64Array(planeCount);
     for (let k = 0; k < planeCount; k++) {
         planeZ[k] = zStart + k * zStep;
-        occSets[k] = new Set<number>();
     }
 
     const sliceSegments = sliceWorldMeshAtPlanes(world, planeZ, { zStart, zEnd, invStep });
@@ -1019,27 +1036,84 @@ export function extractRepresentativeLayers(
             }
         }
     }
-    for (let k = 0; k < planeCount; k++) {
-        const segs = sliceSegments[k];
-        const occ = occSets[k];
-        let area2 = 0;
-        for (let s = 0; s + 3 < segs.length; s += 4) {
-            const px = segs[s];
-            const py = segs[s + 1];
-            const qx = segs[s + 2];
-            const qy = segs[s + 3];
-            area2 += px * qy - qx * py;
-            const segLen = Math.hypot(qx - px, qy - py);
-            const steps = Math.max(1, Math.ceil(segLen / LAYER_IOU_CELL_MM));
-            for (let step = 0; step <= steps; step++) {
-                const f = step / steps;
-                occ.add(packCell(
-                    Math.round((px + (qx - px) * f) / LAYER_IOU_CELL_MM),
-                    Math.round((py + (qy - py) * f) / LAYER_IOU_CELL_MM),
-                ));
+    const iouMinX = unbakedCavityWorld ? Math.min(minX, unbakedCavityWorld.bounds.minX) : minX;
+    const iouMaxX = unbakedCavityWorld ? Math.max(maxX, unbakedCavityWorld.bounds.maxX) : maxX;
+    const iouMinY = unbakedCavityWorld ? Math.min(minY, unbakedCavityWorld.bounds.minY) : minY;
+    const iouMaxY = unbakedCavityWorld ? Math.max(maxY, unbakedCavityWorld.bounds.maxY) : maxY;
+    const gridMinIx = Math.floor(iouMinX / LAYER_IOU_CELL_MM) - 1;
+    const gridMaxIx = Math.ceil(iouMaxX / LAYER_IOU_CELL_MM) + 1;
+    const gridMinIy = Math.floor(iouMinY / LAYER_IOU_CELL_MM) - 1;
+    const gridMaxIy = Math.ceil(iouMaxY / LAYER_IOU_CELL_MM) + 1;
+    const gridW = gridMaxIx - gridMinIx + 1;
+    const gridH = gridMaxIy - gridMinIy + 1;
+
+    if (gridW > 0 && gridH > 0 && gridW * gridH <= 2_000_000) {
+        // Generation-stamped grid avoids allocating one Set per sampled plane.
+        const stamp = new Int32Array(gridW * gridH);
+        let prevCount = 0;
+        for (let k = 0; k < planeCount; k++) {
+            const segs = sliceSegments[k];
+            const curStamp = k + 1;
+            const prevStamp = k;
+            let curCount = 0;
+            let interCount = 0;
+            let area2 = 0;
+            for (let s = 0; s + 3 < segs.length; s += 4) {
+                const px = segs[s];
+                const py = segs[s + 1];
+                const qx = segs[s + 2];
+                const qy = segs[s + 3];
+                area2 += px * qy - qx * py;
+                const segLen = Math.hypot(qx - px, qy - py);
+                const steps = Math.max(1, Math.ceil(segLen / LAYER_IOU_CELL_MM));
+                for (let step = 0; step <= steps; step++) {
+                    const f = step / steps;
+                    const ix = Math.round((px + (qx - px) * f) / LAYER_IOU_CELL_MM) - gridMinIx;
+                    const iy = Math.round((py + (qy - py) * f) / LAYER_IOU_CELL_MM) - gridMinIy;
+                    if (ix >= 0 && ix < gridW && iy >= 0 && iy < gridH) {
+                        const idx = iy * gridW + ix;
+                        const prev = stamp[idx];
+                        if (prev !== curStamp) {
+                            if (k > 0 && prev === prevStamp) interCount++;
+                            stamp[idx] = curStamp;
+                            curCount++;
+                        }
+                    }
+                }
             }
+            signedArea2[k] = area2;
+            if (k > 0) {
+                const union = prevCount + curCount - interCount;
+                layerIoU[k] = union === 0 ? 1 : interCount / union;
+            }
+            prevCount = curCount;
         }
-        signedArea2[k] = area2;
+    } else {
+        let prevOcc: Set<number> | null = null;
+        for (let k = 0; k < planeCount; k++) {
+            const segs = sliceSegments[k];
+            const occ = new Set<number>();
+            let area2 = 0;
+            for (let s = 0; s + 3 < segs.length; s += 4) {
+                const px = segs[s];
+                const py = segs[s + 1];
+                const qx = segs[s + 2];
+                const qy = segs[s + 3];
+                area2 += px * qy - qx * py;
+                const segLen = Math.hypot(qx - px, qy - py);
+                const steps = Math.max(1, Math.ceil(segLen / LAYER_IOU_CELL_MM));
+                for (let step = 0; step <= steps; step++) {
+                    const f = step / steps;
+                    occ.add(packCell(
+                        Math.round((px + (qx - px) * f) / LAYER_IOU_CELL_MM),
+                        Math.round((py + (qy - py) * f) / LAYER_IOU_CELL_MM),
+                    ));
+                }
+            }
+            signedArea2[k] = area2;
+            if (prevOcc) layerIoU[k] = setIoU(occ, prevOcc);
+            prevOcc = occ;
+        }
     }
 
     const areas = new Float64Array(planeCount);
@@ -1105,7 +1179,7 @@ export function extractRepresentativeLayers(
     for (let k = 1; k < planeCount; k++) {
         const maxA = Math.max(areas[k], areas[k - 1], 1.0);
         const relDelta = Math.abs(areas[k] - areas[k - 1]) / maxA;
-        const iou = setIoU(occSets[k], occSets[k - 1]);
+        const iou = layerIoU[k];
         const coherent = iou >= LAYER_COHERENCE_IOU_MIN && relDelta <= LAYER_COHERENCE_AREA_DELTA_MAX;
         if (!coherent) {
             flushCluster(k - 1);
@@ -1165,6 +1239,10 @@ export function extractRepresentativeLayers(
         }
     }
 
+    const includeGrowth = options?.includeGrowth ?? true;
+    if (!includeGrowth) {
+        return { layers, samples, peakAreaMm2, sampledPlaneCount: planeCount };
+    }
     const growthResult = buildLayerGrowth(planeZ, areas, sliceSegments, { minX, minY, maxX, maxY });
     return growthResult.growth.length > 0
         ? {

@@ -298,6 +298,20 @@ export function rigidTransformCachedIslandScan(
           ...o.footprint,
           originX: o.footprint.originX + dx,
           originY: o.footprint.originY + dy,
+          ...(o.footprint.sparseXyz && o.footprint.sparseXyz.length >= 3
+            ? {
+                sparseXyz: (() => {
+                  const src = o.footprint.sparseXyz!;
+                  const out = new Array<number>(src.length);
+                  for (let i = 0; i + 2 < src.length; i += 3) {
+                    out[i] = src[i] + dx;
+                    out[i + 1] = src[i + 1] + dy;
+                    out[i + 2] = src[i + 2];
+                  }
+                  return out;
+                })(),
+              }
+            : {}),
         },
         ...(o.perimeterLoops
           ? {

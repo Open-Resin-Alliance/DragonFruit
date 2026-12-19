@@ -25,9 +25,11 @@ export interface FootprintMask {
   originY: number;
   pxMm: number;
   /** Row-major pixels (1 = inside the projected region). */
-  data: number[];
+  data?: number[];
   /** Row-major surface Z (mm) on the region's own triangles (parallel to data). */
-  surfaceZ: number[];
+  surfaceZ?: number[];
+  /** Sparse solid-only `[x, y, z, ...]` samples packed for IPC transport. */
+  sparseXyz?: number[];
 }
 
 export interface OverhangRegion {

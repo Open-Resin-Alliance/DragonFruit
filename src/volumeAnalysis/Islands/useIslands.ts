@@ -319,30 +319,53 @@ export function mergeOverhangResults(
  * against the exact region shape.
  */
 export function overhangRegionToIsland(region: OverhangRegion, i: number): DetectedIsland {
-  const { width, height, originX, originY, pxMm, data, surfaceZ } = region.footprint;
-  const contactVoxels = new VoxelFootprintBuilder(Math.min(width * height, 4096), true);
-  let bestIdx = -1;
+  const { width, height, originX, originY, pxMm, data, surfaceZ, sparseXyz } = region.footprint;
+  let contactVoxels: VoxelFootprintBuilder;
+  let hasBest = false;
+  let bestX = 0;
+  let bestY = 0;
   let bestZ = Infinity;
-  for (let row = 0; row < height; row++) {
-    for (let col = 0; col < width; col++) {
-      const idx = row * width + col;
-      if (data[idx]) {
-        const x = originX + (col + 0.5) * pxMm;
-        const y = originY + (row + 0.5) * pxMm;
-        const z = surfaceZ[idx];
-        contactVoxels.push(x, y, z);
-        if (Number.isFinite(z) && z < bestZ) {
-          bestZ = z;
-          bestIdx = idx;
+  if (sparseXyz && sparseXyz.length >= 3) {
+    contactVoxels = new VoxelFootprintBuilder(Math.max(Math.floor(sparseXyz.length / 3), 16), true);
+    for (let k = 0; k + 2 < sparseXyz.length; k += 3) {
+      const x = sparseXyz[k];
+      const y = sparseXyz[k + 1];
+      const z = sparseXyz[k + 2];
+      contactVoxels.push(x, y, z);
+      if (Number.isFinite(z) && z < bestZ) {
+        bestZ = z;
+        bestX = x;
+        bestY = y;
+        hasBest = true;
+      }
+    }
+  } else {
+    contactVoxels = new VoxelFootprintBuilder(Math.min(width * height, 4096), true);
+    if (data && surfaceZ) {
+      for (let row = 0; row < height; row++) {
+        for (let col = 0; col < width; col++) {
+          const idx = row * width + col;
+          if (data[idx]) {
+            const x = originX + (col + 0.5) * pxMm;
+            const y = originY + (row + 0.5) * pxMm;
+            const z = surfaceZ[idx];
+            contactVoxels.push(x, y, z);
+            if (Number.isFinite(z) && z < bestZ) {
+              bestZ = z;
+              bestX = x;
+              bestY = y;
+              hasBest = true;
+            }
+          }
         }
       }
     }
   }
   // Lowest sampled surface pixel; falls back to the mask centre at
   // region.minZ if the mask or its surface samples are unusable.
-  const contactX = bestIdx >= 0 ? originX + ((bestIdx % width) + 0.5) * pxMm : originX + (width * pxMm) / 2;
-  const contactY = bestIdx >= 0 ? originY + (Math.floor(bestIdx / width) + 0.5) * pxMm : originY + (height * pxMm) / 2;
-  const contactZ = bestIdx >= 0 ? bestZ : region.minZ;
+  const contactX = hasBest ? bestX : originX + (width * pxMm) / 2;
+  const contactY = hasBest ? bestY : originY + (height * pxMm) / 2;
+  const contactZ = hasBest ? bestZ : region.minZ;
   return {
     id: `o${i}`,
     source: 'overhang' as const,

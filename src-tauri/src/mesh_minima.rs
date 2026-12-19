@@ -1008,6 +1008,46 @@ pub struct CombinedIslandScanResult {
 /// `triangleId` in the overhang output indexes the rendered geometry. The three
 /// scans run concurrently on one welded mesh, which is what keeps the combined
 /// command cheaper than three separate passes.
+/// Build slicer triangles directly from an `IndexedMesh` without copying into a flat soup.
+fn triangles_from_indexed_mesh(
+    mesh: &IndexedMesh,
+) -> Vec<dragonfruit_slicing_engine::geometry::Triangle> {
+    use dragonfruit_slicing_engine::geometry::{Triangle, Vec3 as SlicerVec3};
+    let count = mesh.triangle_count();
+    let mut out = Vec::with_capacity(count);
+    for fi in 0..count {
+        let [v0, v1, v2] = mesh.tri_positions(fi as u32);
+        let a = SlicerVec3 { x: v0.x, y: v0.y, z: v0.z };
+        let b = SlicerVec3 { x: v1.x, y: v1.y, z: v1.z };
+        let c = SlicerVec3 { x: v2.x, y: v2.y, z: v2.z };
+        let ux = b.x - a.x;
+        let uy = b.y - a.y;
+        let uz = b.z - a.z;
+        let vx = c.x - a.x;
+        let vy = c.y - a.y;
+        let vz = c.z - a.z;
+        let nx = uy * vz - uz * vy;
+        let ny = uz * vx - ux * vz;
+        out.push(Triangle {
+            a,
+            b,
+            c,
+            z_min: a.z.min(b.z).min(c.z),
+            z_max: a.z.max(b.z).max(c.z),
+            dir_x: ny,
+            dir_y: -nx,
+            fill_wind: if nx > 0.0 { -1 } else { 1 },
+            px_ax: 0.0,
+            px_ay: 0.0,
+            px_bx: 0.0,
+            px_by: 0.0,
+            px_cx: 0.0,
+            px_cy: 0.0,
+        });
+    }
+    out
+}
+
 fn scan_islands_from_mesh(
     app: crate::DragonFruitAppHandle,
     mesh: IndexedMesh,
@@ -1020,6 +1060,7 @@ fn scan_islands_from_mesh(
     overhang_self_support_angle_deg: Option<f32>,
     overhang_px_mm: Option<f32>,
     has_raft: Option<bool>,
+    strip_triangle_centroids: bool,
 ) -> Result<CombinedIslandScanResult, String> {
     let tri_count = mesh.triangle_count();
     let vert_count = mesh.vertex_count();
@@ -1030,25 +1071,29 @@ fn scan_islands_from_mesh(
     let _ = app.emit("island-scan-progress", serde_json::json!({ "done": 5, "total": 100 }));
 
     let bbox = mesh.bbox();
-    let soup = mesh.to_triangle_soup();
-    let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&soup);
+    let triangles = triangles_from_indexed_mesh(&mesh);
+
+    const MAX_SCAN_GRID_DIM: f64 = 1024.0;
+    let span_x = (bbox.max.x as f64 - bbox.min.x as f64).max(0.0);
+    let span_y = (bbox.max.y as f64 - bbox.min.y as f64).max(0.0);
+    let eff_px_mm = px_mm.max(span_x.max(span_y) / MAX_SCAN_GRID_DIM);
 
     let ox = bbox.min.x as f64;
     let oz = -bbox.max.y as f64;
-    let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px_mm).ceil().max(1.0) as i32;
-    let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm).ceil().max(1.0) as i32;
+    let gw = (span_x / eff_px_mm).ceil().max(1.0) as i32;
+    let gh = (span_y / eff_px_mm).ceil().max(1.0) as i32;
     let model_height = bbox.max.z as f64 - bbox.min.z as f64;
     let num_layers = (model_height / layer_height_mm).ceil().max(0.0) as usize;
 
     let connectivity_enum = if connectivity == 4 { Connectivity::Four } else { Connectivity::Eight };
 
     let job = IslandScanJob {
-        px_mm,
+        px_mm: eff_px_mm,
         support_buffer_mm,
         connectivity: connectivity_enum,
         min_island_area_mm2: 0.0001,
         layer_height_mm,
-        grid: GridRef { origin_x: ox, origin_z: oz, width: gw, height: gh, px_mm },
+        grid: GridRef { origin_x: ox, origin_z: oz, width: gw, height: gh, px_mm: eff_px_mm },
         num_layers: num_layers as u32,
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
@@ -1082,7 +1127,7 @@ fn scan_islands_from_mesh(
                 bbox.min.x as f64, bbox.max.x as f64,
                 bbox.min.y as f64, bbox.max.y as f64,
                 bbox.min.z as f64, bbox.max.z as f64,
-                px_mm, layer_height_mm,
+                eff_px_mm, layer_height_mm,
             );
             let rasterize_sec = rasterize_start.elapsed().as_secs_f64();
             log::info!("[islands-combined] Rasterized {} layers in {:.1}s", num_layers, rasterize_sec);
@@ -1228,6 +1273,14 @@ fn scan_islands_from_mesh(
         layer_height_mm,
     );
 
+    for region in &mut overhang_islands {
+        region.footprint.compact_to_sparse();
+        if strip_triangle_centroids {
+            region.triangle_centroids.clear();
+            region.triangle_centroids.shrink_to_fit();
+        }
+    }
+
     log::info!(
         "[islands-combined] Complete: {} voxel islands, {} minima islands, {} overhang regions",
         voxel_islands.len(),
@@ -1280,6 +1333,7 @@ pub async fn scan_islands_from_path(
         let staged_overhang_mesh = staged_overhang_soup
             .as_deref()
             .map(|soup| IndexedMesh::from_triangle_soup(soup, 1e-5));
+        let has_staged_overhang = staged_overhang_mesh.is_some();
         scan_islands_from_mesh(
             app,
             mesh,
@@ -1292,6 +1346,7 @@ pub async fn scan_islands_from_path(
             overhang_self_support_angle_deg,
             overhang_px_mm,
             has_raft,
+            has_staged_overhang,
         )
     })
     .await
@@ -1343,6 +1398,7 @@ pub async fn scan_islands_staged(
             overhang_self_support_angle_deg,
             overhang_px_mm,
             has_raft,
+            true,
         )
     })
     .await
@@ -1370,80 +1426,86 @@ fn snap_to_surface(
     let search_min_z = (raw_z - epsilon) as f64;
     let search_max_z = (raw_z + epsilon) as f64;
 
-    let mut candidates = HashSet::new();
-    if z_range > 1e-5 {
-        let b_start = (((search_min_z - z_min as f64) / z_range as f64)
-            * (num_buckets as f64 - 1.0))
+    let (b_start, b_end) = if z_range > 1e-5 {
+        let s = (((search_min_z - z_min as f64) / z_range as f64) * (num_buckets as f64 - 1.0))
             .floor()
             .max(0.0) as usize;
-        let b_end = (((search_max_z - z_min as f64) / z_range as f64) * (num_buckets as f64 - 1.0))
+        let e = (((search_max_z - z_min as f64) / z_range as f64) * (num_buckets as f64 - 1.0))
             .ceil()
             .min(num_buckets as f64 - 1.0) as usize;
-        for b in b_start..=b_end {
-            for &fi in &z_buckets[b] {
-                candidates.insert(fi);
-            }
-        }
+        (s, e)
     } else {
-        candidates.extend(z_buckets[0].iter().cloned());
-    }
+        (0, 0)
+    };
 
     let ray_down_orig = Vec3::new(raw_x, raw_y, raw_z + epsilon);
     let ray_down_dir = Vec3::new(0.0, 0.0, -1.0);
     let ray_up_orig = Vec3::new(raw_x, raw_y, raw_z - epsilon);
     let ray_up_dir = Vec3::new(0.0, 0.0, 1.0);
 
-    for fi in candidates {
-        let [v0, v1, v2] = mesh.tri_positions(fi);
-        if let Some(t) = ray_triangle_intersect(&ray_down_orig, &ray_down_dir, &v0, &v1, &v2) {
-            if t <= 2.0 * epsilon {
-                let hit_z = ray_down_orig.z - t;
-                let normal = mesh.tri_normal(fi);
-                let is_downward = normal.z < 0.0;
-                let dist_z = (hit_z - raw_z).abs();
-                let replace = match best_hit {
-                    None => true,
-                    Some((_, best_dist)) => {
-                        let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
-                        let best_was_downward = best_normal.z < 0.0;
-                        if is_downward && !best_was_downward {
-                            true
-                        } else if !is_downward && best_was_downward {
-                            false
-                        } else {
-                            dist_z < best_dist
+    for b in b_start..=b_end {
+        for &fi in &z_buckets[b] {
+            let [v0, v1, v2] = mesh.tri_positions(fi);
+            let min_x = v0.x.min(v1.x).min(v2.x);
+            let max_x = v0.x.max(v1.x).max(v2.x);
+            if raw_x < min_x - 1e-4 || raw_x > max_x + 1e-4 {
+                continue;
+            }
+            let min_y = v0.y.min(v1.y).min(v2.y);
+            let max_y = v0.y.max(v1.y).max(v2.y);
+            if raw_y < min_y - 1e-4 || raw_y > max_y + 1e-4 {
+                continue;
+            }
+            if let Some(t) = ray_triangle_intersect(&ray_down_orig, &ray_down_dir, &v0, &v1, &v2) {
+                if t <= 2.0 * epsilon {
+                    let hit_z = ray_down_orig.z - t;
+                    let normal = mesh.tri_normal(fi);
+                    let is_downward = normal.z < 0.0;
+                    let dist_z = (hit_z - raw_z).abs();
+                    let replace = match best_hit {
+                        None => true,
+                        Some((_, best_dist)) => {
+                            let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
+                            let best_was_downward = best_normal.z < 0.0;
+                            if is_downward && !best_was_downward {
+                                true
+                            } else if !is_downward && best_was_downward {
+                                false
+                            } else {
+                                dist_z < best_dist
+                            }
                         }
+                    };
+                    if replace {
+                        best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
+                        best_hit_normal = Some(normal);
                     }
-                };
-                if replace {
-                    best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
-                    best_hit_normal = Some(normal);
                 }
             }
-        }
-        if let Some(t) = ray_triangle_intersect(&ray_up_orig, &ray_up_dir, &v0, &v1, &v2) {
-            if t <= 2.0 * epsilon {
-                let hit_z = ray_up_orig.z + t;
-                let normal = mesh.tri_normal(fi);
-                let is_downward = normal.z < 0.0;
-                let dist_z = (hit_z - raw_z).abs();
-                let replace = match best_hit {
-                    None => true,
-                    Some((_, best_dist)) => {
-                        let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
-                        let best_was_downward = best_normal.z < 0.0;
-                        if is_downward && !best_was_downward {
-                            true
-                        } else if !is_downward && best_was_downward {
-                            false
-                        } else {
-                            dist_z < best_dist
+            if let Some(t) = ray_triangle_intersect(&ray_up_orig, &ray_up_dir, &v0, &v1, &v2) {
+                if t <= 2.0 * epsilon {
+                    let hit_z = ray_up_orig.z + t;
+                    let normal = mesh.tri_normal(fi);
+                    let is_downward = normal.z < 0.0;
+                    let dist_z = (hit_z - raw_z).abs();
+                    let replace = match best_hit {
+                        None => true,
+                        Some((_, best_dist)) => {
+                            let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
+                            let best_was_downward = best_normal.z < 0.0;
+                            if is_downward && !best_was_downward {
+                                true
+                            } else if !is_downward && best_was_downward {
+                                false
+                            } else {
+                                dist_z < best_dist
+                            }
                         }
+                    };
+                    if replace {
+                        best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
+                        best_hit_normal = Some(normal);
                     }
-                };
-                if replace {
-                    best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
-                    best_hit_normal = Some(normal);
                 }
             }
         }

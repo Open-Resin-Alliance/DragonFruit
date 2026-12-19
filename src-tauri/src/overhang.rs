@@ -69,13 +69,51 @@ pub struct FootprintMask {
     pub origin_y: f32,
     pub px_mm: f32,
     /// Row-major pixels (1 = inside the projected region), width×height.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data: Vec<u8>,
     /// Row-major surface Z (mm) on the region's own triangles, parallel to
     /// `data` — the exact face height at each pixel. The placement pipeline
     /// uses this so tips land on the region surface (not whatever other face
     /// happens to be below it on sloped geometry) and the regular
     /// normal-resolution/pathfinding then works unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_z: Vec<f32>,
+    /// Sparse solid-only `[x, y, z, ...]` samples packed for IPC transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse_xyz: Option<Vec<f32>>,
+}
+
+impl FootprintMask {
+    /// Pack occupied pixels into `sparse_xyz` and drop the dense arrays before IPC.
+    pub fn compact_to_sparse(&mut self) {
+        if self.sparse_xyz.is_some() {
+            return;
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 || self.data.len() < w * h || self.surface_z.len() < w * h {
+            return;
+        }
+        let mut sparse = Vec::new();
+        for row in 0..h {
+            let y = self.origin_y + (row as f32 + 0.5) * self.px_mm;
+            let row_off = row * w;
+            for col in 0..w {
+                let idx = row_off + col;
+                if self.data[idx] != 0 {
+                    let x = self.origin_x + (col as f32 + 0.5) * self.px_mm;
+                    sparse.push(x);
+                    sparse.push(y);
+                    sparse.push(self.surface_z[idx]);
+                }
+            }
+        }
+        self.sparse_xyz = Some(sparse);
+        self.data.clear();
+        self.data.shrink_to_fit();
+        self.surface_z.clear();
+        self.surface_z.shrink_to_fit();
+    }
 }
 
 /// A connected patch of overhang triangles — the atomic unit the density
@@ -1211,6 +1249,7 @@ fn build_footprint_mask(
         px_mm: px,
         data,
         surface_z,
+        sparse_xyz: None,
     }
 }
 

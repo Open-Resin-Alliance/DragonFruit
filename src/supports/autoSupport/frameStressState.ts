@@ -192,6 +192,7 @@ const layerProfileCache = new WeakMap<
         cavityUuid: string;
         cavityLinearAndZSig: string;
         layerHeightMm: number | undefined;
+        hasGrowth: boolean;
         profile: RepresentativeLayerProfile;
     }
 >();
@@ -245,7 +246,9 @@ export function getCachedRepresentativeLayers(
     mesh: THREE.Mesh,
     layerHeightMm?: number,
     cavityMesh?: THREE.Mesh,
+    options?: { includeGrowth?: boolean },
 ): RepresentativeLayerProfile {
+    const includeGrowth = options?.includeGrowth ?? true;
     const pose = linearAndZSignature(mesh);
     const geometryUuid = mesh.geometry?.uuid ?? '';
     const cavityUuid = cavityMesh?.geometry?.uuid ?? '';
@@ -258,6 +261,7 @@ export function getCachedRepresentativeLayers(
         && cached.cavityUuid === cavityUuid
         && cached.cavityLinearAndZSig === cavityLinearAndZSig
         && cached.layerHeightMm === layerHeightMm
+        && (!includeGrowth || cached.hasGrowth)
     ) {
         const dx = pose.tx - cached.baseTx;
         const dy = pose.ty - cached.baseTy;
@@ -266,7 +270,7 @@ export function getCachedRepresentativeLayers(
         }
         return shiftProfileXY(cached.profile, dx, dy);
     }
-    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm, cavityMesh });
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm, cavityMesh, includeGrowth });
     layerProfileCache.set(mesh, {
         geometryUuid,
         linearAndZSig: pose.sig,
@@ -275,6 +279,7 @@ export function getCachedRepresentativeLayers(
         cavityUuid,
         cavityLinearAndZSig,
         layerHeightMm,
+        hasGrowth: includeGrowth,
         profile,
     });
     return profile;
