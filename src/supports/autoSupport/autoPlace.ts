@@ -80,6 +80,7 @@ import {
     coverageRadiusForRegion,
     hasSolidSurfaceBridge,
     TIP_COVERAGE_RADIUS_MM,
+    withSolidSurfaceBridgeCache,
 } from './coverage';
 import { sizeParameters, smallIslandTipDiameterMm, presetForArea, modelSizingFactors, RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
 import { computeLoadBudget, type PlacedContact } from './loadBudget';
@@ -8273,6 +8274,7 @@ export function computeAutoSupportPlan(
     resinTensileMpa?: number,
     subVolumeBranches?: SubVolumeBranch[],
 ): AutoSupportPlan | null {
+    return withSolidSurfaceBridgeCache(() => {
     // One derate from the profile's datasheet tensile to the thin-green-section
     // contact break strength, shared by the placement capacities and the force
     // budget. Member bending stress is compared against the bulk tensile
@@ -8602,7 +8604,7 @@ export function computeAutoSupportPlan(
     // will not (see the placement gate below).
     let stabilizationAnchors = 0;
     if (autoSettings.stabilizationEnabled !== false && resolvedMesh) {
-        const anchors = computeStabilizationAnchors(resolvedMesh, { hasRaft, toppleCoverageNeeded });
+        const anchors = computeStabilizationAnchors(resolvedMesh, { hasRaft, toppleCoverageNeeded, poseStability });
         if (anchors.length > 0) {
             const stabilizationCandidates: CandidatePoint[] = anchors.map((a, i) => ({
                 id: `stab-${i}`,
@@ -13637,6 +13639,7 @@ export function computeAutoSupportPlan(
         analytics,
         result,
     };
+    });
 }
 
 /**

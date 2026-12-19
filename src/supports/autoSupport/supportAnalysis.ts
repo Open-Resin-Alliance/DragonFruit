@@ -9,7 +9,7 @@ import { supportBreakStrengthMpa, DEFAULT_RESIN_TENSILE_STRENGTH_MPA } from './g
 import { evaluatePrintability, type PrintabilityReport } from './printability';
 import { measurePoseStability, plateContactsFromStability, posedPositions } from './poseStability';
 import { buildSupportGraph, solveSupportFrameStress, type SupportFrameStressReport } from './supportGraphStress';
-import { evaluateToppleRisk, toppleRiskNeedsCoverage, type ToppleRiskReport } from './toppleRisk';
+import { evaluateToppleRisk, toppleRiskNeedsCoverage, type TopplePlacedTip, type ToppleRiskReport } from './toppleRisk';
 import { FLOATING_Z_THRESHOLD_MM } from './supportStressReport';
 import { normalizeAutoSupportSettings, resolveIslandPlacementPolicy } from './settings';
 import { activeSizingBand } from './parameterSizing';
@@ -88,9 +88,12 @@ export function runSupportAnalysis(
 
     onProgress?.({ phase: 'Stability', done: 0, total: 1 });
     const topple = mesh ? computeLiveToppleRisk(
-        payload.modelId,
         mesh,
         profile,
+        poseStability,
+        payload.baseState,
+        payload.modelId,
+        supportBreakStrengthMpa(tensileStrengthMpa),
         frame.maxTipRockingMm,
         frame.tipCount > 0 || hasContact(payload.baseState),
     ) : null;
@@ -138,26 +141,54 @@ export function runSupportAnalysis(
     return { frame, printability, topple };
 }
 
+function collectTopplePlacedTips(snapshot: SupportState, modelId: string): TopplePlacedTip[] {
+    const tips: TopplePlacedTip[] = [];
+    const addCone = (cone?: { pos?: { x: number; y: number; z: number }; profile?: { contactDiameterMm?: number } }) => {
+        if (!cone?.pos) return;
+        tips.push({ pos: cone.pos, contactDiameterMm: cone.profile?.contactDiameterMm ?? 0.28 });
+    };
+    const addDisk = (disk?: { pos?: { x: number; y: number; z: number }; contactDiameterMm?: number }) => {
+        if (!disk?.pos) return;
+        tips.push({ pos: disk.pos, contactDiameterMm: disk.contactDiameterMm ?? 0.28 });
+    };
+    for (const trunk of Object.values(snapshot.trunks ?? {})) {
+        if (trunk.modelId === modelId) addCone(trunk.contactCone);
+    }
+    for (const branch of Object.values(snapshot.branches ?? {})) {
+        if (branch.modelId === modelId) addCone(branch.contactCone);
+    }
+    for (const leaf of Object.values(snapshot.leaves ?? {})) {
+        if (leaf.modelId === modelId) addCone(leaf.contactCone);
+    }
+    for (const stump of Object.values(snapshot.stumps ?? {})) {
+        if (stump.modelId === modelId) addCone(stump.contactCone);
+    }
+    for (const stick of Object.values(snapshot.sticks ?? {})) {
+        if (stick.modelId !== modelId) continue;
+        addCone(stick.contactConeA);
+        addCone(stick.contactConeB);
+    }
+    for (const twig of Object.values(snapshot.twigs ?? {})) {
+        if (twig.modelId !== modelId) continue;
+        addDisk(twig.contactDiskA);
+        addDisk(twig.contactDiskB);
+    }
+    return tips;
+}
+
 /** The live topple estimate the panel showed: the same mesh/profile inputs,
- *  now available to the worker. */
+ *  reusing `poseStability` so the worker does not measure it twice. */
 function computeLiveToppleRisk(
-    modelId: string,
     mesh: THREE.Mesh,
     profile: Parameters<typeof evaluateToppleRisk>[0]['profile'],
+    poseStability: ReturnType<typeof measurePoseStability> | null,
+    snapshot: SupportState,
+    modelId: string,
+    supportStrengthMpa: number,
     rockingMm: number,
     hasSupports: boolean,
 ): ToppleRiskReport | null {
-    if (!mesh.geometry) return null;
-    const indexAttr = mesh.geometry.getIndex();
-    const hasRaft = getRaftSettingsForModel(modelId).bottomMode !== 'off';
-    const poseStability = measurePoseStability(
-        posedPositions(mesh),
-        indexAttr ? (indexAttr.array as ArrayLike<number>) : null,
-        0,
-        0,
-        undefined,
-        hasRaft,
-    );
+    if (!mesh.geometry || !poseStability) return null;
     if (!hasSupports && poseStability.plateZMm > FLOATING_Z_THRESHOLD_MM) {
         return null;
     }
@@ -175,12 +206,16 @@ function computeLiveToppleRisk(
     mesh.updateMatrixWorld();
     const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
         .applyMatrix4(mesh.matrixWorld);
+    const placedTips = collectTopplePlacedTips(snapshot, modelId);
     return evaluateToppleRisk({
         profile,
-        centroid: { x: worldCentroid.x, y: worldCentroid.y },
+        centroid: { x: worldCentroid.x, y: worldCentroid.y, z: worldCentroid.z },
         edge: { point: poseStability.worstEdgePoint, normal: edgeNormal },
         bearingAreaMm2: poseStability.bearingAreaMm2,
         contactDepthMm: poseStability.contactDepthMm,
         frameRockingMm: rockingMm,
+        bearingHull: poseStability.bearingHull,
+        placedTips,
+        supportStrengthMpa,
     });
 }

@@ -623,6 +623,11 @@ interface WorldMeshTriangles {
     bounds: WorldMeshBounds;
 }
 
+const _worldMeshTrianglesCache = new WeakMap<
+    THREE.BufferGeometry,
+    { elements: Float64Array; highPrecision: boolean; version: number; result: WorldMeshTriangles }
+>();
+
 function transformWorldMeshTriangles(
     mesh: THREE.Mesh | undefined | null,
     highPrecision: boolean,
@@ -633,6 +638,22 @@ function transformWorldMeshTriangles(
 
     mesh.updateMatrixWorld(true);
     const m = mesh.matrixWorld.elements;
+    const cached = _worldMeshTrianglesCache.get(mesh.geometry);
+    if (
+        cached
+        && cached.highPrecision === highPrecision
+        && cached.version === (posAttr.version ?? 0)
+        && cached.elements.length === m.length
+    ) {
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+            if (cached.elements[i] !== m[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return cached.result;
+    }
     const m0 = m[0], m1 = m[1], m2 = m[2];
     const m4 = m[4], m5 = m[5], m6 = m[6];
     const m8 = m[8], m9 = m[9], m10 = m[10];
@@ -669,7 +690,7 @@ function transformWorldMeshTriangles(
 
     const index = mesh.geometry.getIndex();
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(vCount / 3);
-    return {
+    const result: WorldMeshTriangles = {
         wx,
         wy,
         wz,
@@ -678,6 +699,13 @@ function transformWorldMeshTriangles(
         triCount,
         bounds: { minX, maxX, minY, maxY, minZ, maxZ },
     };
+    _worldMeshTrianglesCache.set(mesh.geometry, {
+        elements: Float64Array.from(m),
+        highPrecision,
+        version: posAttr.version ?? 0,
+        result,
+    });
+    return result;
 }
 
 export type UniformPlaneSchedule =

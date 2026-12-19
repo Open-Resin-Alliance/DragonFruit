@@ -259,6 +259,10 @@ function findBestBranchConePlacement(args: {
         const polarRad = THREE.MathUtils.degToRad(polarDeg);
         const sinPolar = Math.sin(polarRad);
         const cosPolar = Math.cos(polarRad);
+        const minSurfacePenalty = (1 - cosPolar) * 6.75;
+        if (best.preferred !== null && minSurfacePenalty >= best.preferred.score - 1e-9) {
+            break;
+        }
         const azimuths = polarDeg === 0 ? [0] : BRANCH_SOCKET_AZIMUTH_DEG;
 
         for (const azimuthDeg of azimuths) {
@@ -280,9 +284,19 @@ function findBestBranchConePlacement(args: {
 
             for (const stretch of BRANCH_SOCKET_STRETCH_FACTORS) {
                 const candidateLength = Math.max(nominalLengthMm, nominalLengthMm * stretch);
+                const preExtraLengthMm = Math.max(0, candidateLength - nominalLengthMm);
+                if (
+                    best.preferred !== null
+                    && preSurfacePenalty
+                        + preDesiredPenalty
+                        + preExtraLengthMm * 5.5
+                        + preExtraLengthMm * preExtraLengthMm * 1.6
+                        >= best.preferred.score - 1e-9
+                ) {
+                    break;
+                }
                 const candidateSocket = coneStart.clone().add(axis.clone().multiplyScalar(candidateLength));
                 const lean = coneLeanFromVerticalDeg(tipPos, candidateSocket);
-                const preExtraLengthMm = Math.max(0, candidateLength - nominalLengthMm);
                 const candidateScore = preSurfacePenalty
                     + preDesiredPenalty
                     + candidateSocket.distanceTo(desiredSocket) * 0.95

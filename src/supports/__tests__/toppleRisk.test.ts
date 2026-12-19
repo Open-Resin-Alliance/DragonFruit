@@ -149,3 +149,35 @@ test('toppleRiskNeedsCoverage triggers on pastEdge or adhesion, not elastic rock
     assert.equal(toppleRiskNeedsCoverage({ ...safe, outcome: 'rocking' }), false, 'elastic flex does not gate anti-topple coverage');
     assert.equal(toppleRiskNeedsCoverage({ ...safe, outcome: 'pastEdge', comDepthMm: -1 }), true);
 });
+
+test('placedTips enclosing the COM lift a tilted/lifted pose out of pastEdge and reduce peel moment', () => {
+    const bare = evaluateToppleRisk({
+        profile: unitForceProfile(),
+        centroid: { x: 12, y: 0, z: 10 },
+        edge: EDGE,
+        bearingAreaMm2: 100,
+        contactDepthMm: 5,
+    });
+    assert.equal(bare.outcome, 'pastEdge');
+
+    const supported = evaluateToppleRisk({
+        profile: unitForceProfile(),
+        centroid: { x: 12, y: 0, z: 10 },
+        edge: EDGE,
+        bearingAreaMm2: 100,
+        contactDepthMm: 5,
+        bearingHull: [
+            { x: 0, y: -5 },
+            { x: 10, y: -5 },
+            { x: 10, y: 5 },
+            { x: 0, y: 5 },
+        ],
+        placedTips: [
+            { pos: { x: 16, y: -5, z: 4 }, contactDiameterMm: 0.5 },
+            { pos: { x: 16, y: 5, z: 4 }, contactDiameterMm: 0.5 },
+        ],
+    });
+    assert.ok(supported.comDepthMm > 0, `expected COM inside expanded support hull, got ${supported.comDepthMm}`);
+    assert.equal(supported.outcome, 'adhesionBound');
+    assert.ok(supported.peelMomentNmm < bare.peelMomentNmm, 'tip restoring moments reduce net peel moment');
+});

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { coverageCheckStatus, evaluatePrintability } from '../autoSupport/printability';
+import { coverageCheckStatus, evaluatePrintability, summarizeUnsupportedIslands } from '../autoSupport/printability';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { footprintFromPoints, type VoxelFootprint } from '../../volumeAnalysis/Islands/voxelFootprint';
@@ -357,8 +357,34 @@ test('a sub-material uncovered area stays green while checks pass', () => {
         uncoveredAreaMm2: 0.2,
     } as PrintabilityReport;
     assert.equal(coverageCheckStatus(base), 'ok', '0.2 mm² below the 0.5 mm² material floor is green');
-    assert.equal(coverageCheckStatus({ ...base, uncoveredRegions: 1 }), 'fail');
+    assert.equal(coverageCheckStatus({ ...base, uncoveredRegions: 1 }), 'warn');
+    assert.equal(coverageCheckStatus({ ...base, criticalRegions: 1 }), 'fail');
     assert.equal(coverageCheckStatus({ ...base, deficientRegions: 1 }), 'warn');
     assert.equal(coverageCheckStatus({ ...base, maxFreeSpanMm: 4 }), 'warn');
     assert.equal(coverageCheckStatus({ ...base, verdict: 'critical' }), 'fail');
+});
+
+test('summarizeUnsupportedIslands splits structural, >0.5mm2 voxel, and minor voxel islands and honours exclusions', () => {
+    const islands: DetectedIsland[] = [
+        { id: 'd1', source: 'voxel', class: 'voxelOnly', isDetached: true, contact: new THREE.Vector3(0, 0, 10), baseZ: 10, areaMm2: 0.1 },
+        { id: 'm1', source: 'minima', class: 'minimaOnly', contact: new THREE.Vector3(1, 0, 10), baseZ: 10, areaMm2: 0.1 },
+        { id: 'v-big', source: 'voxel', class: 'voxelOnly', contact: new THREE.Vector3(2, 0, 10), baseZ: 10, areaMm2: 0.8 },
+        { id: 'v-min', source: 'voxel', class: 'voxelOnly', contact: new THREE.Vector3(3, 0, 10), baseZ: 10, areaMm2: 0.25 },
+        { id: 'o1', source: 'overhang', contact: new THREE.Vector3(4, 0, 10), baseZ: 10, areaMm2: 5 },
+    ];
+    const full = summarizeUnsupportedIslands(islands);
+    assert.equal(full.detached, 1);
+    assert.equal(full.minima, 1);
+    assert.equal(full.structuralCritical, 2);
+    assert.equal(full.largeResidualVoxel, 1);
+    assert.equal(full.minorResidualVoxel, 1);
+    assert.equal(full.critical, 3);
+    assert.equal(full.total, 4);
+    assert.equal(full.maxResidualVoxelAreaMm2, 0.8);
+
+    const filtered = summarizeUnsupportedIslands(islands, { excludedIslandIds: ['d1', 'v-big'] });
+    assert.equal(filtered.detached, 0);
+    assert.equal(filtered.largeResidualVoxel, 0);
+    assert.equal(filtered.minorResidualVoxel, 1);
+    assert.equal(filtered.total, 2);
 });

@@ -2,6 +2,7 @@ import {
     HIGH_LEVERAGE_SPAN_MM,
     type PrintabilityReport,
     type PrintabilityRegion,
+    type UnsupportedIslandBreakdown,
 } from './printability';
 import type { SupportFrameStressReport } from './supportGraphStress';
 import { planStressActions } from './stressActions';
@@ -19,6 +20,8 @@ export type SupportStressPrimaryIssue =
     | 'overloadedSupports'
     | 'uncoveredOverhangs'
     | 'unsupportedIslands'
+    | 'largeVoxelIslands'
+    | 'minorVoxelIslands'
     | 'pastBearingEdge'
     | 'highLoad'
     | 'rocking'
@@ -48,6 +51,25 @@ export interface SupportStressReportInput {
      * that is unsupported; this is the count, so either one alone is a failure.
      */
     unsupportedIslands?: number;
+    /** Optional categorized breakdown separating detached/minima, >0.5mm² voxel, and minor voxel islands. */
+    islandBreakdown?: UnsupportedIslandBreakdown;
+}
+
+const GRAZING_RESIDUAL_MAX_AREA_MM2 = 0.01;
+const GRAZING_RESIDUAL_MAX_UNCOVERED_FRACTION = 0.01;
+
+export function isGrazingSubPixelResidualOnly(input: SupportStressReportInput): boolean {
+    const b = input.islandBreakdown;
+    if (!b || b.structuralCritical > 0 || b.largeResidualVoxel > 0) return false;
+    if (b.maxResidualVoxelAreaMm2 === undefined || b.maxResidualVoxelAreaMm2 >= GRAZING_RESIDUAL_MAX_AREA_MM2) {
+        return false;
+    }
+    if (!input.printability) return false;
+    return input.printability.uncoveredFraction <= GRAZING_RESIDUAL_MAX_UNCOVERED_FRACTION;
+}
+
+export function isElasticRockingSummary(summary: SupportStressSummary): boolean {
+    return summary.level === 'ready';
 }
 
 /**
@@ -119,14 +141,34 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
     }
     // Coverage and islands measure the same defect two ways, so whichever the
     // scan reported fails the verdict; the area names the size, the count names
-    // the pieces.
-    if (scanned && (input.unsupportedIslands ?? 0) > 0) {
-        return {
-            level: 'critical',
-            primaryIssue: 'unsupportedIslands',
-            peakUtilizationPct,
-            overloadedCount,
-        };
+    // the pieces. Exempt grazing sub-pixel residuals (< 0.01 mm² at <= 1% uncovered).
+    const grazingSubPixelOnly = isGrazingSubPixelResidualOnly(input);
+    if (scanned) {
+        if (input.islandBreakdown) {
+            if (input.islandBreakdown.structuralCritical > 0) {
+                return {
+                    level: 'critical',
+                    primaryIssue: 'unsupportedIslands',
+                    peakUtilizationPct,
+                    overloadedCount,
+                };
+            }
+            if (input.islandBreakdown.largeResidualVoxel > 0) {
+                return {
+                    level: 'critical',
+                    primaryIssue: 'largeVoxelIslands',
+                    peakUtilizationPct,
+                    overloadedCount,
+                };
+            }
+        } else if ((input.unsupportedIslands ?? 0) > 0 && !grazingSubPixelOnly) {
+            return {
+                level: 'critical',
+                primaryIssue: 'unsupportedIslands',
+                peakUtilizationPct,
+                overloadedCount,
+            };
+        }
     }
 
     if (peakUtilizationPct >= 75) {
@@ -165,6 +207,19 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
         return {
             level: 'attention',
             primaryIssue: 'longSpan',
+            peakUtilizationPct,
+            overloadedCount,
+        };
+    }
+    if (
+        scanned
+        && input.islandBreakdown
+        && input.islandBreakdown.minorResidualVoxel > 0
+        && !grazingSubPixelOnly
+    ) {
+        return {
+            level: 'attention',
+            primaryIssue: 'minorVoxelIslands',
             peakUtilizationPct,
             overloadedCount,
         };
@@ -227,6 +282,25 @@ function primaryIssueSentence(summary: SupportStressSummary, input: SupportStres
             return printability
                 ? `${printability.uncoveredAreaMm2.toFixed(2)}mm² of overhang surface is unsupported (${printability.uncoveredRegions} uncovered region(s)).`
                 : 'Unsupported overhang regions remain.';
+        case 'unsupportedIslands': {
+            const count = input.islandBreakdown?.total ?? input.unsupportedIslands ?? 0;
+            return count === 1
+                ? '1 island has no supports.'
+                : `${count} islands have no supports.`;
+        }
+        case 'largeVoxelIslands': {
+            const count = input.islandBreakdown?.residualVoxel ?? input.unsupportedIslands ?? 0;
+            const large = input.islandBreakdown?.largeResidualVoxel ?? 0;
+            return count === 1
+                ? `1 voxel island remains including ${large} >0.5mm²; advise inspection of voxel islands or enable Support All Islands.`
+                : `${count} voxel islands remain including ${large} >0.5mm²; advise inspection of voxel islands or enable Support All Islands.`;
+        }
+        case 'minorVoxelIslands': {
+            const count = input.islandBreakdown?.minorResidualVoxel ?? input.islandBreakdown?.residualVoxel ?? 0;
+            return count === 1
+                ? '1 minor voxel island remains unsupported; low risk'
+                : `${count} minor voxel islands remain unsupported; low risk`;
+        }
         case 'pastBearingEdge':
             return topple
                 ? `Centre of mass sits ${Math.abs(topple.comDepthMm).toFixed(2)}mm past the bearing edge.`
@@ -293,6 +367,13 @@ export function supportStressReportToText(input: SupportStressReportInput): stri
             + `${printability.uncoveredAreaMm2.toFixed(2)}/${printability.totalFootprintAreaMm2.toFixed(1)}mm² uncovered · `
             + `max span ${printability.maxFreeSpanMm.toFixed(1)}mm · `
             + `${printability.deficientRegions} short region(s)`,
+        );
+    }
+    if (scanned && input.islandBreakdown && input.islandBreakdown.total > 0) {
+        const b = input.islandBreakdown;
+        lines.push(
+            `  Islands: ${b.total} unsupported (${b.detached} detached · ${b.minima} minima · `
+            + `${b.residualVoxel} voxel, ${b.largeResidualVoxel} >0.5mm²)`,
         );
     }
     if (frame) {

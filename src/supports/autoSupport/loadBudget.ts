@@ -177,48 +177,96 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
     // Capacity: each placed contact is credited to the island whose footprint it
     // landed on (rarely, to the nearest one within a contact radius).
     const capacityById = new Map<string, number>(withArea.map((island) => [island.id, 0]));
-    for (const contact of contacts) {
-        const cell = cellOf(contact.tip.x, contact.tip.y);
-        let owner: DetectedIsland | null = null;
-        let bestScoreMm = Infinity;
-        for (const island of withArea) {
-            const islandMaxZ = Number.isFinite(island.maxZ) ? (island.maxZ as number) : island.baseZ;
-            if (contact.tip.z > islandMaxZ + 0.35 || contact.tip.z < island.baseZ - 0.50) continue;
-            const cells = cellsById.get(island.id);
-            if (!cells) continue;
-            const distanceMm = cells.has(cell) ? 0 : nearestCellDistanceMm(cells, cell);
-            if (distanceMm > CONTACT_ASSIGNMENT_MM) continue;
-            // A contact belongs to the surface it landed on, not to the platform
-            // under it: plan distance decides, and the island whose Z span
-            // contains the tip breaks ties in favor of the sheet over a co-located speck.
-            const maxZ = Math.max(island.baseZ, island.maxZ ?? island.baseZ);
-            const heightMm = contact.tip.z < island.baseZ
-                ? island.baseZ - contact.tip.z
-                : contact.tip.z > maxZ
-                    ? contact.tip.z - maxZ
-                    : 0;
-            const score = distanceMm + heightMm;
-            const candidateIsOverhang = island.source === 'overhang';
-            const ownerIsTinyNonOverhang =
-                owner !== null && owner.source !== 'overhang' && (owner.areaMm2 ?? 0) <= 0.5;
-            const ownerIsOverhang = owner !== null && owner.source === 'overhang';
-            const candidateIsTinyNonOverhang =
-                !candidateIsOverhang && (island.areaMm2 ?? 0) <= 0.5;
+    if (contacts.length > 0 && withArea.length > 0) {
+        const TIP_HASH_CELL_MM = 2.0;
+        const tipBuckets = new Map<number, number[]>();
+        const tipBucketKey = (bx: number, by: number) => (bx + 32768) * 65536 + (by + 32768);
+        const contactCells = new Array<number>(contacts.length);
+        for (let ci = 0; ci < contacts.length; ci++) {
+            const tip = contacts[ci].tip;
+            contactCells[ci] = cellOf(tip.x, tip.y);
+            const k = tipBucketKey(Math.floor(tip.x / TIP_HASH_CELL_MM), Math.floor(tip.y / TIP_HASH_CELL_MM));
+            let bucket = tipBuckets.get(k);
+            if (!bucket) {
+                bucket = [];
+                tipBuckets.set(k, bucket);
+            }
+            bucket.push(ci);
+        }
 
-            const wins = owner === null
-                || (candidateIsOverhang && ownerIsTinyNonOverhang && score <= bestScoreMm + 0.15)
-                || (!(ownerIsOverhang && candidateIsTinyNonOverhang && bestScoreMm <= score + 0.15)
-                    && score < bestScoreMm);
-            if (wins) {
-                bestScoreMm = score;
-                owner = island;
+        const bestOwnerIdx = new Int32Array(contacts.length).fill(-1);
+        const bestScoreByContact = new Float64Array(contacts.length).fill(Infinity);
+        const bboxMarginMm = CONTACT_ASSIGNMENT_MM + 0.5;
+
+        for (let ri = 0; ri < withArea.length; ri++) {
+            const island = withArea[ri];
+            const cells = cellsById.get(island.id);
+            if (!cells || cells.size === 0) continue;
+            const fp = island.contactVoxels;
+            if (!fp || fp.count === 0) continue;
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (let k = 0; k < fp.count; k++) {
+                const vx = footprintX(fp, k);
+                const vy = footprintY(fp, k);
+                if (vx < minX) minX = vx;
+                if (vx > maxX) maxX = vx;
+                if (vy < minY) minY = vy;
+                if (vy > maxY) maxY = vy;
+            }
+            const islandMaxZ = Number.isFinite(island.maxZ) ? (island.maxZ as number) : island.baseZ;
+            const maxZ = Math.max(island.baseZ, island.maxZ ?? island.baseZ);
+            const candidateIsOverhang = island.source === 'overhang';
+            const candidateIsTinyNonOverhang = !candidateIsOverhang && (island.areaMm2 ?? 0) <= 0.5;
+
+            const bxMin = Math.floor((minX - bboxMarginMm) / TIP_HASH_CELL_MM);
+            const bxMax = Math.floor((maxX + bboxMarginMm) / TIP_HASH_CELL_MM);
+            const byMin = Math.floor((minY - bboxMarginMm) / TIP_HASH_CELL_MM);
+            const byMax = Math.floor((maxY + bboxMarginMm) / TIP_HASH_CELL_MM);
+            for (let bx = bxMin; bx <= bxMax; bx++) {
+                for (let by = byMin; by <= byMax; by++) {
+                    const bucket = tipBuckets.get(tipBucketKey(bx, by));
+                    if (!bucket) continue;
+                    for (let bi = 0; bi < bucket.length; bi++) {
+                        const ci = bucket[bi];
+                        const contact = contacts[ci];
+                        if (contact.tip.z > islandMaxZ + 0.35 || contact.tip.z < island.baseZ - 0.50) continue;
+                        const cell = contactCells[ci];
+                        const distanceMm = cells.has(cell) ? 0 : nearestCellDistanceMm(cells, cell);
+                        if (distanceMm > CONTACT_ASSIGNMENT_MM) continue;
+                        const heightMm = contact.tip.z < island.baseZ
+                            ? island.baseZ - contact.tip.z
+                            : contact.tip.z > maxZ
+                                ? contact.tip.z - maxZ
+                                : 0;
+                        const score = distanceMm + heightMm;
+                        const prevOwnerIdx = bestOwnerIdx[ci];
+                        const owner = prevOwnerIdx >= 0 ? withArea[prevOwnerIdx] : null;
+                        const bestScoreMm = bestScoreByContact[ci];
+                        const ownerIsTinyNonOverhang =
+                            owner !== null && owner.source !== 'overhang' && (owner.areaMm2 ?? 0) <= 0.5;
+                        const ownerIsOverhang = owner !== null && owner.source === 'overhang';
+                        const wins = owner === null
+                            || (candidateIsOverhang && ownerIsTinyNonOverhang && score <= bestScoreMm + 0.15)
+                            || (!(ownerIsOverhang && candidateIsTinyNonOverhang && bestScoreMm <= score + 0.15)
+                                && score < bestScoreMm);
+                        if (wins) {
+                            bestScoreByContact[ci] = score;
+                            bestOwnerIdx[ci] = ri;
+                        }
+                    }
+                }
             }
         }
-        if (!owner) continue;
-        capacityById.set(
-            owner.id,
-            (capacityById.get(owner.id) ?? 0) + capacityFor(contact.preset, areaPerSupportMm2, contact.shaftDiameterMm),
-        );
+        for (let ci = 0; ci < contacts.length; ci++) {
+            const ownerIdx = bestOwnerIdx[ci];
+            if (ownerIdx < 0) continue;
+            const owner = withArea[ownerIdx];
+            const contact = contacts[ci];
+            capacityById.set(
+                owner.id,
+                (capacityById.get(owner.id) ?? 0) + capacityFor(contact.preset, areaPerSupportMm2, contact.shaftDiameterMm),
+            );
+        }
     }
 
     const structureCapacity = capacityFor('structure', areaPerSupportMm2);

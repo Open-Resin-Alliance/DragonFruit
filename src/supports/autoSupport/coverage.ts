@@ -341,6 +341,35 @@ function worldTriNormalFromIndices(
     return true;
 }
 
+export type SolidSurfaceBridgeCache = Map<string, boolean>;
+
+const MAX_SOLID_SURFACE_BRIDGE_CACHE_ENTRIES = 250_000;
+let _activeRunBridgeCache: SolidSurfaceBridgeCache | null = null;
+
+/**
+ * Scope a per-run `hasSolidSurfaceBridge` memo cache so repeated gap-fill,
+ * span, and closure probes do not re-walk a large mesh BVH.
+ */
+export function withSolidSurfaceBridgeCache<T>(
+    fn: (cache: SolidSurfaceBridgeCache) => T,
+    cache?: SolidSurfaceBridgeCache,
+): T {
+    const prev = _activeRunBridgeCache;
+    const active = cache ?? prev ?? new Map<string, boolean>();
+    _activeRunBridgeCache = active;
+    try {
+        return fn(active);
+    } finally {
+        _activeRunBridgeCache = prev;
+    }
+}
+
+export interface SolidSurfaceBridgeOptions {
+    aNormal?: TipPos;
+    bNormal?: TipPos;
+    cache?: SolidSurfaceBridgeCache;
+}
+
 /**
  * True when the chord between `a` and `b` stays connected across a continuous
  * surface (including thin shells and smooth concave/convex arches) or inside
@@ -351,7 +380,7 @@ export function hasSolidSurfaceBridge(
     mesh: THREE.Mesh | undefined,
     a: TipPos,
     b: TipPos,
-    options?: { aNormal?: TipPos; bNormal?: TipPos },
+    options?: SolidSurfaceBridgeOptions,
 ): boolean {
     if (!mesh) return true;
     const ctx = getBridgeMeshContext(mesh);
@@ -401,6 +430,22 @@ export function hasSolidSurfaceBridge(
     const dz = b.z - a.z;
     const L = Math.hypot(dx, dy, dz);
     if (!Number.isFinite(L) || L <= 0.25) return true;
+    const activeCache = options?.cache ?? _activeRunBridgeCache;
+    let memoKey: string | null = null;
+    if (activeCache) {
+        const normTag = hasRefNormal
+            ? `|${Math.round(_bridgeRefNormal.x * 20)},${Math.round(_bridgeRefNormal.y * 20)},${Math.round(_bridgeRefNormal.z * 20)}`
+            : '';
+        memoKey = `${mesh.uuid}|${Math.round(a.x * 4)},${Math.round(a.y * 4)},${Math.round(a.z * 4)}>${Math.round(b.x * 4)},${Math.round(b.y * 4)},${Math.round(b.z * 4)}${normTag}`;
+        const cached = activeCache.get(memoKey);
+        if (cached !== undefined) return cached;
+    }
+    const cacheAndReturn = (value: boolean): boolean => {
+        if (activeCache && memoKey && activeCache.size < MAX_SOLID_SURFACE_BRIDGE_CACHE_ENTRIES) {
+            activeCache.set(memoKey, value);
+        }
+        return value;
+    };
     _bridgeU.set(dx / L, dy / L, dz / L);
 
     const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
@@ -513,10 +558,10 @@ export function hasSolidSurfaceBridge(
             }
         }
 
-        if (!samplePassed) return false;
+        if (!samplePassed) return cacheAndReturn(false);
     }
 
-    return true;
+    return cacheAndReturn(true);
 }
 
 /**

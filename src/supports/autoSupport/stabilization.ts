@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { convexHull2d } from '@/supports/Rafts/Crenelated/geometry/convexHull2d';
-import { measurePoseStability, needsToppleCoverage, posedPositions } from './poseStability';
+import { measurePoseStability, needsToppleCoverage, posedPositions, type PoseStability } from './poseStability';
 
 /**
  * Stabilization: a model that prints fine on its own can still fail because
@@ -71,6 +71,7 @@ export function computeStabilizationAnchors(
         toppleCoverageNeeded?: boolean;
         plateZMm?: number;
         assumeDroppedToPlate?: boolean;
+        poseStability?: PoseStability | null;
     } = {},
 ): StabilizationAnchor[] {
     const geometry = mesh.geometry as THREE.BufferGeometry;
@@ -83,40 +84,17 @@ export function computeStabilizationAnchors(
     if (triCount <= 0) return [];
 
     const e = mesh.matrixWorld.elements;
-    const toX = (x: number, y: number, z: number): number => e[0] * x + e[4] * y + e[8] * z + e[12];
-    const toY = (x: number, y: number, z: number): number => e[1] * x + e[5] * y + e[9] * z + e[13];
-    const toZ = (x: number, y: number, z: number): number => e[2] * x + e[6] * y + e[10] * z + e[14];
+    const e0 = e[0], e1 = e[1], e2 = e[2];
+    const e4 = e[4], e5 = e[5], e6 = e[6];
+    const e8 = e[8], e9 = e[9], e10 = e[10];
+    const e12 = e[12], e13 = e[13], e14 = e[14];
+    const toX = (x: number, y: number, z: number): number => e0 * x + e4 * y + e8 * z + e12;
+    const toY = (x: number, y: number, z: number): number => e1 * x + e5 * y + e9 * z + e13;
+    const toZ = (x: number, y: number, z: number): number => e2 * x + e6 * y + e10 * z + e14;
 
-    // Welded graph: unique world vertices + unique edges, built in one pass
-    // over the triangles alongside the surface-centroid accumulation.
-    const weld = new Map<string, number>();
-    const vx: number[] = [];
-    const vy: number[] = [];
-    const vz: number[] = [];
-    const edges = new Set<string>();
-    const vertexAt = (li: number): number => {
-        const x = positions[li];
-        const y = positions[li + 1];
-        const z = positions[li + 2];
-        const wx = toX(x, y, z);
-        const wy = toY(x, y, z);
-        const wz = toZ(x, y, z);
-        const key = `${Math.round(wx * 1e4)},${Math.round(wy * 1e4)},${Math.round(wz * 1e4)}`;
-        let id = weld.get(key);
-        if (id === undefined) {
-            id = vx.length;
-            weld.set(key, id);
-            vx.push(wx);
-            vy.push(wy);
-            vz.push(wz);
-        }
-        return id;
-    };
-    const link = (a: number, b: number): void => {
-        if (a === b) return;
-        edges.add(a < b ? `${a},${b}` : `${b},${a}`);
-    };
-
+    // Pass 1 (lightweight, zero string/graph allocations): bounds, XY area-weighted centroid.
+    let zMin = Infinity;
+    let zMax = -Infinity;
     let comX = 0;
     let comY = 0;
     let totalArea = 0;
@@ -125,14 +103,6 @@ export function computeStabilizationAnchors(
         const ib = (index ? index[t * 3 + 1] : t * 3 + 1) * 3;
         const ic = (index ? index[t * 3 + 2] : t * 3 + 2) * 3;
 
-        // Zero-area triangles are a mesh defect — a stray vertex on collapsed
-        // faces — and they must not join the vertex set: one stray vertex
-        // below the model otherwise defines zMin, empties the bearing band and
-        // turns its own degenerate edges into climb edges, so the anchors climb
-        // the defect instead of the part's base. Tested in the RAW frame, where
-        // it costs one cross product: an affine world transform maps collinear
-        // points to collinear points, so degeneracy is preserved. No-op for any
-        // mesh without such triangles. Mirrors `compute_stability_report`.
         const rx = positions[ib] - positions[ia];
         const ry = positions[ib + 1] - positions[ia + 1];
         const rz = positions[ib + 2] - positions[ia + 2];
@@ -144,33 +114,31 @@ export function computeStabilizationAnchors(
         const nz = rx * sy - ry * sx;
         if (nx * nx + ny * ny + nz * nz <= 0) continue;
 
-        const a = vertexAt(ia);
-        const b = vertexAt(ib);
-        const c = vertexAt(ic);
-        link(a, b);
-        link(b, c);
-        link(c, a);
+        const pax = positions[ia], pay = positions[ia + 1], paz = positions[ia + 2];
+        const pbx = positions[ib], pby = positions[ib + 1], pbz = positions[ib + 2];
+        const pcx = positions[ic], pcy = positions[ic + 1], pcz = positions[ic + 2];
 
-        const ax = toX(positions[ia], positions[ia + 1], positions[ia + 2]);
-        const ay = toY(positions[ia], positions[ia + 1], positions[ia + 2]);
-        const bx = toX(positions[ib], positions[ib + 1], positions[ib + 2]);
-        const by = toY(positions[ib], positions[ib + 1], positions[ib + 2]);
-        const cx = toX(positions[ic], positions[ic + 1], positions[ic + 2]);
-        const cy = toY(positions[ic], positions[ic + 1], positions[ic + 2]);
-        // A vertical face projects to zero XY area and is legitimate — it is
-        // skipped for the footprint centroid only, not for the vertex set.
+        const az = toZ(pax, pay, paz);
+        const bz = toZ(pbx, pby, pbz);
+        const cz = toZ(pcx, pcy, pcz);
+        if (az < zMin) zMin = az;
+        if (bz < zMin) zMin = bz;
+        if (cz < zMin) zMin = cz;
+        if (az > zMax) zMax = az;
+        if (bz > zMax) zMax = bz;
+        if (cz > zMax) zMax = cz;
+
+        const ax = toX(pax, pay, paz);
+        const ay = toY(pax, pay, paz);
+        const bx = toX(pbx, pby, pbz);
+        const by = toY(pbx, pby, pbz);
+        const cx = toX(pcx, pcy, pcz);
+        const cy = toY(pcx, pcy, pcz);
         const area = Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
         if (area <= 0) continue;
         totalArea += area;
         comX += area * (ax + bx + cx) / 3;
         comY += area * (ay + by + cy) / 3;
-    }
-
-    let zMin = Infinity;
-    let zMax = -Infinity;
-    for (let i = 0; i < vx.length; i++) {
-        if (vz[i] < zMin) zMin = vz[i];
-        if (vz[i] > zMax) zMax = vz[i];
     }
     if (!Number.isFinite(zMin)) return [];
     if (totalArea > 0) {
@@ -184,8 +152,37 @@ export function computeStabilizationAnchors(
     const hasDirectPlateBearing = options.assumeDroppedToPlate === true || zMin <= plateZMm + 0.10;
     const bearing: THREE.Vector2[] = [];
     if (hasDirectPlateBearing) {
-        for (let i = 0; i < vx.length; i++) {
-            if (vz[i] - zMin <= BEARING_BAND_MM) bearing.push(new THREE.Vector2(vx[i], vy[i]));
+        const bearingSeen = new Set<number>();
+        const bandLimit = zMin + BEARING_BAND_MM;
+        for (let t = 0; t < triCount; t++) {
+            const ia = (index ? index[t * 3] : t * 3) * 3;
+            const ib = (index ? index[t * 3 + 1] : t * 3 + 1) * 3;
+            const ic = (index ? index[t * 3 + 2] : t * 3 + 2) * 3;
+
+            const rx = positions[ib] - positions[ia];
+            const ry = positions[ib + 1] - positions[ia + 1];
+            const rz = positions[ib + 2] - positions[ia + 2];
+            const sx = positions[ic] - positions[ia];
+            const sy = positions[ic + 1] - positions[ia + 1];
+            const sz = positions[ic + 2] - positions[ia + 2];
+            const nx = ry * sz - rz * sy;
+            const ny = rz * sx - rx * sz;
+            const nz = rx * sy - ry * sx;
+            if (nx * nx + ny * ny + nz * nz <= 0) continue;
+
+            for (let k = 0; k < 3; k++) {
+                const li = k === 0 ? ia : k === 1 ? ib : ic;
+                const px = positions[li], py = positions[li + 1], pz = positions[li + 2];
+                const wz = toZ(px, py, pz);
+                if (wz > bandLimit) continue;
+                const wx = toX(px, py, pz);
+                const wy = toY(px, py, pz);
+                const key = (Math.round(wx * 2) + 32768) * 65536 + (Math.round(wy * 2) + 32768);
+                if (!bearingSeen.has(key)) {
+                    bearingSeen.add(key);
+                    bearing.push(new THREE.Vector2(wx, wy));
+                }
+            }
         }
     }
     const hull = convexHull2d(bearing);
@@ -218,20 +215,8 @@ export function computeStabilizationAnchors(
         stanceY = sy / hull.length;
     }
 
-    // Stable = enough bearing area AND the centroid over (or within a margin
-    // of) that area. Either failing means the part can tip — and so does the
-    // adhesion verdict: a part can stand on its base and still lift off it when
-    // the peel drag outweighs the plate adhesion. That comparison needs one
-    // constant, so it is run conservatively (see CONSERVATIVE_P_SIGMA) and its
-    // geometry comes from the same report the log line prints.
-    // The measurement must see the POSE, not the authored geometry: this pass
-    // applies `matrixWorld` to every vertex itself (toX/toY/toZ), and a model
-    // whose transform carries the orientation is upright in its own frame — so
-    // measuring the raw attribute array reported a flat-topped part with no
-    // drag, and the brace reach fell back to a fraction of the height.
-    const worldPositions = posedPositions(mesh);
-    const poseStability = measurePoseStability(
-        worldPositions,
+    const poseStability = options.poseStability ?? measurePoseStability(
+        posedPositions(mesh),
         (indexAttr ? (indexAttr.array as ArrayLike<number>) : null),
         0,
         0,
@@ -245,21 +230,79 @@ export function computeStabilizationAnchors(
         return [];
     }
 
-    // Unstable: lay teeth along the low edge skeleton. Two regimes — an
-    // edge/face contact already gives a low line, so teeth go along it plus a
-    // short flank up each face; a lone point has no line, so teeth climb the
-    // radiating edges to the widest base points (a tripod).
-    const isBearing = (id: number): boolean => vz[id] - zMin <= BEARING_BAND_MM;
+    // Pass 2 (unstable only, Z-clipped, zero string allocations):
+    // weld vertices and collect only bearing + climb edges below `riseCap`.
+    const partHeight = zMax - zMin;
+    const zClip = zMin + Math.max(MAX_RISE_MM, poseStability.dragTopMm, partHeight * BUTTRESS_HEIGHT_FRACTION) + BEARING_BAND_MM + 1.0;
+    const weld = new Map<bigint, number>();
+    const vx: number[] = [];
+    const vy: number[] = [];
+    const vz: number[] = [];
+    const edgeSet = new Set<number>();
     const bearingEdges: Array<[number, number]> = [];
     const climbEdges: Array<[number, number]> = [];
-    for (const edgeKey of edges) {
-        const sep = edgeKey.indexOf(',');
-        const a = parseInt(edgeKey.slice(0, sep));
-        const b = parseInt(edgeKey.slice(sep + 1));
-        const ba = isBearing(a);
-        const bb = isBearing(b);
-        if (ba && bb) bearingEdges.push([a, b]);
-        else if (ba || bb) climbEdges.push([a, b]);
+    const EDGE_STRIDE = 67_108_864; // 2^26, safe in IEEE-754 integers up to 2^26 verts
+
+    const vertexAt = (wx: number, wy: number, wz: number): number => {
+        const qx = BigInt(Math.round(wx * 1e4) + 33_554_432);
+        const qy = BigInt(Math.round(wy * 1e4) + 33_554_432);
+        const qz = BigInt(Math.round(wz * 1e4) + 33_554_432);
+        const key = (qx << 42n) | (qy << 21n) | qz;
+        let id = weld.get(key);
+        if (id === undefined) {
+            id = vx.length;
+            weld.set(key, id);
+            vx.push(wx);
+            vy.push(wy);
+            vz.push(wz);
+        }
+        return id;
+    };
+    const isBearingZ = (z: number): boolean => z - zMin <= BEARING_BAND_MM;
+    const link = (a: number, b: number): void => {
+        if (a === b) return;
+        const ba = isBearingZ(vz[a]);
+        const bb = isBearingZ(vz[b]);
+        if (!ba && !bb) return;
+        const lo = a < b ? a : b;
+        const hi = a < b ? b : a;
+        const key = lo * EDGE_STRIDE + hi;
+        if (edgeSet.has(key)) return;
+        edgeSet.add(key);
+        if (ba && bb) bearingEdges.push([lo, hi]);
+        else climbEdges.push([lo, hi]);
+    };
+
+    for (let t = 0; t < triCount; t++) {
+        const ia = (index ? index[t * 3] : t * 3) * 3;
+        const ib = (index ? index[t * 3 + 1] : t * 3 + 1) * 3;
+        const ic = (index ? index[t * 3 + 2] : t * 3 + 2) * 3;
+
+        const pax = positions[ia], pay = positions[ia + 1], paz = positions[ia + 2];
+        const pbx = positions[ib], pby = positions[ib + 1], pbz = positions[ib + 2];
+        const pcx = positions[ic], pcy = positions[ic + 1], pcz = positions[ic + 2];
+        const az = toZ(pax, pay, paz);
+        const bz = toZ(pbx, pby, pbz);
+        const cz = toZ(pcx, pcy, pcz);
+        if (az > zClip && bz > zClip && cz > zClip) continue;
+
+        const rx = pbx - pax;
+        const ry = pby - pay;
+        const rz = pbz - paz;
+        const sx = pcx - pax;
+        const sy = pcy - pay;
+        const sz = pcz - paz;
+        const nx = ry * sz - rz * sy;
+        const ny = rz * sx - rx * sz;
+        const nz = rx * sy - ry * sx;
+        if (nx * nx + ny * ny + nz * nz <= 0) continue;
+
+        const a = vertexAt(toX(pax, pay, paz), toY(pax, pay, paz), az);
+        const b = vertexAt(toX(pbx, pby, pbz), toY(pbx, pby, pbz), bz);
+        const c = vertexAt(toX(pcx, pcy, pcz), toY(pcx, pcy, pcz), cz);
+        link(a, b);
+        link(b, c);
+        link(c, a);
     }
 
     // Climb the rising edges to where the moment actually acts. The report's
@@ -268,7 +311,6 @@ export function computeStabilizationAnchors(
     // "0.35 × height, capped at 30mm" guess is replaced by the measured reach
     // when the pose leans hard enough to have one. A short cube keeps short
     // flanks, a tall blade gets buttresses up to its drag.
-    const partHeight = zMax - zMin;
     const baseRise = bearingEdges.length > 0 ? FLANK_RISE_MM : CORNER_RISE_MM;
     // Measured reach wins when the pose drags: the moment peaks at the top of
     // the highest dragging face, so a brace that stops short of it resists

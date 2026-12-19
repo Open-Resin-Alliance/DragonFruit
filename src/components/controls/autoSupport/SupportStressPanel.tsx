@@ -44,6 +44,7 @@ import {
   subscribeFrameStress,
   subscribeModelMesh,
   summarizeSupportStress,
+  summarizeUnsupportedIslands,
   supportStressReportToText,
   type LayerPeelPoint,
   type PrintabilityReport,
@@ -51,6 +52,7 @@ import {
   type SupportStressStatusLevel,
   type SupportStressSummary,
   type ToppleRiskReport,
+  type UnsupportedIslandBreakdown,
 } from '@/supports/autoSupport';
 import { analyzeSupportState } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import { getHomeSupportCollectionsSnapshot } from '@/features/supports/supportSnapshotHelpers';
@@ -214,6 +216,27 @@ function formatUnsupportedIslandsSubtitle(
   return translate(msg`${plural(count, { one: '# island has no supports.', other: '# islands have no supports.' })}`);
 }
 
+function formatLargeVoxelIslandsSubtitle(
+  count: number,
+  largeCount: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(msg`${plural(count, {
+    one: `# voxel island remains including ${largeCount} >0.5mm²`,
+    other: `# voxel islands remain including ${largeCount} >0.5mm²`,
+  })}`);
+}
+
+function formatMinorVoxelIslandsSubtitle(
+  count: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(msg`${plural(count, {
+    one: '# minor voxel island remains unsupported; low risk',
+    other: '# minor voxel islands remain unsupported; low risk',
+  })}`);
+}
+
 function formatPrimaryIssueSubtitle(
   _: Translate,
   fmt: LocaleFmt,
@@ -222,6 +245,7 @@ function formatPrimaryIssueSubtitle(
   topple?: ToppleRiskReport,
   modelMinZMm?: number | null,
   unsupportedIslands?: number,
+  islandBreakdown?: UnsupportedIslandBreakdown,
 ): string {
   switch (summary.primaryIssue) {
     case 'none':
@@ -250,7 +274,18 @@ function formatPrimaryIssueSubtitle(
       return _(msg`${area} of overhang surface is unsupported.`);
     }
     case 'unsupportedIslands':
-      return formatUnsupportedIslandsSubtitle(unsupportedIslands ?? 0, _);
+      return formatUnsupportedIslandsSubtitle(islandBreakdown?.total ?? unsupportedIslands ?? 0, _);
+    case 'largeVoxelIslands':
+      return formatLargeVoxelIslandsSubtitle(
+        islandBreakdown?.residualVoxel ?? unsupportedIslands ?? 0,
+        islandBreakdown?.largeResidualVoxel ?? 0,
+        _,
+      );
+    case 'minorVoxelIslands':
+      return formatMinorVoxelIslandsSubtitle(
+        islandBreakdown?.minorResidualVoxel ?? islandBreakdown?.residualVoxel ?? 0,
+        _,
+      );
     case 'highLoad': {
       const peak = fmt.quantity(summary.peakUtilizationPct, 0, 'percent');
       return _(msg`Peak support load reaches ${peak}.`);
@@ -882,6 +917,21 @@ function SupportStressPanelImpl({
     [islands],
   );
 
+  const islandBreakdown = React.useMemo(
+    () => summarizeUnsupportedIslands(islands, {
+      placementPolicy: getSettings().autoSupport,
+      excludedIslandIds: activeModelId
+        ? supportSnap.intentionallyUncoveredIslandIdsByModel?.[activeModelId]
+        : undefined,
+    }),
+    [islands, activeModelId, supportSnap],
+  );
+  const islandsRowColor = islandBreakdown.critical > 0
+    ? 'var(--danger)'
+    : islandBreakdown.minorResidualVoxel > 0
+      ? '#f59e0b'
+      : 'var(--success)';
+
   const summary = React.useMemo(
     () => summarizeSupportStress({
       modelId: activeModelId,
@@ -891,13 +941,14 @@ function SupportStressPanelImpl({
       floatingUnsupported: isFloatingUnsupported,
       modelMinZMm: modelMinZMm ?? undefined,
       hasScan: hasScanned,
-      unsupportedIslands: islandSummary.total,
+      unsupportedIslands: islandBreakdown.total,
+      islandBreakdown,
     }),
-    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandSummary.total],
+    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown],
   );
 
   const issueSubtitle = formatPrimaryIssueSubtitle(
-    _, fmt, summary, printability, topple, modelMinZMm, islandSummary.total,
+    _, fmt, summary, printability, topple, modelMinZMm, islandBreakdown.total, islandBreakdown,
   );
 
   const reportText = React.useMemo(
@@ -910,9 +961,11 @@ function SupportStressPanelImpl({
         floatingUnsupported: isFloatingUnsupported,
         modelMinZMm: modelMinZMm ?? undefined,
         hasScan: hasScanned,
+        unsupportedIslands: islandBreakdown.total,
+        islandBreakdown,
       })
       : ''),
-    [showStressReport, activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned],
+    [showStressReport, activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown],
   );
 
   const handleCopyReport = React.useCallback(() => {
@@ -1073,28 +1126,25 @@ function SupportStressPanelImpl({
                   borderColor: 'var(--border-subtle)',
                 }}
               >
-                {/* Unsupported islands: the same failure coverage measures, counted
-                    instead of squared. Red while any exist, green at none. */}
-                {(islandSummary.total > 0 || hasScanned === true) && (
+                {/* Unsupported islands: red for structural/large, yellow for minor residual voxel, green at none. */}
+                {(islandBreakdown.total > 0 || hasScanned === true) && (
                   <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className="inline-block h-2 w-2 rounded-full shrink-0"
-                        style={{ backgroundColor: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                        style={{ backgroundColor: islandsRowColor }}
                       />
                       <span style={{ color: 'var(--text-muted)' }}>{_(msg`Islands`)}</span>
                     </div>
                     <span
                       className="font-medium tabular-nums truncate"
-                      style={{ color: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                      style={{ color: islandsRowColor }}
                     >
-                      {islandSummary.total > 0 ? (
+                      {islandBreakdown.total > 0 ? (
                         <>
-                          {islandSummary.total}
-                          {/* The breakdown is part of the failure, not context:
-                              it takes the row's colour with the count. */}
+                          {islandBreakdown.total}
                           <span className="ml-1.5">
-                            {islandBreakdownLabel(islandSummary.voxel, islandSummary.minima, _)}
+                            {islandBreakdownLabel(islandBreakdown.residualVoxel, islandBreakdown.minima + islandBreakdown.detached, _)}
                           </span>
                         </>
                       ) : _(msg`None`)}

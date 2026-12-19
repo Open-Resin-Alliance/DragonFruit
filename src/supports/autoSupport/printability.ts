@@ -65,6 +65,8 @@ const CRITICAL_UNCOVERED_AREA_MM2 = 8;
 /** Below this uncovered area a rim is cosmetic when its free span is short;
  *  0.25 mm² on a 331 mm² footprint must not make the whole model unsupported. */
 export const MIN_MATERIAL_UNCOVERED_MM2 = 0.5;
+/** Threshold (mm²) splitting minor (warn) vs larger (critical) residual voxel islands. */
+export const LARGE_RESIDUAL_VOXEL_ISLAND_MM2 = MIN_MATERIAL_UNCOVERED_MM2;
 /** Smallest peel texel: one texel per 0.5 mm of plan surface. */
 const OVERLAY_MIN_CELL_MM = 0.5;
 /** Hard cap on an overlay side, so a large model cannot allocate a giant texture. */
@@ -76,6 +78,128 @@ export type CoverageCheckStatus = 'ok' | 'warn' | 'fail';
 
 export type PrintabilityVerdict = 'ready' | 'underSupported' | 'overloaded' | 'critical';
 export type PrintabilitySeverity = 'ok' | 'warn' | 'critical';
+
+export interface UnsupportedIslandBreakdown {
+    detached: number;
+    minima: number;
+    residualVoxel: number;
+    minorResidualVoxel: number;
+    largeResidualVoxel: number;
+    structuralCritical: number;
+    critical: number;
+    total: number;
+    maxResidualVoxelAreaMm2?: number;
+}
+
+export function isResidualVoxelIsland(island: DetectedIsland): boolean {
+    return island.source === 'voxel'
+        && island.class !== 'intersection'
+        && island.isDetached !== true
+        && island.startIsland !== true;
+}
+
+export function effectiveResidualVoxelAreaMm2(island: DetectedIsland): number | undefined {
+    if (island.areaMm2 !== undefined || island.peakAreaMm2 !== undefined) {
+        return Math.max(island.areaMm2 ?? 0, island.peakAreaMm2 ?? 0);
+    }
+    if (island.contactVoxels && island.contactVoxels.count > 0) {
+        return island.contactVoxels.count * FOOTPRINT_CELL_AREA_MM2;
+    }
+    return undefined;
+}
+
+export interface SummarizeUnsupportedIslandsOptions {
+    placementPolicy?: Partial<IslandPlacementPolicySettings> | ResolvedIslandPlacementPolicy | null;
+    excludedIslandIds?: ReadonlySet<string> | readonly string[];
+}
+
+export function summarizeUnsupportedIslands(
+    islands: readonly DetectedIsland[] | undefined,
+    options?: SummarizeUnsupportedIslandsOptions,
+): UnsupportedIslandBreakdown {
+    if (!islands || islands.length === 0) {
+        return {
+            detached: 0,
+            minima: 0,
+            residualVoxel: 0,
+            minorResidualVoxel: 0,
+            largeResidualVoxel: 0,
+            structuralCritical: 0,
+            critical: 0,
+            total: 0,
+        };
+    }
+
+    const policySelected = options?.placementPolicy
+        ? selectIslandsForPlacement(islands, options.placementPolicy).selected
+        : islands;
+    const excluded = options?.excludedIslandIds
+        ? new Set(options.excludedIslandIds)
+        : null;
+    const filtered = excluded
+        ? policySelected.filter((island) => !excluded.has(island.id))
+        : policySelected;
+
+    const voxelIds = new Set<string>();
+    for (const island of filtered) {
+        if (island.source === 'voxel') voxelIds.add(island.id);
+    }
+
+    let detached = 0;
+    let minima = 0;
+    let residualVoxel = 0;
+    let minorResidualVoxel = 0;
+    let largeResidualVoxel = 0;
+    let maxResidualArea: number | undefined;
+    let allResidualVoxelHaveArea = true;
+
+    for (const island of filtered) {
+        if (island.source === 'overhang') continue;
+        if (
+            island.source === 'minima'
+            && island.class === 'intersection'
+            && (!island.matchedWith || voxelIds.has(island.matchedWith))
+        ) {
+            continue;
+        }
+        if (island.isDetached === true || island.startIsland === true) {
+            detached++;
+        } else if (island.source === 'minima' || island.class === 'intersection') {
+            minima++;
+        } else if (isResidualVoxelIsland(island)) {
+            residualVoxel++;
+            const area = effectiveResidualVoxelAreaMm2(island);
+            if (area === undefined) {
+                allResidualVoxelHaveArea = false;
+                minorResidualVoxel++;
+            } else {
+                maxResidualArea = maxResidualArea === undefined ? area : Math.max(maxResidualArea, area);
+                if (area > LARGE_RESIDUAL_VOXEL_ISLAND_MM2) {
+                    largeResidualVoxel++;
+                } else {
+                    minorResidualVoxel++;
+                }
+            }
+        }
+    }
+
+    const structuralCritical = detached + minima;
+    const critical = structuralCritical + largeResidualVoxel;
+    const total = structuralCritical + residualVoxel;
+    return {
+        detached,
+        minima,
+        residualVoxel,
+        minorResidualVoxel,
+        largeResidualVoxel,
+        structuralCritical,
+        critical,
+        total,
+        ...(allResidualVoxelHaveArea && maxResidualArea !== undefined
+            ? { maxResidualVoxelAreaMm2: maxResidualArea }
+            : {}),
+    };
+}
 
 export interface PrintabilityRegion {
     islandId: string;
@@ -137,6 +261,8 @@ export interface PrintabilityReport {
     frameMaxUtilizationPct: number;
     /** Stefan adhesion paint for the model shader; absent without sampled peel fields. */
     peelOverlay?: PeelOverlay;
+    /** Discrete unsupported-island breakdown derived from the evaluated scan list. */
+    islandBreakdown?: UnsupportedIslandBreakdown;
 }
 
 export interface PrintabilityInput {
@@ -452,7 +578,7 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
     for (const region of regions) {
         totalFootprintAreaMm2 += region.footprintAreaMm2;
         uncoveredAreaMm2 += region.uncoveredAreaMm2;
-        if (region.uncoveredAreaMm2 >= MIN_MATERIAL_UNCOVERED_MM2) uncoveredRegions++;
+        if (region.severity !== 'ok' && region.uncoveredAreaMm2 >= MIN_MATERIAL_UNCOVERED_MM2) uncoveredRegions++;
         if (region.severity === 'warn') deficientRegions++;
         if (region.severity === 'critical') criticalRegions++;
         if (region.freeSpanMm > maxFreeSpanMm) maxFreeSpanMm = region.freeSpanMm;
@@ -475,8 +601,10 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
     // uncovered/warn region decides the verdict.
     const underSupported = uncoveredRegions > 0 || deficientRegions > 0;
     const overloaded = frameMaxUtilizationPct > 100;
-    const structuralllyHollow = uncoveredFraction >= CRITICAL_UNCOVERED_FRACTION
-        && uncoveredAreaMm2 >= CRITICAL_UNCOVERED_AREA_MM2;
+    const structuralllyHollow = criticalRegions > 0
+        || (uncoveredFraction >= CRITICAL_UNCOVERED_FRACTION
+            && uncoveredAreaMm2 >= CRITICAL_UNCOVERED_AREA_MM2
+            && maxFreeSpanMm >= HIGH_LEVERAGE_SPAN_MM);
 
     let verdict: PrintabilityVerdict;
     if ((underSupported && overloaded) || structuralllyHollow) {
@@ -508,6 +636,7 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
         maxFreeSpanMm,
         frameMaxUtilizationPct,
         peelOverlay: buildPeelOverlay(input.profile),
+        islandBreakdown: summarizeUnsupportedIslands(islands),
     };
 }
 
@@ -518,7 +647,7 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
  * not paint the row red while the banner says Checks Passed.
  */
 export function coverageCheckStatus(report: PrintabilityReport): CoverageCheckStatus {
-    if (report.verdict === 'critical' || report.uncoveredRegions > 0) return 'fail';
-    if (report.deficientRegions > 0 || report.maxFreeSpanMm >= HIGH_LEVERAGE_SPAN_MM) return 'warn';
+    if (report.verdict === 'critical' || report.criticalRegions > 0) return 'fail';
+    if (report.uncoveredRegions > 0 || report.deficientRegions > 0 || report.maxFreeSpanMm >= HIGH_LEVERAGE_SPAN_MM) return 'warn';
     return 'ok';
 }

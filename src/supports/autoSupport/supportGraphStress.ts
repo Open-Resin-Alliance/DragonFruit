@@ -7,6 +7,7 @@ import { referenceStefanMeanPressureMm2, type RepresentativeLayer, type Represen
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
 import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
+import { TOPPLE_ADHESION_THRESHOLD_MPA } from './toppleRisk';
 /** Gravitational force per mm³ of cured resin: ρ_resin (1.15e-6 kg/mm³) × g (9.81 m/s²). */
 const CURED_RESIN_WEIGHT_N_PER_MM3 = RESIN_DENSITY_G_PER_MM3 * 1e-3 * 9.81;
 /** Poisson's ratio for green-state cured UV photopolymer resin. */
@@ -1792,7 +1793,7 @@ export function solveSupportFrameStress(
             if (plateAreaMm2 > 0) {
                 const plateLoadN = allForces.reduce((sum, force, index) => sum + (index >= rigidInput.length ? Math.max(0, force) : 0), 0);
                 const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
-                const plateCapacityN = plateAreaMm2 * meanPressureNPerMm2;
+                const plateCapacityN = plateAreaMm2 * Math.max(meanPressureNPerMm2, TOPPLE_ADHESION_THRESHOLD_MPA);
                 if (plateLoadN > plateCapacityN + 1e-9) {
                     const excessN = plateLoadN - plateCapacityN;
                     const supportTotalN = tipForces.reduce((sum, force) => sum + Math.max(0, force), 0);

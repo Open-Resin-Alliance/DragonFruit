@@ -239,6 +239,58 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
     });
     assert.equal(zeroIslands.level, 'ready');
     assert.equal(zeroIslands.primaryIssue, 'none');
+
+    // Minor residual voxel island (<= 0.5 mm²) is attention, not critical.
+    const minorBreakdown = {
+        detached: 0, minima: 0, residualVoxel: 1, minorResidualVoxel: 1, largeResidualVoxel: 0,
+        structuralCritical: 0, critical: 0, total: 1, maxResidualVoxelAreaMm2: 0.25,
+    };
+    const minor = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+        islandBreakdown: minorBreakdown,
+    });
+    assert.equal(minor.level, 'attention');
+    assert.equal(minor.primaryIssue, 'minorVoxelIslands');
+
+    // Grazing sub-pixel residual (< 0.01 mm² at <= 1% uncovered) is exempt.
+    const grazing = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability({ uncoveredFraction: 0.005 }),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+        islandBreakdown: { ...minorBreakdown, maxResidualVoxelAreaMm2: 0.005 },
+    });
+    assert.equal(grazing.level, 'ready');
+
+    // Large residual voxel island (> 0.5 mm²) is critical.
+    const large = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+        islandBreakdown: {
+            ...minorBreakdown, minorResidualVoxel: 0, largeResidualVoxel: 1, critical: 1, maxResidualVoxelAreaMm2: 0.9,
+        },
+    });
+    assert.equal(large.level, 'critical');
+    assert.equal(large.primaryIssue, 'largeVoxelIslands');
+
+    // Report text emits the Islands line only once (not duplicated under Stability).
+    const reportText = supportStressReportToText({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+        islandBreakdown: minorBreakdown,
+    });
+    assert.equal(reportText.match(/Islands:/g)?.length ?? 0, 1);
 });
 
 test('supportStressReportToText renders full, printability-only, and empty reports deterministically', () => {
