@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { baseOverhangWindowMm, generateGridCandidates, computeRegionSpacing, GRID_SPACING_FLOOR_MM, MAX_GRID_CANDIDATES_PER_REGION, sampleBoundary2D, steepFlatAnchorBandTop, steepFlatSpacingMultiplier, STEEP_FLAT_SPACING_MULTIPLIER, shouldUseDensityGrid } from '../autoSupport/gridPlacement';
+import { baseOverhangWindowMm, generateGridCandidates, computeRegionSpacing, GRID_SPACING_FLOOR_MM, MAX_GRID_CANDIDATES_PER_REGION, sampleBoundary2D, steepFlatAnchorBandTop, steepFlatSpacingMultiplier, STEEP_FLAT_SPACING_MULTIPLIER, shouldUseDensityGrid, zGradedInfillSpacingMultiplier } from '../autoSupport/gridPlacement';
 import { deduplicateCandidates } from '../autoSupport/candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { SLOPE_RELAX_RAMP_START } from '../autoSupport/constants';
@@ -910,4 +910,43 @@ test('large 46 deg steepFlat receives full-height grid infill within candidate c
         infill.length > 200 && infill.length <= MAX_GRID_CANDIDATES_PER_REGION,
         `expected smooth scaling in (200, ${MAX_GRID_CANDIDATES_PER_REGION}] (got ${infill.length})`,
     );
+});
+
+test('zGradedInfillSpacingMultiplier stays 1.0 in lower half and relaxes to 1.35 at top', () => {
+    assert.equal(zGradedInfillSpacingMultiplier(0), 1.0);
+    assert.equal(zGradedInfillSpacingMultiplier(0.5), 1.0);
+    assert.ok(Math.abs(zGradedInfillSpacingMultiplier(1.0) - 1.35) < 1e-9);
+    assert.ok(zGradedInfillSpacingMultiplier(0.75) > 1.0 && zGradedInfillSpacingMultiplier(0.75) < 1.35);
+});
+
+test('tilted 45 deg overhang with perimeter loops densifies leading band over trailing half', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -20; x <= 20; x += 0.25) {
+        for (let y = -20; y <= 20; y += 0.25) {
+            const z = 5 + ((y + 20) / 40) * 40;
+            pts.push({ x, y, z });
+        }
+    }
+    const loop: Array<[number, number, number]> = [
+        [-20, -20, 5],
+        [20, -20, 5],
+        [20, 20, 45],
+        [-20, 20, 45],
+    ];
+    const face: DetectedIsland = {
+        ...rectRegion('tilted-45', -20, 20, -20, 20, 1600, 5, 45),
+        baseZ: 5,
+        maxZ: 45,
+        contactVoxels: footprintFromPoints(pts),
+        perimeterLoops: [loop],
+    };
+    const candidates = generateGridCandidates([face], settings);
+    const lowBand = candidates.filter((c) => c.tipPos.z <= 15);
+    const highBand = candidates.filter((c) => c.tipPos.z >= 35);
+    assert.ok(
+        lowBand.length > highBand.length,
+        `expected denser leading band (Z<=15: ${lowBand.length}) than trailing band (Z>=35: ${highBand.length})`,
+    );
+    assert.ok(candidates.length <= MAX_GRID_CANDIDATES_PER_REGION);
 });

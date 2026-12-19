@@ -220,10 +220,10 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
         && !grazingSubPixelOnly
     ) {
         return {
-            level: 'attention',
+            level: 'ready',
             primaryIssue: 'minorVoxelIslands',
             peakUtilizationPct,
-            overloadedCount,
+            overloadedCount: 0,
         };
     }
 

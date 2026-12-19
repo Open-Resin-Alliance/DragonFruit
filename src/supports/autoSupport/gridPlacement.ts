@@ -387,6 +387,17 @@ export interface BoundarySampleOptions {
     birthZoneBaseZ?: number;
 }
 
+export const LEADING_EDGE_TILT_MAX_ANGLE_DEG = 55;
+export const LEADING_EDGE_SPACING_FACTOR = 0.72;
+export const TRAILING_EDGE_SPACING_FACTOR = 1.22;
+
+/** Spacing multiplier for Z-graded interior infill on tilted overhangs. */
+export function zGradedInfillSpacingMultiplier(zFrac: number): number {
+    const t = Math.min(1, Math.max(0, Number.isFinite(zFrac) ? zFrac : 0));
+    if (t <= 0.5) return 1.0;
+    return 1.0 + 0.35 * ((t - 0.5) / 0.5);
+}
+
 export function sampleBoundary2D(
     loops: Array<Array<[number, number, number]>> | undefined,
     spacing: number,
@@ -400,8 +411,8 @@ export function sampleBoundary2D(
     const cornerMinDist = Math.max(1.4, spacing * 0.6);
     const cornerMinDistSq = cornerMinDist * cornerMinDist;
     const tiltEnabled = options?.tiltEnabled !== false;
-    const leadFactor = options?.leadingEdgeFactor ?? 0.85;
-    const trailFactor = options?.trailingEdgeFactor ?? 1.12;
+    const leadFactor = options?.leadingEdgeFactor ?? LEADING_EDGE_SPACING_FACTOR;
+    const trailFactor = options?.trailingEdgeFactor ?? TRAILING_EDGE_SPACING_FACTOR;
 
     const tryPush = (p: { x: number; y: number; z: number; faceIndex?: number }, distSq: number): boolean => {
         for (const q of deduped) {
@@ -586,7 +597,7 @@ export function sampleBoundary2D(
                 const leadThreshold = loopMinZ + Math.max(0.8, 0.22 * loopZSpan);
                 const trailThreshold = loopMinZ + 0.72 * loopZSpan;
                 if (meanZ <= leadThreshold) {
-                    localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * leadFactor);
+                    localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * LEADING_EDGE_SPACING_FACTOR, spacing * leadFactor);
                 } else if (meanZ >= trailThreshold) {
                     localSpacing = spacing * trailFactor;
                 }
@@ -1345,7 +1356,7 @@ export function generateGridCandidates(
         let birthZoneActive = false;
         const birthContourPixels: Array<{ x: number; y: number; z: number }> = [];
         const birthContourFallback: Array<{ x: number; y: number; z: number }> = [];
-        if ((island.areaMm2 ?? 0) >= 16.0 && !island.steepFlat && voxels.count > 0) {
+        if ((island.areaMm2 ?? 0) >= 16.0 && (!island.steepFlat || (island.overhangAngleDeg ?? 90) <= LEADING_EDGE_TILT_MAX_ANGLE_DEG) && voxels.count > 0) {
             let bMinX = Infinity;
             let bMaxX = -Infinity;
             let bMinY = Infinity;
@@ -1591,7 +1602,7 @@ export function generateGridCandidates(
                     insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
                     ringSpacing,
                     surfaceAt,
-                    { tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat },
+                    { tiltEnabled: (island.overhangAngleDeg ?? 0) <= LEADING_EDGE_TILT_MAX_ANGLE_DEG },
                 ) ?? [];
                 for (const b of boundary) {
                     if (isNearEmittedLattice(b.x, b.y) || isNearPinnedAnchor(b.x, b.y, b.z)) continue;
@@ -1620,7 +1631,7 @@ export function generateGridCandidates(
                 ringSpacing,
                 surfaceAt,
                 {
-                    tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat,
+                    tiltEnabled: (island.overhangAngleDeg ?? 0) <= LEADING_EDGE_TILT_MAX_ANGLE_DEG,
                     birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                 },
             ) ?? [];
@@ -1644,6 +1655,19 @@ export function generateGridCandidates(
                         if (dx * dx + dy * dy <= ringExclusionSq) return true;
                     }
                     return false;
+                };
+
+                const regionZSpan = Math.max(0, (island.maxZ ?? minZ) - minZ);
+                const zGradeActive = !useWorldLattice && !island.interior && regionZSpan >= 4.0 && (island.overhangAngleDeg ?? 0) >= 15;
+                const leadBandTopZ = minZ + Math.min(6.0, regionZSpan * 0.18);
+                const rawInfill: Array<{ x: number; y: number; z: number; faceIndex?: number | null }> = [];
+                const pushInfill = (x: number, y: number, z: number, faceIndex?: number | null) => {
+                    if (zGradeActive) {
+                        rawInfill.push({ x, y, z, faceIndex });
+                    } else {
+                        emitPoint(x, y, z, 'grid', faceIndex);
+                        emittedInfill++;
+                    }
                 };
 
                 let emittedInfill = 0;
@@ -1696,8 +1720,21 @@ export function generateGridCandidates(
                                 if (isNearRing(x, y)) continue;
                                 const s = surfaceAt(x, y);
                                 if (s && !isNearPinnedAnchor(x, y, s.z)) {
-                                    emitPoint(x, y, s.z, 'grid', s.faceIndex);
-                                    emittedInfill++;
+                                    pushInfill(x, y, s.z, s.faceIndex);
+                                }
+                                if (zGradeActive && s && s.z <= leadBandTopZ) {
+                                    const um = u + 0.5 * stepU;
+                                    const vm = v + 0.5 * stepV;
+                                    if (um >= uLo && um <= uHi && vm >= vLo && vm <= vHi) {
+                                        const mx = centerX + um * cosA - vm * sinA;
+                                        const my = centerY + um * sinA + vm * cosA;
+                                        if (!isNearRing(mx, my)) {
+                                            const sm = surfaceAt(mx, my);
+                                            if (sm && sm.z <= leadBandTopZ && !isNearPinnedAnchor(mx, my, sm.z)) {
+                                                pushInfill(mx, my, sm.z, sm.faceIndex);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1724,10 +1761,43 @@ export function generateGridCandidates(
                             if (isNearRing(x, y)) continue;
                             const s = surfaceAt(x, y);
                             if (s && !isNearPinnedAnchor(x, y, s.z)) {
-                                emitPoint(x, y, s.z, 'grid', s.faceIndex);
-                                emittedInfill++;
+                                pushInfill(x, y, s.z, s.faceIndex);
+                            }
+                            if (zGradeActive && s && s.z <= leadBandTopZ) {
+                                const mx = x + 0.5 * stepX;
+                                const my = y + 0.5 * stepY;
+                                if (mx >= xLo && mx <= xHi && my >= yLo && my <= yHi && !isNearRing(mx, my)) {
+                                    const sm = surfaceAt(mx, my);
+                                    if (sm && sm.z <= leadBandTopZ && !isNearPinnedAnchor(mx, my, sm.z)) {
+                                        pushInfill(mx, my, sm.z, sm.faceIndex);
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+                if (zGradeActive && rawInfill.length > 0) {
+                    rawInfill.sort((a, b) => a.z - b.z || a.x - b.x || a.y - b.y);
+                    const accepted: Array<{ x: number; y: number }> = [];
+                    const leadMinDistSq = Math.max(GRID_SPACING_FLOOR_MM, spacing * 0.68) ** 2;
+                    for (const pt of rawInfill) {
+                        if (accepted.length >= MAX_GRID_CANDIDATES_PER_REGION) break;
+                        const minDistSq = pt.z <= leadBandTopZ
+                            ? leadMinDistSq
+                            : (spacing * zGradedInfillSpacingMultiplier((pt.z - minZ) / regionZSpan) * 0.90) ** 2;
+                        let tooClose = false;
+                        for (const q of accepted) {
+                            const dx = pt.x - q.x;
+                            const dy = pt.y - q.y;
+                            if (dx * dx + dy * dy < minDistSq) {
+                                tooClose = true;
+                                break;
+                            }
+                        }
+                        if (tooClose) continue;
+                        accepted.push({ x: pt.x, y: pt.y });
+                        emitPoint(pt.x, pt.y, pt.z, 'grid', pt.faceIndex);
+                        emittedInfill++;
                     }
                 }
                 if (emittedInfill === 0) {

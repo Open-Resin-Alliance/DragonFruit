@@ -248,7 +248,7 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
     assert.equal(zeroIslands.level, 'ready');
     assert.equal(zeroIslands.primaryIssue, 'none');
 
-    // Minor residual voxel island (<= 0.5 mm²) is attention, not critical.
+    // Minor residual voxel island (<= 0.5 mm²) passes with an informational note.
     const minorBreakdown = {
         detached: 0, minima: 0, residualVoxel: 1, minorResidualVoxel: 1, largeResidualVoxel: 0,
         structuralCritical: 0, critical: 0, total: 1, maxResidualVoxelAreaMm2: 0.25,
@@ -261,7 +261,7 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
         unsupportedIslands: 1,
         islandBreakdown: minorBreakdown,
     });
-    assert.equal(minor.level, 'attention');
+    assert.equal(minor.level, 'ready');
     assert.equal(minor.primaryIssue, 'minorVoxelIslands');
 
     // Grazing sub-pixel residual (< 0.01 mm² at <= 1% uncovered) is exempt.
