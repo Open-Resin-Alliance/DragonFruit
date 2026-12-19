@@ -28,6 +28,7 @@ import type { AutoSupportSettings } from './settings';
 import type { AutoPlaceResult, AutoSupportPlan } from './types';
 import type { SupportAnalysisResult } from './supportAnalysis';
 import {
+    modelGeometryKey,
     modelMeshKey,
     runSupportAnalysisRequest,
     serializeIsland,
@@ -35,6 +36,8 @@ import {
     type AutoPlaceWorkerPayload,
     type AutoPlaceWorkerResponse,
     type AutoPlaceWorkerSiblingMesh,
+    type SerializedIsland,
+    type SerializedMeshPose,
     type SerializedModelMesh,
 } from './autoPlace.worker.shared';
 
@@ -64,11 +67,49 @@ export const AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS = 10_000;
  * consecutive runs omit unchanged geometry arrays from `postMessage`.
  */
 const confirmedMeshKeys = new Map<string, string>();
+const confirmedGeometryKeys = new Map<string, string>();
 const confirmedCavityMeshKeys = new Map<string, string>();
+const confirmedIslandsKeys = new Map<string, string>();
+const islandsArrayIdentityIds = new WeakMap<readonly DetectedIsland[], number>();
+let nextIslandsArrayIdentityId = 1;
 
 const clearWorkerSessionCaches = (): void => {
     confirmedMeshKeys.clear();
+    confirmedGeometryKeys.clear();
     confirmedCavityMeshKeys.clear();
+    confirmedIslandsKeys.clear();
+};
+
+const extractMeshPose = (mesh: THREE.Mesh): SerializedMeshPose => {
+    const position = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    mesh.matrixWorld.decompose(position, quaternion, scale);
+    return {
+        position: [position.x, position.y, position.z],
+        quaternion: [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+        scale: [scale.x, scale.y, scale.z],
+    };
+};
+
+const encodeIslandsForWorker = (
+    targetModelId: string,
+    islands: readonly DetectedIsland[],
+): { islands?: SerializedIsland[]; islandsKey?: string } => {
+    let id = islandsArrayIdentityIds.get(islands);
+    if (id === undefined) {
+        id = nextIslandsArrayIdentityId++;
+        islandsArrayIdentityIds.set(islands, id);
+    }
+    const islandsKey = `${id}:${islands.length}`;
+    if (worker && confirmedIslandsKeys.get(targetModelId) === islandsKey) {
+        return { islands: undefined, islandsKey };
+    }
+    const serialized = islands.map(serializeIsland);
+    if (worker) {
+        confirmedIslandsKeys.set(targetModelId, islandsKey);
+    }
+    return { islands: serialized, islandsKey };
 };
 
 /**
@@ -175,21 +216,28 @@ const poseCavityMesh = (
 const encodeMeshForWorker = (
     targetModelId: string,
     mesh: THREE.Mesh | null | undefined,
-): { mesh?: SerializedModelMesh; meshKey?: string } => {
+): { mesh?: SerializedModelMesh; meshKey?: string; meshGeometryKey?: string; meshPose?: SerializedMeshPose } => {
     // Plan and place on the source mesh, never the display mesh: the latter may
     // be decimated or AO-baked and must not change collision or contact data.
     const sourceMesh = getModelSourceMesh(targetModelId) ?? mesh;
     if (!sourceMesh) {
         confirmedMeshKeys.delete(targetModelId);
+        confirmedGeometryKeys.delete(targetModelId);
         return {};
     }
     const meshKey = modelMeshKey(sourceMesh);
+    const meshGeometryKey = modelGeometryKey(sourceMesh);
     if (confirmedMeshKeys.get(targetModelId) === meshKey) {
-        return { mesh: undefined, meshKey };
+        return { mesh: undefined, meshKey, meshGeometryKey };
+    }
+    if (confirmedGeometryKeys.get(targetModelId) === meshGeometryKey) {
+        confirmedMeshKeys.set(targetModelId, meshKey);
+        return { mesh: undefined, meshKey, meshGeometryKey, meshPose: extractMeshPose(sourceMesh) };
     }
     const serialized = serializeModelMesh(sourceMesh);
     confirmedMeshKeys.set(targetModelId, meshKey);
-    return { mesh: serialized, meshKey };
+    confirmedGeometryKeys.set(targetModelId, meshGeometryKey);
+    return { mesh: serialized, meshKey, meshGeometryKey };
 };
 
 const encodeCavityForWorker = (
@@ -300,6 +348,8 @@ export function buildAutoPlaceWorkerPayload(
         baseState,
         ...(encodedPrimary.mesh ? { mesh: encodedPrimary.mesh } : {}),
         ...(encodedPrimary.meshKey ? { meshKey: encodedPrimary.meshKey } : {}),
+        ...(encodedPrimary.meshGeometryKey ? { meshGeometryKey: encodedPrimary.meshGeometryKey } : {}),
+        ...(encodedPrimary.meshPose ? { meshPose: encodedPrimary.meshPose } : {}),
         ...(encodedCavity.cavityMesh ? { cavityMesh: encodedCavity.cavityMesh } : {}),
         ...(encodedCavity.cavityMeshKey !== undefined ? { cavityMeshKey: encodedCavity.cavityMeshKey } : {}),
         ...(subVolumeBranches !== undefined ? { subVolumeBranches } : {}),
@@ -391,10 +441,12 @@ export function buildSupportAnalysisPayload(
     const raftState = getRaftStateSnapshot();
     const primaryMesh = getModelMesh(modelId);
     const encoded = encodeMeshForWorker(modelId, primaryMesh);
+    const encodedIslands = encodeIslandsForWorker(modelId, islands);
     const material = getActiveMaterialProfile();
     return {
         modelId,
-        islands: islands.map(serializeIsland),
+        ...(encodedIslands.islands !== undefined ? { islands: encodedIslands.islands } : {}),
+        ...(encodedIslands.islandsKey ? { islandsKey: encodedIslands.islandsKey } : {}),
         appSettings,
         baseState,
         raftState,
@@ -402,6 +454,8 @@ export function buildSupportAnalysisPayload(
         tensileStrengthMpa: material?.tensileStrengthMpa,
         ...(encoded.mesh ? { mesh: encoded.mesh } : {}),
         ...(encoded.meshKey ? { meshKey: encoded.meshKey } : {}),
+        ...(encoded.meshGeometryKey ? { meshGeometryKey: encoded.meshGeometryKey } : {}),
+        ...(encoded.meshPose ? { meshPose: encoded.meshPose } : {}),
         analysis,
     };
 }

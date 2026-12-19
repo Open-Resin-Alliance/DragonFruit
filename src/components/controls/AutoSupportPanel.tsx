@@ -13,7 +13,7 @@ import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
+import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
 import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
@@ -279,17 +279,24 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
     if (result.analytics?.forestReport) {
       setForestReportState(result.analytics.forestReport);
-      if (result.analytics.forestReport.frameStress) {
-        setModelFrameStress(activeModelId, result.analytics.forestReport.frameStress);
+      const fr = result.analytics.forestReport;
+      if (fr.frameStress && fr.printability) {
+        setModelAnalysisReports(activeModelId, {
+          frame: fr.frameStress,
+          printability: fr.printability,
+          topple: fr.toppleRisk ?? null,
+        });
       } else {
-        clearModelFrameStress(activeModelId);
-      }
-      // Pose-dependent, so it belongs to the run: a later edit only refreshes
-      // the compliance term, which the panel takes from the live frame report.
-      if (result.analytics.forestReport.toppleRisk) {
-        setModelToppleRisk(activeModelId, result.analytics.forestReport.toppleRisk);
-      } else {
-        clearModelToppleRisk(activeModelId);
+        if (fr.frameStress) {
+          setModelFrameStress(activeModelId, fr.frameStress);
+        } else {
+          clearModelFrameStress(activeModelId);
+        }
+        if (fr.toppleRisk) {
+          setModelToppleRisk(activeModelId, fr.toppleRisk);
+        } else {
+          clearModelToppleRisk(activeModelId);
+        }
       }
     }
   }, [activeModelId, getCavityGeometry]);

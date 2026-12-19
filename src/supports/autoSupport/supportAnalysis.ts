@@ -27,13 +27,81 @@ export interface SupportAnalysisResult {
 }
 
 function deserializeIslands(islands: AutoPlaceWorkerPayload['islands']): DetectedIsland[] {
-    return islands.map((island) => ({
+    return (islands ?? []).map((island) => ({
         ...island,
         contact: new THREE.Vector3(island.contact.x, island.contact.y, island.contact.z),
         ...(island.subApexes
             ? { subApexes: island.subApexes.map((point) => ({ x: point.x, y: point.y, z: point.z })) }
             : {}),
     })) as DetectedIsland[];
+}
+
+const poseStabilityCache = new WeakMap<
+    THREE.Mesh,
+    {
+        geometryUuid: string;
+        linearAndZSig: string;
+        hasRaft: boolean;
+        baseTx: number;
+        baseTy: number;
+        stability: ReturnType<typeof measurePoseStability>;
+    }
+>();
+
+function getCachedPoseStability(
+    mesh: THREE.Mesh,
+    hasRaft: boolean,
+): ReturnType<typeof measurePoseStability> {
+    mesh.updateMatrixWorld();
+    const e = mesh.matrixWorld.elements;
+    let linearAndZSig = '';
+    for (let i = 0; i < 16; i++) {
+        if (i === 12 || i === 13) continue;
+        linearAndZSig += (linearAndZSig.length > 0 ? ',' : '') + Math.round(e[i] * 1e4);
+    }
+    const tx = e[12];
+    const ty = e[13];
+    const geometryUuid = mesh.geometry?.uuid ?? '';
+    const cached = poseStabilityCache.get(mesh);
+    if (
+        cached
+        && cached.geometryUuid === geometryUuid
+        && cached.linearAndZSig === linearAndZSig
+        && cached.hasRaft === hasRaft
+    ) {
+        const dx = tx - cached.baseTx;
+        const dy = ty - cached.baseTy;
+        if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6) {
+            return cached.stability;
+        }
+        return {
+            ...cached.stability,
+            ...(cached.stability.worstEdgePoint
+                ? { worstEdgePoint: { x: cached.stability.worstEdgePoint.x + dx, y: cached.stability.worstEdgePoint.y + dy } }
+                : {}),
+            ...(cached.stability.bearingHull
+                ? { bearingHull: cached.stability.bearingHull.map((p) => ({ x: p.x + dx, y: p.y + dy })) }
+                : {}),
+        };
+    }
+    const indexAttr = mesh.geometry.getIndex();
+    const stability = measurePoseStability(
+        posedPositions(mesh),
+        indexAttr ? (indexAttr.array as ArrayLike<number>) : null,
+        0,
+        0,
+        undefined,
+        hasRaft,
+    );
+    poseStabilityCache.set(mesh, {
+        geometryUuid,
+        linearAndZSig,
+        hasRaft,
+        baseTx: tx,
+        baseTy: ty,
+        stability,
+    });
+    return stability;
 }
 
 function hasContact(snapshot: SupportState): boolean {
@@ -65,18 +133,8 @@ export function runSupportAnalysis(
 
     onProgress?.({ phase: 'Solving frame', done: 0, total: 1 });
     const areaPerSupportMm2 = payload.analysis?.areaPerSupportMm2 ?? 10;
-    const indexAttr = mesh?.geometry.getIndex();
     const hasRaft = getRaftSettingsForModel(payload.modelId).bottomMode !== 'off';
-    const poseStability = mesh
-        ? measurePoseStability(
-            posedPositions(mesh),
-            indexAttr ? (indexAttr.array as ArrayLike<number>) : null,
-            0,
-            0,
-            undefined,
-            hasRaft,
-        )
-        : null;
+    const poseStability = mesh ? getCachedPoseStability(mesh, hasRaft) : null;
     const frame = solveSupportFrameStress(graph, profile, {
         areaPerSupportMm2,
         supportStrengthMpa: supportBreakStrengthMpa(tensileStrengthMpa),

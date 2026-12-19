@@ -275,6 +275,7 @@ test('the worker plan survives the wire: cloned payload, plain-object islands', 
     // structuredClone drops prototypes: the island contact arrives as a plain
     // point and the footprint as plain typed arrays. Assert that, so the test
     // fails loudly if the plan ever starts calling methods on them.
+    assert.ok(payload.islands && payload.islands.length > 0, 'islands present');
     assert.equal(payload.islands[0].contact instanceof THREE.Vector3, false, 'contact is a plain point');
     assert.ok(payload.islands[0].contactVoxels?.xy instanceof Float32Array, 'footprint arrays survive');
     assert.equal(typeof payload.islands[0].contact.x, 'number');
@@ -988,7 +989,9 @@ test('BUG-PERF-WIRE [a]: consecutive worker payloads deduplicate unchanged meshe
             mesh.position.set(3, 0, 0);
             mesh.updateMatrixWorld(true);
             const p5 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.notEqual(p5.mesh, undefined, 'pose mutation changes meshKey and re-sends mesh');
+            assert.equal(p5.mesh, undefined, 'pose mutation omits geometry buffers');
+            assert.notEqual(p5.meshPose, undefined, 'pose mutation sends updated meshPose');
+            assert.equal(p5.meshPose?.position[0], 3, 'meshPose carries updated X position');
             assert.notEqual(p5.meshKey, p1.meshKey, 'meshKey reflects updated matrixWorld');
         });
     } finally {

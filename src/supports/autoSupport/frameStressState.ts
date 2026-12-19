@@ -104,6 +104,41 @@ export function clearModelToppleRisk(modelId?: string): void {
     emit();
 }
 
+const pairedFrameReports = new WeakSet<SupportFrameStressReport>();
+
+/** True when `report` was committed together with a matching PrintabilityReport. */
+export function hasPairedPrintability(report: SupportFrameStressReport): boolean {
+    return pairedFrameReports.has(report);
+}
+
+/** Commit frame stress, printability, and optional topple risk in one emit. */
+export function setModelAnalysisReports(
+    modelId: string,
+    reports: {
+        frame: SupportFrameStressReport;
+        printability: PrintabilityReport;
+        topple?: ToppleRiskReport | null;
+    },
+): void {
+    pairedFrameReports.add(reports.frame);
+    const nextTopple = { ...currentSnapshot.toppleRiskByModelId };
+    if (reports.topple) nextTopple[modelId] = reports.topple;
+    else delete nextTopple[modelId];
+    currentSnapshot = {
+        ...currentSnapshot,
+        byModelId: {
+            ...currentSnapshot.byModelId,
+            [modelId]: reports.frame,
+        },
+        printabilityByModelId: {
+            ...currentSnapshot.printabilityByModelId,
+            [modelId]: reports.printability,
+        },
+        toppleRiskByModelId: nextTopple,
+    };
+    emit();
+}
+
 /** Store the live printability verdict for one model. */
 export function setModelPrintability(modelId: string, report: PrintabilityReport): void {
     currentSnapshot = {
@@ -151,22 +186,52 @@ const layerProfileCache = new WeakMap<
     THREE.Mesh,
     {
         geometryUuid: string;
-        matrixSig: string;
+        linearAndZSig: string;
+        baseTx: number;
+        baseTy: number;
         cavityUuid: string;
-        cavityMatrixSig: string;
+        cavityLinearAndZSig: string;
         layerHeightMm: number | undefined;
         profile: RepresentativeLayerProfile;
     }
 >();
 
-function matrixSignature(mesh: THREE.Mesh): string {
+function linearAndZSignature(mesh: THREE.Mesh): { sig: string; tx: number; ty: number } {
     mesh.updateMatrixWorld();
     const e = mesh.matrixWorld.elements;
     let sig = '';
     for (let i = 0; i < 16; i++) {
-        sig += (i > 0 ? ',' : '') + Math.round(e[i] * 1e4);
+        if (i === 12 || i === 13) continue;
+        sig += (sig.length > 0 ? ',' : '') + Math.round(e[i] * 1e4);
     }
-    return sig;
+    return { sig, tx: e[12], ty: e[13] };
+}
+
+function shiftProfileXY(profile: RepresentativeLayerProfile, dx: number, dy: number): RepresentativeLayerProfile {
+    return {
+        ...profile,
+        layers: profile.layers.map((layer) => (
+            layer.stefanField
+                ? {
+                    ...layer,
+                    stefanField: {
+                        ...layer.stefanField,
+                        minX: layer.stefanField.minX + dx,
+                        minY: layer.stefanField.minY + dy,
+                    },
+                }
+                : layer
+        )),
+        ...(profile.growthGrid
+            ? {
+                growthGrid: {
+                    ...profile.growthGrid,
+                    minX: profile.growthGrid.minX + dx,
+                    minY: profile.growthGrid.minY + dy,
+                },
+            }
+            : {}),
+    };
 }
 
 /**
@@ -174,34 +239,41 @@ function matrixSignature(mesh: THREE.Mesh): string {
  * print profile's layer height) when given, so the peel curve has one point per
  * printed layer rather than one per cluster. The cache key includes the height
  * and optional cavity mesh: switching profile or hollowing re-slices, moving
- * supports does not.
+ * supports does not. Pure XY translations reuse the cached pressure fields.
  */
 export function getCachedRepresentativeLayers(
     mesh: THREE.Mesh,
     layerHeightMm?: number,
     cavityMesh?: THREE.Mesh,
 ): RepresentativeLayerProfile {
-    const matrixSig = matrixSignature(mesh);
+    const pose = linearAndZSignature(mesh);
     const geometryUuid = mesh.geometry?.uuid ?? '';
     const cavityUuid = cavityMesh?.geometry?.uuid ?? '';
-    const cavityMatrixSig = cavityMesh ? matrixSignature(cavityMesh) : '';
+    const cavityLinearAndZSig = cavityMesh ? linearAndZSignature(cavityMesh).sig : '';
     const cached = layerProfileCache.get(mesh);
     if (
         cached
         && cached.geometryUuid === geometryUuid
-        && cached.matrixSig === matrixSig
+        && cached.linearAndZSig === pose.sig
         && cached.cavityUuid === cavityUuid
-        && cached.cavityMatrixSig === cavityMatrixSig
+        && cached.cavityLinearAndZSig === cavityLinearAndZSig
         && cached.layerHeightMm === layerHeightMm
     ) {
-        return cached.profile;
+        const dx = pose.tx - cached.baseTx;
+        const dy = pose.ty - cached.baseTy;
+        if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6) {
+            return cached.profile;
+        }
+        return shiftProfileXY(cached.profile, dx, dy);
     }
     const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm, cavityMesh });
     layerProfileCache.set(mesh, {
         geometryUuid,
-        matrixSig,
+        linearAndZSig: pose.sig,
+        baseTx: pose.tx,
+        baseTy: pose.ty,
         cavityUuid,
-        cavityMatrixSig,
+        cavityLinearAndZSig,
         layerHeightMm,
         profile,
     });

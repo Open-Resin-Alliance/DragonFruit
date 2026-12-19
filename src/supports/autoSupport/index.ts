@@ -72,6 +72,8 @@ export {
   subscribeFrameStress,
   setModelFrameStress,
   setModelPrintability,
+  setModelAnalysisReports,
+  hasPairedPrintability,
   setModelToppleRisk,
   clearModelToppleRisk,
   clearModelFrameStress,

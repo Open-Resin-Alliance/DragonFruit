@@ -1,4 +1,5 @@
-import type { DetectedIsland } from './types';
+import * as THREE from 'three';
+import type { DetectedIsland, SubVolumeBranch } from './types';
 import type { CombinedNativeScanResult } from './useIslands';
 
 /**
@@ -36,6 +37,12 @@ export const ISLAND_SCAN_DEFAULTS = {
  */
 export const ISLAND_SCAN_PREFETCH_MAX_TRIANGLES = 1_000_000;
 
+export type RigidHorizontalTransform = {
+  x: number;
+  y: number;
+  yawRad: number;
+};
+
 export type CachedIslandScan =
   | { kind: 'native'; combined: CombinedNativeScanResult }
   | {
@@ -45,6 +52,8 @@ export type CachedIslandScan =
     overhang: DetectedIsland[];
     toppleCoverage: boolean;
     dragTotalMm3: number;
+    subVolumeBranches?: SubVolumeBranch[];
+    subVolumeScanned?: boolean;
   };
 
 type Entry =
@@ -53,6 +62,11 @@ type Entry =
 
 const MAX_ENTRIES = 16;
 const entries = new Map<string, Entry>();
+const physicsEntries = new Map<string, {
+  origin: RigidHorizontalTransform;
+  mapped?: Extract<CachedIslandScan, { kind: 'client' }>;
+  native?: Extract<CachedIslandScan, { kind: 'native' }>;
+}>();
 const listeners = new Map<string, Set<() => void>>();
 
 function notify(key: string): void {
@@ -67,6 +81,11 @@ function trim(): void {
     if (oldest === undefined) return;
     entries.delete(oldest);
   }
+  while (physicsEntries.size > MAX_ENTRIES) {
+    const oldest = physicsEntries.keys().next().value;
+    if (oldest === undefined) return;
+    physicsEntries.delete(oldest);
+  }
 }
 
 /** The pose signature the scan result belongs to, at the precision the app reports. */
@@ -80,6 +99,271 @@ function transformSignature(transform: {
     transform.rotation.x, transform.rotation.y, transform.rotation.z,
     transform.scale.x, transform.scale.y, transform.scale.z,
   ].map((v) => v.toFixed(3)).join(',');
+}
+
+/** Physics-only pose signature excluding horizontal XY translation and world-Z yaw. */
+function physicsTransformSignature(transform: {
+  position: { x: number; y: number; z: number };
+  rotation: { x: number; y: number; z: number };
+  scale: { x: number; y: number; z: number };
+}): string {
+  return [
+    transform.position.z,
+    transform.rotation.x, transform.rotation.y,
+    transform.scale.x, transform.scale.y, transform.scale.z,
+  ].map((v) => v.toFixed(3)).join(',');
+}
+
+export function islandScanPhysicsKey(parts: {
+  modelId?: string | null;
+  sourcePath?: string | null;
+  geometryUuid?: string | null;
+  transform: {
+    position: { x: number; y: number; z: number };
+    rotation: { x: number; y: number; z: number };
+    scale: { x: number; y: number; z: number };
+  };
+  settings: IslandScanSettings;
+}): string | null {
+  if (!parts.geometryUuid) return null;
+  const s = parts.settings;
+  return [
+    parts.modelId ?? parts.sourcePath ?? '',
+    parts.geometryUuid,
+    physicsTransformSignature(parts.transform),
+    s.layerHeightMm, s.pxMm, s.supportBufMm, s.connectivity, s.minimaK, s.minAreaMm2, s.hasRaft ? 1 : 0,
+  ].join('|');
+}
+
+function transformSubVolumeBranches(
+  branches: SubVolumeBranch[] | undefined,
+  xformPt: (x: number, y: number) => [number, number],
+  xformDir: (nx: number, ny: number) => [number, number],
+): SubVolumeBranch[] | undefined {
+  if (!branches) return undefined;
+  return branches.map((b) => {
+    const [ax, ay] = xformDir(b.axisUnit[0], b.axisUnit[1]);
+    return {
+      ...b,
+      cBirthXy: xformPt(b.cBirthXy[0], b.cBirthXy[1]),
+      cMergeXy: xformPt(b.cMergeXy[0], b.cMergeXy[1]),
+      axisUnit: [ax, ay, b.axisUnit[2]],
+      weakAxisXy: xformDir(b.weakAxisXy[0], b.weakAxisXy[1]),
+      slices: b.slices.map((s) => {
+        let contourXy = s.contourXy;
+        if (contourXy && contourXy.length >= 2) {
+          const out = new Array<number>(contourXy.length);
+          for (let i = 0; i + 1 < contourXy.length; i += 2) {
+            const [cx, cy] = xformPt(contourXy[i], contourXy[i + 1]);
+            out[i] = cx;
+            out[i + 1] = cy;
+          }
+          contourXy = out;
+        }
+        return {
+          ...s,
+          cXy: xformPt(s.cXy[0], s.cXy[1]),
+          weakAxisXy: xformDir(s.weakAxisXy[0], s.weakAxisXy[1]),
+          ...(contourXy ? { contourXy } : {}),
+        };
+      }),
+    };
+  });
+}
+
+function transformDetectedIsland(
+  island: DetectedIsland,
+  xformPt: (x: number, y: number) => [number, number],
+  xformDir: (nx: number, ny: number) => [number, number],
+  dYawDeg: number,
+): DetectedIsland {
+  const [cx, cy] = xformPt(island.contact.x, island.contact.y);
+  let contactVoxels = island.contactVoxels;
+  if (contactVoxels && contactVoxels.count > 0) {
+    const xy = new Float32Array(contactVoxels.xy.length);
+    for (let i = 0; i + 1 < xy.length; i += 2) {
+      const [px, py] = xformPt(contactVoxels.xy[i], contactVoxels.xy[i + 1]);
+      xy[i] = px;
+      xy[i + 1] = py;
+    }
+    contactVoxels = { xy, z: contactVoxels.z, count: contactVoxels.count };
+  }
+  const perimeterLoops = island.perimeterLoops?.map((loop) =>
+    loop.map(([px, py, pz]): [number, number, number] => {
+      const [tx, ty] = xformPt(px, py);
+      return [tx, ty, pz];
+    }),
+  );
+  const surfaceNormal = island.surfaceNormal
+    ? (() => {
+        const [nx, ny] = xformDir(island.surfaceNormal.x, island.surfaceNormal.y);
+        return { x: nx, y: ny, z: island.surfaceNormal.z };
+      })()
+    : undefined;
+  const subApexes = island.subApexes?.map((p) => {
+    const [sx, sy] = xformPt(p.x, p.y);
+    return { x: sx, y: sy, z: p.z };
+  });
+  const dragDirDeg = island.dragDirDeg !== undefined && Number.isFinite(island.dragDirDeg)
+    ? ((((island.dragDirDeg + dYawDeg) % 360) + 360) % 360)
+    : island.dragDirDeg;
+  return {
+    ...island,
+    contact: new THREE.Vector3(cx, cy, island.contact.z),
+    ...(contactVoxels ? { contactVoxels } : {}),
+    ...(perimeterLoops ? { perimeterLoops } : {}),
+    ...(surfaceNormal ? { surfaceNormal } : {}),
+    ...(subApexes ? { subApexes } : {}),
+    ...(dragDirDeg !== undefined ? { dragDirDeg } : {}),
+  };
+}
+
+/**
+ * Rigidly transform a cached scan across a horizontal XY shift and/or world-Z yaw.
+ * Returns `null` when asked to yaw-rotate a raw `native` entry (use the mapped
+ * `client` entry so raster footprints are never resampled).
+ */
+export function rigidTransformCachedIslandScan(
+  scan: CachedIslandScan,
+  from: RigidHorizontalTransform,
+  to: RigidHorizontalTransform,
+): CachedIslandScan | null {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dYaw = to.yawRad - from.yawRad;
+  if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6 && Math.abs(dYaw) <= 1e-6) {
+    return scan;
+  }
+  const cos = Math.cos(dYaw);
+  const sin = Math.sin(dYaw);
+  const dYawDeg = (dYaw * 180) / Math.PI;
+  const xformPt = (x: number, y: number): [number, number] => {
+    const rx = x - from.x;
+    const ry = y - from.y;
+    return [to.x + rx * cos - ry * sin, to.y + rx * sin + ry * cos];
+  };
+  const xformDir = (nx: number, ny: number): [number, number] => [
+    nx * cos - ny * sin,
+    nx * sin + ny * cos,
+  ];
+
+  if (scan.kind === 'client') {
+    return {
+      kind: 'client',
+      voxel: scan.voxel.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
+      minima: scan.minima.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
+      overhang: scan.overhang.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
+      toppleCoverage: scan.toppleCoverage,
+      dragTotalMm3: scan.dragTotalMm3,
+      ...(scan.subVolumeBranches !== undefined
+        ? { subVolumeBranches: transformSubVolumeBranches(scan.subVolumeBranches, xformPt, xformDir) }
+        : {}),
+      ...(scan.subVolumeScanned !== undefined ? { subVolumeScanned: scan.subVolumeScanned } : {}),
+    };
+  }
+
+  if (Math.abs(dYaw) > 1e-6) {
+    return null;
+  }
+  const c = scan.combined;
+  return {
+    kind: 'native',
+    combined: {
+      ...c,
+      voxelIslands: c.voxelIslands.map((v) => {
+        let contactVoxels = v.contactVoxels;
+        if (contactVoxels && contactVoxels.length >= 2) {
+          const out = new Array<number>(contactVoxels.length);
+          for (let i = 0; i + 1 < contactVoxels.length; i += 2) {
+            out[i] = contactVoxels[i] + dx;
+            out[i + 1] = contactVoxels[i + 1] + dy;
+          }
+          contactVoxels = out;
+        }
+        return {
+          ...v,
+          contact: { x: v.contact.x + dx, y: v.contact.y + dy, z: v.contact.z },
+          ...(contactVoxels ? { contactVoxels } : {}),
+        };
+      }),
+      minimaIslands: c.minimaIslands.map((m) => ({
+        ...m,
+        position: { x: m.position.x + dx, y: m.position.y + dy, z: m.position.z },
+      })),
+      overhangIslands: (c.overhangIslands ?? []).map((o) => ({
+        ...o,
+        xyMin: [o.xyMin[0] + dx, o.xyMin[1] + dy],
+        xyMax: [o.xyMax[0] + dx, o.xyMax[1] + dy],
+        footprint: {
+          ...o.footprint,
+          originX: o.footprint.originX + dx,
+          originY: o.footprint.originY + dy,
+        },
+        ...(o.perimeterLoops
+          ? {
+              perimeterLoops: o.perimeterLoops.map((loop) =>
+                loop.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz]),
+              ),
+            }
+          : {}),
+        ...(o.triangleCentroids
+          ? {
+              triangleCentroids: o.triangleCentroids.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz]),
+            }
+          : {}),
+      })),
+      ...(c.stability
+        ? {
+            stability: {
+              ...c.stability,
+              ...(c.stability.worstEdgePointMm
+                ? { worstEdgePointMm: [c.stability.worstEdgePointMm[0] + dx, c.stability.worstEdgePointMm[1] + dy] as [number, number] }
+                : {}),
+            },
+          }
+        : {}),
+      ...(c.subVolumeBranches !== undefined
+        ? { subVolumeBranches: transformSubVolumeBranches(c.subVolumeBranches, xformPt, xformDir) }
+        : {}),
+    },
+  };
+}
+
+export function writeMappedIslandScanForPhysics(
+  physicsKey: string | null,
+  origin: RigidHorizontalTransform,
+  mapped: Extract<CachedIslandScan, { kind: 'client' }>,
+): void {
+  if (!physicsKey) return;
+  const existing = physicsEntries.get(physicsKey);
+  physicsEntries.set(physicsKey, {
+    origin,
+    mapped,
+    native: existing?.native,
+  });
+  trim();
+}
+
+export function readOrTransformCachedIslandScan(
+  cacheKey: string | null,
+  physicsKey: string | null,
+  target: RigidHorizontalTransform,
+): CachedIslandScan | null {
+  const exact = readCachedIslandScan(cacheKey);
+  if (exact) return exact;
+  if (!physicsKey) return null;
+  const entry = physicsEntries.get(physicsKey);
+  if (!entry) return null;
+  const isPureTranslation = Math.abs(target.yawRad - entry.origin.yawRad) <= 1e-6;
+  const source = isPureTranslation && entry.native ? entry.native : entry.mapped;
+  if (!source) return null;
+  const transformed = rigidTransformCachedIslandScan(source, entry.origin, target);
+  if (!transformed) return null;
+  if (cacheKey) {
+    entries.set(cacheKey, { status: 'ready', value: transformed });
+    trim();
+  }
+  return transformed;
 }
 
 export function islandScanCacheKey(parts: {

@@ -33,6 +33,7 @@ import {
   FLOATING_Z_THRESHOLD_MM,
   getFrameStressSnapshot,
   getModelMesh,
+  hasPairedPrintability,
   HIGH_LEVERAGE_SPAN_MM,
   coverageCheckStatus,
   reinforceOverloadedFrameMembers,
@@ -806,10 +807,11 @@ function SupportStressPanelImpl({
     setHoveredIdx(null);
     setCopiedReport(false);
     const isOwnReport = Boolean(report && report === lastOwnReportRef.current);
+    const hasCompleteReport = isOwnReport || Boolean(report && hasPairedPrintability(report));
     if (!isOwnReport) {
       setReinforceFeedback(null);
     }
-    if (isOwnReport) {
+    if (hasCompleteReport) {
       if (autoRefreshTimerRef.current !== null) {
         window.clearTimeout(autoRefreshTimerRef.current);
         autoRefreshTimerRef.current = null;

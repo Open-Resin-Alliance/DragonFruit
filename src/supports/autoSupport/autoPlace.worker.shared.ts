@@ -66,6 +66,12 @@ export type SerializedIsland = Omit<DetectedIsland, 'contact'> & {
     contact: { x: number; y: number; z: number };
 };
 
+export type SerializedMeshPose = {
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+    scale: [number, number, number];
+};
+
 export type AutoPlaceWorkerSiblingMesh = {
     modelId: string;
     meshKey: string;
@@ -80,7 +86,8 @@ export type AutoPlaceWorkerPayload = {
      */
     sizingBands?: Record<string, SizingBand>;
     modelId: string;
-    islands: SerializedIsland[];
+    islands?: SerializedIsland[];
+    islandsKey?: string;
     subVolumeBranches?: SubVolumeBranch[];
     settingsOverride?: Partial<AutoSupportSettings>;
     /** Print profile layer height; the worker has no profile store, so the
@@ -98,11 +105,15 @@ export type AutoPlaceWorkerPayload = {
     mesh?: SerializedModelMesh;
     /** {@link modelMeshKey} of `mesh`, so an unchanged mesh is not rebuilt. */
     meshKey?: string;
+    meshGeometryKey?: string;
+    meshPose?: SerializedMeshPose;
     /** The cavity (void boundary) in the model's pose, for interior-contact
      *  classification. Absent when the model is not hollowed. */
     cavityMesh?: SerializedModelMesh;
     /** {@link modelMeshKey} of `cavityMesh`, or `null` when cleared. */
     cavityMeshKey?: string | null;
+    cavityGeometryKey?: string | null;
+    cavityPose?: SerializedMeshPose;
     /** Active sibling model meshes on the plate for cross-model brace clearance. */
     siblingMeshes?: AutoPlaceWorkerSiblingMesh[];
     /** Support-analysis inputs that the auto-place run itself does not use. */
@@ -147,8 +158,8 @@ function bufferArrayIdentity(array: ArrayLike<number> | null | undefined): numbe
     return id;
 }
 
-/** The identity a serialized mesh is valid for: geometry contents plus pose. */
-export function modelMeshKey(mesh: THREE.Mesh): string {
+/** Identity of a mesh's geometry buffers only (invariant under rigid pose changes). */
+export function modelGeometryKey(mesh: THREE.Mesh): string {
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const position = geometry.getAttribute('position');
     const index = geometry.getIndex();
@@ -160,8 +171,12 @@ export function modelMeshKey(mesh: THREE.Mesh): string {
         `${posArrayId}:${position?.count ?? 0}`,
         attributeVersion(index),
         `${idxArrayId}:${index?.count ?? 0}`,
-        ...mesh.matrixWorld.elements,
     ].join(',');
+}
+
+/** The identity a serialized mesh is valid for: geometry contents plus pose. */
+export function modelMeshKey(mesh: THREE.Mesh): string {
+    return `${modelGeometryKey(mesh)},${mesh.matrixWorld.elements.join(',')}`;
 }
 
 /** An interleaved attribute carries no version of its own. */
@@ -209,12 +224,17 @@ export function serializeModelMesh(mesh: THREE.Mesh): SerializedModelMesh {
  * position/quaternion/scale rather than the matrix so the plan's own
  * `updateMatrixWorld()` reproduces it.
  */
-export function deserializeModelMesh(serialized: SerializedModelMesh): THREE.Mesh {
+export function deserializeModelMesh(
+    serialized: SerializedModelMesh,
+    options?: { buildBvh?: boolean },
+): THREE.Mesh {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(serialized.positions, 3));
     if (serialized.normals) geometry.setAttribute('normal', new THREE.BufferAttribute(serialized.normals, 3));
     if (serialized.index) geometry.setIndex(new THREE.BufferAttribute(serialized.index, 1));
-    accelerateGeometry(geometry);
+    if (options?.buildBvh !== false) {
+        accelerateGeometry(geometry);
+    }
 
     const mesh = new THREE.Mesh(geometry);
     mesh.position.set(...serialized.position);
@@ -228,22 +248,72 @@ export function deserializeModelMesh(serialized: SerializedModelMesh): THREE.Mes
  * Meshes this thread has rebuilt, keyed by `modelId`. Building a mesh costs a
  * BVH over the whole model (measured ~210 ms at 500k triangles), and a model's
  * geometry/pose only changes when the user edits it, so an unchanged `meshKey`
- * reuses the warm `THREE.Mesh` even when `mesh` is omitted on the wire.
+ * or `geometryKey` reuses the warm `THREE.Mesh` even when `mesh` is omitted on the wire.
  */
-const cachedModelMeshes = new Map<string, { meshKey: string; mesh: THREE.Mesh }>();
-const cachedCavityMeshes = new Map<string, { meshKey: string; mesh: THREE.Mesh }>();
+type CachedWorkerMeshEntry = {
+    meshKey: string;
+    geometryKey?: string;
+    mesh: THREE.Mesh;
+    hasBvh: boolean;
+};
+
+const cachedModelMeshes = new Map<string, CachedWorkerMeshEntry>();
+const cachedCavityMeshes = new Map<string, CachedWorkerMeshEntry>();
+const cachedIslands = new Map<string, { islandsKey: string; islands: SerializedIsland[] }>();
 
 export function resetAutoPlaceWorkerCache(): void {
     cachedModelMeshes.clear();
     cachedCavityMeshes.clear();
+    cachedIslands.clear();
+}
+
+function resolveWorkerIslands(
+    modelId: string,
+    islands: SerializedIsland[] | undefined,
+    islandsKey: string | undefined,
+): SerializedIsland[] {
+    if (islands) {
+        if (islandsKey) {
+            cachedIslands.set(modelId, { islandsKey, islands });
+        }
+        return islands;
+    }
+    if (islandsKey) {
+        const cached = cachedIslands.get(modelId);
+        if (cached && cached.islandsKey === islandsKey) {
+            return cached.islands;
+        }
+        throw new Error(`Auto-place worker islands cache miss for model "${modelId}" (key "${islandsKey}")`);
+    }
+    return [];
+}
+
+function applyMeshPose(mesh: THREE.Mesh, pose: SerializedMeshPose): void {
+    mesh.position.set(...pose.position);
+    mesh.quaternion.set(...pose.quaternion);
+    mesh.scale.set(...pose.scale);
+    mesh.updateMatrixWorld(true);
 }
 
 function resolveModelMeshEntry(
-    cache: Map<string, { meshKey: string; mesh: THREE.Mesh }>,
+    cache: Map<string, CachedWorkerMeshEntry>,
     modelId: string,
     serialized: SerializedModelMesh | null | undefined,
     meshKey: string | null | undefined,
+    options?: {
+        requireBvh?: boolean;
+        geometryKey?: string | null;
+        pose?: SerializedMeshPose;
+    },
 ): THREE.Mesh | undefined {
+    const requireBvh = options?.requireBvh !== false;
+    const ensureBvh = (entry: CachedWorkerMeshEntry): THREE.Mesh => {
+        if (requireBvh && !entry.hasBvh) {
+            accelerateGeometry(entry.mesh.geometry as THREE.BufferGeometry);
+            entry.hasBvh = true;
+        }
+        return entry.mesh;
+    };
     if (serialized === null || meshKey === null || (!serialized && !meshKey)) {
         cache.delete(modelId);
         return undefined;
@@ -252,11 +322,16 @@ function resolveModelMeshEntry(
     if (serialized) {
         if (meshKey && existing && existing.meshKey === meshKey) {
             existing.mesh.updateMatrixWorld(true);
-            return existing.mesh;
+            return ensureBvh(existing);
         }
-        const mesh = deserializeModelMesh(serialized);
+        const mesh = deserializeModelMesh(serialized, { buildBvh: requireBvh });
         if (meshKey) {
-            cache.set(modelId, { meshKey, mesh });
+            cache.set(modelId, {
+                meshKey,
+                geometryKey: options?.geometryKey ?? undefined,
+                mesh,
+                hasBvh: requireBvh,
+            });
         } else {
             cache.delete(modelId);
         }
@@ -264,7 +339,17 @@ function resolveModelMeshEntry(
     }
     if (meshKey && existing && existing.meshKey === meshKey) {
         existing.mesh.updateMatrixWorld(true);
-        return existing.mesh;
+        return ensureBvh(existing);
+    }
+    if (
+        existing
+        && options?.geometryKey
+        && existing.geometryKey === options.geometryKey
+        && options.pose
+    ) {
+        applyMeshPose(existing.mesh, options.pose);
+        if (meshKey) existing.meshKey = meshKey;
+        return ensureBvh(existing);
     }
     throw new Error(`Auto-place worker mesh cache miss for model "${modelId}" (key "${meshKey}")`);
 }
@@ -275,11 +360,17 @@ function resolveModelMeshEntry(
  * brace clearance check (which silently allows braces through the model when
  * no mesh is registered for the model id).
  */
-export function seedAutoPlaceEnvironment(payload: AutoPlaceWorkerPayload): {
+export function seedAutoPlaceEnvironment(
+    payload: AutoPlaceWorkerPayload,
+    options?: { requireBvh?: boolean },
+): {
     mesh?: THREE.Mesh;
     cavityMesh?: THREE.Mesh;
 } {
-    initializeBVH();
+    const requireBvh = options?.requireBvh !== false;
+    if (requireBvh) {
+        initializeBVH();
+    }
     setSettings(payload.appSettings);
     setSnapshot(payload.baseState);
     seedRaftStateSnapshot(
@@ -298,6 +389,11 @@ export function seedAutoPlaceEnvironment(payload: AutoPlaceWorkerPayload): {
         payload.modelId,
         payload.cavityMesh,
         payload.cavityMeshKey,
+        {
+            requireBvh,
+            geometryKey: payload.cavityGeometryKey,
+            pose: payload.cavityPose,
+        },
     );
 
     const activeMeshModelIds = new Set<string>();
@@ -306,36 +402,45 @@ export function seedAutoPlaceEnvironment(payload: AutoPlaceWorkerPayload): {
         payload.modelId,
         payload.mesh,
         payload.meshKey,
+        {
+            requireBvh,
+            geometryKey: payload.meshGeometryKey,
+            pose: payload.meshPose,
+        },
     );
     if (mesh) {
         setModelMesh(payload.modelId, mesh);
-        registerMeshForAutoBrace(payload.modelId, mesh.geometry as THREE.BufferGeometry, mesh.matrixWorld);
-        activeMeshModelIds.add(payload.modelId);
+        if (requireBvh) {
+            registerMeshForAutoBrace(payload.modelId, mesh.geometry as THREE.BufferGeometry, mesh.matrixWorld);
+            activeMeshModelIds.add(payload.modelId);
+        }
     } else {
         setModelMesh(payload.modelId, null);
     }
 
-    for (const sibling of payload.siblingMeshes ?? []) {
-        if (!sibling.modelId || sibling.modelId === payload.modelId) continue;
-        const siblingMesh = resolveModelMeshEntry(
-            cachedModelMeshes,
-            sibling.modelId,
-            sibling.mesh,
-            sibling.meshKey,
-        );
-        if (siblingMesh) {
-            registerMeshForAutoBrace(
+    if (requireBvh) {
+        for (const sibling of payload.siblingMeshes ?? []) {
+            if (!sibling.modelId || sibling.modelId === payload.modelId) continue;
+            const siblingMesh = resolveModelMeshEntry(
+                cachedModelMeshes,
                 sibling.modelId,
-                siblingMesh.geometry as THREE.BufferGeometry,
-                siblingMesh.matrixWorld,
+                sibling.mesh,
+                sibling.meshKey,
             );
-            activeMeshModelIds.add(sibling.modelId);
+            if (siblingMesh) {
+                registerMeshForAutoBrace(
+                    sibling.modelId,
+                    siblingMesh.geometry as THREE.BufferGeometry,
+                    siblingMesh.matrixWorld,
+                );
+                activeMeshModelIds.add(sibling.modelId);
+            }
         }
-    }
 
-    for (const registeredModelId of [...getRegisteredMeshesForAutoBrace().keys()]) {
-        if (!activeMeshModelIds.has(registeredModelId)) {
-            unregisterMeshForAutoBrace(registeredModelId);
+        for (const registeredModelId of [...getRegisteredMeshesForAutoBrace().keys()]) {
+            if (!activeMeshModelIds.has(registeredModelId)) {
+                unregisterMeshForAutoBrace(registeredModelId);
+            }
         }
     }
 
@@ -350,9 +455,10 @@ export function runAutoPlaceRequest(
     // Seeding rebuilds the mesh and its BVH (hundreds of milliseconds on a
     // large model); the bar must already be on screen for that.
     onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
-    const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload);
+    const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload, { requireBvh: true });
     onProgress?.(autoPlaceProgress('Preparing model', 1, 1));
-    const islands: DetectedIsland[] = payload.islands.map((island) => ({
+    const rawIslands = resolveWorkerIslands(payload.modelId, payload.islands, payload.islandsKey);
+    const islands: DetectedIsland[] = rawIslands.map((island) => ({
         ...island,
         contact: new THREE.Vector3(island.contact.x, island.contact.y, island.contact.z),
         ...(island.subApexes
@@ -380,7 +486,8 @@ export function runSupportAnalysisRequest(
     onProgress?: (progress: AutoPlaceProgress) => void,
 ): SupportAnalysisResult {
     onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
-    const { mesh } = seedAutoPlaceEnvironment(payload);
+    const { mesh } = seedAutoPlaceEnvironment(payload, { requireBvh: false });
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
-    return runSupportAnalysis(payload, mesh, onProgress);
+    const resolvedIslands = resolveWorkerIslands(payload.modelId, payload.islands, payload.islandsKey);
+    return runSupportAnalysis({ ...payload, islands: resolvedIslands }, mesh, onProgress);
 }

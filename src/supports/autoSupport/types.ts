@@ -2,6 +2,7 @@ import type { Vec3, SupportState } from '../types';
 import { AUTO_PLACED_TYPE_IDS, type AutoPlacedTypeId, type ShaftHostedMemberTypeId, type SupportTypeId } from '../supportTypeRegistry';
 import type { SupportFrameStressReport } from './supportGraphStress';
 import type { ToppleRiskReport } from './toppleRisk';
+import type { PrintabilityReport } from './printability';
 
 export type { AutoPlacedTypeId };
 
@@ -177,6 +178,8 @@ export interface ForestReport {
     frameStress?: SupportFrameStressReport;
     /** Solved-demand topple margin about the pose's worst bearing edge. */
     toppleRisk?: ToppleRiskReport;
+    /** Live printability report computed alongside the final frame solve. */
+    printability?: PrintabilityReport;
     /** Island starts (first cross-sections) and whether their recipe holds. */
     starts?: StartReport;
     /** Placement diagnostics: why trunks are where they are, fan/merge refusal counts */

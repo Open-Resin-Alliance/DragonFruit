@@ -33,9 +33,12 @@ import {
   ISLAND_SCAN_DEFAULTS,
   isIslandScanPending,
   islandScanCacheKey,
+  islandScanPhysicsKey,
   readCachedIslandScan,
+  readOrTransformCachedIslandScan,
   subscribeIslandScan,
   writeCachedIslandScan,
+  writeMappedIslandScanForPhysics,
   type CachedIslandScan,
 } from './scanCache';
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
@@ -806,6 +809,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     transform,
     settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
   });
+  const physicsKey = islandScanPhysicsKey({
+    modelId,
+    sourcePath,
+    geometryUuid: geom?.geometry.uuid,
+    transform,
+    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
+  });
 
 
 
@@ -866,7 +876,23 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     if (cacheKey && !readCachedIslandScan(cacheKey)) {
       writeCachedIslandScan(cacheKey, { kind: 'native', combined });
     }
-  }, [cacheKey, geom, transform]);
+    if (physicsKey) {
+      writeMappedIslandScanForPhysics(
+        physicsKey,
+        { x: transform.position.x, y: transform.position.y, yawRad: transform.rotation.z },
+        {
+          kind: 'client',
+          voxel: voxelMapped,
+          minima: minimaMapped,
+          overhang: overhangMapped,
+          toppleCoverage: topple,
+          dragTotalMm3: drag,
+          subVolumeBranches: branches,
+          subVolumeScanned: scanned,
+        },
+      );
+    }
+  }, [cacheKey, physicsKey, geom, transform]);
 
   const onRunScan = useCallback(async (options?: { background?: boolean }) => {
     // A background pass owns no UI: its progress would re-render the page on
@@ -1649,8 +1675,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setVoxelIslands(cached.voxel);
     setMinimaIslands(cached.minima);
     setOverhangIslands(cached.overhang);
-    setSubVolumeBranches(undefined);
-    setSubVolumeScanned(false);
+    setSubVolumeBranches(cached.subVolumeBranches);
+    setSubVolumeScanned(cached.subVolumeScanned ?? false);
     setHasScanned(true);
     setToppleCoverage(cached.toppleCoverage);
     setDragTotalMm3(cached.dragTotalMm3);
@@ -1671,7 +1697,11 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     if (appliedCacheRef.current === stamp) return;
     appliedCacheRef.current = stamp;
     const prev = prevCacheKeyRef.current;
-    const cached = readCachedIslandScan(cacheKey);
+    const cached = readOrTransformCachedIslandScan(cacheKey, physicsKey, {
+      x: transform.position.x,
+      y: transform.position.y,
+      yawRad: transform.rotation.z,
+    });
     if (prev === undefined) {
       prevCacheKeyRef.current = cacheKey;
       if (cached) applyCachedScan(cached);
@@ -1689,7 +1719,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     }
 
     if (cached) applyCachedScan(cached);
-  }, [cacheKey, cacheVersion, applyCachedScan, clear]);
+  }, [cacheKey, physicsKey, cacheVersion, applyCachedScan, clear, transform.position.x, transform.position.y, transform.rotation.z]);
 
   // Auto scan. The scan is cheap enough to run unprompted, but not on every
   // frame of a drag: the pose signature changes continuously, so wait for it to
@@ -1700,7 +1730,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     if (!autoScan || !cacheKey) return undefined;
     if (!hasTauriRuntime() && typeof Worker === 'undefined') return undefined;
     if (scanning) return undefined;
-    if (readCachedIslandScan(cacheKey) || isIslandScanPending(cacheKey)) return undefined;
+    if (
+      readOrTransformCachedIslandScan(cacheKey, physicsKey, {
+        x: transform.position.x,
+        y: transform.position.y,
+        yawRad: transform.rotation.z,
+      })
+      || isIslandScanPending(cacheKey)
+    ) return undefined;
     if (lastAutoScanKeyRef.current === cacheKey) return undefined;
     const start = () => {
       // Marked when the attempt starts, not when it is scheduled: React calls an

@@ -434,15 +434,28 @@ function severityFor(region: PrintabilityRegion): PrintabilitySeverity {
  * model's own hottest cell: it answers "where does the part peel", not "at which
  * Z" (the peak/hover rings still carry Z). No fields → no overlay.
  */
+const peelOverlayCache = new WeakMap<
+    Float32Array,
+    {
+        layerCount: number;
+        lastPressure: Float32Array;
+        cellMm: number;
+        nx: number;
+        ny: number;
+        peel: Uint8Array;
+    }
+>();
+
 function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): PeelOverlay | undefined {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
     let peelPeak = 0;
-    for (const layer of profile?.layers ?? []) {
-        const field = layer.stefanField;
-        if (!field) continue;
+    const layersWithFields = (profile?.layers ?? []).filter((layer) => layer.stefanField);
+    if (layersWithFields.length === 0) return undefined;
+    for (const layer of layersWithFields) {
+        const field = layer.stefanField!;
         minX = Math.min(minX, field.minX);
         minY = Math.min(minY, field.minY);
         maxX = Math.max(maxX, field.minX + field.cellMm * Math.max(0, field.nx - 1));
@@ -450,6 +463,13 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
         if (field.peakPressureMm2 > peelPeak) peelPeak = field.peakPressureMm2;
     }
     if (!Number.isFinite(minX) || !Number.isFinite(minY) || peelPeak <= 0) return undefined;
+
+    const firstPressure = layersWithFields[0].stefanField!.pressure;
+    const lastPressure = layersWithFields[layersWithFields.length - 1].stefanField!.pressure;
+    const cached = peelOverlayCache.get(firstPressure);
+    if (cached && cached.layerCount === layersWithFields.length && cached.lastPressure === lastPressure) {
+        return { minX, minY, cellMm: cached.cellMm, nx: cached.nx, ny: cached.ny, peel: cached.peel };
+    }
 
     const cellMm = Math.max(OVERLAY_MIN_CELL_MM, Math.max(maxX - minX, maxY - minY) / OVERLAY_MAX_SIDE);
     const nx = Math.floor((maxX - minX) / cellMm) + 1;
@@ -462,7 +482,6 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
     // and stamping left the in-between texels at zero, which rendered as a dot
     // lattice. Bilinear keeps the pressure continuous.
     const scale = PEEL_FULL / peelPeak;
-    const layersWithFields = (profile?.layers ?? []).filter((layer) => layer.stefanField);
     for (let iy = 0; iy < ny; iy++) {
         const y = minY + iy * cellMm;
         for (let ix = 0; ix < nx; ix++) {
@@ -497,7 +516,16 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
         }
     }
 
-    return painted ? { minX, minY, cellMm, nx, ny, peel } : undefined;
+    if (!painted) return undefined;
+    peelOverlayCache.set(firstPressure, {
+        layerCount: layersWithFields.length,
+        lastPressure,
+        cellMm,
+        nx,
+        ny,
+        peel,
+    });
+    return { minX, minY, cellMm, nx, ny, peel };
 }
 
 /**

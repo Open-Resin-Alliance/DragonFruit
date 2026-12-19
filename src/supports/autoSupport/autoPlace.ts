@@ -183,6 +183,7 @@ import {
 import { buildCavityBridge } from '../SupportTypes/Trunk/useTrunkPlacement';
 import { geometryCentroidMm } from '@/features/printing/modelResinVolume';
 import { evaluateToppleRisk, ROCKING_THRESHOLD_MM, toppleRiskNeedsCoverage, type ToppleRiskReport } from './toppleRisk';
+import { evaluatePrintability } from './printability';
 import { planStressActions } from './stressActions';
 import { getCachedRepresentativeLayers } from './frameStressState';
 import { createCavityTester, crossesCavityBoundary, type CavityTester } from '../interiorSupportGeometry';
@@ -13680,6 +13681,23 @@ export function computeAutoSupportPlan(
                             + `rocking ${toppleRisk.complianceMm.toFixed(2)}mm · ${toppleRisk.outcome}`);
                     }
                 }
+                analytics.forestReport.printability = evaluatePrintability({
+                    islands,
+                    placementPolicy,
+                    excludedIslandIds: draft.intentionallyUncoveredIslandIdsByModel?.[modelId],
+                    snapshot: draft,
+                    modelId,
+                    areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                    profile: tractionProfile,
+                    poseDragMomentMm3: poseStability?.dragMomentMm3,
+                    toppleCoverageNeeded: analytics.forestReport.toppleRisk
+                        ? toppleRiskNeedsCoverage(analytics.forestReport.toppleRisk)
+                        : false,
+                    frame: {
+                        maxTipUtilizationPct: frameStress.maxTipUtilizationPct,
+                        maxMemberUtilizationPct: frameStress.maxMemberUtilizationPct,
+                    },
+                });
                 console.log(LOG_PREFIX,
                     `Frame stress (${frameStress.solverMode}): `
                     + `${frameStress.nodeCount} nodes · ${frameStress.memberCount} beams (${frameStress.braceCount} braces) · `
