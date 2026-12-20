@@ -9,7 +9,7 @@ import { SCENE_FILE_EXTENSIONS } from '@/features/plugins/pluginFileTypeExtensio
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { UnitFormat, Unit } from '@/utils/unitFormatting';
 
-const MESH_EXTS = new Set(['.stl', '.obj', '.3mf']);
+const MESH_EXTS = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
 const SCENE_EXTS = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
 
 type ZipFilePickerModalProps = {
@@ -25,6 +25,8 @@ const EXT_COLORS: Record<string, string> = {
   '.stl': '#60a5fa',
   '.3mf': '#34d399',
   '.obj': '#a78bfa',
+  '.step': '#f472b6',
+  '.stp': '#f472b6',
   '.voxl': '#baf72e',
   '.lys': '#f59e0b',
 };
@@ -33,6 +35,8 @@ const EXT_COLORS_LIGHT: Record<string, string> = {
   '.stl': '#1d4ed8',
   '.3mf': '#047857',
   '.obj': '#6d28d9',
+  '.step': '#be185d',
+  '.stp': '#be185d',
   '.voxl': '#3f6212',
   '.lys': '#b45309',
 };

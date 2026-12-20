@@ -357,8 +357,8 @@ pub fn rle_label_components(
 
     use std::collections::HashMap;
 
-    for y in 0..height {
-        for run in &mut label_rows[y] {
+    for row in label_rows.iter_mut().take(height) {
+        for run in row {
             let old_id = run.id as usize;
             let root = find(&mut parent, old_id);
 
@@ -546,13 +546,16 @@ pub fn mark_detached_and_rescue_candidates(
     };
 
     let mut rescued = false;
-    for y in 0..height {
-        let cur_row = &current.rows[y];
+    for ((cur_row, cand_row), &off) in current
+        .rows
+        .iter()
+        .take(height)
+        .zip(candidate_mask.rows.iter_mut().take(height))
+        .zip(row_run_offset.iter())
+    {
         if cur_row.is_empty() {
             continue;
         }
-        let off = row_run_offset[y];
-        let cand_row = &mut candidate_mask.rows[y];
         let mut needs_row_merge = false;
         for (i, s_run) in cur_row.iter().enumerate() {
             let root = parent[off + i] as usize;
@@ -565,8 +568,7 @@ pub fn mark_detached_and_rescue_candidates(
         }
         if needs_row_merge {
             rescued = true;
-            let mut intervals: Vec<(i32, i32)> =
-                Vec::with_capacity(cand_row.len() + cur_row.len());
+            let mut intervals: Vec<(i32, i32)> = Vec::with_capacity(cand_row.len() + cur_row.len());
             for c in cand_row.iter() {
                 intervals.push((c.start, c.start + c.length));
             }
@@ -616,13 +618,16 @@ pub fn mark_detached_and_rescue_candidates(
             .collect()
     };
 
-    for y in 0..height.min(labels.rows.len()) {
-        let cur_row = &current.rows[y];
-        let lab_row = &labels.rows[y];
+    for ((cur_row, lab_row), &off) in current
+        .rows
+        .iter()
+        .take(height.min(labels.rows.len()))
+        .zip(labels.rows.iter().take(height.min(labels.rows.len())))
+        .zip(row_run_offset.iter())
+    {
         if cur_row.is_empty() || lab_row.is_empty() {
             continue;
         }
-        let off = row_run_offset[y];
         let mut ci = 0usize;
 
         for l_run in lab_row {
@@ -1179,6 +1184,7 @@ fn rasterize_rle_crop(mask: &RleMask, crop: GridBounds2D, out_solid: &mut Vec<u8
 /// Exact 2-pass separable Meijster (2000) squared Euclidean distance transform.
 /// Pixels where `is_seed[idx] == seed_val` have distance 0. If zero seeds exist,
 /// fills `dt_sq` with `u32::MAX`.
+#[allow(clippy::too_many_arguments)]
 fn meijster_2d_sq_pass(
     grid: &[u8],
     seed_val: u8,
@@ -1538,8 +1544,20 @@ mod tests {
         let result = rle_subtract(&a, &b);
         // Expected: [2,2] and [6,2]
         assert_eq!(result.rows[0].len(), 2);
-        assert_eq!(result.rows[0][0], RleRun { start: 2, length: 2 });
-        assert_eq!(result.rows[0][1], RleRun { start: 6, length: 2 });
+        assert_eq!(
+            result.rows[0][0],
+            RleRun {
+                start: 2,
+                length: 2
+            }
+        );
+        assert_eq!(
+            result.rows[0][1],
+            RleRun {
+                start: 6,
+                length: 2
+            }
+        );
     }
 
     #[test]
@@ -1579,9 +1597,27 @@ mod tests {
         };
         // buffer=1 (Euclidean L2 disk): cross around (5, 1) — corners excluded.
         let result = rle_intersect_dilated(&a, &b, 1);
-        assert_eq!(result.rows[0], vec![RleRun { start: 5, length: 1 }]);
-        assert_eq!(result.rows[1], vec![RleRun { start: 4, length: 3 }]);
-        assert_eq!(result.rows[2], vec![RleRun { start: 5, length: 1 }]);
+        assert_eq!(
+            result.rows[0],
+            vec![RleRun {
+                start: 5,
+                length: 1
+            }]
+        );
+        assert_eq!(
+            result.rows[1],
+            vec![RleRun {
+                start: 4,
+                length: 3
+            }]
+        );
+        assert_eq!(
+            result.rows[2],
+            vec![RleRun {
+                start: 5,
+                length: 1
+            }]
+        );
     }
 
     #[test]
@@ -1673,13 +1709,22 @@ mod tests {
         let b = rle_encode(&[1, 1, 0, 0, 0, 0, 0, 1], 4, 2);
 
         // Zero and negative buffers perform exact identity intersection without dilation
-        assert_eq!(rle_intersect_dilated(&a, &b, 0), rle_encode(&[1, 0, 0, 0, 0, 0, 0, 1], 4, 2));
-        assert_eq!(rle_intersect_dilated(&a, &b, -2), rle_encode(&[1, 0, 0, 0, 0, 0, 0, 1], 4, 2));
+        assert_eq!(
+            rle_intersect_dilated(&a, &b, 0),
+            rle_encode(&[1, 0, 0, 0, 0, 0, 0, 1], 4, 2)
+        );
+        assert_eq!(
+            rle_intersect_dilated(&a, &b, -2),
+            rle_encode(&[1, 0, 0, 0, 0, 0, 0, 1], 4, 2)
+        );
 
         // Mismatched mask heights & short rows vec never panic and only sample valid B rows
-        let tall_a = rle_encode(&vec![1u8; 4 * 5], 4, 5);
+        let tall_a = rle_encode(&[1u8; 4 * 5], 4, 5);
         let short_b = RleMask {
-            rows: vec![vec![RleRun { start: 1, length: 1 }]],
+            rows: vec![vec![RleRun {
+                start: 1,
+                length: 1,
+            }]],
             width: 4,
             height: 3, // rows.len() == 1 < height
         };
@@ -1694,11 +1739,20 @@ mod tests {
     fn pixel_count() {
         let mask = RleMask {
             rows: vec![
-                vec![RleRun { start: 0, length: 5 }],
+                vec![RleRun {
+                    start: 0,
+                    length: 5,
+                }],
                 vec![],
                 vec![
-                    RleRun { start: 2, length: 3 },
-                    RleRun { start: 7, length: 2 },
+                    RleRun {
+                        start: 2,
+                        length: 3,
+                    },
+                    RleRun {
+                        start: 7,
+                        length: 2,
+                    },
                 ],
             ],
             width: 10,
@@ -1718,7 +1772,7 @@ mod tests {
                 prev_data[(y * w + x) as usize] = 1;
             }
         }
-        prev_data[(1 * w + 10) as usize] = 1;
+        prev_data[(w + 10) as usize] = 1;
         let prev_solid = rle_encode(&prev_data, w, h);
 
         // current: wall continues, detached needle at x=6..8, y=2..4 (inside B=5 halo),
@@ -1855,7 +1909,10 @@ mod tests {
         assert_eq!(mom1.len(), 1);
         let area1 = 40.0 * px_mm * px_mm;
         let expected_self_inertia = area1 * px_mm * px_mm / 12.0;
-        assert!(mom1[0].i_min_mm4 > 0.0, "1-px blade must have i_min_mm4 > 0");
+        assert!(
+            mom1[0].i_min_mm4 > 0.0,
+            "1-px blade must have i_min_mm4 > 0"
+        );
         assert!(
             (mom1[0].i_min_mm4 - expected_self_inertia).abs() < 1e-12,
             "i_min={} expected {}",
@@ -1903,7 +1960,10 @@ mod tests {
         for conn in [Connectivity::Eight, Connectivity::Four] {
             let (_, _, mom) = compute_mask_component_moments(&mask_annulus, &grid, conn);
             assert_eq!(mom.len(), 1);
-            assert!(mom[0].has_hole, "closed annulus must have has_hole == true ({conn:?})");
+            assert!(
+                mom[0].has_hole,
+                "closed annulus must have has_hole == true ({conn:?})"
+            );
         }
 
         // 2. Open C-crescent: cut a 2-px channel on right wall [14..20, 10..12]
@@ -1917,7 +1977,10 @@ mod tests {
         for conn in [Connectivity::Eight, Connectivity::Four] {
             let (_, _, mom) = compute_mask_component_moments(&mask_crescent, &grid, conn);
             assert_eq!(mom.len(), 1);
-            assert!(!mom[0].has_hole, "open C-crescent must have has_hole == false ({conn:?})");
+            assert!(
+                !mom[0].has_hole,
+                "open C-crescent must have has_hole == false ({conn:?})"
+            );
         }
 
         // 3. 1-px pinhole noise (0.0025 mm^2 < 0.04) inside solid block -> has_hole == false
@@ -1933,7 +1996,10 @@ mod tests {
         let (_, _, mom_pin) =
             compute_mask_component_moments(&mask_pinhole, &grid, Connectivity::Eight);
         assert_eq!(mom_pin.len(), 1);
-        assert!(!mom_pin[0].has_hole, "1-px pinhole < 0.04 mm^2 must be ignored");
+        assert!(
+            !mom_pin[0].has_hole,
+            "1-px pinhole < 0.04 mm^2 must be ignored"
+        );
 
         // 4. Diagonal 8-connected diamond ring enclosing >= 16 interior pixels
         let mut diamond = vec![0u8; (w * h) as usize];
@@ -2083,10 +2149,13 @@ mod tests {
             for cx in 0..edge_crop.width {
                 let mx = edge_crop.min_x + cx as i32;
                 let my = edge_crop.min_y + cy as i32;
-                if mx >= 0 && mx < w && my >= 0 && my < h {
-                    if full_depth_sq[(my * w + mx) as usize] > 9 {
-                        crop_core_seeds[cy * edge_crop.width + cx] = true;
-                    }
+                if mx >= 0
+                    && mx < w
+                    && my >= 0
+                    && my < h
+                    && full_depth_sq[(my * w + mx) as usize] > 9
+                {
+                    crop_core_seeds[cy * edge_crop.width + cx] = true;
                 }
             }
         }

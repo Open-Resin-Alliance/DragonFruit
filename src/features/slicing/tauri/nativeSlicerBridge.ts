@@ -1,5 +1,6 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { clampSliceJobNumber } from '../sliceJobLimits';
+import { clampSupportHaloNumber, SUPPORT_HALO_DEFAULTS, type SupportHaloProfile, type SupportHaloScope } from '../supportHalo';
 import { beginNativeUpload, dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { loadTauriCore as loadMeshStoreCore } from '@/utils/tauriMeshBridge';
 
@@ -50,6 +51,13 @@ export type NativeSolidSliceJobEnvelope = {
   tankCount?: number;
   /** Tank per triangle, aligned with `trianglesXYZ`. */
   triangleTankIndex?: Uint32Array | number[];
+  supportHaloEnabled?: boolean;
+  supportHaloRadiusMm?: number;
+  supportHaloInverseScalePercent?: number;
+  supportHaloMaxIntensityPercent?: number;
+  supportHaloProfile?: SupportHaloProfile;
+  supportHaloScope?: SupportHaloScope;
+  supportHaloMaxTipDiameterMm?: number;
   containerCompressionLevel?: number;
   buildWidthMm: number;
   buildDepthMm: number;
@@ -108,6 +116,13 @@ type NativeSolidSliceMetadataPayload = {
   /** Present only for a multi-tank job; absent keeps a single-material payload byte-identical. */
   tank_count?: number;
   triangle_tank_index?: number[];
+  support_halo_enabled: boolean;
+  support_halo_radius_mm: number;
+  support_halo_inverse_scale_percent: number;
+  support_halo_max_intensity_percent: number;
+  support_halo_profile: SupportHaloProfile;
+  support_halo_scope: SupportHaloScope;
+  support_halo_max_tip_diameter_mm: number;
   container_compression_level: number;
   build_width_mm: number;
   build_depth_mm: number;
@@ -147,7 +162,6 @@ function createAbortError(message = 'Slicing canceled by user.'): Error {
   error.name = 'AbortError';
   return error;
 }
-
 
 async function loadTauriCore(): Promise<TauriCoreModule | null> {
   if (!isTauriRuntime()) return null;
@@ -217,6 +231,13 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
         aa_preserve_material_boundaries: job.aaPreserveMaterialBoundaries ?? true,
       }
       : {}),
+    support_halo_enabled: job.supportHaloEnabled ?? false,
+    support_halo_radius_mm: clampSupportHaloNumber('supportHaloRadiusMm', job.supportHaloRadiusMm),
+    support_halo_inverse_scale_percent: clampSupportHaloNumber('supportHaloInverseScalePercent', job.supportHaloInverseScalePercent),
+    support_halo_max_intensity_percent: clampSupportHaloNumber('supportHaloMaxIntensityPercent', job.supportHaloMaxIntensityPercent),
+    support_halo_profile: job.supportHaloProfile ?? SUPPORT_HALO_DEFAULTS.supportHaloProfile,
+    support_halo_scope: job.supportHaloScope ?? SUPPORT_HALO_DEFAULTS.supportHaloScope,
+    support_halo_max_tip_diameter_mm: clampSupportHaloNumber('supportHaloMaxTipDiameterMm', job.supportHaloMaxTipDiameterMm),
     container_compression_level: clampSliceJobNumber('containerCompressionLevel', job.containerCompressionLevel),
     build_width_mm: job.buildWidthMm,
     build_depth_mm: job.buildDepthMm,
@@ -596,7 +617,11 @@ function toPayloadBytes(payload: ArrayBuffer | ArrayBufferView | number[]): Uint
  * normal, so the geometry matches what every other import path sees. Desktop
  * only — throws outside the Tauri runtime.
  */
-export async function loadMeshFileFromNativePath(filePath: string, classify?: boolean): Promise<Uint8Array> {
+export async function loadMeshFileFromNativePath(
+  filePath: string,
+  classify?: boolean,
+  stepTolerance?: { linearMm: number; angularRad: number },
+): Promise<Uint8Array> {
   const core = await loadTauriCore();
   if (!core) {
     throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
@@ -605,6 +630,9 @@ export async function loadMeshFileFromNativePath(filePath: string, classify?: bo
   const payload = await core.invoke<ArrayBuffer | Uint8Array | number[]>('load_mesh_file', {
     filePath,
     ...(classify === undefined ? {} : { classify }),
+    ...(stepTolerance
+      ? { stepLinearMm: stepTolerance.linearMm, stepAngularRad: stepTolerance.angularRad }
+      : {}),
   });
   return toPayloadBytes(payload);
 }
@@ -614,12 +642,13 @@ export async function loadMeshFileFromNativePath(filePath: string, classify?: bo
  * path: a VOXL's embedded mesh chunk, or a file expanded out of a zip. Returns
  * the same `DFMX` payload `loadMeshFileFromNativePath` does.
  *
- * The classify flag rides in a header, because a raw-body command cannot also
- * take JSON arguments.
+ * The classify flag and the STEP quality ride in headers, because a raw-body
+ * command cannot also take JSON arguments.
  */
 export async function loadMeshBytes(
   bytes: Uint8Array,
   classify: boolean,
+  stepTolerance?: { linearMm: number; angularRad: number },
 ): Promise<Uint8Array> {
   const core = await loadTauriCore();
   if (!core) {
@@ -630,6 +659,12 @@ export async function loadMeshBytes(
     headers: {
       'Content-Type': 'application/octet-stream',
       'x-mesh-classify': classify ? '1' : '0',
+      ...(stepTolerance
+        ? {
+          'x-mesh-step-linear': String(stepTolerance.linearMm),
+          'x-mesh-step-angular': String(stepTolerance.angularRad),
+        }
+        : {}),
     },
   });
   return toPayloadBytes(payload);

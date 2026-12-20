@@ -21,6 +21,7 @@ const EPS: f64 = 1e-6;
 /// layer only tests triangles that actually intersect its Z plane instead of
 /// iterating all triangles O(N_layers × N_triangles). For meshes with millions
 /// of triangles this is the dominant speedup.
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_for_island_scan(
     triangles: &[Triangle],
     bbox_min_x: f64,
@@ -67,18 +68,14 @@ pub fn rasterize_for_island_scan(
         } else {
             num_z_buckets - 1
         };
-        for b in b_start..=b_end {
-            z_buckets[b].push(ti as u32);
+        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+            bucket.push(ti as u32);
         }
     }
 
     let bucket_tri_counts: Vec<usize> = z_buckets.iter().map(|b| b.len()).collect();
     let total_bucket_entries: usize = bucket_tri_counts.iter().sum();
-    let avg_per_layer = if num_layers > 0 {
-        total_bucket_entries / num_layers
-    } else {
-        0
-    };
+    let avg_per_layer = total_bucket_entries.checked_div(num_layers).unwrap_or(0);
     log::info!(
         "Rasterization Z-buckets: {} total entries across {} layers (avg {:.0} tri/layer vs {} total)",
         total_bucket_entries,
@@ -183,7 +180,14 @@ mod tests {
         let mut flat: Vec<f32> = Vec::new();
         for (x0, x1, y0, y1, z0, z1) in [
             (5.0_f32, 10.0_f32, 5.0_f32, 10.0_f32, 0.0_f32, 0.350001_f32),
-            (20.0_f32, 26.0_f32, 10.0_f32, 16.0_f32, 0.150005_f32, 0.150020_f32),
+            (
+                20.0_f32,
+                26.0_f32,
+                10.0_f32,
+                16.0_f32,
+                0.150005_f32,
+                0.150020_f32,
+            ),
         ] {
             flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
             flat.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
@@ -251,12 +255,12 @@ mod tests {
             run_island_scan_streaming(&job, &triangles, bbox_min_z, bbox_max_z, true, None);
 
         assert_eq!(
-            batch_scan.island_labels_per_layer,
-            stream_scan.island_labels_per_layer,
+            batch_scan.island_labels_per_layer, stream_scan.island_labels_per_layer,
             "batch rasterize + scan must match stream.rs on bucket boundary horizontal cap"
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_oriented_box(
         flat: &mut Vec<f32>,
         x0: f32,
@@ -342,9 +346,9 @@ mod tests {
         );
         assert_eq!(num_layers, 10);
 
-        for l in 3..=6 {
+        for (l, mask) in masks.iter().enumerate().take(7).skip(3) {
             assert_eq!(
-                masks[l].pixel_count(),
+                mask.pixel_count(),
                 336,
                 "layer {l} must have exact 400 - 64 = 336 solid pixels"
             );
@@ -352,7 +356,7 @@ mod tests {
                 for col in 0..20 {
                     let in_cavity = (6..14).contains(&row) && (6..14).contains(&col);
                     assert_eq!(
-                        is_pixel_on(&masks[l], col, row),
+                        is_pixel_on(mask, col, row),
                         !in_cavity,
                         "layer {l} pixel ({col}, {row}) cavity mismatch"
                     );
@@ -380,8 +384,7 @@ mod tests {
             bbox_min_z: 0.0,
             plate_z: 0.0,
         };
-        let stream_scan =
-            run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
+        let stream_scan = run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
         let phantom_cavity_islands: Vec<_> = stream_scan
             .islands
             .iter()
@@ -396,7 +399,11 @@ mod tests {
             .iter()
             .filter(|isl| isl.first_layer == 7)
             .collect();
-        assert_eq!(roof_islands.len(), 1, "roof closure at layer 7 must emit 1 ceiling island");
+        assert_eq!(
+            roof_islands.len(),
+            1,
+            "roof closure at layer 7 must emit 1 ceiling island"
+        );
         assert_eq!(
             roof_islands[0].per_layer_area_mm2.get(&7).copied(),
             Some(64.0),
@@ -412,21 +419,26 @@ mod tests {
         push_oriented_box(&mut flat_a, 2.0, 12.0, 4.0, 16.0, 0.0, 2.0, true);
         push_oriented_box(&mut flat_a, 2.0, 18.0, 4.0, 10.0, 0.0, 2.0, true);
         let tris_a = parse_triangles(&flat_a);
-        let (masks_a, _, _, _, _, _) = rasterize_for_island_scan(
-            &tris_a, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0,
-        );
+        let (masks_a, _, _, _, _, _) =
+            rasterize_for_island_scan(&tris_a, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         // rows 4..10 map to world Y in (10, 16] (box 1 [2, 12]), rows 10..16 map to world Y in (4, 10] (union [2, 18])
         for row in 4..10 {
             assert_eq!(
                 masks_a[0].rows[row],
-                vec![RleRun { start: 2, length: 10 }],
+                vec![RleRun {
+                    start: 2,
+                    length: 10
+                }],
                 "upper shared-vertex row {row} must coalesce"
             );
         }
         for row in 10..16 {
             assert_eq!(
                 masks_a[0].rows[row],
-                vec![RleRun { start: 2, length: 16 }],
+                vec![RleRun {
+                    start: 2,
+                    length: 16
+                }],
                 "overlapping bottom row {row} must coalesce into 1 run without XOR void"
             );
         }
@@ -439,28 +451,41 @@ mod tests {
         push_oriented_box(&mut flat_nested, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, true);
         push_oriented_box(&mut flat_nested, 6.0, 14.0, 6.0, 14.0, 0.0, 2.0, true);
         let tris_nested = parse_triangles(&flat_nested);
-        let (masks_nested, _, _, _, _, _) = rasterize_for_island_scan(
-            &tris_nested, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0,
-        );
+        let (masks_nested, _, _, _, _, _) =
+            rasterize_for_island_scan(&tris_nested, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         assert_eq!(masks_nested[0].pixel_count(), 400);
         for row in 0..20 {
-            assert_eq!(masks_nested[0].rows[row], vec![RleRun { start: 0, length: 20 }]);
+            assert_eq!(
+                masks_nested[0].rows[row],
+                vec![RleRun {
+                    start: 0,
+                    length: 20
+                }]
+            );
         }
 
         // Part B: two triangular prisms kissing cleanly at shared pinch vertex (10.0, 10.0)
         let mut flat_b = Vec::new();
-        push_ccw_tri_prism(&mut flat_b, [(4.0, 4.0), (10.0, 10.0), (4.0, 16.0)], 0.0, 2.0);
-        push_ccw_tri_prism(&mut flat_b, [(10.0, 10.0), (16.0, 4.0), (16.0, 16.0)], 0.0, 2.0);
-        let tris_b = parse_triangles(&flat_b);
-        let (masks_b, _, _, _, _, _) = rasterize_for_island_scan(
-            &tris_b, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0,
+        push_ccw_tri_prism(
+            &mut flat_b,
+            [(4.0, 4.0), (10.0, 10.0), (4.0, 16.0)],
+            0.0,
+            2.0,
         );
+        push_ccw_tri_prism(
+            &mut flat_b,
+            [(10.0, 10.0), (16.0, 4.0), (16.0, 16.0)],
+            0.0,
+            2.0,
+        );
+        let tris_b = parse_triangles(&flat_b);
+        let (masks_b, _, _, _, _, _) =
+            rasterize_for_island_scan(&tris_b, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         for row in 0..20 {
             let cy = 20.0 - (row as f64 + 0.5);
             for col in 0..20 {
                 let cx = col as f64 + 0.5;
-                let expected = cy >= 4.0
-                    && cy <= 16.0
+                let expected = (4.0..=16.0).contains(&cy)
                     && ((cx >= 4.0 && cx < 10.0 - (cy - 10.0).abs())
                         || (cx >= 10.0 + (cy - 10.0).abs() && cx < 16.0));
                 assert_eq!(
@@ -513,8 +538,16 @@ mod tests {
             layer_height_mm,
         );
         assert_eq!(num_layers, 10);
-        assert_eq!(masks[0].pixel_count(), 100, "layer 0 must be completely solid");
-        assert_eq!(masks[1].pixel_count(), 100, "layer 1 must be completely solid");
+        assert_eq!(
+            masks[0].pixel_count(),
+            100,
+            "layer 0 must be completely solid"
+        );
+        assert_eq!(
+            masks[1].pixel_count(),
+            100,
+            "layer 1 must be completely solid"
+        );
 
         let job = IslandScanJob {
             px_mm,
@@ -536,8 +569,7 @@ mod tests {
             bbox_min_z: 0.0,
             plate_z: 0.0,
         };
-        let stream_scan =
-            run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
+        let stream_scan = run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
         let mid_air: Vec<_> = stream_scan
             .islands
             .iter()
@@ -577,7 +609,13 @@ mod tests {
         assert_eq!(gw, 8);
         assert_eq!(gh, 8);
         assert_eq!(num_layers, 4);
-        assert_eq!(masks[1].rows[3], vec![RleRun { start: 2, length: 2 }]);
+        assert_eq!(
+            masks[1].rows[3],
+            vec![RleRun {
+                start: 2,
+                length: 2
+            }]
+        );
 
         let job = IslandScanJob {
             px_mm,
@@ -605,7 +643,9 @@ mod tests {
             .iter()
             .position(|isl| isl.first_layer == 1)
             .expect("elevated layer-1 island present");
-        let seed = scan.islands[elevated_idx].seed_voxel.expect("seed_voxel present");
+        let seed = scan.islands[elevated_idx]
+            .seed_voxel
+            .expect("seed_voxel present");
         assert_eq!(seed.x, 2.5);
         assert_eq!(seed.y, 3.0);
         assert_eq!(seed.z, 1.0);

@@ -61,8 +61,8 @@ pub fn scan_layer(
 
 #[cfg(test)]
 mod tests {
-    use crate::scan::*;
     use crate::rle::rle_encode;
+    use crate::scan::*;
 
     #[test]
     fn first_layer_all_candidates() {
@@ -165,7 +165,11 @@ mod tests {
         let curr = rle_encode(&curr_data, w, h);
 
         let result = scan_layer(&curr, Some(&prev), 0.05, 0.25, Connectivity::Eight);
-        assert_eq!(result.components.len(), 1, "detached needle must be rescued from wall halo");
+        assert_eq!(
+            result.components.len(),
+            1,
+            "detached needle must be rescued from wall halo"
+        );
         assert_eq!(result.components[0].area_px, 4);
         assert!(result.components[0].is_detached);
     }
@@ -193,7 +197,10 @@ mod tests {
 
         let result = scan_layer(&curr, Some(&prev), 0.05, 0.25, Connectivity::Eight);
         assert_eq!(result.components.len(), 1);
-        assert_eq!(result.components[0].area_px, 12, "full detached solid footprint must be rescued");
+        assert_eq!(
+            result.components[0].area_px, 12,
+            "full detached solid footprint must be rescued"
+        );
         assert!(result.components[0].is_detached);
     }
 
@@ -217,7 +224,10 @@ mod tests {
         // Chebyshev-1 diagonal bridge at (4, 4) anchors the solid component, so B=5 supported pixels stay suppressed
         let result = scan_layer(&curr, Some(&prev), 0.05, 0.25, Connectivity::Eight);
         assert_eq!(result.components.len(), 1);
-        assert!(!result.components[0].is_detached, "Chebyshev-1 diagonal bridge must NOT be detached");
+        assert!(
+            !result.components[0].is_detached,
+            "Chebyshev-1 diagonal bridge must NOT be detached"
+        );
         assert!(
             result.components[0].area_px < 16,
             "bridged cantilever must NOT be rescued across B=5 halo (got area_px={})",

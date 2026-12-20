@@ -27,7 +27,7 @@ DragonFruit doesn't recognise the file's extension. Re-export the model as STL, 
 
 You'll see this while dragging a file over the editor in **Prepare** mode. The start screen says the same thing as "Unsupported file type" or "Unsupported format detected."
 
-DragonFruit only checks the extension. It accepts STL, OBJ and 3MF models, and VOXL and LYS scenes (plus CHITUBOX and CTP if the experiment above is on). Files like `.step` or `.blend` need exporting again from the program that made them.
+DragonFruit only checks the extension. It accepts STL, OBJ, 3MF and STEP models, and VOXL and LYS scenes (plus CHITUBOX and CTP if the experiment above is on). STEP has no renderer-side reader: the desktop app tessellates it, and a file it cannot mesh is reported with the face that failed. Files like `.blend` need exporting again from the program that made them.
 
 A `.zip` can't be dropped, but **Import mesh…** or **Import scene…** in the app menu, or **Load Mesh** on the start screen, will open it and list the models and scenes inside.
 

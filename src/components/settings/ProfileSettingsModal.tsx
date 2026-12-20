@@ -100,6 +100,7 @@ import {
   type RemoteMaterialProfile,
 } from '@/features/plugins/remoteMaterialUiUtils';
 import { pluginNetworkFetch } from '@/utils/pluginNetworkBridge';
+import { compactImageDataUrl } from '@/utils/imageScale';
 import { stripFamilyPrefix } from '@/utils/materialLabel';
 import {
   RESIN_FAMILY_COLOR,
@@ -7392,11 +7393,16 @@ async function trimImageBackground(src: string): Promise<string> {
 }
 
 async function normalizeUploadedPrinterImageDataUrl(src: string): Promise<string> {
+  let next = src;
   try {
-    return await trimImageBackground(src);
+    // Scale before the trim pass: it inspects every pixel.
+    next = await compactImageDataUrl(next);
+    next = await trimImageBackground(next);
+    next = await compactImageDataUrl(next);
   } catch {
-    return src;
+    // An undecodable upload is stored as it arrived.
   }
+  return next;
 }
 
 function AutoTrimmedImage({ src, alt, className }: AutoTrimmedImageProps) {

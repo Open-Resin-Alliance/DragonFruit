@@ -1740,6 +1740,16 @@ fn cmd_slice_run(
             "blur_brush_radius_px": job.blur_brush_radius_px,
             "z_blur_radius_layers": job.z_blur_radius_layers,
             "z_blend_look_back": job.z_blend_look_back },
+        "support_halo": {
+            "enabled": job.support_halo_enabled,
+            "radius_px": job.support_halo_radius_px,
+            "radius_mm": job.support_halo_radius_mm,
+            "inverse_scale_percent": job.support_halo_inverse_scale_percent,
+            "max_intensity_percent": job.support_halo_max_intensity_percent,
+            "profile": job.support_halo_profile,
+            "scope": job.support_halo_scope,
+            "max_tip_diameter_mm": job.support_halo_max_tip_diameter_mm
+        },
         "dither": { "enabled": job.dither_enabled, "bit_depth": job.dither_bit_depth, "device_gamma": job.dither_device_gamma },
         "total_s": perf.total_s(),
         "wall_s": wall_s,

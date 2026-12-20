@@ -153,6 +153,13 @@ test('normalizeImportDefaultsSettings falls back to safe defaults', () => {
   assert.equal(normalized.rootsEnabled, true);
   assert.equal(normalized.autoRepair, false);
   assert.equal(normalized.autoRepairScenes, false);
+  assert.equal(normalized.stepQuality, 'fine');
+});
+
+test('normalizeImportDefaultsSettings keeps a known STEP quality and rejects an unknown one', () => {
+  assert.equal(normalizeImportDefaultsSettings({ stepQuality: 'coarse' }).stepQuality, 'coarse');
+  assert.equal(normalizeImportDefaultsSettings({ stepQuality: 'standard' }).stepQuality, 'standard');
+  assert.equal(normalizeImportDefaultsSettings({ stepQuality: 'ultra' }).stepQuality, 'fine');
 });
 
 test('normalizeImportDefaultsSettings preserves explicit auto repair toggle', () => {
@@ -207,6 +214,7 @@ test('applyImportDefaultsToSupportPayload keeps payload unchanged when roots are
     rootsEnabled: true,
     autoRepair: true,
     autoRepairScenes: true,
+    stepQuality: 'fine',
   };
 
   const next = applyImportDefaultsToSupportPayload(payload, defaults);
@@ -221,6 +229,7 @@ test('applyImportDefaultsToSupportPayload aligns root diameter to trunk diameter
     rootsEnabled: false,
     autoRepair: true,
     autoRepairScenes: true,
+    stepQuality: 'fine',
   };
 
   const next = applyImportDefaultsToSupportPayload(payload, defaults);
@@ -241,6 +250,7 @@ test('getImportDefaultsRaftPatch disables wall when raft base is off', () => {
     rootsEnabled: false,
     autoRepair: true,
     autoRepairScenes: true,
+    stepQuality: 'fine',
   });
 
   assert.equal(patch.bottomMode, 'off');
@@ -254,6 +264,7 @@ test('getImportDefaultsRaftPatch disables wall when raft base is line', () => {
     rootsEnabled: true,
     autoRepair: true,
     autoRepairScenes: true,
+    stepQuality: 'fine',
   });
 
   assert.equal(patch.bottomMode, 'line');

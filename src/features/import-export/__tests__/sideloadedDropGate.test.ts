@@ -22,6 +22,8 @@ test('a sideloaded scene extension passes the drop gate', () => {
   assert.equal(isSupportedPrepareDropName('JOB.ECHO'), true, 'case-insensitive');
 
   assert.equal(isSupportedPrepareDropName('job.stl'), true, 'compiled-in formats still work');
+  assert.equal(isSupportedPrepareDropName('part.step'), true);
+  assert.equal(isSupportedPrepareDropName('part.STP'), true);
   assert.equal(isSupportedPrepareDropName('job.unknown'), false);
   assert.equal(isSceneFileName('job.unknown'), false);
 });

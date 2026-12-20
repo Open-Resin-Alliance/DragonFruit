@@ -95,8 +95,8 @@ pub fn run_island_scan_streaming(
         } else {
             num_z_buckets - 1
         };
-        for b in b_start..=b_end {
-            z_buckets[b].push(ti as u32);
+        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+            bucket.push(ti as u32);
         }
     }
 
@@ -291,14 +291,8 @@ mod tests {
         };
 
         // Streaming (Z-bucketed) pipeline
-        let stream_result = run_island_scan_streaming(
-            &make_job(),
-            &triangles,
-            bbox_min_z,
-            bbox_max_z,
-            true,
-            None,
-        );
+        let stream_result =
+            run_island_scan_streaming(&make_job(), &triangles, bbox_min_z, bbox_max_z, true, None);
 
         // Un-bucketed reference: rasterize every layer against ALL triangles,
         // then run the batch pipeline over those masks.
@@ -307,13 +301,7 @@ mod tests {
         for l in 0..num_layers {
             let z = bbox_min_z + (l as f64 + 1.0) * layer_height_mm + 1e-6;
             ref_masks.push(crate::rasterize::rasterize_triangles_for_island_scan(
-                &all_tris,
-                z,
-                40,
-                40,
-                0.0,
-                -10.0,
-                px_mm,
+                &all_tris, z, 40, 40, 0.0, -10.0, px_mm,
             ));
         }
         let batch_result = crate::pipeline::run_island_scan(&make_job(), &ref_masks, None);
@@ -323,17 +311,26 @@ mod tests {
         // layers 1/3 must not.
         let has_quad_px = |mask: &RleMask| -> bool {
             mask.rows.iter().any(|row| {
-                row.iter().any(|run| run.start >= 29 && run.start < 33 && run.length > 0)
+                row.iter()
+                    .any(|run| run.start >= 29 && run.start < 33 && run.length > 0)
             })
         };
-        assert!(has_quad_px(&ref_masks[2]), "layer 2 must contain the quad footprint");
-        assert!(!has_quad_px(&ref_masks[1]), "layer 1 must not contain the quad");
-        assert!(!has_quad_px(&ref_masks[3]), "layer 3 must not contain the quad");
+        assert!(
+            has_quad_px(&ref_masks[2]),
+            "layer 2 must contain the quad footprint"
+        );
+        assert!(
+            !has_quad_px(&ref_masks[1]),
+            "layer 1 must not contain the quad"
+        );
+        assert!(
+            !has_quad_px(&ref_masks[3]),
+            "layer 3 must not contain the quad"
+        );
 
         // Bit-identical per-layer labels (includes placeholder reassignment).
         assert_eq!(
-            stream_result.island_labels_per_layer,
-            batch_result.island_labels_per_layer,
+            stream_result.island_labels_per_layer, batch_result.island_labels_per_layer,
             "label masks differ between bucketed streaming and un-bucketed batch"
         );
 
@@ -372,20 +369,21 @@ mod tests {
         // Box A [0..0.5, 0..0.2] at Z=0..0.5 and box B [0.5..1.0, 0.2..0.4] touching diagonally at (0.5, 0.2)
         // plus sloped overhang cantilever stepping 6 px/layer (0.30 mm/layer) with px_mm=0.05, support_buffer_mm=0.25.
         let mut flat: Vec<f32> = Vec::new();
-        let push_box = |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
-            dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
-            dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
-        };
+        let push_box =
+            |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+            };
         // Sloped cantilever overhang: at Z = z0 + t*(z1-z0), x spans [0.5 + 0.30*layers, 1.5 + 0.30*layers]
         // Use thin stacked prism steps aligned cleanly to layers 1..4 (0.05..0.25) anchored on pedestal [0..0.5, 0..0.2, 0..0.25]
         push_box(&mut flat, 0.05, 0.50, 0.05, 0.25, 0.0, 0.25);
@@ -421,29 +419,35 @@ mod tests {
         assert_eq!(job.cantilever_overlap_neighborhood_px(), 6);
         let res = run_island_scan_streaming(&job, &tris, 0.0, 0.30, false, None);
         assert!(
-            res.islands.iter().any(|isl| isl.last_layer > isl.first_layer),
+            res.islands
+                .iter()
+                .any(|isl| isl.last_layer > isl.first_layer),
             "streaming candidate_only moat must chain sloped overhang across layers, got {:?}",
-            res.islands.iter().map(|i| (i.first_layer, i.last_layer)).collect::<Vec<_>>(),
+            res.islands
+                .iter()
+                .map(|i| (i.first_layer, i.last_layer))
+                .collect::<Vec<_>>(),
         );
     }
 
     #[test]
     fn c2_streaming_moat_rescue_and_detached_min_area_immunity() {
         let mut flat: Vec<f32> = Vec::new();
-        let push_box = |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
-            dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
-            dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
-            dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
-            dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
-        };
+        let push_box =
+            |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+            };
         // Vertical wall at x=0.05..0.25, y=0.05..0.45, z=0..0.30
         push_box(&mut flat, 0.05, 0.25, 0.05, 0.45, 0.0, 0.30);
         // Tiny detached floating needle 0.10 mm (2px) away at x=0.35..0.45, y=0.20..0.30, z=0.09..0.25
@@ -526,7 +530,10 @@ mod tests {
         let res = run_island_scan_streaming(&job, &tris, bbox_min_z, bbox_max_z, false, None);
         assert_eq!(res.sub_volume_branches.len(), 1);
         let b = &res.sub_volume_branches[0];
-        assert!(!b.grounded, "lifted bbox_min_z=12.5 above plate_z=0.0 must not be grounded");
+        assert!(
+            !b.grounded,
+            "lifted bbox_min_z=12.5 above plate_z=0.0 must not be grounded"
+        );
         assert!(
             (b.z_birth_mm - (bbox_min_z + layer_height_mm + 1e-6)).abs() < 1e-4,
             "z_birth_mm={} expected ~{}",

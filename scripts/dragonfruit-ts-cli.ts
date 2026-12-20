@@ -1182,12 +1182,15 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
   for (const p of allPositions) { merged.set(p, off); off += p.length; }
 
   const tmpDir = makeTempDir('df-export-stl-');
-  const posPath = resolve(tmpDir, 'positions.bin');
-  writePositionsBin(posPath, merged);
+  try {
+    const posPath = resolve(tmpDir, 'positions.bin');
+    writePositionsBin(posPath, merged);
 
-  // Shell out to Rust CLI
-  execFileSync(rustCliPath(), ['mesh', 'export-stl', '-i', tmpDir, '-o', resolve(output)], { stdio: 'inherit' });
-  rmSync(tmpDir, { recursive: true, force: true });
+    // Shell out to Rust CLI
+    execFileSync(rustCliPath(), ['mesh', 'export-stl', '-i', tmpDir, '-o', resolve(output)], { stdio: 'inherit' });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   if (jsonOutput(args.flags)) {
     console.log(JSON.stringify({
@@ -1743,59 +1746,64 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   modelInputs.length = 0;
   releaseHeap();
 
-  // Phase 3: Write positions.bin
+  // Phase 3: Write positions.bin & Phase 4: Shell out to Rust slicer
   const tmpDir = makeTempDir('df-scene-slice-');
-  const mergedPath = resolve(tmpDir, 'positions.bin');
+  let result = '';
   const totalTriangles = meshPositions.length / 9;
-  writePositionsBin(mergedPath, meshPositions);
-  console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
+  try {
+    const mergedPath = resolve(tmpDir, 'positions.bin');
+    writePositionsBin(mergedPath, meshPositions);
+    console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
 
-  // Hand-off complete: positions.bin on disk now owns the geometry, and the
-  // slicing engine (Rust) reads it from there — node holds nothing the engine
-  // needs. Drop the mesh buffer (the last large buffer) before shelling out so
-  // the process sits near-idle in RAM during the blocking slice.
-  meshPositions = EMPTY_F32;
-  releaseHeap();
+    // Hand-off complete: positions.bin on disk now owns the geometry, and the
+    // slicing engine (Rust) reads it from there — node holds nothing the engine
+    // needs. Drop the mesh buffer (the last large buffer) before shelling out so
+    // the process sits near-idle in RAM during the blocking slice.
+    meshPositions = EMPTY_F32;
+    releaseHeap();
 
-  // Phase 4: Shell out to Rust slicer
-  const run = sliceJob.buildSceneSliceRun(job, {
-    maxZMm,
-    modelTriangleCount,
-    models: visibleModels.map((model) => ({
-      id: model.id,
-      name: model.name,
-      polygonCount: model.polygonCount,
-      transform: model.transform,
-    })),
-  }, mergedPath, resolve(output), resolve(tmpDir, 'job.json'));
-  if (run.jobJson) writeFileSync(resolve(tmpDir, 'job.json'), run.jobJson);
-  const { assembled } = run;
-  if (assembled && job.printer) {
-    console.error(
-      `scene slice: printer '${job.printer.name}' -> ${assembled.sourceWidthPx}x${assembled.sourceHeightPx} ${assembled.xPackingMode} `
-      + `build ${assembled.buildWidthMm}x${assembled.buildDepthMm}mm layer ${assembled.layerHeightMm}mm fmt ${assembled.outputFormat}`
-      + `${assembled.formatVersion ? ` ${assembled.formatVersion}` : ''}, material '${job.material?.name}'`,
-    );
-    console.error(
-      `scene slice: dither ${assembled.ditherEnabled ? `on (${assembled.ditherBitDepth}-bit, gamma ${assembled.ditherDeviceGamma})` : 'off'}`,
-    );
+    const rustCli = rustCliPath();
+    const run = sliceJob.buildSceneSliceRun(job, {
+      maxZMm,
+      modelTriangleCount,
+      models: visibleModels.map((model) => ({
+        id: model.id,
+        name: model.name,
+        polygonCount: model.polygonCount,
+        transform: model.transform,
+      })),
+    }, mergedPath, resolve(output), resolve(tmpDir, 'job.json'));
+    if (run.jobJson) writeFileSync(resolve(tmpDir, 'job.json'), run.jobJson);
+    const { assembled } = run;
+    if (assembled && job.printer) {
+      console.error(
+        `scene slice: printer '${job.printer.name}' -> ${assembled.sourceWidthPx}x${assembled.sourceHeightPx} ${assembled.xPackingMode} `
+        + `build ${assembled.buildWidthMm}x${assembled.buildDepthMm}mm layer ${assembled.layerHeightMm}mm fmt ${assembled.outputFormat}`
+        + `${assembled.formatVersion ? ` ${assembled.formatVersion}` : ''}, material '${job.material?.name}'`,
+      );
+      console.error(
+        `scene slice: dither ${assembled.ditherEnabled ? `on (${assembled.ditherBitDepth}-bit, gamma ${assembled.ditherDeviceGamma})` : 'off'}`,
+      );
+    }
+    if (assembled && job.antiAliasing) {
+      const aa = assembled.antiAliasing;
+      const haloInfo = aa.supportHaloEnabled
+        ? ` | halo=on (${aa.supportHaloProfile}, r=${aa.supportHaloRadiusMm}mm, inv=${aa.supportHaloInverseScalePercent}%, max=${aa.supportHaloMaxIntensityPercent}%, scope=${aa.supportHaloScope}<=${aa.supportHaloMaxTipDiameterMm}mm)`
+        : ' | halo=off';
+      console.error(
+        `scene slice: AA '${job.antiAliasing.preset}'${job.antiAliasing.override ? ' + settings' : ''} -> `
+        + `${aa.antiAliasingLevel} ${aa.antiAliasingMode} `
+        + `blur=${aa.blurBrushRadiusPx}px zblur=${aa.zBlurRadiusLayers} lookback=${aa.zBlendLookBack ?? 0}${haloInfo}`,
+      );
+    }
+
+    const shown = run.args.map((arg, i) => (run.args[i - 1] === '--metadata-json' ? `<${arg.length} bytes>` : arg));
+    console.error(`  slicing: ${rustCli} ${shown.join(' ')}`);
+    // No shell: the metadata is JSON, and the paths may contain spaces.
+    result = execFileSync(rustCli, run.args, { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
-  if (assembled && job.antiAliasing) {
-    const aa = assembled.antiAliasing;
-    console.error(
-      `scene slice: AA '${job.antiAliasing.preset}'${job.antiAliasing.override ? ' + settings' : ''} -> `
-      + `${aa.antiAliasingLevel} ${aa.antiAliasingMode} `
-      + `blur=${aa.blurBrushRadiusPx}px zblur=${aa.zBlurRadiusLayers} lookback=${aa.zBlendLookBack}`,
-    );
-  }
-
-  const shown = run.args.map((arg, i) => (run.args[i - 1] === '--metadata-json' ? `<${arg.length} bytes>` : arg));
-  console.error(`  slicing: ${rustCliPath()} ${shown.join(' ')}`);
-  // No shell: the metadata is JSON, and the paths may contain spaces.
-  const result = execFileSync(rustCliPath(), run.args, { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
-
-  // Cleanup temp
-  rmSync(tmpDir, { recursive: true, force: true });
 
   if (jsonOutput(args.flags)) {
     // Parse and augment the Rust output with scene info
@@ -1808,6 +1816,8 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     sliceResult.scene = {
       voxl: resolve(voxlPath),
       models: visibleModels.length,
+      model_triangles: modelTriangleCount,
+      support_triangles: totalTriangles - modelTriangleCount,
       total_triangles: totalTriangles,
     };
     console.log(JSON.stringify(sliceResult, null, 2));
@@ -1957,4 +1967,15 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+const isCliEntryPoint = (() => {
+  if (!process.argv[1]) return false;
+  const entry = resolve(process.argv[1]);
+  const self = resolve(fileURLToPath(import.meta.url));
+  return process.platform === 'win32'
+    ? entry.toLowerCase() === self.toLowerCase()
+    : entry === self;
+})();
+
+if (isCliEntryPoint) {
+  void main();
+}

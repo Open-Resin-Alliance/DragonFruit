@@ -47,9 +47,8 @@ interface WorkerShim {
 }
 
 /**
- * The stand-in worker. Delivery is synchronous, so the reply goes to the shim
- * whose message is being handled: the worker file calls `self.postMessage`, and
- * that is pointed at the calling shim for the duration of its own handler.
+ * The stand-in worker: runs one message at a time on the worker file, then
+ * delivers its reply on a task so the stack unwinds between layers.
  */
 interface PendingDispatch {
     listeners: Set<(event: { data: unknown }) => void>;
@@ -65,10 +64,8 @@ let currentReply: ((data: unknown) => void) | null = null;
  *
  * The worker posts its reply synchronously inside `onmessage`, so the reply
  * target is the shim whose message is being dispatched. Replies are then
- * delivered on a task, which unwinds the previous dispatch: the detector's
- * `runNext` would otherwise nest one stack frame per layer and a 960-layer
- * part overflows the Node stack. Tasks also keep the process alive between
- * layers.
+ * delivered on a task, which keeps the process alive between layers and
+ * prevents a deep stack on tall models.
  */
 function pumpDispatches(globals: { onmessage?: (event: { data: unknown }) => void }): void {
     if (dispatching) return;

@@ -104,13 +104,40 @@ impl IslandTracker {
 
         if candidate_only {
             match prev_island_labels {
-                None => self.process_first_layer(layer_index, current_labels, current_components, width, height),
-                Some(prev) => self.process_subsequent_layer_candidates(layer_index, current_labels, current_components, prev, width, height),
+                None => self.process_first_layer(
+                    layer_index,
+                    current_labels,
+                    current_components,
+                    width,
+                    height,
+                ),
+                Some(prev) => self.process_subsequent_layer_candidates(
+                    layer_index,
+                    current_labels,
+                    current_components,
+                    prev,
+                    width,
+                    height,
+                ),
             }
         } else {
             match prev_island_labels {
-                None => self.process_first_layer(layer_index, current_labels, current_components, width, height),
-                Some(prev) => self.process_subsequent_layer(layer_index, current_labels, current_components, prev, solid_mask, width, height),
+                None => self.process_first_layer(
+                    layer_index,
+                    current_labels,
+                    current_components,
+                    width,
+                    height,
+                ),
+                Some(prev) => self.process_subsequent_layer(
+                    layer_index,
+                    current_labels,
+                    current_components,
+                    prev,
+                    solid_mask,
+                    width,
+                    height,
+                ),
             }
         }
     }
@@ -137,6 +164,7 @@ impl IslandTracker {
         self.map_labels_to_islands(current_labels, &comp_to_island, width, height)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_subsequent_layer(
         &mut self,
         layer_index: u32,
@@ -148,8 +176,7 @@ impl IslandTracker {
         height: i32,
     ) -> RleLabels {
         // 1. Label connected solid components & snapshot Active islands at layer entry
-        let (solid_labels, solid_comps) =
-            rle_label_components(solid_mask, self.connectivity);
+        let (solid_labels, solid_comps) = rle_label_components(solid_mask, self.connectivity);
 
         let mut active_at_layer_start: HashSet<IslandId> = self
             .islands
@@ -334,10 +361,7 @@ impl IslandTracker {
                             i += 1;
                         }
                     }
-                    resolved = resolved
-                        .iter()
-                        .map(|&id| self.resolve_parent(id))
-                        .collect();
+                    resolved = resolved.iter().map(|&id| self.resolve_parent(id)).collect();
                     if resolved.len() < 2 {
                         break;
                     }
@@ -690,7 +714,7 @@ impl IslandTracker {
             let is_placeholder = self
                 .islands
                 .get(&resolved)
-                .map_or(true, |i| i.is_merged_placeholder);
+                .is_none_or(|i| i.is_merged_placeholder);
             if !is_placeholder {
                 *resolved_counts.entry(resolved).or_insert(0) += count;
             }
@@ -704,9 +728,7 @@ impl IslandTracker {
             .iter()
             .filter(|(id, _)| !has_grounded || self.grounded_islands.contains(id))
             .max_by(|(id_a, count_a), (id_b, count_b)| {
-                count_a
-                    .cmp(count_b)
-                    .then_with(|| id_b.0.cmp(&id_a.0))
+                count_a.cmp(count_b).then_with(|| id_b.0.cmp(&id_a.0))
             })
             .map(|(&id, _)| id)
             .unwrap_or_else(|| {
@@ -717,7 +739,7 @@ impl IslandTracker {
                     .find(|id| {
                         self.islands
                             .get(id)
-                            .map_or(false, |i| !i.is_merged_placeholder)
+                            .is_some_and(|i| !i.is_merged_placeholder)
                     })
                     .unwrap_or(IslandId(0))
             });
@@ -739,14 +761,15 @@ impl IslandTracker {
         }
 
         // Read merged active state BEFORE completing the placeholder
-        let merged_was_active = if let Some(merged) = self.islands.get_mut(&pending.merged_island_id) {
-            let was_active = merged.status == IslandStatus::Active;
-            merged.parent_id = Some(parent_id);
-            merged.status = IslandStatus::Complete;
-            was_active
-        } else {
-            false
-        };
+        let merged_was_active =
+            if let Some(merged) = self.islands.get_mut(&pending.merged_island_id) {
+                let was_active = merged.status == IslandStatus::Active;
+                merged.parent_id = Some(parent_id);
+                merged.status = IslandStatus::Complete;
+                was_active
+            } else {
+                false
+            };
 
         // Merge data into parent
         let merged_data = self.islands.get(&pending.merged_island_id).cloned();
@@ -782,7 +805,7 @@ impl IslandTracker {
                 *entry += area_mm2;
                 let layer_area = *entry;
                 parent.total_area_mm2 += area_mm2;
-                if parent.max_area_mm2.map_or(true, |m| layer_area > m) {
+                if parent.max_area_mm2.is_none_or(|m| layer_area > m) {
                     parent.max_area_mm2 = Some(layer_area);
                     parent.max_area_layer = Some(layer);
                 }
@@ -848,7 +871,9 @@ impl IslandTracker {
         let r = neighborhood.max(0);
         let rr = r as i64;
         let height = solid_labels.height.min(solid_labels.rows.len() as i32);
-        let prev_height = prev_island_labels.height.min(prev_island_labels.rows.len() as i32);
+        let prev_height = prev_island_labels
+            .height
+            .min(prev_island_labels.rows.len() as i32);
 
         for y in 0..height {
             let solid_row = &solid_labels.rows[y as usize];
@@ -1123,7 +1148,7 @@ impl SolidBranchTracker {
         if self.num_layers == 0 {
             return false;
         }
-        layer == 0 || layer + 1 == self.num_layers || (layer % self.stride == 0)
+        layer == 0 || layer + 1 == self.num_layers || layer.is_multiple_of(self.stride)
     }
 
     #[inline]
@@ -1224,7 +1249,7 @@ impl SolidBranchTracker {
                     let (obb_d, cent_d) = obb_proximity(pm, cm, r_link);
                     if obb_d <= r_link && mid_ok(pm, cm) {
                         let cand = (obb_d, cent_d, p_idx);
-                        if best.map_or(true, |b| cmp_prox(cand, b).is_lt()) {
+                        if best.is_none_or(|b| cmp_prox(cand, b).is_lt()) {
                             best = Some(cand);
                         }
                     }
@@ -1241,7 +1266,7 @@ impl SolidBranchTracker {
                     let (obb_d, cent_d) = obb_proximity(pm, cm, r_link);
                     if obb_d <= r_link && mid_ok(pm, cm) {
                         let cand = (obb_d, cent_d, c_idx);
-                        if best.map_or(true, |b| cmp_prox(cand, b).is_lt()) {
+                        if best.is_none_or(|b| cmp_prox(cand, b).is_lt()) {
                             best = Some(cand);
                         }
                     }
@@ -1326,14 +1351,21 @@ impl SolidBranchTracker {
                 let (grounded, bottom_anchored, split_from_parent, parent_branch_id) =
                     if c_split_origin[c_idx] {
                         let mut best_parent: Option<(f64, f64, usize)> = None;
-                        for p_idx in 0..prev_count {
+                        for (p_idx, (p_item, p_outgoing)) in prev_state
+                            .items
+                            .iter()
+                            .take(prev_count)
+                            .zip(outgoing.iter())
+                            .enumerate()
+                        {
                             if let Some(&(_, ov_mm2)) =
-                                outgoing[p_idx].iter().find(|&&(c, _)| c == c_idx)
+                                p_outgoing.iter().find(|&&(c, _)| c == c_idx)
                             {
-                                let p_area = prev_state.items[p_idx].area_mm2;
+                                let p_area = p_item.area_mm2;
                                 let score = if ov_mm2 > 0.0 { ov_mm2 } else { p_area };
-                                let better = best_parent.map_or(true, |(bs, ba, bp)| {
-                                    score.total_cmp(&bs)
+                                let better = best_parent.is_none_or(|(bs, ba, bp)| {
+                                    score
+                                        .total_cmp(&bs)
                                         .then_with(|| p_area.total_cmp(&ba))
                                         .then_with(|| bp.cmp(&p_idx))
                                         .is_gt()
@@ -1376,14 +1408,7 @@ impl SolidBranchTracker {
                     let bb = self.active[prev_state.items[cand_p].branch_idx]
                         .as_ref()
                         .expect("active branch present");
-                    if compare_merge_dominance(
-                        bb,
-                        ba,
-                        &slice_rec.env,
-                        env_is_bulk,
-                        z_curr,
-                    )
-                    .is_gt()
+                    if compare_merge_dominance(bb, ba, &slice_rec.env, env_is_bulk, z_curr).is_gt()
                     {
                         dom_p = cand_p;
                     }
@@ -1404,8 +1429,8 @@ impl SolidBranchTracker {
         }
 
         // Step 5: Finalize any unmatched/non-continuing parent branches (1->0 / symmetric split end)
-        for p_idx in 0..prev_count {
-            if continuing_child[p_idx].is_none() {
+        for (p_idx, continuing) in continuing_child.iter().enumerate().take(prev_count) {
+            if continuing.is_none() {
                 let b_idx = prev_state.items[p_idx].branch_idx;
                 self.finalize_branch_idx(b_idx, prev_state.z_mm, false);
             }
@@ -1466,12 +1491,14 @@ impl SolidBranchTracker {
         let mut items = Vec::with_capacity(moments.len());
         for cm in moments {
             let slice_rec = moment_to_slice_record(cm, z_curr);
-            let b_idx = self.spawn_branch(layer, z_curr, slice_rec, on_plate, on_plate, false, None);
+            let b_idx =
+                self.spawn_branch(layer, z_curr, slice_rec, on_plate, on_plate, false, None);
             items.push(prev_item_from_moment(b_idx, cm));
         }
         items
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_branch(
         &mut self,
         layer: u32,
@@ -1592,12 +1619,7 @@ impl SolidBranchTracker {
         }
     }
 
-    fn finalize_branch_idx(
-        &mut self,
-        branch_idx: usize,
-        z_merge_mm: f64,
-        merged_into_root: bool,
-    ) {
+    fn finalize_branch_idx(&mut self, branch_idx: usize, z_merge_mm: f64, merged_into_root: bool) {
         let Some(branch) = self.active.get_mut(branch_idx).and_then(|s| s.take()) else {
             return;
         };
@@ -1923,13 +1945,7 @@ fn trapezoidal_volume(slices: &[ActiveSliceRecord]) -> f64 {
     vol
 }
 
-fn mask_has_solid_near(
-    mask: &RleMask,
-    grid: &GridRef,
-    mx: f64,
-    my: f64,
-    radius_px: i32,
-) -> bool {
+fn mask_has_solid_near(mask: &RleMask, grid: &GridRef, mx: f64, my: f64, radius_px: i32) -> bool {
     let col = ((mx - grid.origin_x) / grid.px_mm).floor() as i32;
     let row = ((-my - grid.origin_z) / grid.px_mm).floor() as i32;
     let max_row = mask.height.min(mask.rows.len() as i32) - 1;
@@ -1945,7 +1961,7 @@ fn mask_has_solid_near(
             if run.start > c_hi {
                 break;
             }
-            if run.start + run.length - 1 >= c_lo {
+            if run.start + run.length > c_lo {
                 return true;
             }
         }
@@ -2043,8 +2059,7 @@ fn obb_proximity(a: &PrevBranchItem, b: &ComponentMoments, r_link: f64) -> (f64,
     let dx = b.c_xy[0] - a.c_xy[0];
     let dy = b.c_xy[1] - a.c_xy[1];
     let cent_d = (dx * dx + dy * dy).sqrt();
-    let max_reach =
-        r_link + a.half_major_mm + a.half_minor_mm + b.half_major_mm + b.half_minor_mm;
+    let max_reach = r_link + a.half_major_mm + a.half_minor_mm + b.half_major_mm + b.half_minor_mm;
     if cent_d > max_reach {
         return (cent_d, cent_d);
     }
@@ -2059,9 +2074,11 @@ fn obb_proximity(a: &PrevBranchItem, b: &ComponentMoments, r_link: f64) -> (f64,
     let mut separated = false;
     for u in axes {
         let proj_c = (dx * u[0] + dy * u[1]).abs();
-        let proj_a = a.half_major_mm * (a.major_axis_xy[0] * u[0] + a.major_axis_xy[1] * u[1]).abs()
+        let proj_a = a.half_major_mm
+            * (a.major_axis_xy[0] * u[0] + a.major_axis_xy[1] * u[1]).abs()
             + a.half_minor_mm * (a.weak_axis_xy[0] * u[0] + a.weak_axis_xy[1] * u[1]).abs();
-        let proj_b = b.half_major_mm * (b.major_axis_xy[0] * u[0] + b.major_axis_xy[1] * u[1]).abs()
+        let proj_b = b.half_major_mm
+            * (b.major_axis_xy[0] * u[0] + b.major_axis_xy[1] * u[1]).abs()
             + b.half_minor_mm * (b.weak_axis_xy[0] * u[0] + b.weak_axis_xy[1] * u[1]).abs();
         if proj_c > proj_a + proj_b {
             separated = true;
@@ -2187,9 +2204,9 @@ fn average_weak_axis(slices: &[SubVolumeSliceEnvelope]) -> [f64; 2] {
 
 #[cfg(test)]
 mod tests {
-    use crate::tracker::*;
     use crate::rle::rle_encode;
     use crate::scan::scan_layer;
+    use crate::tracker::*;
 
     fn make_tracker() -> IslandTracker {
         IslandTracker::new(0.05, 1, 1)
@@ -2213,7 +2230,14 @@ mod tests {
 
         // Layer 1 (same shape)
         let r1 = scan_layer(&mask0, Some(&mask0), 0.05, 0.1, Connectivity::Four);
-        let _il1 = tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, false);
+        let _il1 = tracker.process_layer(
+            1,
+            &r1.labels,
+            &r1.components,
+            Some(&il0),
+            &r1.solid_mask,
+            false,
+        );
 
         let islands = tracker.get_islands();
         // Everything supported after layer 0, so no new island candidates on layer 1.
@@ -2250,15 +2274,23 @@ mod tests {
         {
             let mut tracker = IslandTracker::new(0.05, 1, 0);
             // Layer 0: middle base [0,0,0,1,1,1,1,0,0,0]
-            let base = rle_encode(&vec![0,0,0,1,1,1,1,0,0,0], w, h);
+            let base = rle_encode(&[0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
             // Layer 1: wider overhangs on both sides [0,1,1,1,1,1,1,1,1,0]
-            let wide = rle_encode(&vec![0,1,1,1,1,1,1,1,1,0], w, h);
+            let wide = rle_encode(&[0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
 
             let r0 = scan_layer(&base, None, 0.05, 0.0, Connectivity::Four);
-            let il0 = tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, false);
+            let il0 =
+                tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, false);
 
             let r1 = scan_layer(&wide, Some(&base), 0.05, 0.0, Connectivity::Four);
-            let _il1 = tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, false);
+            let _il1 = tracker.process_layer(
+                1,
+                &r1.labels,
+                &r1.components,
+                Some(&il0),
+                &r1.solid_mask,
+                false,
+            );
 
             let islands = tracker.get_islands();
             // The overhangs merge with the solid base component, so only 1 island is created
@@ -2269,15 +2301,23 @@ mod tests {
         {
             let mut tracker = IslandTracker::new(0.05, 1, 0);
             // Layer 0: middle base [0,0,0,1,1,1,1,0,0,0]
-            let base = rle_encode(&vec![0,0,0,1,1,1,1,0,0,0], w, h);
+            let base = rle_encode(&[0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
             // Layer 1: wider overhangs on both sides [0,1,1,1,1,1,1,1,1,0]
-            let wide = rle_encode(&vec![0,1,1,1,1,1,1,1,1,0], w, h);
+            let wide = rle_encode(&[0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
 
             let r0 = scan_layer(&base, None, 0.05, 0.0, Connectivity::Four);
-            let il0 = tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
+            let il0 =
+                tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
 
             let r1 = scan_layer(&wide, Some(&base), 0.05, 0.0, Connectivity::Four);
-            let _il1 = tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, true);
+            let _il1 = tracker.process_layer(
+                1,
+                &r1.labels,
+                &r1.components,
+                Some(&il0),
+                &r1.solid_mask,
+                true,
+            );
 
             let islands = tracker.get_islands();
             // The base is 1 island. The two side overhangs do not overlap with candidates below, starting 2 new islands.
@@ -2302,15 +2342,21 @@ mod tests {
         // Layer 1: (8, 9) at offset (+3, +4) [d^2=25 <= 25] and (1, 1) at offset (-4, -4) [d^2=32 > 25]
         let mut d1 = vec![0u8; (w * h) as usize];
         d1[(9 * w + 8) as usize] = 1;
-        d1[(1 * w + 1) as usize] = 1;
+        d1[(w + 1) as usize] = 1;
         let m1 = rle_encode(&d1, w, h);
         let mut r1 = scan_layer(&m1, Some(&m0), 1.0, 0.0, Connectivity::Eight);
         // Exercise CantileverFringe L2 overlap reach directly on synthetic non-detached components
         for c in &mut r1.components {
             c.is_detached = false;
         }
-        let _il1 =
-            tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, true);
+        let _il1 = tracker.process_layer(
+            1,
+            &r1.labels,
+            &r1.components,
+            Some(&il0),
+            &r1.solid_mask,
+            true,
+        );
 
         let islands = tracker.get_islands();
         assert_eq!(islands.len(), 2);
@@ -2323,10 +2369,11 @@ mod tests {
 
         // dy/dx asymmetry check: (dy=0, dx=5) overlaps r=5 while (dy=1, dx=5) [d^2=26>25] does NOT
         let mut tracker_asym = IslandTracker::new(1.0, 1, 5);
-        let asym_l0 = tracker_asym.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
+        let asym_l0 =
+            tracker_asym.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
         let mut d_asym = vec![0u8; (w * h) as usize];
         d_asym[(5 * w + 10) as usize] = 1; // (10,5): dx=+5, dy=0 -> 25 <= 25 (continues)
-        d_asym[(6 * w + 0) as usize] = 1;  // (0,6): dx=-5, dy=+1 -> 26 > 25 (new island)
+        d_asym[(6 * w) as usize] = 1; // (0,6): dx=-5, dy=+1 -> 26 > 25 (new island)
         let m_asym = rle_encode(&d_asym, w, h);
         let mut r_asym = scan_layer(&m_asym, Some(&m0), 1.0, 0.0, Connectivity::Eight);
         for c in &mut r_asym.components {
@@ -2341,13 +2388,17 @@ mod tests {
             true,
         );
         let asym_islands = tracker_asym.get_islands();
-        assert_eq!(asym_islands.len(), 2, "(0,5) hits while (-5,+1) misses Euclidean r=5");
+        assert_eq!(
+            asym_islands.len(),
+            2,
+            "(0,5) hits while (-5,+1) misses Euclidean r=5"
+        );
         let asym_outside = asym_islands.iter().find(|i| i.first_layer == 1).unwrap();
         let asym_seed = asym_outside.seed_voxel.unwrap();
         assert!((asym_seed.x - 0.0).abs() < 1e-6 && (asym_seed.y - 6.0).abs() < 1e-6);
 
         // Mismatched prev_island_labels.height < solid_labels.height never panics
-        let small_prev_mask = rle_encode(&vec![1u8; 4 * 2], 4, 2);
+        let small_prev_mask = rle_encode(&[1u8; 4 * 2], 4, 2);
         let r_small = scan_layer(&small_prev_mask, None, 1.0, 0.0, Connectivity::Eight);
         let mut t_mismatch = IslandTracker::new(1.0, 1, 2);
         let il_small = t_mismatch.process_layer(
@@ -2358,8 +2409,14 @@ mod tests {
             &r_small.solid_mask,
             true,
         );
-        let tall_mask = rle_encode(&vec![1u8; 4 * 6], 4, 6);
-        let mut r_tall = scan_layer(&tall_mask, Some(&rle_encode(&vec![0u8; 4 * 6], 4, 6)), 1.0, 0.0, Connectivity::Eight);
+        let tall_mask = rle_encode(&[1u8; 4 * 6], 4, 6);
+        let mut r_tall = scan_layer(
+            &tall_mask,
+            Some(&rle_encode(&[0u8; 4 * 6], 4, 6)),
+            1.0,
+            0.0,
+            Connectivity::Eight,
+        );
         for c in &mut r_tall.components {
             c.is_detached = false;
         }
@@ -2396,8 +2453,14 @@ mod tests {
         }
         let m1 = rle_encode(&d1, w, h);
         let r1 = scan_layer(&m1, Some(&m0), 0.05, 0.0, Connectivity::Eight);
-        let _il1 =
-            tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, false);
+        let _il1 = tracker.process_layer(
+            1,
+            &r1.labels,
+            &r1.components,
+            Some(&il0),
+            &r1.solid_mask,
+            false,
+        );
 
         let islands = tracker.get_islands();
         assert_eq!(islands.len(), 1);
@@ -2549,7 +2612,13 @@ mod tests {
         let mut prev_mask: Option<RleMask> = None;
         let mut prev_il: Option<RleLabels> = None;
         for (l, m) in [m0, m1, m2, m3].iter().enumerate() {
-            let r = scan_layer(m, prev_mask.as_ref(), px_mm, support_buffer_mm, Connectivity::Eight);
+            let r = scan_layer(
+                m,
+                prev_mask.as_ref(),
+                px_mm,
+                support_buffer_mm,
+                Connectivity::Eight,
+            );
             let il = tracker.process_layer(
                 l as u32,
                 &r.labels,
@@ -2567,7 +2636,10 @@ mod tests {
             islands.len(),
             3,
             "expected wall(L0), cantilever(L2), and detached needle(L3); got {:?}",
-            islands.iter().map(|i| (i.id.0, i.first_layer, i.last_layer)).collect::<Vec<_>>()
+            islands
+                .iter()
+                .map(|i| (i.id.0, i.first_layer, i.last_layer))
+                .collect::<Vec<_>>()
         );
         let cantilever = islands.iter().find(|i| i.first_layer == 2).unwrap();
         let needle = islands.iter().find(|i| i.first_layer == 3).unwrap();
@@ -2593,7 +2665,8 @@ mod tests {
             }
             let m0 = rle_encode(&d0, w, h);
             let r0 = scan_layer(&m0, None, px_mm, 0.0, Connectivity::Four);
-            let il0 = tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
+            let il0 =
+                tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, true);
 
             // Layer 1: A continues at x=4..5, y=4..6; B starts at x=8..10, y=4..6
             let mut d1 = d0.clone();
@@ -2605,7 +2678,14 @@ mod tests {
             }
             let m1 = rle_encode(&d1, w, h);
             let r1 = scan_layer(&m1, Some(&m0), px_mm, 0.0, Connectivity::Four);
-            let il1 = tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, true);
+            let il1 = tracker.process_layer(
+                1,
+                &r1.labels,
+                &r1.components,
+                Some(&il0),
+                &r1.solid_mask,
+                true,
+            );
             (tracker, d1, m1, il1)
         };
 
@@ -2686,8 +2766,16 @@ mod tests {
             let il2 = tracker.process_layer(2, &l2_labels, &comps, Some(&il1), &empty_solid, true);
 
             let islands_l2 = tracker.get_islands();
-            let a_l2 = islands_l2.iter().find(|i| i.first_layer == 0).unwrap().clone();
-            let b_l2 = islands_l2.iter().find(|i| i.first_layer == 1).unwrap().clone();
+            let a_l2 = islands_l2
+                .iter()
+                .find(|i| i.first_layer == 0)
+                .unwrap()
+                .clone();
+            let b_l2 = islands_l2
+                .iter()
+                .find(|i| i.first_layer == 1)
+                .unwrap()
+                .clone();
 
             assert_eq!(a_l2.status, IslandStatus::Active);
             assert_eq!(a_l2.last_layer, 2);
@@ -2723,23 +2811,38 @@ mod tests {
             }
             let m3 = rle_encode(&d3_next, w, h);
             let r3 = scan_layer(&m3, Some(&m2), px_mm, 0.0, Connectivity::Four);
-            let _il3 = tracker.process_layer(3, &r3.labels, &r3.components, Some(&il2), &r3.solid_mask, true);
+            let _il3 = tracker.process_layer(
+                3,
+                &r3.labels,
+                &r3.components,
+                Some(&il2),
+                &r3.solid_mask,
+                true,
+            );
 
             let islands_l3 = tracker.get_islands();
-            let b_l3 = islands_l3.iter().find(|i| i.first_layer == 1).unwrap().clone();
+            let b_l3 = islands_l3
+                .iter()
+                .find(|i| i.first_layer == 1)
+                .unwrap()
+                .clone();
             assert_eq!(b_l3.status, IslandStatus::Active);
             assert_eq!(b_l3.last_layer, 3);
             (il2.rows, b_l2, b_l3)
         };
 
-        let (rows_branch_first, b_l2_bf, b_l3_bf) = run_order(vec![c_branch.clone(), c_merge.clone()]);
+        let (rows_branch_first, b_l2_bf, b_l3_bf) =
+            run_order(vec![c_branch.clone(), c_merge.clone()]);
         let (rows_merge_first, b_l2_mf, b_l3_mf) = run_order(vec![c_merge, c_branch]);
 
         assert_eq!(rows_branch_first, rows_merge_first);
         assert_eq!(b_l2_bf.last_layer, b_l2_mf.last_layer);
         assert_eq!(b_l2_bf.status, b_l2_mf.status);
         assert_eq!(b_l2_bf.has_saddle_merged, b_l2_mf.has_saddle_merged);
-        assert_eq!(b_l2_bf.pre_merge_max_area_mm2, b_l2_mf.pre_merge_max_area_mm2);
+        assert_eq!(
+            b_l2_bf.pre_merge_max_area_mm2,
+            b_l2_mf.pre_merge_max_area_mm2
+        );
         assert_eq!(b_l3_bf.last_layer, b_l3_mf.last_layer);
     }
 
@@ -2823,8 +2926,16 @@ mod tests {
         assert_eq!(fold.parent_id, Some(body.id));
 
         for (l, il) in labels.iter().enumerate().skip(2) {
-            let ids: Vec<i32> = il.rows.iter().flat_map(|r| r.iter().map(|run| run.id)).collect();
-            assert!(!ids.is_empty() && ids.iter().all(|&id| id == body.id.0 as i32), "layer {l} had {:?}", ids);
+            let ids: Vec<i32> = il
+                .rows
+                .iter()
+                .flat_map(|r| r.iter().map(|run| run.id))
+                .collect();
+            assert!(
+                !ids.is_empty() && ids.iter().all(|&id| id == body.id.0 as i32),
+                "layer {l} had {:?}",
+                ids
+            );
         }
     }
 
@@ -2857,8 +2968,14 @@ mod tests {
         // Before finalize: F must already be Complete and reparented to the grounded placeholder
         let (mut pre_fin, _) = run_solid_masks(&masks, false);
         let pre_islands = pre_fin.get_islands();
-        let pre_fold = pre_islands.iter().find(|i| i.first_layer == 1 && !i.is_merged_placeholder).unwrap();
-        let placeholder = pre_islands.iter().find(|i| i.is_merged_placeholder).unwrap();
+        let pre_fold = pre_islands
+            .iter()
+            .find(|i| i.first_layer == 1 && !i.is_merged_placeholder)
+            .unwrap();
+        let placeholder = pre_islands
+            .iter()
+            .find(|i| i.is_merged_placeholder)
+            .unwrap();
         assert_eq!(pre_fold.status, IslandStatus::Complete);
         assert_eq!(pre_fold.last_layer, 1);
         assert_eq!(pre_fold.parent_id, Some(placeholder.id));
@@ -2875,7 +2992,10 @@ mod tests {
             .find(|i| i.first_layer == 0 && i.id != winner.id)
             .unwrap();
         let fold = post_islands.iter().find(|i| i.id == pre_fold.id).unwrap();
-        let post_placeholder = post_islands.iter().find(|i| i.id == placeholder.id).unwrap();
+        let post_placeholder = post_islands
+            .iter()
+            .find(|i| i.id == placeholder.id)
+            .unwrap();
 
         assert_eq!(post_placeholder.status, IslandStatus::Complete);
         assert_eq!(post_placeholder.parent_id, Some(winner.id));
@@ -2893,7 +3013,7 @@ mod tests {
 
         // First call at layer_index = 1 with prev_island_labels = None (floating mesh)
         let mut d1 = vec![0u8; (w * h) as usize];
-        paint_box(&mut d1, w, 1, 3, 2, 4);   // small A (4 px)
+        paint_box(&mut d1, w, 1, 3, 2, 4); // small A (4 px)
         paint_box(&mut d1, w, 10, 18, 2, 6); // large B (32 px)
         let m1 = rle_encode(&d1, w, h);
         let r1 = scan_layer(&m1, None, 0.1, 0.1, Connectivity::Eight);
@@ -2904,7 +3024,14 @@ mod tests {
         paint_box(&mut d2, w, 1, 18, 2, 6);
         let m2 = rle_encode(&d2, w, h);
         let r2 = scan_layer(&m2, Some(&m1), 0.1, 0.1, Connectivity::Eight);
-        let _il2 = tracker.process_layer(2, &r2.labels, &r2.components, Some(&il1), &r2.solid_mask, false);
+        let _il2 = tracker.process_layer(
+            2,
+            &r2.labels,
+            &r2.components,
+            Some(&il1),
+            &r2.solid_mask,
+            false,
+        );
 
         let islands = tracker.get_islands();
         assert!(
@@ -3011,7 +3138,8 @@ mod tests {
         let (mut tracker, labels) = run_solid_masks(&masks, true);
         let islands = tracker.get_islands();
 
-        let placeholders: Vec<&Island> = islands.iter().filter(|i| i.is_merged_placeholder).collect();
+        let placeholders: Vec<&Island> =
+            islands.iter().filter(|i| i.is_merged_placeholder).collect();
         assert_eq!(placeholders.len(), 2);
         for p in &placeholders {
             assert_eq!(p.status, IslandStatus::Complete);
@@ -3049,7 +3177,15 @@ mod tests {
         assert_eq!(post_winner.last_layer, 36);
         // Every layer >= 2 must have solid pixels mapped to winner (not dropped to 0)
         for (l, il) in res.island_labels_per_layer.iter().enumerate().skip(5) {
-            let px: i32 = il.rows.iter().flat_map(|r| r.iter().filter(|run| run.id == winner_id.0 as i32).map(|run| run.length)).sum();
+            let px: i32 = il
+                .rows
+                .iter()
+                .flat_map(|r| {
+                    r.iter()
+                        .filter(|run| run.id == winner_id.0 as i32)
+                        .map(|run| run.length)
+                })
+                .sum();
             assert!(px > 0, "layer {l} lost pixels after postprocess");
         }
     }
@@ -3066,7 +3202,7 @@ mod tests {
         masks.push(rle_encode(&vec![0u8; (w * h) as usize], w, h));
 
         let mut d1 = vec![0u8; (w * h) as usize];
-        paint_box(&mut d1, w, 1, 7, 2, 6);   // A: 24 px
+        paint_box(&mut d1, w, 1, 7, 2, 6); // A: 24 px
         paint_box(&mut d1, w, 12, 14, 2, 4); // B: 4 px
         masks.push(rle_encode(&d1, w, h));
 
@@ -3102,8 +3238,14 @@ mod tests {
         assert_eq!(post_winner.last_layer, 10);
         assert!(post_winner.volume_mm3.unwrap() > 0.0);
         for (l, il) in res.island_labels_per_layer.iter().enumerate().skip(2) {
-            let any_winner = il.rows.iter().any(|r| r.iter().any(|run| run.id == winner_id.0 as i32));
-            assert!(any_winner, "layer {l} must retain winner label after postprocess");
+            let any_winner = il
+                .rows
+                .iter()
+                .any(|r| r.iter().any(|run| run.id == winner_id.0 as i32));
+            assert!(
+                any_winner,
+                "layer {l} must retain winner label after postprocess"
+            );
         }
     }
 
@@ -3150,11 +3292,17 @@ mod tests {
         // Run through L3 and inspect state BEFORE finalize_islands
         let (mut t_l3, _) = run_solid_masks(&masks[..=3], false);
         let isl_l3 = t_l3.get_islands();
-        let u_l3 = isl_l3.iter().find(|i| i.first_layer == 1 && !i.is_merged_placeholder).unwrap();
+        let u_l3 = isl_l3
+            .iter()
+            .find(|i| i.first_layer == 1 && !i.is_merged_placeholder)
+            .unwrap();
         let g1_l3 = isl_l3
             .iter()
             .filter(|i| i.first_layer == 0 && !i.is_merged_placeholder)
-            .find(|i| i.per_layer_area_mm2.get(&0).copied().unwrap_or(0.0) > 0.18 && i.per_layer_area_mm2.get(&0).copied().unwrap_or(0.0) < 0.22)
+            .find(|i| {
+                i.per_layer_area_mm2.get(&0).copied().unwrap_or(0.0) > 0.18
+                    && i.per_layer_area_mm2.get(&0).copied().unwrap_or(0.0) < 0.22
+            })
             .unwrap();
         let p1_l3 = isl_l3
             .iter()
@@ -3179,9 +3327,9 @@ mod tests {
 
         // Full run + finalize_islands: verify zero double-counting, no parentId=0, exact summed area
         let expected_px: usize = [
-            20 + 16 + 24,       // L0
-            20 + 16 + 24 + 44,  // L1
-            12 + 24 + 84,       // L2
+            20 + 16 + 24,      // L0
+            20 + 16 + 24 + 44, // L1
+            12 + 24 + 84,      // L2
         ]
         .iter()
         .sum::<usize>()
@@ -3307,7 +3455,10 @@ mod tests {
                     && (i.per_layer_area_mm2.get(&1).copied().unwrap_or(0.0) - 0.36).abs() < 1e-9
             })
             .unwrap();
-        assert_eq!(a.last_layer, 3, "A.last_layer must stay 3 after same-layer split + flush");
+        assert_eq!(
+            a.last_layer, 3,
+            "A.last_layer must stay 3 after same-layer split + flush"
+        );
         assert!(a.per_layer_area_mm2.contains_key(&3));
         assert_eq!(
             a.last_layer,
@@ -3411,13 +3562,8 @@ mod tests {
             px_mm,
         };
 
-        let mut bt = SolidBranchTracker::new(
-            grid,
-            layer_h,
-            0.0,
-            Connectivity::Eight,
-            num_layers as u32,
-        );
+        let mut bt =
+            SolidBranchTracker::new(grid, layer_h, 0.0, Connectivity::Eight, num_layers as u32);
 
         let paint_rect = |d: &mut [u8], x0_mm: f64, x1_mm: f64, y0_mm: f64, y1_mm: f64| {
             let c0 = ((x0_mm / px_mm).floor() as i32).max(0);
@@ -3449,7 +3595,11 @@ mod tests {
         }
 
         let branches = bt.finalize();
-        assert_eq!(branches.len(), 2, "vertical column + proximity-linked thin tilted blade");
+        assert_eq!(
+            branches.len(),
+            2,
+            "vertical column + proximity-linked thin tilted blade"
+        );
         let blade = branches
             .iter()
             .find(|b| (b.thickness_minor_mm - 0.10).abs() < 0.05)
@@ -3548,7 +3698,10 @@ mod tests {
         let root = branches2.iter().find(|b| b.grounded).unwrap();
         let floating = branches2.iter().find(|b| !b.grounded).unwrap();
         assert!(!root.merged_into_root, "grounded root must survive merge");
-        assert!(floating.merged_into_root, "floating branch must merge into grounded root");
+        assert!(
+            floating.merged_into_root,
+            "floating branch must merge into grounded root"
+        );
     }
 
     #[test]
@@ -3570,13 +3723,37 @@ mod tests {
 
         let mut lifted_tracker = IslandTracker::new(0.1, 1, 1).with_plate_z(5.0, 0.0);
         let r0 = scan_layer(&m0, None, 0.1, 0.1, Connectivity::Eight);
-        let il0 = lifted_tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, false);
+        let il0 = lifted_tracker.process_layer(
+            0,
+            &r0.labels,
+            &r0.components,
+            None,
+            &r0.solid_mask,
+            false,
+        );
         let r1 = scan_layer(&m1, Some(&m0), 0.1, 0.1, Connectivity::Eight);
-        let il1 = lifted_tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, false);
+        let il1 = lifted_tracker.process_layer(
+            1,
+            &r1.labels,
+            &r1.components,
+            Some(&il0),
+            &r1.solid_mask,
+            false,
+        );
         let r2 = scan_layer(&m2, Some(&m1), 0.1, 0.1, Connectivity::Eight);
-        let _il2 = lifted_tracker.process_layer(2, &r2.labels, &r2.components, Some(&il1), &r2.solid_mask, false);
+        let _il2 = lifted_tracker.process_layer(
+            2,
+            &r2.labels,
+            &r2.components,
+            Some(&il1),
+            &r2.solid_mask,
+            false,
+        );
         assert!(
-            lifted_tracker.get_islands().iter().any(|i| i.is_merged_placeholder),
+            lifted_tracker
+                .get_islands()
+                .iter()
+                .any(|i| i.is_merged_placeholder),
             "lifted L0 must NOT have grounded immunity; merge must open PendingMerge"
         );
 
@@ -3594,10 +3771,11 @@ mod tests {
         paint_box(&mut d_sq, 40, 10, 30, 10, 30);
         let m_sq = rle_encode(&d_sq, 40, 40);
 
-        let mut bt_lifted = SolidBranchTracker::new(grid.clone(), layer_h, 5.0, Connectivity::Eight, 100)
-            .with_plate_z(0.0);
-        let mut bt_on_plate = SolidBranchTracker::new(grid, layer_h, 5.0, Connectivity::Eight, 100)
-            .with_plate_z(5.0);
+        let mut bt_lifted =
+            SolidBranchTracker::new(grid.clone(), layer_h, 5.0, Connectivity::Eight, 100)
+                .with_plate_z(0.0);
+        let mut bt_on_plate =
+            SolidBranchTracker::new(grid, layer_h, 5.0, Connectivity::Eight, 100).with_plate_z(5.0);
         for l in 0..100u32 {
             bt_lifted.process_layer(l, &m_sq);
             bt_on_plate.process_layer(l, &m_sq);
@@ -3634,8 +3812,8 @@ mod tests {
         paint_box(&mut d_bulk, w, 20, 80, 20, 80);
         let m_bulk = rle_encode(&d_bulk, w, h);
 
-        let mut bt = SolidBranchTracker::new(grid, layer_h, 2.0, Connectivity::Eight, 170)
-            .with_plate_z(0.0);
+        let mut bt =
+            SolidBranchTracker::new(grid, layer_h, 2.0, Connectivity::Eight, 170).with_plate_z(0.0);
         for l in 0..170u32 {
             if l < 80 {
                 bt.process_layer(l, &m_spear);
@@ -3644,12 +3822,29 @@ mod tests {
             }
         }
         let branches = bt.finalize();
-        assert_eq!(branches.len(), 2, "expected checkpointed slender spear + upper bulk torso");
-        let spear = branches.iter().find(|b| b.thickness_minor_mm < 2.0).expect("slender spear");
-        let torso = branches.iter().find(|b| b.thickness_minor_mm > 4.5).expect("bulk torso");
-        assert!(spear.merged_into_root, "checkpointed slender prefix must set merged_into_root=true");
+        assert_eq!(
+            branches.len(),
+            2,
+            "expected checkpointed slender spear + upper bulk torso"
+        );
+        let spear = branches
+            .iter()
+            .find(|b| b.thickness_minor_mm < 2.0)
+            .expect("slender spear");
+        let torso = branches
+            .iter()
+            .find(|b| b.thickness_minor_mm > 4.5)
+            .expect("bulk torso");
+        assert!(
+            spear.merged_into_root,
+            "checkpointed slender prefix must set merged_into_root=true"
+        );
         assert!(!spear.grounded && !spear.bottom_anchored);
-        assert!((spear.z_merge_mm - 6.05).abs() < 0.30, "spear z_merge_mm={}", spear.z_merge_mm);
+        assert!(
+            (spear.z_merge_mm - 6.05).abs() < 0.30,
+            "spear z_merge_mm={}",
+            spear.z_merge_mm
+        );
         assert!(torso.bottom_anchored && !torso.grounded && !torso.split_from_parent);
     }
 
@@ -3670,7 +3865,8 @@ mod tests {
         // 1. 60-deg broadside blade: true perp thickness t=0.6 mm -> horiz X width = 2t = 1.2 mm, Y width = 2.0 mm
         let tan60 = 60_f64.to_radians().tan();
         let num_layers = 100u32; // 5.0 mm
-        let mut bt_blade = SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
+        let mut bt_blade =
+            SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
         for l in 0..num_layers {
             let z = (l as f64 + 1.0) * layer_h;
             let cx = 2.0 + z * tan60;
@@ -3703,7 +3899,8 @@ mod tests {
         );
 
         // 2. 45-deg circular rod: diameter d=1.0 mm (r=0.5), horiz slice is ellipse (a=r*sqrt(2), b=r)
-        let mut bt_rod = SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
+        let mut bt_rod =
+            SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
         let r = 0.5_f64;
         let a = r * std::f64::consts::SQRT_2;
         for l in 0..num_layers {
@@ -3743,7 +3940,8 @@ mod tests {
         );
 
         // 3. Micro-rod retention (S5): 0.30 x 0.30 x 5.0 mm (vol=0.45 < 0.8, slenderness=16.7 >= 6) retained
-        let mut bt_micro = SolidBranchTracker::new(grid, layer_h, 0.0, Connectivity::Eight, num_layers);
+        let mut bt_micro =
+            SolidBranchTracker::new(grid, layer_h, 0.0, Connectivity::Eight, num_layers);
         let mut d_micro = vec![0u8; (w * h) as usize];
         paint_box(&mut d_micro, w, 20, 26, 20, 26); // 6px = 0.30 mm square
         let m_micro = rle_encode(&d_micro, w, h);
@@ -3751,7 +3949,10 @@ mod tests {
             bt_micro.process_layer(l, &m_micro);
         }
         let micro_branches = bt_micro.finalize();
-        assert_eq!(micro_branches.len(), 1, "0.30x0.30x5.0 micro-rod must be retained");
+        assert_eq!(
+            micro_branches.len(),
+            1,
+            "0.30x0.30x5.0 micro-rod must be retained"
+        );
     }
 }
-

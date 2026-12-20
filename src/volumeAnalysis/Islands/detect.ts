@@ -647,57 +647,88 @@ async function sliceCandidateLayers(
   let nextIndex = 0;
   let done = 0;
 
-  await Promise.all(
-    workers.map(
-      (w) =>
-        new Promise<void>((resolve) => {
-          const runNext = () => {
-            if (nextIndex >= numLayers) {
-              resolve();
-              return;
-            }
-            const idx = nextIndex++;
-            const zTop = minZ + (idx + 1) * layerHeightMm + 1e-6;
-
-            const onMessage = (e: MessageEvent) => {
-              const msg = e.data as {
-                type?: string;
-                result?: {
-                  candidatePairs?: Int32Array;
-                  candidateRuns?: Int32Array;
-                  componentDetached?: Uint8Array;
-                };
-              };
-              if (msg?.type !== 'done') return;
-              w.removeEventListener('message', onMessage);
-              const res = msg.result;
-              if (res?.candidateRuns instanceof Int32Array) {
-                candidateLayers[idx] = {
-                  runs: res.candidateRuns,
-                  detached: res.componentDetached instanceof Uint8Array ? res.componentDetached : new Uint8Array(0),
-                };
-              } else if (res?.candidatePairs instanceof Int32Array) {
-                candidateLayers[idx] = packLegacyCandidatePairs(
-                  res.candidatePairs,
-                  gridRef.width,
-                  gridRef.height,
-                  opts.connectivity,
-                );
-              } else {
-                candidateLayers[idx] = { runs: new Int32Array(0), detached: new Uint8Array(0) };
-              }
-              done++;
-              reportSliceProgress(() => onProgress?.(done, numLayers, 'Slicing', phaseNumber('Slicing'), PHASES.length));
-              runNext();
-            };
-            w.addEventListener('message', onMessage);
-            w.postMessage({ type: 'layer', z: zTop, layerHeightMm, gridRef, opts, candidatesOnly: true });
-          };
-          runNext();
-        }),
-    ),
-  );
-
-  workers.forEach((w) => w.terminate());
+  // Await each layer so the stack unwinds between layers, even if replies arrive synchronously.
+  try {
+    await Promise.all(
+      workers.map(async (w) => {
+        for (;;) {
+          const idx = nextIndex++;
+          if (idx >= numLayers) return;
+          const zTop = minZ + (idx + 1) * layerHeightMm + 1e-6;
+          candidateLayers[idx] = await requestLayer(w, {
+            type: 'layer',
+            z: zTop,
+            layerHeightMm,
+            gridRef,
+            opts,
+          });
+          done++;
+          reportSliceProgress(() => onProgress?.(done, numLayers, 'Slicing', phaseNumber('Slicing'), PHASES.length));
+        }
+      }),
+    );
+  } finally {
+    workers.forEach((w) => w.terminate());
+  }
   return candidateLayers;
+}
+
+/** Requests one layer; rejects if the worker throws or replies with an error. */
+function requestLayer(
+  w: Worker,
+  message: {
+    type: 'layer';
+    z: number;
+    layerHeightMm: number;
+    gridRef: GridRef;
+    opts: { px_mm: number; support_buffer_mm: number; connectivity: 4 | 8 };
+  },
+): Promise<CandidateLayerPayload> {
+  return new Promise<CandidateLayerPayload>((resolve, reject) => {
+    const cleanup = () => {
+      w.removeEventListener('message', onMessage);
+      w.removeEventListener('error', onError);
+    };
+    const onMessage = (e: MessageEvent) => {
+      const msg = e.data as {
+        type?: string;
+        message?: string;
+        result?: {
+          candidatePairs?: Int32Array;
+          candidateRuns?: Int32Array;
+          componentDetached?: Uint8Array;
+        };
+      };
+      if (msg?.type === 'error') {
+        cleanup();
+        reject(new Error(`island scan worker: ${msg.message ?? 'unknown error'}`));
+        return;
+      }
+      if (msg?.type !== 'done') return;
+      cleanup();
+      const res = msg.result;
+      if (res?.candidateRuns instanceof Int32Array) {
+        resolve({
+          runs: res.candidateRuns,
+          detached: res.componentDetached instanceof Uint8Array ? res.componentDetached : new Uint8Array(0),
+        });
+      } else if (res?.candidatePairs instanceof Int32Array) {
+        resolve(packLegacyCandidatePairs(
+          res.candidatePairs,
+          message.gridRef.width,
+          message.gridRef.height,
+          message.opts.connectivity,
+        ));
+      } else {
+        resolve({ runs: new Int32Array(0), detached: new Uint8Array(0) });
+      }
+    };
+    const onError = (e: ErrorEvent) => {
+      cleanup();
+      reject(e.error instanceof Error ? e.error : new Error(`island scan worker: ${e.message ?? 'worker error'}`));
+    };
+    w.addEventListener('message', onMessage);
+    w.addEventListener('error', onError);
+    w.postMessage(message);
+  });
 }

@@ -15,7 +15,7 @@ const PLUGIN_ALL_FILE_TYPES = getBuiltinComplexPluginDefinitions().flatMap(
   (def) => def.fileTypes ?? [],
 );
 const PREPARE_DROP_EXTENSIONS = new Set([
-  '.stl', '.obj', '.3mf', '.voxl',
+  '.stl', '.obj', '.3mf', '.step', '.stp', '.voxl',
   ...PLUGIN_ALL_FILE_TYPES.map((ft) => ft.fileExtension),
 ]);
 export const PLUGIN_IMPORT_WARNING_DISMISSED_STORAGE_KEY =
@@ -116,6 +116,7 @@ export function getDroppedFileMimeType(name: string): string {
   if (ext === '.stl') return 'model/stl';
   if (ext === '.obj') return 'model/obj';
   if (ext === '.3mf') return 'model/3mf';
+  if (ext === '.step' || ext === '.stp') return 'model/step';
   if (ext === '.voxl') return 'application/json';
   const pluginType = PLUGIN_ALL_FILE_TYPES.find((ft) => ft.fileExtension === ext);
   return pluginType?.mimeType ?? 'application/octet-stream';

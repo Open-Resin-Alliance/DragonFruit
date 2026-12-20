@@ -185,21 +185,23 @@ pub fn postprocess_with_mode(
     let filtered_ids: HashSet<IslandId> = filtered_islands.iter().map(|i| i.id).collect();
 
     // Reassign placeholder pixels and filter small island pixels (parallel per layer)
-    island_labels_per_layer.par_iter_mut().for_each(|layer_labels| {
-        for row in &mut layer_labels.rows {
-            for run in row.iter_mut() {
-                if run.id > 0 {
-                    let island_id = IslandId(run.id as u32);
-                    if placeholder_to_parent.contains_key(&island_id) {
-                        let resolved = resolve_true_parent(island_id, &placeholder_to_parent);
-                        run.id = resolved.0 as i32;
-                    } else if !filtered_ids.contains(&island_id) {
-                        run.id = 0;
+    island_labels_per_layer
+        .par_iter_mut()
+        .for_each(|layer_labels| {
+            for row in &mut layer_labels.rows {
+                for run in row.iter_mut() {
+                    if run.id > 0 {
+                        let island_id = IslandId(run.id as u32);
+                        if placeholder_to_parent.contains_key(&island_id) {
+                            let resolved = resolve_true_parent(island_id, &placeholder_to_parent);
+                            run.id = resolved.0 as i32;
+                        } else if !filtered_ids.contains(&island_id) {
+                            run.id = 0;
+                        }
                     }
                 }
             }
-        }
-    });
+        });
 
     IslandScanResult {
         grid,
@@ -320,7 +322,7 @@ mod tests {
         let result = run_island_scan(&job, &masks, None);
 
         // Should have the base island from layer 0, plus overhang candidates from layer 1
-        assert!(result.islands.len() >= 1);
+        assert!(!result.islands.is_empty());
     }
 
     #[test]
@@ -432,7 +434,7 @@ mod tests {
                 connectivity: Connectivity::Four,
                 ..base_job.clone()
             },
-            &[m1.clone()],
+            std::slice::from_ref(&m1),
             None,
         );
         assert_eq!(single_four.islands.len(), 2);
@@ -443,7 +445,7 @@ mod tests {
                 connectivity: Connectivity::Eight,
                 ..base_job.clone()
             },
-            &[m1.clone()],
+            std::slice::from_ref(&m1),
             None,
         );
         assert_eq!(single_eight.islands.len(), 1);
@@ -539,7 +541,11 @@ mod tests {
             .iter()
             .filter(|i| i.first_layer == 2)
             .collect();
-        assert_eq!(l2_islands.len(), 2, "both L2 cantilever prongs must survive direct saddle completion");
+        assert_eq!(
+            l2_islands.len(),
+            2,
+            "both L2 cantilever prongs must survive direct saddle completion"
+        );
         assert!(
             low_res.islands.iter().all(|i| !i.is_merged_placeholder),
             "candidate_only saddle merge must NOT leave PendingMerge placeholders"
@@ -628,7 +634,10 @@ mod tests {
             .iter()
             .find(|i| i.first_layer == 1)
             .expect("detached tip born at layer 1 must survive");
-        assert!(tip.is_detached, "chained upper rings must preserve birth is_detached");
+        assert!(
+            tip.is_detached,
+            "chained upper rings must preserve birth is_detached"
+        );
         assert_eq!(tip.last_layer, 2);
     }
 
@@ -692,6 +701,7 @@ mod tests {
         assert!(res.islands[0].max_area_mm2.unwrap_or(0.0) >= 0.09);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_mm_rect(
         data: &mut [u8],
         w: i32,
@@ -761,14 +771,20 @@ mod tests {
         let res = run_island_scan(&job, &masks, None);
         // Existing island detection output unchanged: grounded hilt + detached rapier tip at l=10
         assert!(res.islands.iter().any(|i| i.first_layer == 0));
-        assert!(res.islands.iter().any(|i| i.first_layer == 10 && i.is_detached));
+        assert!(res
+            .islands
+            .iter()
+            .any(|i| i.first_layer == 10 && i.is_detached));
 
         let rapier = res
             .sub_volume_branches
             .iter()
             .find(|b| !b.grounded && !b.bottom_anchored)
             .expect("expected floating 60-deg tilted rapier branch");
-        assert!(rapier.merged_into_root, "rapier must merge into grounded hilt");
+        assert!(
+            rapier.merged_into_root,
+            "rapier must merge into grounded hilt"
+        );
         assert!(!rapier.split_from_parent);
         assert!(rapier.h_span_mm >= 3.5, "h_span={}", rapier.h_span_mm);
         assert!(rapier.vol_mm3 >= 0.8, "vol={}", rapier.vol_mm3);
@@ -864,7 +880,11 @@ mod tests {
         assert!(!minor.grounded);
         assert!(minor.bottom_anchored);
         assert!(!minor.merged_into_root);
-        assert!((minor.z_birth_mm - 1.05).abs() < 0.26, "z_birth={}", minor.z_birth_mm);
+        assert!(
+            (minor.z_birth_mm - 1.05).abs() < 0.26,
+            "z_birth={}",
+            minor.z_birth_mm
+        );
         assert!(minor.h_span_mm >= 3.5);
         assert!(minor.vol_mm3 >= 0.8);
     }
@@ -880,7 +900,7 @@ mod tests {
 
         for l in 0..num_layers {
             let mut d = vec![0u8; (w * h) as usize];
-            if l < 15 || l >= 105 {
+            if !(15..105).contains(&l) {
                 // Single unified solid before split and after rejoin
                 paint_mm_rect(&mut d, w, h, px_mm, 1.0, 5.5, 1.0, 2.0);
             } else {

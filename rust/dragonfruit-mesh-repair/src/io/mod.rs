@@ -1,4 +1,4 @@
-//! Mesh IO: parsers for STL (binary + ASCII), OBJ, 3MF, and the raw
+//! Mesh IO: parsers for STL (binary + ASCII), OBJ, 3MF, STEP, and the raw
 //! little-endian `positions.bin` staging format produced by `src-tauri`.
 
 use std::path::Path;
@@ -8,6 +8,7 @@ use crate::MeshRepairError;
 
 pub mod obj;
 pub mod staged;
+pub mod step;
 pub mod stl;
 pub mod three_mf;
 
@@ -30,6 +31,7 @@ pub fn load_mesh_from_path(path: &Path) -> Result<IndexedMesh, MeshRepairError> 
         "stl" => stl::load(path),
         "obj" => obj::load(path),
         "3mf" => three_mf::load(path),
+        "step" | "stp" => step::load(path),
         "bin" | "positions" => staged::load_positions_file(path),
         other => Err(MeshRepairError::UnsupportedFormat(other.to_string())),
     }
@@ -40,16 +42,19 @@ pub fn load_mesh_from_path(path: &Path) -> Result<IndexedMesh, MeshRepairError> 
 /// STL, OBJ and the staged formats describe a single mesh, so this returns one
 /// body for them. A 3MF describes one body per `<build><item>` expanded through
 /// its components, each with its composed transform baked into the vertices —
-/// see [`three_mf::load_bodies`].
+/// see [`three_mf::load_bodies`]. A STEP describes one body per placed solid —
+/// see [`step::load_bodies`].
 pub fn load_mesh_bodies_from_path(path: &Path) -> Result<Vec<IndexedMesh>, MeshRepairError> {
-    let is_three_mf = path
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("3mf"));
-    if is_three_mf {
-        return three_mf::load_bodies(path);
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "3mf" => three_mf::load_bodies(path),
+        "step" | "stp" => step::load_bodies(path),
+        _ => Ok(vec![load_mesh_from_path(path)?]),
     }
-    Ok(vec![load_mesh_from_path(path)?])
 }
 
 /// Subdivide faces that are too long for the model's own size.

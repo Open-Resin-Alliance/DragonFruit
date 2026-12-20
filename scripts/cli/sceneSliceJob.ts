@@ -13,6 +13,7 @@
 
 import type { AaPreset } from '../../src/features/slicing/autoAaPhysics';
 import type { SavedCurve } from '../../src/features/slicing/lutCurves';
+import { SUPPORT_HALO_DEFAULTS } from '../../src/features/slicing/supportHalo';
 import {
   resolveSliceJobAntiAliasing,
   type SliceAntiAliasingOverride,
@@ -146,6 +147,16 @@ function activateJobProfiles(printerId: string, material: MaterialProfile, layer
 
 const AA_PRESETS = ['raw', 'sharp', 'balanced', 'smooth'] as const;
 
+/**
+ * Settings the material applies whatever the preset says, which the panel shows
+ * under Support Adjustments rather than inside the override.
+ */
+const SUPPORT_ADJUSTMENT_KEYS = new Set<string>([
+  'aaOnSupports',
+  'supportTipShrinkPercent',
+  ...Object.keys(SUPPORT_HALO_DEFAULTS),
+]);
+
 function parseAaOverride(raw: unknown): SliceAntiAliasingOverride {
   if (!isObject(raw) || !('antiAliasingSettings' in raw || 'minimumAaAlphaPercent' in raw)) {
     throw new Error(
@@ -159,10 +170,15 @@ function parseAaOverride(raw: unknown): SliceAntiAliasingOverride {
   if (raw.minimumAaAlphaPercent !== undefined && typeof raw.minimumAaAlphaPercent !== 'number') {
     throw new Error('--aa-settings: minimumAaAlphaPercent must be a number');
   }
+  const settings = raw.antiAliasingSettings as Profile | undefined;
+  // Passing anti-aliasing settings is asking for them: the override is on, as when
+  // the panel opens a session override. A file of Support Adjustments alone leaves
+  // it off, so the preset still decides the anti-aliasing.
+  const asksForOverride = settings === undefined
+    || Object.keys(settings).some((key) => !SUPPORT_ADJUSTMENT_KEYS.has(key));
+  const enableOverride = typeof settings?.enableOverride === 'boolean' ? settings.enableOverride : asksForOverride;
   return {
-    // Passing settings is asking for them: the override is on, as when the
-    // panel opens a session override.
-    antiAliasingSettings: { ...(raw.antiAliasingSettings as Profile | undefined), enableOverride: true },
+    antiAliasingSettings: { ...settings, ...(enableOverride ? { enableOverride: true } : {}) },
     ...(raw.minimumAaAlphaPercent === undefined ? {} : { minimumAaAlphaPercent: raw.minimumAaAlphaPercent }),
   };
 }

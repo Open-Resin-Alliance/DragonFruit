@@ -47,17 +47,14 @@ import {
   RESET_HOLE_PUNCHING_LABEL,
   ROTATE_HOLE_LABEL,
 } from '@/features/scene/sceneHistoryLabels';
+import {
+  HOLE_PUNCH_AUTO_DEPTH_MIN_INSIDE_MM,
+  HOLE_PUNCH_AUTO_DEPTH_RAY_START_OFFSET_MM,
+  HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM,
+  getDefaultHolePunchDepthMm,
+} from '@/features/modifiers/holePunchDepthRules';
 
 const HOLE_PUNCH_OUTSIDE_PROTRUSION_MM = 3;
-const HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM = 1;
-const HOLE_PUNCH_AUTO_DEPTH_RAY_START_OFFSET_MM = 0.3;
-const HOLE_PUNCH_AUTO_DEPTH_MIN_INSIDE_MM = 1;
-
-function getDefaultHolePunchDepthMm(shellThicknessMm: number): number {
-  return Number(
-    Math.min(120, Math.max(1, shellThicknessMm + HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM)).toFixed(1),
-  );
-}
 
 type SceneManager = ReturnType<typeof useSceneCollectionManager>;
 type TransformManager = ReturnType<typeof useTransformManager>;

@@ -22,16 +22,11 @@ use std::collections::HashMap;
 // ---------------------------------------------------------------------------
 
 /// Pixel connectivity for connected component labeling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Connectivity {
     Four = 4,
+    #[default]
     Eight = 8,
-}
-
-impl Default for Connectivity {
-    fn default() -> Self {
-        Connectivity::Eight
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -205,12 +200,7 @@ pub struct Island {
 }
 
 impl Island {
-    pub fn new(
-        id: IslandId,
-        layer: u32,
-        area_mm2: f64,
-        comp: Option<&ComponentInfo>,
-    ) -> Self {
+    pub fn new(id: IslandId, layer: u32, area_mm2: f64, comp: Option<&ComponentInfo>) -> Self {
         let (
             centroid_sum_x,
             centroid_sum_y,
@@ -303,15 +293,11 @@ impl Island {
             }
         };
 
-        if self.max_area_mm2.map_or(true, |m| layer_area > m) {
+        if self.max_area_mm2.is_none_or(|m| layer_area > m) {
             self.max_area_mm2 = Some(layer_area);
             self.max_area_layer = Some(layer);
         }
-        if !self.has_saddle_merged
-            && self
-                .pre_merge_max_area_mm2
-                .map_or(true, |m| layer_area > m)
-        {
+        if !self.has_saddle_merged && self.pre_merge_max_area_mm2.is_none_or(|m| layer_area > m) {
             self.pre_merge_max_area_mm2 = Some(layer_area);
         }
 
@@ -662,7 +648,8 @@ mod tests {
             "min_overlap_px": 1,
             "overlap_neighborhood_px": 1
         }"#;
-        let parsed: IslandScanJob = serde_json::from_str(json).expect("job JSON should deserialize");
+        let parsed: IslandScanJob =
+            serde_json::from_str(json).expect("job JSON should deserialize");
         assert_eq!(parsed.connectivity, Connectivity::Eight);
         assert!(!parsed.candidate_only);
         assert_eq!(parsed.overlap_neighborhood_px, 1);
@@ -751,7 +738,10 @@ mod tests {
             contour_xy: None,
         };
         let json_none = serde_json::to_string(&env_no_contour).unwrap();
-        assert!(!json_none.contains("contourXy"), "None contourXy must be omitted: {json_none}");
+        assert!(
+            !json_none.contains("contourXy"),
+            "None contourXy must be omitted: {json_none}"
+        );
         assert!(json_none.contains("\"zMm\""));
         assert!(json_none.contains("\"cXy\""));
         assert!(json_none.contains("\"iMinMm4\""));
