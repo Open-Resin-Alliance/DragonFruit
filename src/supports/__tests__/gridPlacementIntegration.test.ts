@@ -1146,6 +1146,11 @@ test('4R-7: runAutoPlace preserves world-lattice columns on 2/4/8 mm grids with 
                     enabled: true,
                     spacingMm,
                 },
+                autoSupport: {
+                    ...defaults.autoSupport,
+                    structureStyle: 'lattice',
+                    latticeSpacingMm: spacingMm,
+                },
             });
             runAutoPlace([island], MODEL_ID, {
                 areaPerSupportMm2: 10,

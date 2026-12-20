@@ -494,9 +494,9 @@ test('4I3-3: Pass B & Pass C prefer retaining snappedMicroIslandId seeds over ne
     const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4 };
 
     // 1. Pass B near-tie (<= 25% demand delta): snapped grid-* carries slightly less Voronoi area than valley grid-*
-    //    Region x in [-2.5, 2.5], y in [-0.75, 0.75] (7.5 mm²) with outer anchor ends at x = ±2.4 and two close interior
+    //    Region x in [-2.5, 2.5], y in [-0.5, 0.5] (5 mm²) with outer anchor ends at x = ±2.4 and two close interior
     //    candidates at x = -0.35 (snapped, slightly smaller cell) and x = +0.20 (valley, slightly larger cell).
-    const passBRegion = makeRectOverhang('passb-tie', 2.5, 0.75, 10, 0);
+    const passBRegion = makeRectOverhang('passb-tie', 2.5, 0.5, 10, 0);
     const leftAnchor = makeCandidate('fill-passb-tie-L', -2.4, 0, 10);
     const rightAnchor = makeCandidate('fill-passb-tie-R', 2.4, 0, 10);
     const snappedSeed = makeCandidate('grid-passb-tie-snapped', -0.35, 0, 10, {

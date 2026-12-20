@@ -2201,12 +2201,14 @@ export function optimizeContactsByTraction(
                     if (triedOrder.has(entry.idx)) continue;
 
                     let pruneTargetIdx = -1;
+                    let protectedSnapped = false;
                     if (entry.snapped) {
                         for (let oj = oi + 1; oj < order.length; oj++) {
                             const altEntry = order[oj];
                             if (altEntry.snapped || triedOrder.has(altEntry.idx)) continue;
                             const maxLoad = Math.max(altEntry.load, entry.load, 1e-9);
                             if (Math.abs(altEntry.load - entry.load) > 0.25 * maxLoad) break;
+                            protectedSnapped = true;
                             triedOrder.add(altEntry.idx);
                             if (isSafeToPruneSeed(altEntry.idx)) {
                                 pruneTargetIdx = altEntry.idx;
@@ -2217,7 +2219,7 @@ export function optimizeContactsByTraction(
 
                     if (pruneTargetIdx < 0) {
                         triedOrder.add(entry.idx);
-                        if (!isSafeToPruneSeed(entry.idx)) continue;
+                        if (protectedSnapped || !isSafeToPruneSeed(entry.idx)) continue;
                         pruneTargetIdx = entry.idx;
                     }
 

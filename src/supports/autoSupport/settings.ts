@@ -798,11 +798,9 @@ export function selectIslandsForPlacement(
 
         if (island.source === 'overhang') {
             if (!island.steepFlat && !policy.supportAllIslands && policy.suppressTrivialOverhangLedges) {
-                const maxTrivialAreaMm2 = (island.overhangAngleDeg ?? 0) <= 25 ? 3.0 : 5.0;
                 const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
                 if (
-                    (island.areaMm2 ?? 0) < maxTrivialAreaMm2
-                    && wLedge > 0
+                    wLedge > 0
                     && island.maxCantileverStandoffMm !== undefined
                     && Number.isFinite(island.maxCantileverStandoffMm)
                     && (island.coreBackedFraction ?? 0) >= CORE_BACKED_LEDGE_FRACTION_MIN

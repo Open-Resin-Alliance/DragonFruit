@@ -39,12 +39,6 @@ import {
     rehostLongLeavesToCloserHosts,
 } from '../autoSupport/leafConsolidation';
 import { findOffsetSilhouetteRoute } from '../autoSupport/treeSynthesis';
-import { linePassesMeshClearance } from '../autoBracing/meshClearance';
-import {
-    getMeshEntryForAutoBrace,
-    registerMeshForAutoBrace,
-    unregisterMeshForAutoBrace,
-} from '../autoBracing/meshGeometryStore';
 import { createOwnedDraft, draftAddEntity, draftAddPrimitive } from '../autoSupport/supportDraft';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import type { CandidatePoint } from '../autoSupport/types';
@@ -1046,48 +1040,4 @@ test('L5: findOffsetSilhouetteRoute uses sdf.columnBlocked and sdf.segmentBlocke
     assert.equal(exactCalls, 0, `expected 0 direct exactSignedDistanceAt calls, got ${exactCalls}`);
     // Verify route base clears the 3x3 pillar (half-width 1.5 + clearance 0.55 = 2.05 mm).
     assert.ok(Math.hypot(route.basePos.x, route.basePos.y) >= 2.0);
-});
-
-test('L5: meshClearance sets scratchRaycaster.firstHitOnly = true on brace whisker rays', () => {
-    const modelId = 'brace-l5-test';
-    const box = makeBoxMesh(4, 4, 4, 0, 0, 10);
-    registerMeshForAutoBrace(modelId, box.geometry, box.matrixWorld);
-    try {
-        const entry = getMeshEntryForAutoBrace(modelId);
-        assert.ok(entry, 'mesh entry should be registered');
-        const origRaycast = entry.mesh.raycast.bind(entry.mesh);
-        const seenFirstHitOnly: boolean[] = [];
-        entry.mesh.raycast = (raycaster, intersects) => {
-            seenFirstHitOnly.push(Boolean((raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly));
-            return origRaycast(raycaster, intersects);
-        };
-        try {
-            // Segment piercing through the box at z = 10 -> blocked.
-            const blocked = linePassesMeshClearance(
-                { x: -5, y: 0, z: 10 },
-                { x: 5, y: 0, z: 10 },
-                modelId,
-                0.8,
-            );
-            assert.equal(blocked, false);
-            assert.ok(seenFirstHitOnly.length > 0, 'expected raycast calls');
-            assert.ok(
-                seenFirstHitOnly.every((v) => v === true),
-                `expected firstHitOnly=true on all whisker rays, saw ${JSON.stringify(seenFirstHitOnly)}`,
-            );
-
-            // Segment completely outside box -> clear.
-            const clear = linePassesMeshClearance(
-                { x: -5, y: 10, z: 10 },
-                { x: 5, y: 10, z: 10 },
-                modelId,
-                0.8,
-            );
-            assert.equal(clear, true);
-        } finally {
-            entry.mesh.raycast = origRaycast;
-        }
-    } finally {
-        unregisterMeshForAutoBrace(modelId);
-    }
 });

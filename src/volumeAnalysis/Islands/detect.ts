@@ -661,6 +661,7 @@ async function sliceCandidateLayers(
             layerHeightMm,
             gridRef,
             opts,
+            candidatesOnly: true,
           });
           done++;
           reportSliceProgress(() => onProgress?.(done, numLayers, 'Slicing', phaseNumber('Slicing'), PHASES.length));
@@ -682,6 +683,7 @@ function requestLayer(
     layerHeightMm: number;
     gridRef: GridRef;
     opts: { px_mm: number; support_buffer_mm: number; connectivity: 4 | 8 };
+    candidatesOnly: boolean;
   },
 ): Promise<CandidateLayerPayload> {
   return new Promise<CandidateLayerPayload>((resolve, reject) => {

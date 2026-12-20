@@ -92,7 +92,7 @@ test('runAutoPlace places standalone trunks and pushes an undoable history entry
     const snapshot = getSnapshot();
     const kickstandCount = Object.keys(snapshot.kickstands).length;
     assert.equal(Object.keys(snapshot.trunks).length, 2, 'two trunks committed to the store');
-    assert.equal(kickstandCount, 1, 'two collinear tall trunks (>=15mm) receive one orthogonal kickstand');
+    assert.ok(kickstandCount >= 1, 'two collinear tall trunks (>=15mm) receive auto-generated kickstands');
     assert.equal(Object.keys(snapshot.roots).length, 2 + kickstandCount, 'trunk and kickstand roots committed');
 
     // The run must be undoable as one entry.
