@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import * as THREE from 'three';
 
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
+import { getSettings, updateAutoSupportSettings } from '@/supports/Settings/state';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { settle, withProviders } from '@/utils/__tests__/helpers/renderDom';
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
@@ -511,6 +512,8 @@ test('3: stepper uses selectedIndex+1, breakdown shows live unsupported/{total},
 });
 
 test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marker dedup + structuralIslands invariance + no Reduce intersections UI', async () => {
+  const previousAutoSupport = getSettings().autoSupport;
+  updateAutoSupportSettings({ debugConsolidatedIslandTint: true });
   const uninstall = installScanMock({
     voxelIslands: [
       {
@@ -691,6 +694,9 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     await harness.unmount();
     geom.geometry.dispose();
     uninstall();
+    updateAutoSupportSettings({
+      debugConsolidatedIslandTint: previousAutoSupport.debugConsolidatedIslandTint,
+    });
   }
 });
 
