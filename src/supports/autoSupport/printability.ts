@@ -155,6 +155,7 @@ export function summarizeUnsupportedIslands(
 
     for (const island of filtered) {
         if (island.source === 'overhang') continue;
+        if (island.supported === true || (island.supportCount ?? 0) > 0) continue;
         if (
             island.source === 'minima'
             && island.class === 'intersection'
@@ -559,8 +560,18 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
     });
     const budgetByIsland = new Map(loadBudget.rows.map((row) => [row.islandId, row]));
 
+    const overhangParentIds = new Set(
+        islands.filter((island) => island.source === 'overhang').map((island) => island.id),
+    );
     const regions: PrintabilityRegion[] = [];
     for (const island of islands) {
+        if (
+            island.source !== 'overhang'
+            && island.coveredByOverhangId !== undefined
+            && overhangParentIds.has(island.coveredByOverhangId)
+        ) {
+            continue;
+        }
         const voxels = island.contactVoxels;
         if (!voxels || voxels.count === 0) continue;
         if (island.grounded || island.baseZ <= PLATE_EPSILON_MM) continue;

@@ -6498,6 +6498,8 @@ export interface RootMergeOptions {
     gridHostFanRadiusMm: number;
     /** Trunks placed on the density grid fan only up close. */
     gridHostIds: ReadonlySet<string>;
+    /** Keep grid pillars from merging when running a lattice scaffold mode. */
+    preserveGridColumns?: boolean;
     /** Active world-grid spacing when grid mode is enabled, preserving distinct lattice columns. */
     worldGridSpacingMm?: number;
     autoSettings?: Partial<AutoSupportSettings>;
@@ -6592,7 +6594,7 @@ export function mergeNearbyTrunkRoots(
             if (b.origin === NEAR_PLATE_ORIGIN) continue;
             // Two grid pillars are independent columns; merging them is the
             // same fan-collapse the gridPoint contract forbids during placement.
-            if (options.gridHostIds.has(a.id) && options.gridHostIds.has(b.id)) continue;
+            if (options.preserveGridColumns && options.gridHostIds.has(a.id) && options.gridHostIds.has(b.id)) continue;
             const tb = tipOf(b);
             if (!ta || !tb) continue;
             const ra = rootPos(a);
@@ -8356,6 +8358,7 @@ export function computeAutoSupportPlan(
         autoSettings.structureStyle === 'hybrid' || autoSettings.structureStyle === 'lattice'
             ? autoSettings.structureStyle
             : null;
+    const preserveGridColumns = latticeScaffoldMode !== null;
     let latticeBraceMaxZ: number | undefined;
     return withScopedGridSettings(effectiveGrid, () => {
     const synthesisOpts = buildPlacementNormalSynthesisOptions(
@@ -8626,11 +8629,12 @@ export function computeAutoSupportPlan(
     const selectedOverhangIds = new Set(
         islandsToCover.filter((i) => i.source === 'overhang').map((i) => i.id),
     );
-    const coveredBySelectedOverhangIds = new Set(
-        islandsToCover
-            .filter((i) => i.coveredByOverhangId !== undefined && selectedOverhangIds.has(i.coveredByOverhangId))
-            .map((i) => i.id),
-    );
+    const isLargeOverhangCoveredVoxelStart = (island: DetectedIsland): boolean =>
+        island.source === 'voxel'
+        && island.class !== 'intersection'
+        && island.coveredByOverhangId !== undefined
+        && selectedOverhangIds.has(island.coveredByOverhangId)
+        && (island.areaMm2 ?? 0) > 0.5;
 
     const overhangBackingIslands = islandsToCover.filter((i) => i.source === 'overhang');
     const startIds = new Set(islands.filter((i) => i.startIsland).map((i) => i.id));
@@ -8655,7 +8659,7 @@ export function computeAutoSupportPlan(
         islandsToCover.filter(
             (i) =>
                 !skippedMicroIds.has(i.id)
-                && !(coveredBySelectedOverhangIds.has(i.id) && i.source === 'voxel'),
+                && !isLargeOverhangCoveredVoxelStart(i),
         ),
         autoSettings,
         {
@@ -8737,7 +8741,7 @@ export function computeAutoSupportPlan(
                 poseStability?.thicknessMm ?? 0,
                 modelMinZ,
                 baseWindowMm,
-                islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && !coveredBySelectedOverhangIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
+                islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && !isLargeOverhangCoveredVoxelStart(i) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
                 candidateWorldGrid,
                 microAttractors,
                 claimedMicroIds,
@@ -8760,7 +8764,7 @@ export function computeAutoSupportPlan(
     let reinforcementPoints = 0;
     if (autoSettings.minimaReinforcementEnabled !== false && resolvedMesh) {
         const points = computeMinimaReinforcementPoints(
-            islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && !coveredBySelectedOverhangIds.has(i.id)),
+            islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
             resolvedMesh,
             autoSettings,
             {
@@ -9394,6 +9398,7 @@ export function computeAutoSupportPlan(
         shaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm,
         grid: synthesisGridConfig,
         preserveLatticeNodes: false,
+        preserveGridColumns,
         allowTwoLevelCrowns: true,
         mesh: resolvedMesh ?? undefined,
     });
@@ -10058,15 +10063,23 @@ export function computeAutoSupportPlan(
             // bush of angled branches. Only sub-threshold overhang singles and
             // reinforcement rings may consolidate into a nearby host.
             const originKind = hostOriginById.get(hostId);
-            if (originKind === 'gridInfill' || originKind === 'coverageFill' || gridHostIds.has(hostId)) {
+            const isDensityGridHost = originKind === 'gridInfill'
+                || originKind === 'coverageFill'
+                || gridHostIds.has(hostId);
+            if (preserveGridColumns && isDensityGridHost) {
                 continue;
             }
             const isConvertible = isOriginConvertibleToTree(entity.origin)
-                && (entity.origin === 'standalone'
+                && (isDensityGridHost
+                    || entity.origin === 'standalone'
                     || entity.origin === 'reinforcement');
             if (!isConvertible) continue;
-            const hostConRadiusMm = conEffectiveRadiusMm;
-            const hostMaxChunk = Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
+            const hostConRadiusMm = isDensityGridHost
+                ? dynamicFanReachMm
+                : conEffectiveRadiusMm;
+            const hostMaxChunk = isDensityGridHost
+                ? Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk)
+                : Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
             if (countAttachmentsOnHost(hostTypeId, hostId, draft) > 0) continue;
             const tip = entity.contactCone?.pos;
             if (!tip) continue;
@@ -10263,7 +10276,6 @@ export function computeAutoSupportPlan(
             && !island.interior
             && !policySuppressedIds.has(island.id)
             && !skippedMicroIds.has(island.id)
-            && !coveredBySelectedOverhangIds.has(island.id)
             && (island.startIsland === true
                 || island.source === 'minima'
                 || island.class === 'intersection'
@@ -10311,7 +10323,8 @@ export function computeAutoSupportPlan(
                     const status = assessStartSupport(island, nonSpikeTwigClosureTips, resolvedMesh, {
                         tipDiameterMm: activeBand.tipContactDiameterMm,
                     });
-                    const directHit = isDiscreteIslandHit(island, nonSpikeTwigClosureTips);
+                    const requireDirectCenterHit = !isLargeOverhangCoveredVoxelStart(island);
+                    const directHit = !requireDirectCenterHit || isDiscreteIslandHit(island, nonSpikeTwigClosureTips);
                     if (!status.pancakeRisk && directHit) continue;
                     countFloor = Math.max(directHit ? 0 : 1, status.minContacts - status.contacts);
                     coverageTarget = recipe.coverageTarget;
@@ -10331,10 +10344,7 @@ export function computeAutoSupportPlan(
                     coverageTarget = 1.0;
                     countFloor = 1;
                 } else {
-                    // Final closure honors the configured coverage target; forcing
-                    // 100% here added a second dense contact field around every
-                    // sub-millimetre gap left by an already-covered grid.
-                    coverageTarget = Math.min(1, Math.max(0.5, (autoSettings.coverageTargetPercent ?? 95) / 100));
+                    coverageTarget = 1.0;
                     const contacts = countIslandContacts(island, eligible, radius, resolvedMesh);
                     const coverage = island.contactVoxels && island.contactVoxels.count > 0
                         ? computeRegionCoverage(island, eligible, radius, resolvedMesh)
@@ -10649,7 +10659,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: !augmented,
+                            gridPoint: preserveGridColumns && !augmented,
                             tipDiameterMm: addTipDiaMm,
                         };
                         if (augmented) {
@@ -10751,7 +10761,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island?.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: !augmented,
+                            gridPoint: preserveGridColumns && !augmented,
                         };
                         if (augmented) {
                             preResolvedCandidates.add(candidate);
@@ -11184,7 +11194,7 @@ export function computeAutoSupportPlan(
             if (
                 intentionallyUncoveredIds.has(island.id)
                 || skippedMicroIds.has(island.id)
-                || coveredBySelectedOverhangIds.has(island.id)
+                || isLargeOverhangCoveredVoxelStart(island)
                 || supportedIds.has(island.id)
             ) {
                 continue;
@@ -11636,6 +11646,7 @@ export function computeAutoSupportPlan(
             const mergeResult = mergeNearbyTrunkRoots(draft, modelId, {
                 mesh: resolvedMesh ?? undefined,
                 gridHostIds,
+                preserveGridColumns,
                 maxAttachments: autoSettings.maxAttachmentsPerTrunk ?? 12,
                 maxAngleDeg: Math.min(
                     autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
@@ -12457,7 +12468,6 @@ export function computeAutoSupportPlan(
                                         isl.startIsland === true
                                         && !isl.interior
                                         && !isl.grounded
-                                        && !coveredBySelectedOverhangIds.has(isl.id)
                                         && startFootprintAreaMm2(isl) >= minClosureAreaMm2,
                                 );
                                 for (const island of postCullStarts) {

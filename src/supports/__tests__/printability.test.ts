@@ -389,6 +389,65 @@ test('summarizeUnsupportedIslands splits structural, >0.5mm2 voxel, and minor vo
     assert.equal(filtered.total, 2);
 });
 
+test('lifted 20x20 cube does not double-count covered detached voxel start or flag supported start', () => {
+    const fp = square(0, 0, 20, 20, 5);
+    const o0 = overhang('o0', 5, fp, { areaMm2: 400, overhangAngleDeg: 0 });
+    const v0: DetectedIsland = {
+        id: 'v0',
+        source: 'voxel',
+        class: 'voxelOnly',
+        isDetached: true,
+        startIsland: true,
+        coveredByOverhangId: 'o0',
+        supported: true,
+        supportCount: 95,
+        fullySupported: false,
+        contact: new THREE.Vector3(0, 0, 5),
+        baseZ: 5,
+        areaMm2: 400,
+        contactVoxels: fp,
+    };
+
+    const tips: Record<string, never> = {};
+    const snap = emptyState();
+    let idx = 0;
+    for (let x = -10; x <= 10; x += 2.2) {
+        for (let y = -10; y <= 10; y += 2.2) {
+            const id = `t${idx++}`;
+            (snap.trunks as Record<string, unknown>)[id] = {
+                id,
+                modelId: 'm',
+                rootId: `r${idx}`,
+                segments: [{ id: `s${idx}`, diameter: 1.0 }],
+                contactCone: {
+                    id: `c${idx}`,
+                    pos: { x, y, z: 5 },
+                    normal: { x: 0, y: 0, z: -1 },
+                    profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2.5, penetrationMm: 0 },
+                },
+            };
+        }
+    }
+    void tips;
+
+    const report = evaluatePrintability({
+        islands: [v0, o0],
+        snapshot: snap,
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+    });
+    assert.equal(report.regions.length, 1);
+    assert.equal(report.totalFootprintAreaMm2, 400);
+    assert.equal(report.verdict, 'ready');
+    assert.equal(report.islandBreakdown?.total, 0);
+
+    const supportedBreakdown = summarizeUnsupportedIslands([v0, o0]);
+    assert.equal(supportedBreakdown.total, 0);
+
+    const unsupportedBreakdown = summarizeUnsupportedIslands([{ ...v0, supported: false, supportCount: 0 }, o0]);
+    assert.equal(unsupportedBreakdown.detached, 1);
+});
+
 test('a 94%-covered overhang with <0.5 mm² sliver stays ok even at >=4.0 mm corner span', () => {
     const pts: Array<{ x: number; y: number; z: number }> = [];
     for (let x = -1; x <= 1; x += 0.25) {

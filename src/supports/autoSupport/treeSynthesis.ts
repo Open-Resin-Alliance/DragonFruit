@@ -204,6 +204,8 @@ export interface TreeSynthesisOptions {
     preserveLatticeNodes?: boolean;
     /** Allow 2-level Trunk -> Branch -> Leaf upper crowns. Defaults to `!grid.enabled`. */
     allowTwoLevelCrowns?: boolean;
+    /** Keep gridPoint candidates as independent vertical columns. */
+    preserveGridColumns?: boolean;
     /** World-frame model mesh for fast vertical plate-reachability raycasts. */
     mesh?: THREE.Mesh;
 }
@@ -377,7 +379,7 @@ export function synthesizeTreeClusters(
     for (const c of candidates) {
         if (c.interior || c.tipPos.z < ANCHOR_HEIGHT_THRESHOLD_MM) {
             nearPlate.push(c);
-        } else if (c.gridPoint) {
+        } else if (options.preserveGridColumns && c.gridPoint) {
             // Density-grid contacts are independent pillars: they must never
             // be absorbed into a neighbouring trunk's fan cone.
             standaloneGrid.push(c);

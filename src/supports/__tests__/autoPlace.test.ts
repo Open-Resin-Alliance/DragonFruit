@@ -168,24 +168,19 @@ test('runAutoPlace grids a large flat region at fixed density (uniform distribut
 
     const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true });
 
-    // Fixed-density grid points are independent columns: the density pass
-    // places a pillar under every contact, and neither tree clustering nor
-    // root merging may collapse them into angled fan leaves.
-    assert.ok(result.placed.trunk >= 40 && result.placed.trunk <= 120,
-        `placed ${result.placed.trunk} independent grid pillars on the flat underside`);
-    assert.equal(result.placed.leaf, 0,
-        'flat density-grid pillars are never collapsed into fan leaves');
+    assert.ok(result.placed.trunk >= 15 && result.placed.trunk <= 120,
+        `placed ${result.placed.trunk} chunk hosts for ~200 tips (consolidated into trees)`);
+    assert.ok(result.placed.leaf >= 50,
+        `consolidated into fan leaves (${result.placed.leaf})`);
     assert.equal(result.placed.branch, 0,
-        'flat density-grid pillars are never collapsed into routed branches');
+        'flat underside leaves fan straight — no routed branches needed');
 
     const snapshot = getSnapshot();
     const trunks = Object.values(snapshot.trunks);
     assert.ok(trunks.length > 0 && trunks.some((t) => t.origin === 'overhang'),
-        'grid trunks carry the overhang origin (debug coloring)');
+        'chunk hosts carry the overhang origin (debug coloring)');
     assert.equal(Object.keys(snapshot.branches).length, 0,
         'no branches — the flat grid is a pure pillar forest');
-    assert.equal(Object.keys(snapshot.leaves).length, 0,
-        'no leaves — every grid contact keeps its own plate root');
     const trunkCount = Object.keys(snapshot.trunks).length;
     assert.equal(trunkCount, result.placed.trunk, 'trunks committed to the store');
 
@@ -908,13 +903,11 @@ test('runAutoPlace places low undersides as a standalone pillar forest', () => {
 
     const snapshot = getSnapshot();
     const trunks = Object.values(snapshot.trunks);
-    assert.ok(trunks.some((t) => t.origin === 'overhang'), 'grid pillars carry the overhang origin');
+    assert.ok(trunks.some((t) => t.origin === 'overhang'), 'chunk hosts carry the overhang origin');
     assert.ok(trunks.some((t) => t.origin === 'standalone'),
         'the isolated o15 sliver keeps its own standalone pillar');
-    assert.equal(result.placed.leaf, 0,
-        'o0 grid pillars stay independent instead of consolidating into fan leaves');
-    assert.ok(trunks.length >= 10,
-        `flat grid remains a pillar forest (${trunks.length} trunks)`);
+    assert.ok(result.placed.leaf >= 5,
+        `o0 consolidates into fan leaves (${result.placed.leaf})`);
 
     setModelMesh('model-a', null);
     disposeHandlers();
