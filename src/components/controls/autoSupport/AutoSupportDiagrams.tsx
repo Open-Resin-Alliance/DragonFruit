@@ -1,9 +1,107 @@
 "use client";
 
 import React from 'react';
+import ClipperLib from 'clipper-lib';
 import type { AutoSupportBracingSettings, AutoSupportStructureStyle, SizingBand, SizingBandFieldKey } from '@/supports/autoSupport/settings';
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+type ClipPoint = { X: number; Y: number };
+const Clipper = ClipperLib as unknown as {
+  PolyFillType: { pftNonZero: number };
+  Clipper: { SimplifyPolygons(paths: ClipPoint[][], fillType: number): ClipPoint[][] };
+};
+const CLIPPER_SCALE = 100;
+
+type PointTuple = [number, number];
+
+function strutQuad(xa: number, ya: number, xb: number, yb: number, halfW: number): PointTuple[] {
+  const dx = xb - xa;
+  const dy = yb - ya;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = (-dy / len) * halfW;
+  const ny = (dx / len) * halfW;
+  return [
+    [xa + nx, ya + ny],
+    [xb + nx, yb + ny],
+    [xb - nx, yb - ny],
+    [xa - nx, ya - ny],
+  ];
+}
+
+function unionQuadPaths(quads: readonly PointTuple[][]): string {
+  if (quads.length === 0) return '';
+  const paths = quads.map((quad) =>
+    quad.map(([x, y]) => ({ X: Math.round(x * CLIPPER_SCALE), Y: Math.round(y * CLIPPER_SCALE) })),
+  );
+  return Clipper.Clipper.SimplifyPolygons(paths, Clipper.PolyFillType.pftNonZero)
+    .map((ring) => `M ${ring.map((p) => `${(p.X / CLIPPER_SCALE).toFixed(2)} ${(p.Y / CLIPPER_SCALE).toFixed(2)}`).join(' L ')} Z`)
+    .join(' ');
+}
+
+function taperedStrutPath(xa: number, ya: number, wa: number, xb: number, yb: number, wb: number): string {
+  const dx = xb - xa;
+  const dy = yb - ya;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const points: PointTuple[] = [
+    [xa + nx * wa, ya + ny * wa],
+    [xb + nx * wb, yb + ny * wb],
+    [xb - nx * wb, yb - ny * wb],
+    [xa - nx * wa, ya - ny * wa],
+  ];
+  return `M ${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join(' L ')} Z`;
+}
+
+function supportProfilePath(
+  cx: number,
+  topY: number,
+  bottomY: number,
+  {
+    tip = false,
+    tipHalfW = 1.1,
+    tipH = 9,
+    topHalfW = 3.1,
+    shaftHalfW = 3.1,
+    rootDiskH = 4.2,
+    rootConeH = 9,
+    rootHalfW = 7.2,
+  }: {
+    tip?: boolean;
+    tipHalfW?: number;
+    tipH?: number;
+    topHalfW?: number;
+    shaftHalfW?: number;
+    rootDiskH?: number;
+    rootConeH?: number;
+    rootHalfW?: number;
+  },
+): string {
+  const rootDiskTopY = bottomY - rootDiskH;
+  const rootConeTopY = rootDiskTopY - rootConeH;
+  const tipBaseY = Math.min(topY + tipH, rootConeTopY - 1);
+  const points: PointTuple[] = [];
+  if (tip) {
+    points.push(
+      [cx - tipHalfW, topY],
+      [cx + tipHalfW, topY],
+      [cx + shaftHalfW, tipBaseY],
+      [cx + shaftHalfW, rootConeTopY],
+    );
+  } else {
+    points.push([cx - topHalfW, topY], [cx + topHalfW, topY], [cx + shaftHalfW, rootConeTopY]);
+  }
+  points.push(
+    [cx + rootHalfW, rootDiskTopY],
+    [cx + rootHalfW, bottomY],
+    [cx - rootHalfW, bottomY],
+    [cx - rootHalfW, rootDiskTopY],
+    [cx - shaftHalfW, rootConeTopY],
+  );
+  if (tip) points.push([cx - shaftHalfW, tipBaseY]);
+  return `M ${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join(' L ')} Z`;
+}
 
 export function StructureStyleSvg({
   style,
@@ -14,143 +112,191 @@ export function StructureStyleSvg({
   active?: boolean;
   latticeSpacingMm?: number;
 }) {
-  const stroke = active ? 'var(--accent)' : 'var(--text-muted)';
-  const softStroke = active
+  const modelStroke = active
     ? 'color-mix(in srgb, var(--accent), var(--border-subtle) 48%)'
     : 'var(--border-subtle)';
+  const supportStroke = active ? 'var(--accent)' : 'var(--text-muted)';
+  const braceStroke = active
+    ? 'color-mix(in srgb, var(--accent), var(--border-subtle) 35%)'
+    : 'var(--border-subtle)';
+  const supportFill = active
+    ? 'color-mix(in srgb, var(--accent), var(--surface-1) 80%)'
+    : 'var(--surface-2)';
+  const braceFill = active
+    ? 'color-mix(in srgb, var(--accent), var(--surface-1) 86%)'
+    : 'var(--surface-2)';
   const modelFill = active
     ? 'color-mix(in srgb, var(--accent), var(--surface-2) 84%)'
     : 'var(--surface-2)';
 
+  const plateY = 124;
   const spacing = clamp(latticeSpacingMm, 2, 12);
   const hybridCols = clamp(Math.round(2 + (12 - spacing) / 3.3), 2, 5);
   const hybridXs = Array.from({ length: hybridCols }, (_, i) =>
-    hybridCols === 1 ? 80 : 34 + (i * (126 - 34)) / (hybridCols - 1),
+    hybridCols === 1 ? 120 : 46 + (i * (194 - 46)) / (hybridCols - 1),
   );
   const latticeCols = clamp(Math.round(3 + (12 - spacing) / 2.2), 3, 7);
   const latticeXs = Array.from({ length: latticeCols }, (_, i) =>
-    latticeCols === 1 ? 80 : 28 + (i * (132 - 28)) / (latticeCols - 1),
+    latticeCols === 1 ? 120 : 36 + (i * (204 - 36)) / (latticeCols - 1),
   );
   const undersideY = (x: number): number => {
-    if (x <= 32 || x >= 106) return 24;
-    if (x <= 78) return 24 + ((x - 32) / (78 - 32)) * 8;
-    return 32 - ((x - 78) / (106 - 78)) * 8;
+    if (x <= 18) return 36;
+    if (x <= 62) return 36 + ((x - 18) / 44) * 6;
+    if (x <= 94) return 42 + ((x - 62) / 32) * 14;
+    if (x <= 148) return 56 - ((x - 94) / 54) * 2;
+    if (x <= 180) return 54 - ((x - 148) / 32) * 14;
+    if (x <= 226) return 40 - ((x - 180) / 46) * 6;
+    return 34;
   };
+  const knotY = 74;
+  const treeTrees = [
+    { cx: 64, knotY: 82, contacts: [38, 64, 92] },
+    { cx: 174, knotY: 80, contacts: [146, 174, 202] },
+  ];
+
+  const braceQuads: PointTuple[][] = [];
+  const columnHalfW = style === 'hybrid' ? 3 : 2.6;
+  if (style === 'hybrid' || style === 'lattice') {
+    const xs = style === 'hybrid' ? hybridXs : latticeXs;
+    for (let i = 0; i < xs.length - 1; i += 1) {
+      const left = xs[i]! + columnHalfW;
+      const right = xs[i + 1]! - columnHalfW;
+      const span = right - left;
+      if (span < 8) continue;
+      const yBottom = 105;
+      const bayH = Math.min(style === 'hybrid' ? 23 : 26, span);
+      braceQuads.push(
+        strutQuad(left, yBottom, right, yBottom - bayH, 1.25),
+        strutQuad(right, yBottom, left, yBottom - bayH, 1.25),
+      );
+    }
+  }
+  const bracePath = unionQuadPaths(braceQuads);
 
   return (
     <svg
-      viewBox="0 0 160 88"
-      className="h-[112px] w-full block rounded-[4px]"
+      viewBox="0 0 240 140"
+      className="h-[132px] w-full block rounded-[4px]"
       style={{ background: 'var(--surface-0)' }}
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
       {/* Subtle drafting grid */}
-      <g stroke="var(--border-subtle)" strokeWidth="0.6" opacity="0.4">
-        <line x1="0" y1="22" x2="160" y2="22" />
-        <line x1="0" y1="44" x2="160" y2="44" />
-        <line x1="0" y1="66" x2="160" y2="66" />
-        <line x1="40" y1="0" x2="40" y2="88" />
-        <line x1="80" y1="0" x2="80" y2="88" />
-        <line x1="120" y1="0" x2="120" y2="88" />
+      <g stroke="var(--border-subtle)" strokeWidth="0.6" opacity="0.35">
+        <line x1="0" y1="36" x2="240" y2="36" />
+        <line x1="0" y1="72" x2="240" y2="72" />
+        <line x1="0" y1="108" x2="240" y2="108" />
+        <line x1="48" y1="0" x2="48" y2="140" />
+        <line x1="96" y1="0" x2="96" y2="140" />
+        <line x1="144" y1="0" x2="144" y2="140" />
+        <line x1="192" y1="0" x2="192" y2="140" />
       </g>
 
       {/* Build plate */}
-      <line x1="12" y1="76" x2="148" y2="76" stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
+      <line x1="14" y1={plateY} x2="226" y2={plateY} stroke="var(--text-muted)" strokeWidth="2.2" strokeLinecap="round" />
 
       {/* Model overhang silhouette */}
       <path
-        d="M 20 14 L 140 14 L 140 24 L 106 24 L 78 32 L 32 24 L 20 24 Z"
+        d="M 14 14 L 226 14 L 226 34 L 180 40 L 148 54 L 94 56 L 62 42 L 18 36 L 14 36 Z"
         fill={modelFill}
-        stroke={softStroke}
+        stroke={modelStroke}
         strokeWidth="1.2"
       />
 
-      {style === 'tree' && (
-        <g stroke={stroke} strokeLinecap="round" fill="none">
-          <path d="M 52 76 L 52 46" strokeWidth="2.4" />
-          <path d="M 52 48 L 32 24" strokeWidth="1.6" />
-          <path d="M 52 48 L 52 27" strokeWidth="1.6" />
-          <path d="M 52 48 L 70 30" strokeWidth="1.6" />
-
-          <path d="M 108 76 L 108 44" strokeWidth="2.4" />
-          <path d="M 108 46 L 88 29" strokeWidth="1.6" />
-          <path d="M 108 46 L 108 24" strokeWidth="1.6" />
-          <path d="M 108 46 L 128 24" strokeWidth="1.6" />
-
-          <path d="M 52 62 L 108 58" stroke={softStroke} strokeWidth="1.1" />
-          <line x1="46" y1="75" x2="58" y2="75" strokeWidth="3.2" />
-          <line x1="102" y1="75" x2="114" y2="75" strokeWidth="3.2" />
-        </g>
+      {/* Outlined cross-bracing between column shafts */}
+      {bracePath && (
+        <path
+          d={bracePath}
+          fill={braceFill}
+          fillRule="nonzero"
+          stroke={braceStroke}
+          strokeWidth={1.05}
+          strokeLinejoin="round"
+        />
       )}
 
-      {style === 'hybrid' && (
-        <g stroke={stroke} strokeLinecap="round" fill="none">
-          <g strokeWidth="2.2">
-            {hybridXs.map((x) => (
-              <line key={`h-col-${x}`} x1={x} y1="76" x2={x} y2="48" />
-            ))}
-          </g>
-          <g stroke={softStroke} strokeWidth="1.15">
-            {hybridXs.slice(0, -1).map((x, idx) => {
-              const xNext = hybridXs[idx + 1]!;
-              return (
-                <React.Fragment key={`h-brace-${x}`}>
-                  <line x1={x} y1="72" x2={xNext} y2="52" />
-                  <line x1={x} y1="52" x2={xNext} y2="72" />
-                </React.Fragment>
-              );
+      {style === 'tree' && treeTrees.map(({ cx, knotY: treeKnotY, contacts }) => (
+        <g key={`tree-${cx}`}>
+          {contacts.map((tx) => (
+            <path
+              key={`twig-${cx}-${tx}`}
+              d={taperedStrutPath(cx, treeKnotY, 2.35, tx, undersideY(tx), 0.85)}
+              fill={supportFill}
+              stroke={supportStroke}
+              strokeWidth={1.15}
+              strokeLinejoin="round"
+            />
+          ))}
+          <path
+            d={supportProfilePath(cx, treeKnotY, plateY, {
+              topHalfW: 1.9,
+              shaftHalfW: 3.4,
+              rootHalfW: 7.6,
+              rootConeH: 10,
             })}
-          </g>
-          <g strokeWidth="1.5">
-            {hybridXs.map((x) => {
-              const leftX = Math.max(24, x - 12);
-              const rightX = Math.min(136, x + 12);
-              return (
-                <React.Fragment key={`h-fan-${x}`}>
-                  <line x1={x} y1="48" x2={leftX} y2={undersideY(leftX)} />
-                  <line x1={x} y1="48" x2={x} y2={undersideY(x)} />
-                  <line x1={x} y1="48" x2={rightX} y2={undersideY(rightX)} />
-                </React.Fragment>
-              );
-            })}
-          </g>
-          <g strokeWidth="3">
-            {hybridXs.map((x) => (
-              <line key={`h-root-${x}`} x1={x - 5} y1="75" x2={x + 5} y2="75" />
-            ))}
-          </g>
+            fill={supportFill}
+            stroke={supportStroke}
+            strokeWidth={1.3}
+            strokeLinejoin="round"
+          />
+          <circle cx={cx} cy={treeKnotY} r={2.9} fill={supportFill} stroke={supportStroke} strokeWidth={1.2} />
+          {contacts.map((tx) => (
+            <circle key={`tip-${cx}-${tx}`} cx={tx} cy={undersideY(tx)} r={1.25} fill={supportStroke} />
+          ))}
         </g>
-      )}
+      ))}
 
-      {style === 'lattice' && (
-        <g stroke={stroke} strokeLinecap="round" fill="none">
-          <g strokeWidth="1.95">
-            {latticeXs.map((x) => (
-              <line key={`l-col-${x}`} x1={x} y1="76" x2={x} y2={undersideY(x)} />
+      {style === 'hybrid' && hybridXs.map((x) => {
+        const contacts = [Math.max(24, x - 15), x, Math.min(216, x + 15)];
+        return (
+          <g key={`hybrid-${x}`}>
+            {contacts.map((tx) => (
+              <path
+                key={`hybrid-branch-${x}-${tx}`}
+                d={taperedStrutPath(x, knotY, 1.9, tx, undersideY(tx), 0.75)}
+                fill={supportFill}
+                stroke={supportStroke}
+                strokeWidth={1.1}
+                strokeLinejoin="round"
+              />
+            ))}
+            <path
+              d={supportProfilePath(x, knotY, plateY, {
+                topHalfW: 3,
+                shaftHalfW: 3,
+                rootHalfW: 7,
+                rootConeH: 9,
+              })}
+              fill={supportFill}
+              stroke={supportStroke}
+              strokeWidth={1.25}
+              strokeLinejoin="round"
+            />
+            <circle cx={x} cy={knotY} r={2.6} fill={supportFill} stroke={supportStroke} strokeWidth={1.15} />
+            {contacts.map((tx) => (
+              <circle key={`hybrid-tip-${x}-${tx}`} cx={tx} cy={undersideY(tx)} r={1.15} fill={supportStroke} />
             ))}
           </g>
-          <g stroke={softStroke} strokeWidth="1.1">
-            {latticeXs.slice(0, -1).map((x, idx) => {
-              const xNext = latticeXs[idx + 1]!;
-              const bay = Math.min(20, xNext - x);
-              const yBottom = 71;
-              const yTop = yBottom - bay;
-              return (
-                <React.Fragment key={`l-brace-${x}`}>
-                  <line x1={x} y1={yBottom} x2={xNext} y2={yTop} />
-                  <line x1={x} y1={yTop} x2={xNext} y2={yBottom} />
-                </React.Fragment>
-              );
-            })}
-          </g>
-          <g strokeWidth="2.8">
-            {latticeXs.map((x) => (
-              <line key={`l-root-${x}`} x1={x - 4} y1="75" x2={x + 4} y2="75" />
-            ))}
-          </g>
-        </g>
-      )}
+        );
+      })}
+
+      {style === 'lattice' && latticeXs.map((x) => (
+        <path
+          key={`lattice-${x}`}
+          d={supportProfilePath(x, undersideY(x), plateY, {
+            tip: true,
+            tipH: 9,
+            shaftHalfW: 2.6,
+            rootHalfW: 6.6,
+            rootConeH: 8.5,
+            rootDiskH: 4,
+          })}
+          fill={supportFill}
+          stroke={supportStroke}
+          strokeWidth={1.25}
+          strokeLinejoin="round"
+        />
+      ))}
     </svg>
   );
 }
@@ -967,14 +1113,17 @@ export function BracingSchematicSvg({
   const rootConeTopY = rootDiskTopY - rootConeH;
   const tipBaseY = modelBottomY + tipH;
 
-  const innerLeft = x1 + shaftHalfW;
-  const innerRight = x2 - shaftHalfW;
-  const innerSpan = Math.max(16, innerRight - innerLeft);
+  const innerLeft = x1;
+  const innerRight = x2;
+  const innerSpan = innerRight - innerLeft;
   const bayH = innerSpan; // Exact 45° diagonals (|dy| === |dx|)
 
-  const strokeW = clamp(bracing.braceDiameterMm * 2.2, 1.5, 4.0);
-  const stroke = bracing.enabled ? 'var(--accent)' : 'var(--border-subtle)';
-  const dash = bracing.enabled ? undefined : '3 3';
+  const pxPerMm = (shaftHalfW * 2) / Math.max(0.2, effShaftMm);
+  const braceHalfW = clamp((bracing.braceDiameterMm * pxPerMm) / 2, 1.25, 12);
+  const braceStroke = bracing.enabled ? 'var(--accent)' : 'var(--border-subtle)';
+  const braceFill = bracing.enabled
+    ? 'color-mix(in srgb, var(--accent), var(--surface-1) 72%)'
+    : 'var(--surface-2)';
 
   const initOffset = clamp(bracing.initialDistanceMm * 3, 2, 34);
   const intervalPx = clamp(bracing.patternIntervalMm * 4.5, 22, 84);
@@ -995,6 +1144,28 @@ export function BracingSchematicSvg({
     bays.push({ yBottom: cursor, yTop: cursor - bayH, pattern: bracing.repeatingPattern });
     cursor -= bracing.repeatingPattern === 'zigZag' ? bayH : intervalPx;
   }
+
+  const braceQuads: PointTuple[][] = [];
+  const addBrace = (xa: number, ya: number, xb: number, yb: number) => {
+    braceQuads.push(strutQuad(xa, ya, xb, yb, braceHalfW));
+  };
+  for (let bayIndex = 0; bayIndex < bays.length; bayIndex += 1) {
+    const bay = bays[bayIndex];
+    if (bay.pattern === 'crossDiagonal') {
+      addBrace(innerLeft, bay.yBottom, innerRight, bay.yTop);
+      addBrace(innerRight, bay.yBottom, innerLeft, bay.yTop);
+    } else if (bay.pattern === 'singleDiagonal') {
+      addBrace(innerLeft, bay.yBottom, innerRight, bay.yTop);
+    } else {
+      addBrace(
+        bayIndex % 2 === 0 ? innerLeft : innerRight,
+        bay.yBottom,
+        bayIndex % 2 === 0 ? innerRight : innerLeft,
+        bay.yTop,
+      );
+    }
+  }
+  const bracePath = unionQuadPaths(braceQuads);
 
   const renderSupport = (cx: number) => (
     <g key={`sup-${cx}`}>
@@ -1058,35 +1229,19 @@ export function BracingSchematicSvg({
         strokeWidth="1.2"
       />
 
-      {/* Exact 45° brace bays between inner shaft edges */}
-      {bays.map((bay, idx) => (
-        <g
-          key={`b-${idx}`}
-          stroke={stroke}
-          strokeWidth={strokeW}
-          strokeDasharray={dash}
-          strokeLinecap="round"
-          opacity={bracing.enabled ? 0.92 : 0.45}
-        >
-          {bay.pattern === 'crossDiagonal' && (
-            <>
-              <line x1={innerLeft} y1={bay.yBottom} x2={innerRight} y2={bay.yTop} />
-              <line x1={innerRight} y1={bay.yBottom} x2={innerLeft} y2={bay.yTop} />
-            </>
-          )}
-          {bay.pattern === 'singleDiagonal' && (
-            <line x1={innerLeft} y1={bay.yBottom} x2={innerRight} y2={bay.yTop} />
-          )}
-          {bay.pattern === 'zigZag' && (
-            <line
-              x1={idx % 2 === 0 ? innerLeft : innerRight}
-              y1={bay.yBottom}
-              x2={idx % 2 === 0 ? innerRight : innerLeft}
-              y2={bay.yTop}
-            />
-          )}
-        </g>
-      ))}
+      {/* Exact 45° brace bays between inner shaft edges, unioned into one connected outline */}
+      {bracePath && (
+        <path
+          d={bracePath}
+          fill={braceFill}
+          fillRule="nonzero"
+          stroke={braceStroke}
+          strokeWidth={bracing.enabled ? 1.2 : 1}
+          strokeDasharray={bracing.enabled ? undefined : '3 3'}
+          strokeLinejoin="round"
+          opacity={bracing.enabled ? 0.95 : 0.45}
+        />
+      )}
 
       {/* Twin real support geometry profiles */}
       {renderSupport(x1)}
