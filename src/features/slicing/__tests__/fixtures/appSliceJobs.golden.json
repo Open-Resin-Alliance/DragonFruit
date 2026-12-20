@@ -977,7 +977,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -1113,7 +1114,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -1249,7 +1251,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -3005,7 +3008,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -3141,7 +3145,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -3277,7 +3282,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
@@ -3674,7 +3680,8 @@
         "waitTimeBeforeCureSec": 0,
         "waitTimeAfterCureSec": 0,
         "waitTimeAfterLiftSec": 0,
-        "projectorPwmPercent": 100
+        "projectorPwmPercent": 100,
+        "bottomWaitTimeBeforeCureSec": 0
       }
     },
     "dither_enabled": true,
