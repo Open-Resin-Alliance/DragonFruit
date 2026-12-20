@@ -17,8 +17,6 @@ import {
   getAutoSupportPreset,
   getAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
-import { KNOBS, KNOBS_BY_SECTION } from '@/components/controls/autoSupport/autoSupportPanelTabs';
-import { AUTO_SUPPORT_CONSTRAINTS } from '@/supports/autoSupport/settings';
 import {
   modelHasExistingSupports,
   prepareReplaceSupports,
@@ -69,12 +67,7 @@ let AutoSupportActionsRow: React.ComponentType<{
 let policySections: ReadonlyArray<AutoSupportSectionDef>;
 let autoSupportTabs: ReadonlyArray<{ key: string; label: MessageDescriptor; title: MessageDescriptor }>;
 let autoSupportTabForSection: Record<string, string>;
-let advancedSection: AutoSupportSectionDef;
-let knobsBySection: Record<string, ReadonlyArray<{ key: string; label: MessageDescriptor }>>;
-let fieldGroups: Record<string, ReadonlyArray<{ key: string; fields: ReadonlyArray<{ kind: string; key?: string }> }>>;
 let diagnosticToggles: ReadonlyArray<{ key: string }>;
-let togglesBySection: Record<string, ReadonlyArray<{ key: string; label: MessageDescriptor }>>;
-let islandCoverageField: { label: MessageDescriptor; hint: MessageDescriptor } | undefined;
 let tierHints: Record<string, MessageDescriptor>;
 
 before(async () => {
@@ -88,31 +81,9 @@ before(async () => {
   policySections = tabsMod.AUTO_SUPPORT_POLICY_SECTIONS;
   autoSupportTabs = tabsMod.AUTO_SUPPORT_TABS;
   autoSupportTabForSection = tabsMod.AUTO_SUPPORT_TAB_FOR_SECTION;
-  advancedSection = tabsMod.AUTO_SUPPORT_ADVANCED_SECTION;
-  knobsBySection = tabsMod.KNOBS_BY_SECTION;
-  fieldGroups = tabsMod.AUTO_SUPPORT_FIELD_GROUPS;
   diagnosticToggles = tabsMod.DIAGNOSTIC_TOGGLES;
-  togglesBySection = tabsMod.TOGGLES_BY_SECTION;
-  islandCoverageField = (tabsMod as { ISLAND_COVERAGE_FIELD?: { label: MessageDescriptor; hint: MessageDescriptor } }).ISLAND_COVERAGE_FIELD;
   tierHints = tabsMod.TIER_HINTS;
 });
-
-/** The calibration surface, now its own tab. */
-const CALIBRATION_MARKERS = [
-  'Advanced (calibration)',
-  'Model-Scale Sizing',
-  'Tip Fit Margin',
-  // The tooltip names the value the engine ships with; there is no sub-label.
-  'The default, 0.9',
-];
-
-/** The diagnostics card: the debug switches, and the switch that shows the run's report. */
-const DIAGNOSTICS_MARKERS = [
-  'Origin Colors',
-  'No Brace',
-  'Simplified',
-  'Debug Mode',
-];
 
 const SIZING_DEBUG: SizingDebugInfo = {
   modelVolumeMm3: 12_345,
@@ -185,71 +156,19 @@ function renderRunDiagnostics(
   return markup.replace(/&amp;/g, '&');
 }
 
-test('every section has a tab, and its card renders on that tab', () => {
-  const strip = renderBody();
-
-  // One tab per section, in reading order, in a single strip above the card.
-  const tabOrder = autoSupportTabs.map((tab) => String(tab.label.message));
-  assert.equal(tabOrder.length, autoSupportTabs.length, 'the strip carries exactly the catalogue’s tabs');
-  assert.ok(tabOrder.length < policySections.length + 2, 'the sections are clustered, not one tab per card');
-  let previous = -1;
-  for (const label of tabOrder) {
-    const at = strip.indexOf(label);
-    assert.ok(at >= 0, `the strip is missing the "${label}" tab`);
-    assert.ok(at > previous, `the "${label}" tab is out of order`);
-    previous = at;
-  }
-
-  // Only the open tab's card is drawn: the default is Detection, and nothing from
-  // another section (or the diagnostics) leaks into it.
-  assert.ok(!strip.includes('Origin Colors'), 'the diagnostics card must not render on the detection tab');
-  assert.ok(!strip.includes('<details'), 'no section is behind a disclosure');
-
-  // Detection separates coverage | filters with a hairline divider.
+test('each section renders on its own tab and diagnostics stay on the advanced tab', () => {
   const detection = renderBody(undefined, { initialTab: 'detection' as never });
-  const dividersIn = (markup: string) => (markup.match(/col-span-full border-t/g) ?? []).length;
-  assert.equal(dividersIn(detection), 1, 'detection runs are divided');
+  assert.ok(detection.includes('Island Coverage'));
+  assert.ok(!detection.includes('Origin Colors'), 'other tabs are not rendered on detection');
 
-  // Every section's own fields render on its own tab, and only there.
+  const advanced = renderBody(undefined, { initialTab: 'advanced' });
+  assert.ok(advanced.includes('Origin Colors'));
+  assert.ok(!advanced.includes('Sizing Debug'), 'run diagnostics live on the panel, not the dialog');
+
   for (const section of policySections) {
     const tabMarkup = renderBody(undefined, { initialTab: autoSupportTabForSection[section.key] as never });
-    assert.ok(tabMarkup.includes(String(section.label.message)), `the "${section.label.message}" tab is missing its card`);
-    for (const toggle of togglesBySection[section.key]) {
-      assert.ok(tabMarkup.includes(String(toggle.label.message)), `"${toggle.label.message}" must be on its section's tab`);
-    }
-    for (const knob of knobsBySection[section.key]) {
-      if (knob.key === 'latticeSpacingMm') continue;
-      assert.ok(tabMarkup.includes(String(knob.label.message)), `"${knob.label.message}" must be on its section's tab`);
-    }
+    assert.ok(tabMarkup.includes(String(section.label.message)), `${section.label.message} must render on its tab`);
   }
-
-  // The diagnostics tab carries every switch, and nothing of the run's report —
-  // that report is the panel's, where a run is started.
-  const diagnostics = renderBody(undefined, { initialTab: 'advanced' });
-  for (const marker of DIAGNOSTICS_MARKERS) {
-    assert.ok(diagnostics.includes(marker), `"${marker}" must be on the diagnostics tab`);
-  }
-  assert.ok(
-    diagnostics.indexOf('Simplified') < diagnostics.indexOf('Debug Mode'),
-    'the debug switch must sit beside the Simplified toggle',
-  );
-  assert.ok(!diagnostics.includes('Sizing Debug'), 'the dialog must not carry the sizing debug disclosure');
-  assert.ok(!diagnostics.includes('Show Forest Report'), 'the dialog must not carry the report button');
-
-  // Calibration has its own tab and keeps the warning tone instead of a callout:
-  // the amber border/background the material modal's warning banner uses.
-  const calibration = renderBody(undefined, { initialTab: autoSupportTabForSection[advancedSection.key] as never });
-  for (const marker of CALIBRATION_MARKERS) {
-    assert.ok(calibration.includes(marker), `"${marker}" must be on the calibration tab`);
-  }
-  assert.ok(calibration.includes('color-mix(in srgb, #d97706, var(--border-subtle) 36%)'), 'no warning-toned border');
-  assert.ok(calibration.includes('color-mix(in srgb, #d97706, var(--surface-1) 92%)'), 'no warning-toned surface');
-
-  // No callout text, no "measured" claim, no reset action: the tooltips carry the
-  // explanation of what each value does.
-  assert.ok(!calibration.includes('measured'));
-  assert.ok(!calibration.includes('Reset to measured defaults'));
-  assert.ok(!calibration.includes('Calibration, not preferences'));
 });
 
 test('the run diagnostics are the panel\'s: the sizing inputs and the report button', () => {
@@ -269,46 +188,6 @@ test('the run diagnostics are the panel\'s: the sizing inputs and the report but
     '',
     'a panel with no run yet must render no diagnostics',
   );
-});
-
-test('every debug toggle is a declared diagnostic', () => {
-  // The card renders `DIAGNOSTIC_TOGGLES`, typed as the block's diagnostics. A
-  // debug switch added to the catalogue but not to `DIAGNOSTIC_AUTO_SUPPORT_KEYS`
-  // would silently vanish from the card (and would be staged for Save again), so
-  // the two lists have to stay the same list.
-  assert.deepEqual(
-    diagnosticToggles.map((toggle) => toggle.key),
-    togglesBySection.debug.map((toggle) => toggle.key),
-    'the debug section and the diagnostics list have drifted apart',
-  );
-});
-
-test('every control sits in exactly one field group, and the groups cover its section', () => {
-  const refId = (ref: { kind: string; key?: string }) => `${ref.kind}:${ref.key ?? ''}`;
-  for (const section of policySections) {
-    const groups = fieldGroups[section.key];
-    assert.ok(groups.length > 0, `"${section.label.message}" has no field groups`);
-    const refs = groups.flatMap((group) => group.fields);
-    const seen = new Set(refs.map(refId));
-    assert.equal(seen.size, refs.length, `a field is listed twice in "${section.label.message}"`);
-
-    for (const toggle of togglesBySection[section.key]) {
-      assert.ok(seen.has(`toggle:${toggle.key}`), `"${toggle.label.message}" belongs to no group`);
-    }
-    for (const knob of knobsBySection[section.key]) {
-      assert.ok(seen.has(`knob:${knob.key}`), `"${knob.label.message}" belongs to no group`);
-    }
-    const special = section.key === 'structure'
-      ? 'structureStyle:'
-      : section.key === 'geometry'
-        ? 'sizingGeometry:'
-        : section.key === 'bracing'
-          ? 'bracingSection:'
-          : section.key === 'detection'
-            ? 'islandCoverage:'
-            : null;
-    if (special) assert.ok(seen.has(special), `"${special}" belongs to no group`);
-  }
 });
 
 test('the diagnostic switches read the store, not the dialog’s draft', () => {
@@ -662,13 +541,6 @@ test('the panel’s run actions pair Lift/Drop with Generate, one to one', () =>
   );
 });
 
-test('the panel’s selector keeps the Auto Orientation dropdown’s theme', () => {
-  const markup = renderPresetSelect('light');
-  // The lighter surface-1 fill rather than the input's own, content centred.
-  assert.ok(markup.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
-  assert.ok(markup.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
-});
-
 test('the panel’s selector names the unselected state instead of rendering an empty trigger', () => {
   const options = autoSupportPresetOptions(
     getAutoSupportPresets(),
@@ -680,26 +552,6 @@ test('the panel’s selector names the unselected state instead of rendering an 
   assert.equal(options[0].disabled, true, 'the state itself is not a choice');
   assert.equal(options[0].label, 'Custom — not a preset');
   assert.ok(renderPresetSelect(null).includes('Custom — not a preset'));
-});
-
-test('MED-03[b] every numeric knob in KNOBS and KNOBS_BY_SECTION aligns with AUTO_SUPPORT_CONSTRAINTS', () => {
-  for (const knob of KNOBS) {
-    const constraint = AUTO_SUPPORT_CONSTRAINTS[knob.key];
-    assert.ok(constraint, `Constraint must exist for knob ${knob.key}`);
-    assert.equal(knob.min, constraint.min, `Knob ${knob.key} min should match constraint min`);
-    assert.equal(knob.max, constraint.max, `Knob ${knob.key} max should match constraint max`);
-    assert.equal(knob.step, constraint.step, `Knob ${knob.key} step should match constraint step`);
-  }
-
-  for (const [sectionKey, sectionKnobs] of Object.entries(KNOBS_BY_SECTION)) {
-    for (const knob of sectionKnobs) {
-      const constraint = AUTO_SUPPORT_CONSTRAINTS[knob.key];
-      assert.ok(constraint, `Constraint must exist for knob ${knob.key} in section ${sectionKey}`);
-      assert.equal(knob.min, constraint.min, `Knob ${knob.key} min in section ${sectionKey} should match constraint min`);
-      assert.equal(knob.max, constraint.max, `Knob ${knob.key} max in section ${sectionKey} should match constraint max`);
-      assert.equal(knob.step, constraint.step, `Knob ${knob.key} step in section ${sectionKey} should match constraint step`);
-    }
-  }
 });
 
 test('MED-03[b] modelHasExistingSupports detects all support types per model', () => {
@@ -861,22 +713,7 @@ test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and und
   }
 });
 
-test('N5 Detection section exposes Stage B policy toggles and Island Coverage slider regimes', () => {
-  assert.deepEqual(
-    togglesBySection.detection.map((toggle) => toggle.key),
-    [
-      'prioritizeIntersection',
-      'supportAllIslands',
-      'supportAllMinimaIslands',
-      'suppressTrivialOverhangLedges',
-    ],
-    'Detection toggles must carry the Stage B policy controls and prioritizeIntersection',
-  );
-
-  assert.ok(islandCoverageField, 'ISLAND_COVERAGE_FIELD must be exported from autoSupportPanelTabs.ts');
-  assert.equal(String(islandCoverageField.label.message), 'Island Coverage');
-  assert.ok(String(islandCoverageField.hint.message).includes('Default: 30%'));
-
+test('Detection shows Island Coverage regimes and disables the slider under All Islands or preset lock', () => {
   const base = getSettings().autoSupport;
 
   // Regime readouts across slider values

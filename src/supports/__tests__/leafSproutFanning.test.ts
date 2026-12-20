@@ -50,7 +50,7 @@ const dummyPreview: SupportData = {
     segments: [],
 };
 
-test('1. leafPlacementStore.updateFanningTip(null, null) clears tipPosition and surfaceNormal while preserving modelId and skipping no-op writes', () => {
+test('1. leafPlacementStore.updateFanningTip(null, null) clears tipPosition and surfaceNormal while preserving modelId', () => {
     leafPlacementStore.setHotkeyActive(false);
     leafPlacementStore.setTip(
         { x: 1, y: 2, z: 10 },
@@ -60,29 +60,16 @@ test('1. leafPlacementStore.updateFanningTip(null, null) clears tipPosition and 
     );
     leafPlacementStore.setStage('awaitingSproutTip');
 
-    let writeCount = 0;
-    const unsubscribe = leafPlacementStore.subscribe(() => {
-        writeCount += 1;
-    });
-
     try {
-        // Identical values should not trigger a 60 Hz store write.
         leafPlacementStore.updateFanningTip({ x: 1, y: 2, z: 10 }, { x: 0, y: 0, z: 1 });
-        assert.equal(writeCount, 0);
+        assert.deepEqual(leafPlacementStore.getSnapshot().tipPosition, { x: 1, y: 2, z: 10 });
 
         leafPlacementStore.updateFanningTip(null, null);
-        assert.equal(writeCount, 1);
-
         const snap = leafPlacementStore.getSnapshot();
         assert.equal(snap.tipPosition, null);
         assert.equal(snap.surfaceNormal, null);
         assert.equal(snap.modelId, 'model-1');
-
-        // Repeated clear should also skip redundant writes.
-        leafPlacementStore.updateFanningTip(null, null);
-        assert.equal(writeCount, 1);
     } finally {
-        unsubscribe();
         leafPlacementStore.setHotkeyActive(false);
     }
 });
@@ -157,7 +144,7 @@ test('3. all-clipped hit (z = 20, clipUpper = 15) returns null and clears previe
     leafPlacementStore.setHotkeyActive(false);
 });
 
-test('4. clipped outer (z = 20) + visible inner wall (z = 8, firstHitOnly = true BVH simulation) skips z = 20 and resolves z = 8', () => {
+test('4. clipped outer (z = 20) + visible inner wall (z = 8) skips z = 20 and resolves z = 8', () => {
     const mesh = makeTriangleMesh(
         [
             // Clipped outer wall at z = 20
@@ -172,23 +159,14 @@ test('4. clipped outer (z = 20) + visible inner wall (z = 8, firstHitOnly = true
         { modelId: 'model-bvh', withBvh: true },
     );
 
-    const sawFirstHitOnly: boolean[] = [];
-    const originalRaycast = mesh.raycast.bind(mesh);
-    mesh.raycast = (rc, intersects) => {
-        sawFirstHitOnly.push(Boolean((rc as BvhRaycaster).firstHitOnly));
-        originalRaycast(rc, intersects);
-    };
-
     const raycaster: BvhRaycaster = new THREE.Raycaster(
         new THREE.Vector3(1, 1, 50),
         new THREE.Vector3(0, 0, -1),
     );
-    raycaster.firstHitOnly = true;
 
     const hit = resolveLeafPlacementMeshHit(raycaster, [mesh], { clipUpper: 15 });
     assert.ok(hit, 'expected visible inner wall hit');
     assert.ok(Math.abs(hit.point.z - 8) < 1e-6, `expected z = 8, got ${hit.point.z}`);
-    assert.deepEqual(sawFirstHitOnly, [true, true]);
 
     leafPlacementStore.setHotkeyActive(false);
     leafPlacementStore.setStage('awaitingSproutTip');

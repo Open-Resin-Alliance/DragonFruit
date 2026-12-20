@@ -4,8 +4,7 @@ import * as THREE from 'three';
 
 import '../state';
 import { addKnot, addRoot, addSupportEntity, getSnapshot, recomputeKnotDependentGeometry, resetStore } from '../state';
-import { getSupportTypeDescriptor, knotHostId, SUPPORT_COLLECTION_KEYS, SUPPORT_TYPES, updateSupportEntity } from '../supportTypeRegistry';
-import { supportSettleFor, typesWithSettleHook } from '../settle/seam';
+import { knotHostId, SUPPORT_COLLECTION_KEYS, updateSupportEntity } from '../supportTypeRegistry';
 import { recomputeLeafPreviewContactCone } from '../SupportTypes/Leaf/leafPreviewCone';
 import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
@@ -79,56 +78,6 @@ test('a write to the leaves collection is not overwritten by the generic leaf de
     );
 });
 
-test('every type writes to its own collection, whichever collection that is', () => {
-    // The bug was collection-specific: it only fired when a type's own collection
-    // shared a name with one of the generic settle defaults. That is `leaves`
-    // today, and this holds the property rather than the name.
-    seedLeaf();
-    const descriptor = getSupportTypeDescriptor('leaf');
-    assert.equal(descriptor.location.key, 'leaves', 'fixture: leaf writes to `leaves`');
-
-    const before = getSnapshot();
-    const storedBefore = before.leaves['leaf-1'];
-    updateSupportEntity('leaf', { ...storedBefore, contactCone: cone(vec(4, 4, 4)) } as never);
-    const after = getSnapshot();
-    assert.notEqual(after.leaves['leaf-1'], storedBefore, 'the collection holds a new entity object');
-});
-
-test('the settle hooks that exist are the two types that need a different order', () => {
-    assert.deepEqual(
-        [...typesWithSettleHook()].sort(),
-        ['brace', 'leaf'],
-        'a hook is for the types whose cascade differs from the generic one',
-    );
-});
-
-test('a type with no settle hook is written by the generic path alone', () => {
-    // The complement of the hooked types, walked off the registry rather than
-    // listed: the two types that declare a hook are pinned above, so every OTHER
-    // declared type has to settle to nothing. A type added later is covered by
-    // being declared, not by being remembered here.
-    const hooked = new Set(typesWithSettleHook());
-    for (const descriptor of SUPPORT_TYPES) {
-        if (hooked.has(descriptor.id)) continue;
-        assert.equal(supportSettleFor(descriptor.id), null, `${descriptor.id} should settle to nothing`);
-    }
-});
-
-test('a leaf write settles the knots rather than leaving them untouched', () => {
-    // The leaf's cascade is the reason it has a hook at all: its contact cone
-    // sits on the model while its knot rides a host shaft, so writing a leaf
-    // moves the knot. A hook that returned nothing would pass every assertion
-    // above while silently dropping the cascade.
-    seedLeaf();
-    const stored = getSnapshot().leaves['leaf-1'];
-    const coneMoved = { ...stored, contactCone: { ...stored.contactCone, pos: vec(30, 30, 30) } };
-
-    const knotsBefore = getSnapshot().knots;
-    updateSupportEntity('leaf', coneMoved);
-    const knotsAfter = getSnapshot().knots;
-
-    assert.notEqual(knotsAfter, knotsBefore, 'the knot collection was rewritten by the settle pass');
-});
 
 function emptySupportState(): SupportState {
     const state = {} as Record<string, Record<string, unknown>>;

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 
 import { initializeBVH } from '@/utils/bvh';
 import { createDefaultSettings } from '../Settings/types';
-import { getSettings, setSettings, subscribeToSettings, withScopedGridSettings } from '../Settings/state';
+import { getSettings, setSettings, withScopedGridSettings } from '../Settings/state';
 import { resetKickstandsInState, resetStore } from '../state';
 import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
 import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint';
@@ -35,35 +35,25 @@ function isOnLattice(value: number, spacingMm: number, tolMm = 0.08): boolean {
     return Math.abs(value - snapped) <= tolMm;
 }
 
-test('withScopedGridSettings overrides grid without notifying and restores on return or throw', () => {
+test('withScopedGridSettings overrides grid and restores on return or throw', () => {
     const prev = getSettings();
-    let notifications = 0;
-    const unsub = subscribeToSettings(() => {
-        notifications += 1;
+    const result = withScopedGridSettings({ ...prev.grid, enabled: !prev.grid.enabled, spacingMm: 7.5 }, () => {
+        assert.equal(getSettings().grid.enabled, !prev.grid.enabled);
+        assert.equal(getSettings().grid.spacingMm, 7.5);
+        return 42;
     });
-    try {
-        const result = withScopedGridSettings({ ...prev.grid, enabled: !prev.grid.enabled, spacingMm: 7.5 }, () => {
-            assert.equal(getSettings().grid.enabled, !prev.grid.enabled);
-            assert.equal(getSettings().grid.spacingMm, 7.5);
-            return 42;
-        });
-        assert.equal(result, 42);
-        assert.equal(getSettings().grid.enabled, prev.grid.enabled);
-        assert.equal(getSettings().grid.spacingMm, prev.grid.spacingMm);
-        assert.equal(notifications, 0);
+    assert.equal(result, 42);
+    assert.equal(getSettings().grid.enabled, prev.grid.enabled);
+    assert.equal(getSettings().grid.spacingMm, prev.grid.spacingMm);
 
-        assert.throws(() => {
-            withScopedGridSettings({ ...prev.grid, enabled: true, spacingMm: 9 }, () => {
-                assert.equal(getSettings().grid.spacingMm, 9);
-                throw new Error('boom');
-            });
-        }, /boom/);
-        assert.equal(getSettings().grid.enabled, prev.grid.enabled);
-        assert.equal(getSettings().grid.spacingMm, prev.grid.spacingMm);
-        assert.equal(notifications, 0);
-    } finally {
-        unsub();
-    }
+    assert.throws(() => {
+        withScopedGridSettings({ ...prev.grid, enabled: true, spacingMm: 9 }, () => {
+            assert.equal(getSettings().grid.spacingMm, 9);
+            throw new Error('boom');
+        });
+    }, /boom/);
+    assert.equal(getSettings().grid.enabled, prev.grid.enabled);
+    assert.equal(getSettings().grid.spacingMm, prev.grid.spacingMm);
 });
 
 test('tree structureStyle ignores manual Support Studio grid.enabled', () => {

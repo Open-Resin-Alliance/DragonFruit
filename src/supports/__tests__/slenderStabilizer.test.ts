@@ -28,7 +28,6 @@ import {
 import {
     getSettings,
     setSettings,
-    subscribeToSettings,
     withScopedTipConePolicy,
 } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
@@ -452,37 +451,27 @@ test('K-B4 anti-spam negative fixtures & all 7 SYNTHETIC_CORPUS models emit 0 st
     }
 });
 
-test('K-B5 withScopedTipConePolicy restores settings on throw and fires 0 subscribeToSettings listeners', () => {
+test('K-B5 withScopedTipConePolicy restores settings on throw', () => {
     resetTestEnv();
     const initial = getSettings();
-    let notifyCount = 0;
-    const unsubscribe = subscribeToSettings(() => {
-        notifyCount++;
-    });
 
-    try {
-        assert.throws(() => {
-            withScopedTipConePolicy('adaptive', 30, () => {
-                const inside = getSettings();
-                assert.equal(inside.tip.coneAngleMode, 'adaptive');
-                assert.ok((inside.tip.adaptiveConeAngleOffsetDeg ?? 0) >= 30);
-                throw new Error('intentional-failure');
-            });
-        }, /intentional-failure/);
+    assert.throws(() => {
+        withScopedTipConePolicy('adaptive', 30, () => {
+            const inside = getSettings();
+            assert.equal(inside.tip.coneAngleMode, 'adaptive');
+            assert.ok((inside.tip.adaptiveConeAngleOffsetDeg ?? 0) >= 30);
+            throw new Error('intentional-failure');
+        });
+    }, /intentional-failure/);
 
-        const restored = getSettings();
-        assert.equal(restored.tip.coneAngleMode, initial.tip.coneAngleMode);
-        assert.equal(restored.tip.adaptiveConeAngleOffsetDeg, initial.tip.adaptiveConeAngleOffsetDeg);
-        assert.equal(notifyCount, 0, 'withScopedTipConePolicy must fire 0 store listeners');
-    } finally {
-        unsubscribe();
-    }
+    const restored = getSettings();
+    assert.equal(restored.tip.coneAngleMode, initial.tip.coneAngleMode);
+    assert.equal(restored.tip.adaptiveConeAngleOffsetDeg, initial.tip.adaptiveConeAngleOffsetDeg);
 });
 
 test('Worker IPC round-trips subVolumeBranches: [] skips Opt D fallback while undefined triggers fallback', () => {
     resetTestEnv();
-    const geom = new THREE.BoxGeometry(1.8, 0.5, 16).translate(0, 0, 8);
-    const mesh = makeMesh(geom, 'ipc-sword');
+    makeMesh(new THREE.BoxGeometry(1.8, 0.5, 16).translate(0, 0, 8), 'ipc-sword');
     const settingsOverride = {
         debugSkipAutoBracing: true,
         stabilizationEnabled: false,

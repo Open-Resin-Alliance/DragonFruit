@@ -134,7 +134,7 @@ test('1. G2 resolveManualLeafTipAndCap resolves overhang capAnchor, omits it on 
     }
 });
 
-test('2. awaitingBase/awaitingSproutTip orbiting, LeafPlacementController G4 cold-SDF guard, and LeafRenderer drag commit refresh', () => {
+test('2. orbiting updates the cap anchor and a committed moved tip refreshes it without stale data', () => {
     const prevSettings = getSettings();
     const mesh = makeCubeMesh(10, 'cube-orbit', 10);
     try {

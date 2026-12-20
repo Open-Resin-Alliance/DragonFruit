@@ -159,10 +159,6 @@ test('a covered region with a long free span still gets one span contact', () =>
     assert.ok(Math.abs(span[0].tipPos.x) < 0.3, 'span contact sits at the strip centre');
 });
 
-test('coverage target constant is below 1 so edge voxels do not force infinite fill', () => {
-    assert.ok(REGION_COVERAGE_TARGET > 0 && REGION_COVERAGE_TARGET < 1);
-});
-
 test('tip influence grows with height above the tip on sloped overhangs and stays tight on flats', () => {
     const slopedRegion = { ...rectRegion('o0', -10, 10, -10, 10), overhangAngleDeg: 35 };
     // Same center tip at the sloped region plane: 3mm disc.

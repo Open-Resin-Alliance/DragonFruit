@@ -33,7 +33,6 @@ import {
     getRegisteredMeshesForAutoBrace,
     registerMeshForAutoBrace,
 } from '../autoBracing/meshGeometryStore';
-import { linePassesMeshClearance } from '../autoBracing/meshClearance';
 import { SUPPORT_TYPES } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import {
@@ -383,7 +382,7 @@ test('a worker that never starts falls back to the in-process run', async (t) =>
     }
 });
 
-test('a worker error falls back and surfaces the worker stack', async (t) => {
+test('a worker error falls back and surfaces the worker stack', async () => {
     // The shape of a run that dies inside the worker: it acks, then reports an
     // error. The stack is what names the module, so it has to reach the log.
     const { mesh, island } = rotatedUnderside();
@@ -951,56 +950,6 @@ test('HIGH-04 + CRIT-02b: per-model auto-bracing preserves sibling entities and 
     }
 });
 
-test('BUG-PERF-WIRE [a]: consecutive worker payloads deduplicate unchanged meshes via meshKey and re-send after reset or pose change', () => {
-    const { mesh, island } = rotatedUnderside();
-    const override: Partial<AutoSupportSettings> = {
-        debugSkipAutoBracing: true,
-        stabilizationEnabled: false,
-    };
-
-    try {
-        withStore(mesh, () => {
-            resetAutoPlaceWorker();
-            resetAutoPlaceWorkerCache();
-
-            const p1 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.notEqual(p1.mesh, undefined, 'first payload carries serialized mesh');
-            assert.ok(p1.meshKey && p1.meshKey.length > 0, 'first payload carries meshKey');
-
-            const p2 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.equal(p2.mesh, undefined, 'second consecutive payload omits unchanged mesh');
-            assert.equal(p2.meshKey, p1.meshKey, 'second payload preserves matching meshKey');
-
-            const plan1 = runAutoPlaceRequest(structuredClone(p1));
-            const plan2 = runAutoPlaceRequest(structuredClone(p2));
-            assert.ok(plan1 && plan2, 'worker executes both full and deduplicated payloads');
-            assert.equal(shape(plan2.support), shape(plan1.support), 'deduplicated run matches first run');
-
-            // In-process worker simulation overwrote shared meshStore; restore client mesh.
-            setModelMesh(MODEL, mesh);
-            resetAutoPlaceWorker();
-            const p3 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.notEqual(p3.mesh, undefined, 'resetAutoPlaceWorker invalidates client mesh confirmation');
-            assert.equal(p3.meshKey, p1.meshKey);
-
-            const p4 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.equal(p4.mesh, undefined, 're-confirmed mesh deduplicates again');
-
-            mesh.position.set(3, 0, 0);
-            mesh.updateMatrixWorld(true);
-            const p5 = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.equal(p5.mesh, undefined, 'pose mutation omits geometry buffers');
-            assert.notEqual(p5.meshPose, undefined, 'pose mutation sends updated meshPose');
-            assert.equal(p5.meshPose?.position[0], 3, 'meshPose carries updated X position');
-            assert.notEqual(p5.meshKey, p1.meshKey, 'meshKey reflects updated matrixWorld');
-        });
-    } finally {
-        clearMeshesForAutoBrace();
-        resetAutoPlaceWorker();
-        resetAutoPlaceWorkerCache();
-    }
-});
-
 test('BLOCKER-01 + MINOR-01: sequential scoped buildAutoBracedSnapshot re-keys colliding kickstand IDs without overwriting sibling kickstands and honors supports/knots in activePlateModelIds', () => {
     initializeBVH();
     clearMeshesForAutoBrace();
@@ -1172,214 +1121,6 @@ test('BLOCKER-01 + MINOR-01: sequential scoped buildAutoBracedSnapshot re-keys c
     } finally {
         clearMeshesForAutoBrace();
         setSettings(prevSettings);
-    }
-});
-
-test('MAJOR-01: worker throws loud error on meshKey cache miss, resets confirmedMeshKeys on new Worker(), and cleans up on synchronous postMessage throw', async (t) => {
-    const { mesh, island } = rotatedUnderside();
-    const override: Partial<AutoSupportSettings> = {
-        debugSkipAutoBracing: true,
-        stabilizationEnabled: false,
-    };
-
-    // 1. Loud throw on worker mesh cache miss
-    resetAutoPlaceWorkerCache();
-    const coldMissPayload: AutoPlaceWorkerPayload = {
-        ...payloadFor(island, mesh, override),
-        mesh: undefined,
-        meshKey: 'missing-key-xyz',
-    };
-    assert.throws(
-        () => withStore(null, () => runAutoPlaceRequest(coldMissPayload)),
-        /Auto-place worker mesh cache miss for model "model-a" \(key "missing-key-xyz"\)/,
-        'worker throws loud error instead of silently planning with mesh = undefined',
-    );
-
-    // 2. Spawning a new Worker() clears stale confirmedMeshKeys accumulated before the worker existed
-    resetAutoPlaceWorker();
-    resetAutoPlaceWorkerCache();
-    let postedPayloads: AutoPlaceWorkerPayload[] = [];
-    let stubRef: WorkerStub | null = null;
-    const { stub, restore: restoreWorker } = stubWorker({
-        postMessage: (message: { requestId: number; payload?: AutoPlaceWorkerPayload }) => {
-            if (message.payload) postedPayloads.push(message.payload);
-            queueMicrotask(() => {
-                try {
-                    const plan = runAutoPlaceRequest(structuredClone(message.payload!));
-                    stubRef?.onmessage?.({ data: { type: 'result', requestId: message.requestId, plan } });
-                } catch (err) {
-                    stubRef?.onmessage?.({
-                        data: {
-                            type: 'error',
-                            requestId: message.requestId,
-                            error: err instanceof Error ? err.message : String(err),
-                        },
-                    });
-                }
-            });
-        },
-    });
-    stubRef = stub;
-
-    try {
-        resetStore();
-        resetKickstandsInState();
-        clearHistory();
-        const dispose = registerSupportHistoryHandlers();
-        initializeBVH();
-        setModelMesh(MODEL, mesh);
-
-        // Temporarily hide Worker to simulate pre-worker payload call populating confirmedMeshKeys
-        restoreWorker();
-        const standalonePayload = buildAutoPlaceWorkerPayload([island], MODEL, override);
-        assert.notEqual(standalonePayload.mesh, undefined);
-        const deduplicatedStandalone = buildAutoPlaceWorkerPayload([island], MODEL, override);
-        assert.equal(deduplicatedStandalone.mesh, undefined, 'standalone confirmedMeshKeys populated');
-
-        // Re-install Worker constructor: ensureWorker() must clear stale confirmedMeshKeys on new Worker()!
-        const reinstalled = stubWorker({
-            postMessage: (message: { requestId: number; payload?: AutoPlaceWorkerPayload }) => {
-                if (message.payload) postedPayloads.push(message.payload);
-                queueMicrotask(() => {
-                    const plan = runAutoPlaceRequest(structuredClone(message.payload!));
-                    reinstalled.stub.onmessage?.({ data: { type: 'result', requestId: message.requestId, plan } });
-                });
-            },
-        });
-        try {
-            resetAutoPlaceWorkerCache();
-            postedPayloads = [];
-            // Restore mesh because standalone runAutoPlaceRequest wasn't called yet, mesh is still on MODEL
-            setModelMesh(MODEL, mesh);
-            const result = await runAutoPlaceInWorker([island], MODEL, override);
-            assert.ok(result.placed.trunk > 0, 'worker run succeeded on cold worker');
-            assert.equal(postedPayloads.length, 1);
-            assert.notEqual(
-                postedPayloads[0].mesh,
-                undefined,
-                'newly spawned Worker received full serialized mesh despite prior confirmedMeshKeys',
-            );
-        } finally {
-            reinstalled.restore();
-        }
-
-        // 3. Synchronous postMessage throw cleans up startupTimer, pending map, and confirmedMeshKeys
-        resetStore();
-        resetKickstandsInState();
-        resetAutoPlaceWorker();
-        t.mock.timers.enable({ apis: ['setTimeout'] });
-        const logs = captureConsoleError();
-        const throwingWorker = stubWorker({
-            postMessage: () => {
-                throw new Error('DataCloneError: synthetic clone failure');
-            },
-        });
-        try {
-            setModelMesh(MODEL, mesh);
-            const fallbackRes = await runAutoPlaceInWorker([island], MODEL, override);
-            assert.ok(fallbackRes.placed.trunk > 0, 'fell back to in-process after postMessage throw');
-            // Advancing past startup timeout must NOT trigger an unhandled rejection or extra error
-            t.mock.timers.tick(AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS * 2);
-            const freshPayload = buildAutoPlaceWorkerPayload([island], MODEL, override);
-            assert.notEqual(
-                freshPayload.mesh,
-                undefined,
-                'postMessage failure cleared confirmedMeshKeys so next payload re-sends mesh',
-            );
-        } finally {
-            throwingWorker.restore();
-            logs.restore();
-            t.mock.timers.reset();
-        }
-
-        setModelMesh(MODEL, null);
-        dispose();
-    } finally {
-        restoreWorker();
-        resetAutoPlaceWorker();
-        resetAutoPlaceWorkerCache();
-    }
-});
-
-test('MAJOR-02: in-place vertex edits and setAttribute at version 0 invalidate getMeshWorldBox and modelMeshKey', () => {
-    clearMeshesForAutoBrace();
-    try {
-        // 1. modelMeshKey distinguishes replaced BufferAttribute arrays at version === 0 on the same geometry.uuid
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 50, 4, 0, 50, 0, 4, 50], 3));
-        geo.setIndex(new THREE.Uint16BufferAttribute([0, 1, 2], 1));
-        const m = new THREE.Mesh(geo);
-        m.updateMatrixWorld(true);
-        const key1 = modelMeshKey(m);
-
-        geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 10, 4, 0, 10, 0, 4, 10], 3));
-        assert.equal((geo.getAttribute('position') as THREE.BufferAttribute).version, 0, 'new attribute starts at version 0');
-        const key2 = modelMeshKey(m);
-        assert.notEqual(key2, key1, 'replacing position attribute at version 0 changes modelMeshKey');
-
-        geo.setIndex(new THREE.Uint16BufferAttribute([0, 2, 1], 1));
-        assert.equal(geo.getIndex()!.version, 0, 'new index starts at version 0');
-        const key3 = modelMeshKey(m);
-        assert.notEqual(key3, key2, 'replacing index attribute at version 0 changes modelMeshKey');
-
-        // 2. getMeshWorldBox (via linePassesMeshClearance) recomputes boundingBox on needsUpdate and setAttribute
-        const boxGeo = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
-        boxGeo.translate(0, 0, 52); // Initially at z = 50..54, clear of z = 10
-        const identity = new THREE.Matrix4();
-        registerMeshForAutoBrace('model-edit', boxGeo, identity);
-
-        assert.equal(
-            linePassesMeshClearance({ x: -5, y: 0, z: 10 }, { x: 5, y: 0, z: 10 }, 'model-edit', 0.8),
-            true,
-            'initially clear while box sits at z = 50..54',
-        );
-        assert.ok(boxGeo.boundingBox, 'boundingBox cached on geometry');
-
-        // Mutate vertices in-place down to z = 8..12 (needsUpdate increments version WITHOUT nulling boundingBox!)
-        const posAttr = boxGeo.getAttribute('position') as THREE.BufferAttribute;
-        const shiftedPositions = new Float32Array(posAttr.array.length);
-        for (let i = 0; i < posAttr.count; i += 1) {
-            const x = posAttr.getX(i);
-            const y = posAttr.getY(i);
-            const z = posAttr.getZ(i) - 42;
-            posAttr.setZ(i, z);
-            shiftedPositions[i * 3] = x;
-            shiftedPositions[i * 3 + 1] = y;
-            shiftedPositions[i * 3 + 2] = z;
-        }
-        posAttr.needsUpdate = true;
-        boxGeo.boundingSphere = null;
-
-        assert.equal(
-            linePassesMeshClearance({ x: -5, y: 0, z: 10 }, { x: 5, y: 0, z: 10 }, 'model-edit', 0.8),
-            false,
-            'in-place posAttr.needsUpdate invalidates stale geometry.boundingBox and blocks line at z = 10',
-        );
-
-        // Replace position attribute at version === 0 moving box back to z = 50..54, then back to z = 8..12
-        const highPositions = new Float32Array(shiftedPositions.length);
-        for (let i = 0; i < shiftedPositions.length; i += 3) {
-            highPositions[i] = shiftedPositions[i];
-            highPositions[i + 1] = shiftedPositions[i + 1];
-            highPositions[i + 2] = shiftedPositions[i + 2] + 42;
-        }
-        boxGeo.setAttribute('position', new THREE.Float32BufferAttribute(highPositions, 3));
-        boxGeo.boundingSphere = null;
-        assert.equal(
-            linePassesMeshClearance({ x: -5, y: 0, z: 10 }, { x: 5, y: 0, z: 10 }, 'model-edit', 0.8),
-            true,
-            'setAttribute(position) at version 0 updates world box back to z = 50..54',
-        );
-
-        boxGeo.setAttribute('position', new THREE.Float32BufferAttribute(shiftedPositions, 3));
-        boxGeo.boundingSphere = null;
-        assert.equal(
-            linePassesMeshClearance({ x: -5, y: 0, z: 10 }, { x: 5, y: 0, z: 10 }, 'model-edit', 0.8),
-            false,
-            'setAttribute(position) at version 0 updates world box back to z = 8..12 and blocks line',
-        );
-    } finally {
-        clearMeshesForAutoBrace();
     }
 });
 

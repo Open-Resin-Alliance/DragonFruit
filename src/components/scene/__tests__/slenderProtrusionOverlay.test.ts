@@ -2,20 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import {
-  buildSlenderProtrusionOverlayGeometry,
-  SLENDER_PROTRUSION_OVERLAY_COLOR,
-  SLENDER_PROTRUSION_OVERLAY_OPACITY,
-  SLENDER_PROTRUSION_POLYGON_OFFSET,
-  SLENDER_PROTRUSION_RENDER_ORDER,
-} from '../SlenderProtrusionOverlay';
-
-test('O8.3: SlenderProtrusionOverlay constants layer pale periwinkle under overhang paint', () => {
-  assert.equal(SLENDER_PROTRUSION_OVERLAY_COLOR, '#a5b4fc');
-  assert.equal(SLENDER_PROTRUSION_OVERLAY_OPACITY, 0.46);
-  assert.equal(SLENDER_PROTRUSION_RENDER_ORDER, 994);
-  assert.deepEqual(SLENDER_PROTRUSION_POLYGON_OFFSET, { factor: -1, units: -1 });
-});
+import { buildSlenderProtrusionOverlayGeometry } from '../SlenderProtrusionOverlay';
 
 test('O7.3: buildSlenderProtrusionOverlayGeometry extracts indexed and non-indexed triangles safely', () => {
   const indexed = new THREE.BoxGeometry(2, 2, 2);

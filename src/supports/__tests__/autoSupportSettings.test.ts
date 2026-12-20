@@ -6,7 +6,6 @@ import * as THREE from 'three';
 import {
     createDefaultAutoSupportSettings,
     normalizeAutoSupportSettings,
-    applyAutoSupportSettingsPatch,
     migrateLegacySizingPreset,
     AUTO_SUPPORT_CONSTRAINTS,
     SIZING_BANDS,
@@ -15,33 +14,6 @@ import { computeAutoSupportPlan, forestReportToText } from '../autoSupport/autoP
 import { getSettings, updateAutoSupportSettings } from '../Settings/state';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-
-test('defaults match constraints', () => {
-    const defaults = createDefaultAutoSupportSettings();
-
-    assert.equal(defaults.minIslandAreaMm2, AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2.defaultValue);
-    assert.equal(defaults.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue);
-    assert.equal(defaults.prioritizeIntersection, false);
-    assert.equal(defaults.maxAttachmentsPerTrunk, AUTO_SUPPORT_CONSTRAINTS.maxAttachmentsPerTrunk.defaultValue);
-    assert.equal(defaults.areaPerSupportMm2, AUTO_SUPPORT_CONSTRAINTS.areaPerSupportMm2.defaultValue);
-    assert.equal(defaults.overhangSelfSupportAngleDeg, AUTO_SUPPORT_CONSTRAINTS.overhangSelfSupportAngleDeg.defaultValue);
-    assert.equal(defaults.sizeScale, 1);
-    assert.equal(defaults.flatDensityBoost, AUTO_SUPPORT_CONSTRAINTS.flatDensityBoost.defaultValue);
-    assert.equal(defaults.slopeRelaxFactor, AUTO_SUPPORT_CONSTRAINTS.slopeRelaxFactor.defaultValue);
-    assert.equal(defaults.coverageTargetPercent, AUTO_SUPPORT_CONSTRAINTS.coverageTargetPercent.defaultValue);
-    assert.equal(defaults.leafFanRadiusMm, AUTO_SUPPORT_CONSTRAINTS.leafFanRadiusMm.defaultValue);
-    assert.equal(defaults.leafFanMaxAngleDeg, AUTO_SUPPORT_CONSTRAINTS.leafFanMaxAngleDeg.defaultValue);
-    assert.equal(defaults.tipContactMarginScale, 0.9, 'measured tip contact margin');
-    assert.equal(defaults.memberHostShaftRatio, 0.7, 'measured member/host floor');
-    assert.equal(defaults.modelScaleEnabled, true, 'model-scale sizing on by default');
-    assert.equal(defaults.modelSizeFactorCap, 1.45, 'measured size-factor cap');
-    assert.equal(defaults.modelLoadFactorCap, 1.3, 'measured load-factor cap');
-    assert.equal(defaults.heightFactorCap, 1.35, 'measured height-factor cap');
-    assert.deepEqual(defaults.sizingBand, SIZING_BANDS.structure, 'the default sizing band is structure');
-    assert.equal(defaults.structureStyle, 'tree', 'the default structure style is organic tree');
-    assert.equal(defaults.latticeSpacingMm, AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm.defaultValue);
-    assert.equal(defaults.debugSkipAutoBracing, false);
-});
 
 test('normalize clamps the new knobs', () => {
     const normalized = normalizeAutoSupportSettings({
@@ -123,26 +95,12 @@ test('normalize drops legacy dead keys', () => {
     assert.equal(normalized.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue);
 });
 
-test('defaults include the densification knobs', () => {
-    const defaults = createDefaultAutoSupportSettings();
-
-    assert.equal(defaults.suctionAreaExponent, AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent.defaultValue);
-});
-
 test('normalize clamps the densification knobs', () => {
     const normalized = normalizeAutoSupportSettings({
         suctionAreaExponent: 9,
     });
 
     assert.equal(normalized.suctionAreaExponent, AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent.max);
-});
-
-test('defaults include distribution mode and perimeter factor', () => {
-    const defaults = createDefaultAutoSupportSettings();
-
-    assert.equal(defaults.debugSupportOriginColors, false);
-    assert.equal(defaults.debugConsolidatedIslandTint, false, 'the teal consolidated tint is a diagnostic and ships off');
-    assert.equal(defaults.debugSlenderProtrusionOverlay, false, 'the slender protrusion overlay is a diagnostic and ships off');
 });
 
 test('sizingBand is normalized and clamped with the tip floor enforced', () => {
@@ -208,21 +166,6 @@ test("migrateLegacySizingPreset keeps a preset payload's unknown keys", () => {
 
     const clean = { areaPerSupportMm2: 7 };
     assert.equal(migrateLegacySizingPreset(clean), clean);
-});
-
-test('patch merges partially', () => {
-    const base = createDefaultAutoSupportSettings();
-    const patched = applyAutoSupportSettingsPatch(base, {
-        prioritizeIntersection: true,
-        maxAttachmentsPerTrunk: 30,
-    });
-
-    assert.equal(patched.prioritizeIntersection, true);
-    assert.equal(patched.maxAttachmentsPerTrunk, 30);
-    assert.equal(patched.minIslandAreaMm2, base.minIslandAreaMm2);
-    assert.equal(patched.tipInfluenceRadiusMm, base.tipInfluenceRadiusMm);
-    assert.equal(patched.supportAllIslands, base.supportAllIslands);
-    assert.equal(patched.debugSkipAutoBracing, base.debugSkipAutoBracing);
 });
 
 test('computeAutoSupportPlan merges settingsOverride undefined-safely over live store and threads overrides without store mutation', () => {

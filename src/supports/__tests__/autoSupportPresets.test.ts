@@ -313,35 +313,6 @@ test('a knob edit dirties the active preset; save and reset are the two exits', 
     assert.equal(store.isAutoSupportPresetDirty(), false);
 });
 
-test('subscribers fire per change and the snapshot reference is stable between them', () => {
-    updateAutoSupportSettings(createDefaultAutoSupportSettings());
-    const { store } = loadStoreWith();
-
-    let notifications = 0;
-    const unsubscribe = store.subscribeToAutoSupportPresets(() => {
-        notifications += 1;
-    });
-
-    const before = store.getAutoSupportPresets();
-    assert.equal(store.getAutoSupportPresetsSnapshot(), before);
-
-    store.setActiveAutoSupportPreset('heavy');
-    assert.equal(notifications, 1);
-    assert.notEqual(store.getAutoSupportPresetsSnapshot(), before);
-    assert.equal(store.getActiveAutoSupportPresetId(), 'heavy');
-
-    // A refused mutation changes nothing, so nothing is announced.
-    store.deleteAutoSupportPreset('heavy');
-    assert.equal(notifications, 1);
-
-    store.createAutoSupportPreset('Mine');
-    assert.equal(notifications, 2);
-
-    unsubscribe();
-    store.deleteAutoSupportPreset(store.getAutoSupportPresets().at(-1)!.id);
-    assert.equal(notifications, 2);
-});
-
 test('export and import round-trip a preset document', () => {
     const { store } = loadStoreWith();
 

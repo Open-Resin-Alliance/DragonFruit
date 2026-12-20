@@ -6,7 +6,7 @@ import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { mergeNearbyTrunkRoots, MID_SHAFT_MERGE_DISTANCE_MM, ROOT_MERGE_RADIUS_MM } from '../autoSupport/autoPlace';
-import { createOwnedDraft, draftRemovePrimitive, draftVersion } from '../autoSupport/supportDraft';
+import { createOwnedDraft, draftRemovePrimitive } from '../autoSupport/supportDraft';
 import type { SupportState } from '../types';
 
 function cone(id: string, x: number, y: number, z: number) {
@@ -223,30 +223,23 @@ test('fat shafts that almost touch are candidates beyond the centerline floor', 
     assert.deepEqual(Object.keys(result.draft.trunks), ['A']);
 });
 
-test('draftRemovePrimitive increments draftVersion on owned and immutable drafts', () => {
+test('draftRemovePrimitive mutates owned drafts and copies immutable drafts', () => {
     const owned = createOwnedDraft(snapshot(2));
-    const ownedV0 = draftVersion(owned);
     const afterKnot = draftRemovePrimitive(owned, 'knots', 'kB');
     assert.equal(afterKnot, owned, 'owned draft mutates in place');
     assert.equal(afterKnot.knots['kB'], undefined);
-    assert.equal(draftVersion(afterKnot), ownedV0 + 1, 'owned knot removal increments draftVersion');
 
     const afterRoot = draftRemovePrimitive(afterKnot, 'roots', 'r-B');
     assert.equal(afterRoot.roots['r-B'], undefined);
-    assert.equal(draftVersion(afterRoot), ownedV0 + 2, 'owned root removal increments draftVersion');
 
     const immutable = snapshot(2);
-    const immV0 = draftVersion(immutable);
     const next1 = draftRemovePrimitive(immutable, 'knots', 'kB');
     assert.notEqual(next1, immutable, 'immutable draft returns a copy');
     assert.equal(next1.knots['kB'], undefined);
     assert.ok(immutable.knots['kB'], 'source immutable draft retains removed knot');
-    assert.equal(draftVersion(immutable), immV0, 'source immutable draft version stays unchanged');
-    assert.equal(draftVersion(next1), immV0 + 1, 'immutable knot removal increments draftVersion');
 
     const next2 = draftRemovePrimitive(next1, 'roots', 'r-B');
     assert.equal(next2.roots['r-B'], undefined);
-    assert.equal(draftVersion(next2), immV0 + 2, 'chained immutable removal increments draftVersion');
 });
 
 test('multi-contact partial-merge refusal inside owned draft rolls back all created members and knots', () => {

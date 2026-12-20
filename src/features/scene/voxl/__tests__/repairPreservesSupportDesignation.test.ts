@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import type { MeshRepairOptions } from '@/utils/meshRepair';
-import { processGeometry, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
+import { processGeometry } from '@/hooks/useStlGeometry';
 import { encodeSupportSettingsHex } from '@/supports/Settings/supportSettingsCodec';
 import { createDefaultSettings } from '@/supports/Settings/types';
 import { getFinalSocketPosition } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
@@ -22,62 +21,6 @@ import {
   type SupportTypeId,
 } from '@/supports/supportTypeRegistry';
 import type { DragonfruitImportFormat, SupportCollectionByType } from '@/supports/types';
-
-type SimpleModel = {
-  id: string;
-  name: string;
-  isSupportGeometry?: boolean;
-  geometry: {
-    getAttribute: (name: string) => { count: number } | null;
-  };
-};
-
-test('repair preserves isSupportGeometry designation on model object', () => {
-  const model: SimpleModel = {
-    id: 'support-model-1',
-    name: 'Support Mesh',
-    isSupportGeometry: true,
-    geometry: {
-      getAttribute: () => ({ count: 300 }),
-    },
-  };
-
-  const processOptions: ProcessGeometryOptions = {
-    center: false,
-    nativeProcessingMode: 'repair',
-    assumeSupportGeometry: model.isSupportGeometry,
-  };
-
-  assert.equal(processOptions.assumeSupportGeometry, true);
-
-  // Simulate updating model state post-repair
-  const repairedModel: SimpleModel = {
-    ...model,
-    isSupportGeometry: model.isSupportGeometry,
-  };
-
-  assert.equal(repairedModel.isSupportGeometry, true);
-});
-
-test('assumeSupportGeometry option is passed in MeshRepairOptions payload', () => {
-  const options: MeshRepairOptions = {
-    assumeSupportGeometry: true,
-    weldToleranceMm: 1e-5,
-  };
-
-  assert.equal(options.assumeSupportGeometry, true);
-
-  const payload = {
-    ...options,
-    assume_support_geometry: options.assumeSupportGeometry,
-  };
-
-  const optionsJson = JSON.stringify(payload);
-  const parsed = JSON.parse(optionsJson);
-
-  assert.equal(parsed.assumeSupportGeometry, true);
-  assert.equal(parsed.assume_support_geometry, true);
-});
 
 function emptyRepairCollections(): Pick<DragonfruitImportFormat, SupportCollectionKey> {
   const collections = {} as Record<string, unknown[]>;

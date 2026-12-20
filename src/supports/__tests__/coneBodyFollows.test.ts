@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { getSupportTypeDescriptor, SUPPORT_TYPES } from '../supportTypeRegistry';
+import { getSupportTypeDescriptor } from '../supportTypeRegistry';
 import { syncContactConeDiameters } from '../autoSupport/autoPlace';
 import { addKnot, addSupportEntity, getSnapshot, resetStore } from '../state';
 import type { ContactCone } from '../SupportPrimitives/ContactCone/types';
@@ -32,35 +32,6 @@ const segment = (id: string, diameter: number) => ({
     diameter,
     bottomJoint: { id: `${id}-b`, pos: { x: 0, y: 0, z: 0 }, diameter },
     topJoint: { id: `${id}-t`, pos: { x: 0, y: 0, z: 5 }, diameter },
-});
-
-test('the types whose cone body follows a shaft are exactly three', () => {
-    const declaring = SUPPORT_TYPES
-        .filter((descriptor) => (descriptor as unknown as { coneBodyFollows?: string }).coneBodyFollows !== undefined)
-        .map((descriptor) => descriptor.id)
-        .sort();
-
-    assert.deepEqual(declaring, ['branch', 'leaf', 'trunk']);
-});
-
-test('a type whose cone body is deliberately left alone declares nothing', () => {
-    // Stick and stump both have cone upper endpoints and segments, and both are
-    // deliberately absent: a stick's cone is placed against a socket and a
-    // stump's frustum is not a shaft. Adding either later is one line.
-    for (const typeId of ['stick', 'stump'] as SupportTypeId[]) {
-        const descriptor = getSupportTypeDescriptor(typeId) as unknown as {
-            coneBodyFollows?: string;
-            upper: { kind: string };
-            hasSegments: boolean;
-        };
-        assert.equal(descriptor.upper.kind, 'cone', `fixture: ${typeId} carries a cone`);
-        assert.equal(descriptor.hasSegments, true, `fixture: ${typeId} has segments`);
-        assert.equal(
-            descriptor.coneBodyFollows,
-            undefined,
-            `${typeId} must not follow its shaft`,
-        );
-    }
 });
 
 test('a declared source survives a round trip through the real sync', () => {

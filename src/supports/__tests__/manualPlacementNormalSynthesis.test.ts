@@ -294,7 +294,7 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
     }
 });
 
-test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP clamp), respects contactRadiusMm, and BranchRenderer/TwigRenderer/useContactDiskDragSession wire it', () => {
+test('3. contactDiskDragController applies adaptive SLERP, respects contactRadiusMm, and the drag hook forwards the radius', () => {
     const prevSettings = getSettings();
     const mesh = makeCubeMesh(10, 'cube-drag');
 
@@ -512,7 +512,7 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
     }
 });
 
-test('4. autoPlace resolveSurfaceNormal synthesizes bisector in 3D when enabled, honors raw overrides, and avoids PlacementUtils.calculateSmoothedNormal', () => {
+test('4. autoPlace synthesizes a 3D bisector and honors the raw override', () => {
     const prevSettings = getSettings();
     resetStore();
     resetKickstandsInState();

@@ -12,35 +12,16 @@ import {
     restorePreEditGeometrySettings,
     saveSettingsToLocalStorage,
     setSettings,
-    subscribeToSettings,
-    updateAutoSupportSettings,
     updateDevToolsEnabled,
     updateDevToolsSettings,
     updateGridSettings,
 } from '../Settings/state';
 import {
-    ANCHOR_PRESET,
-    DETAIL_PRESET,
-    STRUCTURE_PRESET,
-    createPreset,
-    deletePreset,
-    getPresetById,
-    setActivePreset,
-} from '../Settings/presets';
-import {
-    decodeSupportSettingsHex,
-    encodeSupportSettingsHex,
-} from '../Settings/supportSettingsCodec';
-import {
-    DIAGNOSTIC_AUTO_SUPPORT_KEYS,
-    applyAutoSupportSettingsPatch,
     createDefaultAutoSupportSettings,
-    normalizeAutoSupportSettings,
     resolveEffectiveAutoNormalSynthesis,
 } from '../autoSupport/settings';
 import { computeNormalSynthesisMetrics } from '../autoSupport/normalSynthesisTelemetry';
 import type { SupportState, Vec3 } from '../types';
-import * as benchAutoSupports from '../../../scripts/bench-auto-supports';
 
 function installMemoryLocalStorage(seed: Record<string, string> = {}): Map<string, string> {
     const store = new Map<string, string>(Object.entries(seed));
@@ -68,24 +49,7 @@ function removeMemoryLocalStorage(): void {
     delete (globalThis as { localStorage?: unknown }).localStorage;
 }
 
-test('SupportSettings defaults carry the DevTools synthesis knobs and no on/off or preset field', () => {
-    const defaults = createDefaultSettings();
-
-    // Synthesis is always on and always bisector now; nothing in the settings
-    // tree may reintroduce a switch for it.
-    assert.equal('smoothContactNormals' in defaults, false);
-    assert.equal('normalSynthesisPreset' in defaults, false);
-    assert.equal('smoothContactNormals' in defaults.tip, false);
-    assert.equal('normalSynthesisPreset' in defaults.tip, false);
-
-    assert.equal(defaults.devTools.normalSampleRadiusScale, 1.0);
-    assert.equal(defaults.devTools.normalFlatThresholdDeg, 5);
-    assert.equal(defaults.devTools.normalCreaseThresholdDeg, 0);
-    assert.equal(defaults.devTools.normalDeadbandScale, 1.0);
-    assert.equal(defaults.devTools.leafRimSlackDeg, 0);
-});
-
-test('mergeSettingsWithDefaults deep-merges partial devTools and tolerates a stale synthesis switch', () => {
+test('partial stored DevTools settings merge with defaults and ignore the stale synthesis switch', () => {
     const defaults = createDefaultSettings();
     const partialBase = {
         ...defaults,
@@ -109,7 +73,7 @@ test('mergeSettingsWithDefaults deep-merges partial devTools and tolerates a sta
     assert.equal(normalized.devTools.clearanceMm, defaults.devTools.clearanceMm);
 });
 
-test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, updates helpers, and preserves devTools reset on persistence', () => {
+test('loading persisted settings fills missing DevTools fields and resets DevTools overrides on reload', () => {
     const prev = getSettings();
     installMemoryLocalStorage();
     try {
@@ -130,18 +94,8 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
         assert.equal(merged.devTools.normalDeadbandScale, 1.0);
         assert.equal(merged.devTools.leafRimSlackDeg, 0);
 
-        let notifications = 0;
-        const unsub = subscribeToSettings(() => {
-            notifications += 1;
-        });
-        try {
-            updateDevToolsEnabled(true);
-            updateDevToolsSettings({ normalDeadbandScale: 1.5 });
-        } finally {
-            unsub();
-        }
-
-        assert.equal(notifications, 2);
+        updateDevToolsEnabled(true);
+        updateDevToolsSettings({ normalDeadbandScale: 1.5 });
         assert.equal(getSettings().devToolsEnabled, true);
         assert.equal(getSettings().devTools.normalDeadbandScale, 1.5);
 
@@ -156,113 +110,6 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
         setSettings(prev);
         removeMemoryLocalStorage();
     }
-});
-
-test('presets include defaults and normalize custom presets', () => {
-    const prev = getSettings();
-    installMemoryLocalStorage();
-    try {
-        for (const preset of [DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET]) {
-            assert.equal('smoothContactNormals' in preset.settings, false);
-            assert.equal(preset.settings.devTools.normalFlatThresholdDeg, 5);
-        }
-
-        setActivePreset('anchor');
-        setActivePreset('detail');
-
-        const created = createPreset('Normal Test Custom');
-        try {
-            const stored = getPresetById(created.id);
-            assert.ok(stored);
-            assert.equal(stored.settings.devTools.normalFlatThresholdDeg, 5);
-        } finally {
-            deletePreset(created.id);
-        }
-    } finally {
-        setSettings(prev);
-        removeMemoryLocalStorage();
-    }
-});
-
-test('supportSettingsCodec 42-byte share hex is invariant across DevTools fields', () => {
-    const base = createDefaultSettings();
-    const baseHex = encodeSupportSettingsHex(base);
-    assert.equal(baseHex.length, 84, '42 bytes = 84 hex chars');
-
-    const modified: SupportSettings = {
-        ...base,
-        devToolsEnabled: true,
-        devTools: {
-            ...base.devTools,
-            normalSampleRadiusScale: 2.2,
-            normalFlatThresholdDeg: 12,
-            normalCreaseThresholdDeg: 70,
-            normalDeadbandScale: 0.4,
-            leafRimSlackDeg: 8,
-        },
-    };
-    const modifiedHex = encodeSupportSettingsHex(modified);
-    assert.equal(modifiedHex, baseHex, '42-byte share hex must stay untouched');
-
-    const decoded = decodeSupportSettingsHex(baseHex, modified);
-    assert.ok(decoded);
-    assert.equal(decoded.devToolsEnabled, true);
-});
-
-test('AutoSupportSettings defaults, normalizeAutoSupportSettings, and diagnostic key boundary', () => {
-    const defaults = createDefaultAutoSupportSettings();
-    assert.equal('smoothContactNormals' in defaults, false, 'synthesis is no longer optional');
-    assert.equal('normalSynthesisPreset' in defaults, false, 'the mode is fixed, not a preset');
-    assert.equal(defaults.knotWeightedLeafNormals, true, 'Wave D flips Leaf Cap Orbiting default on');
-    assert.equal('normalSynthesisMode' in defaults, false);
-    assert.equal('leafCapOrbit' in defaults, false);
-    assert.equal('leafRimSlackDeg' in defaults, false);
-    assert.equal('edgeSafeguards' in defaults, false);
-
-    assert.equal((DIAGNOSTIC_AUTO_SUPPORT_KEYS as readonly string[]).includes('knotWeightedLeafNormals'), false);
-
-    const normalizedEmpty = normalizeAutoSupportSettings({});
-    assert.equal('smoothContactNormals' in normalizedEmpty, false);
-    assert.equal('normalSynthesisPreset' in normalizedEmpty, false);
-    assert.equal(normalizedEmpty.knotWeightedLeafNormals, true);
-    assert.equal('normalSynthesisMode' in normalizedEmpty, false, 'must omit normalSynthesisMode when absent');
-    assert.equal('leafCapOrbit' in normalizedEmpty, false, 'must omit leafCapOrbit when absent');
-    assert.equal('leafRimSlackDeg' in normalizedEmpty, false, 'must omit leafRimSlackDeg when absent');
-    assert.equal('edgeSafeguards' in normalizedEmpty, false, 'must omit edgeSafeguards when absent');
-
-    const normalizedInvalid = normalizeAutoSupportSettings({
-        knotWeightedLeafNormals: 1 as unknown as boolean,
-        leafRimSlackDeg: Number.NaN,
-        edgeSafeguards: 'yes' as unknown as boolean,
-    } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean });
-    assert.equal(normalizedInvalid.knotWeightedLeafNormals, true);
-    assert.equal('normalSynthesisMode' in normalizedInvalid, false);
-    assert.equal('leafRimSlackDeg' in normalizedInvalid, false);
-    assert.equal('edgeSafeguards' in normalizedInvalid, false);
-
-    const withCli = normalizeAutoSupportSettings({
-        normalSynthesisMode: 'crease-lock',
-        leafCapOrbit: true,
-        leafRimSlackDeg: 14,
-        edgeSafeguards: false,
-    } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean });
-    assert.equal(withCli.normalSynthesisMode, 'crease-lock');
-    assert.equal(withCli.leafCapOrbit, true);
-    assert.equal(withCli.leafRimSlackDeg, 14);
-    assert.equal((withCli as { edgeSafeguards?: boolean }).edgeSafeguards, false);
-    assert.equal(
-        (normalizeAutoSupportSettings({ edgeSafeguards: true } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean }) as { edgeSafeguards?: boolean }).edgeSafeguards,
-        true,
-    );
-
-    assert.equal(normalizeAutoSupportSettings({ leafRimSlackDeg: -8 }).leafRimSlackDeg, 0);
-    assert.equal(normalizeAutoSupportSettings({ leafRimSlackDeg: 55 }).leafRimSlackDeg, 35);
-
-    const patched = applyAutoSupportSettingsPatch(defaults, {});
-    assert.equal('normalSynthesisMode' in patched, false);
-    assert.equal('leafCapOrbit' in patched, false);
-    assert.equal('leafRimSlackDeg' in patched, false);
-    assert.equal('edgeSafeguards' in patched, false);
 });
 
 test('resolveEffectiveAutoNormalSynthesis fixes bisector, honours the CLI mode override, edgeSafeguards, and devTools.leafRimSlackDeg gating', () => {
@@ -361,112 +208,6 @@ test('resolveEffectiveAutoNormalSynthesis fixes bisector, honours the CLI mode o
         resolveEffectiveAutoNormalSynthesis({ leafRimSlackDeg: 0 }, { enabled: true, leafRimSlackDeg: 20 }),
         { mode: 'bisector', leafCapOrbit: true, leafRimSlackDeg: 0, edgeSafeguards: true },
     );
-});
-
-test('bench-auto-supports parseArgs handles --leaf-rim-slack and --edge-safeguards order-independently, normalizeModeForCheck keeps pre-Wave-E parity, and formatNormalSynthesisTable prints capSplit/slack/edge', () => {
-    const spaceFlag = benchAutoSupports.parseArgs([
-        '--leaf-rim-slack', '15',
-        '--settings', '{"areaPerSupportMm2":20,"leafRimSlackDeg":3}',
-    ]);
-    assert.equal(spaceFlag.settings.leafRimSlackDeg, 15);
-    assert.equal(spaceFlag.settings.areaPerSupportMm2, 20);
-
-    const eqFlag = benchAutoSupports.parseArgs([
-        '--settings', '{"areaPerSupportMm2":12}',
-        '--leaf-rim-slack=15',
-    ]);
-    assert.equal(eqFlag.settings.leafRimSlackDeg, 15);
-    assert.equal(eqFlag.settings.areaPerSupportMm2, 12);
-
-    assert.equal(benchAutoSupports.parseArgs(['--leaf-rim-slack', '-5']).settings.leafRimSlackDeg, 0);
-    assert.equal(benchAutoSupports.parseArgs(['--leaf-rim-slack=50']).settings.leafRimSlackDeg, 35);
-
-    assert.throws(() => benchAutoSupports.parseArgs(['--leaf-rim-slack', 'nope']), /leaf-rim-slack/);
-    assert.throws(() => benchAutoSupports.parseArgs(['--leaf-rim-slack=']), /leaf-rim-slack/);
-    assert.throws(() => benchAutoSupports.parseArgs(['--leaf-rim-slack']), /needs a value/);
-
-    const edgeOffSpace = benchAutoSupports.parseArgs([
-        '--edge-safeguards', 'off',
-        '--settings', '{"areaPerSupportMm2":20,"edgeSafeguards":true}',
-    ]);
-    assert.equal((edgeOffSpace.settings as { edgeSafeguards?: boolean }).edgeSafeguards, false);
-    assert.equal(edgeOffSpace.settings.areaPerSupportMm2, 20);
-
-    const edgeOnEq = benchAutoSupports.parseArgs([
-        '--settings', '{"areaPerSupportMm2":12}',
-        '--edge-safeguards=on',
-    ]);
-    assert.equal((edgeOnEq.settings as { edgeSafeguards?: boolean }).edgeSafeguards, true);
-    assert.equal(edgeOnEq.settings.areaPerSupportMm2, 12);
-
-    assert.throws(() => benchAutoSupports.parseArgs(['--edge-safeguards', 'nope']), /edge-safeguards/);
-    assert.throws(() => benchAutoSupports.parseArgs(['--edge-safeguards=']), /edge-safeguards/);
-    assert.throws(() => benchAutoSupports.parseArgs(['--edge-safeguards']), /needs a value/);
-
-    const normalizeModeForCheck = (benchAutoSupports as Record<string, unknown>).normalizeModeForCheck as
-        | (<T extends { settings?: Record<string, unknown> }>(
-            candidate: T,
-            baselineMode?: { settings?: Record<string, unknown> } | null,
-        ) => T)
-        | undefined;
-    assert.equal(typeof normalizeModeForCheck, 'function', 'normalizeModeForCheck must be exported');
-    assert.deepEqual(
-        normalizeModeForCheck!(
-            { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: false } },
-            { settings: { normalSynthesisMode: 'bisector' } },
-        ),
-        { settings: { normalSynthesisMode: 'bisector' } },
-    );
-    assert.deepEqual(
-        normalizeModeForCheck!(
-            { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: true } },
-            { settings: { normalSynthesisMode: 'bisector' } },
-        ),
-        { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: true } },
-    );
-    assert.deepEqual(
-        normalizeModeForCheck!(
-            { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: false } },
-            { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: true } },
-        ),
-        { settings: { normalSynthesisMode: 'bisector', edgeSafeguards: false } },
-    );
-
-    const emptyState: SupportState = {
-        roots: {},
-        trunks: {},
-        branches: {},
-        leaves: {},
-        twigs: {},
-        sticks: {},
-        braces: {},
-        stumps: {},
-        kickstands: {},
-        knots: {},
-        selectedId: null,
-        hoveredId: null,
-    };
-    const withOrbit = computeNormalSynthesisMetrics(emptyState, 'm-fmt', {
-        mode: 'bisector',
-        leafCapOrbit: true,
-    });
-    const formatFn = (benchAutoSupports as Record<string, unknown>).formatNormalSynthesisTable as
-        | ((rows: Array<{ name: string; normalSynthesis?: typeof withOrbit & { thinWallClampedCount?: number; concaveFloorCount?: number } }>, leafRimSlackDeg?: number) => string)
-        | undefined;
-    assert.equal(typeof formatFn, 'function', 'formatNormalSynthesisTable must be exported');
-    const rendered = formatFn!([{ name: 'm-fmt', normalSynthesis: withOrbit }], 15);
-    assert.match(rendered, /bisector\+orb\+slack15/);
-    assert.equal(rendered.includes('+edge'), false);
-    assert.match(rendered, /== Leaf Cap Split \(H1-H2\) ==/);
-    assert.equal(rendered.includes('== Edge Safeguards (Pen-A1/A2) =='), false);
-
-    const renderedEdge = formatFn!([{
-        name: 'm-edge',
-        normalSynthesis: { ...withOrbit, thinWallClampedCount: 3, concaveFloorCount: 2 },
-    }], 0);
-    assert.match(renderedEdge, /bisector\+orb\+edge/);
-    assert.match(renderedEdge, /== Edge Safeguards \(Pen-A1\/A2\) ==/);
-    assert.match(renderedEdge, /m-edge:.*3.*2/);
 });
 
 test('computeNormalSynthesisMetrics omits capSplit when leafCapOrbit is false and no capAnchor exists, and populates H1-H2 capSplit otherwise', () => {

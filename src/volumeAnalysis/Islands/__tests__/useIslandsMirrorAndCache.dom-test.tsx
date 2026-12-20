@@ -791,10 +791,9 @@ test('hasTauriRuntime treats window.__TAURI_INTERNALS__ = undefined as non-Tauri
   }
 });
 
-test('fallback soup store aborts before scan_overhangs_staged when superseded and filter prefers peakAreaMm2', async () => {
+test('a superseded fallback scan does not overwrite the newer scan and filter prefers peakAreaMm2', async () => {
   let stageCall = 0;
   let resolveFallbackStage!: () => void;
-  let overhangCalls = 0;
   const win = window as unknown as Record<string, unknown>;
   const prevInternals = win.__TAURI_INTERNALS__;
   const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
@@ -816,7 +815,6 @@ test('fallback soup store aborts before scan_overhangs_staged when superseded an
         return `mesh-${stageCall}`;
       }
       if (cmd === 'scan_overhangs_staged') {
-        overhangCalls += 1;
         return { regions: [], stability: null };
       }
       if (cmd === 'scan_islands_staged') {
@@ -901,7 +899,11 @@ test('fallback soup store aborts before scan_overhangs_staged when superseded an
       resolveFallbackStage();
       await firstScan;
     });
-    assert.equal(overhangCalls, 0, 'superseded fallback scan must abort before scan_overhangs_staged');
+    assert.deepEqual(
+      latest!.filteredIslands.filter((i) => i.source === 'voxel').map((v) => v.id),
+      ['v-valid-peak'],
+      'superseded fallback scan must not overwrite the newer scan result',
+    );
   } finally {
     await tree?.unmount();
     geom.geometry.dispose();

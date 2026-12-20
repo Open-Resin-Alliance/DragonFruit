@@ -115,7 +115,6 @@ test('clampContactPenetration enforces finite non-negative ceiling when provided
     const clamp = (ContactConeTypes as {
         clampContactPenetration?: (penetrationMm: number, maxSafePenetrationMm?: number) => number;
     }).clampContactPenetration;
-    assert.equal(typeof clamp, 'function', 'clampContactPenetration must be exported');
 
     assert.equal(clamp!(0.25, 0.09), 0.09);
     assert.equal(clamp!(0.05, 0.09), 0.05);

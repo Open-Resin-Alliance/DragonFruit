@@ -17,6 +17,11 @@ import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { draftAddEntity, draftAddPrimitive } from '../autoSupport/supportDraft';
 import * as autoPlace from '../autoSupport/autoPlace';
 import type { FanShaftPoint } from '../autoSupport/autoPlace';
+import {
+    leafConeCrossesSupports,
+    rehostLongLeavesToCloserHosts,
+    resolveCrossOrphansUncapped,
+} from '../autoSupport/leafConsolidation';
 import type { SupportState } from '../types';
 import { corpusEntry } from '../../../scripts/bench-auto-support-corpus';
 import * as benchAutoSupports from '../../../scripts/bench-auto-supports';
@@ -190,7 +195,6 @@ test('4C-1: countAttachmentsOnHost counts actual hosted leaves + branches across
     const countAttachmentsOnHost = (autoPlace as Record<string, unknown>).countAttachmentsOnHost as
         | ((hostTypeId: 'trunk' | 'branch', hostId: string, draft: SupportState) => number)
         | undefined;
-    assert.equal(typeof countAttachmentsOnHost, 'function', 'countAttachmentsOnHost must be exported');
 
     const draft = trunkDraft('t1', 0, 0, 1, 20);
     // Shared knot hosting 3 leaves
@@ -267,7 +271,6 @@ test('4C-1: computeLeafSpanMetrics returns 0 on empty draft and exact p90/max/co
     const computeLeafSpanMetrics = (benchAutoSupports as Record<string, unknown>).computeLeafSpanMetrics as
         | ((support: SupportState) => { leafSpanP90Mm: number; leafSpanMaxMm: number; longLeavesOver35Mm: number })
         | undefined;
-    assert.equal(typeof computeLeafSpanMetrics, 'function', 'computeLeafSpanMetrics must be exported');
 
     assert.deepEqual(computeLeafSpanMetrics!(emptyDraft()), {
         leafSpanP90Mm: 0,
@@ -475,10 +478,8 @@ test('4C-2: tapered-frustum leafConeCrossesSupports catches thick cone body clip
 
     // Legacy 0.25 cylinder missed (0.25 + 0.60 = 0.85 < 0.95).
     // Tapered frustum (r_base=0.60, r_tip=0.14): at midpoint u=0.5, r(0.5)+0.05 = 0.42 => 0.42+0.60 = 1.02 > 0.95!
-    const lcMod = await import('../autoSupport/leafConsolidation').catch(() => null);
-    assert.ok(lcMod && typeof lcMod.leafConeCrossesSupports === 'function', 'leafConsolidation.leafConeCrossesSupports must exist');
     assert.equal(
-        lcMod.leafConeCrossesSupports(
+        leafConeCrossesSupports(
             { x: 0, y: 0, z: 10 },
             { x: 4.0, y: 0, z: 14 },
             0.60,
@@ -629,12 +630,6 @@ test('4C-3: omitted hostOrder on fanLeafToHost stays steepest and symmetric grid
 
 test('4C-3: rehostLongLeavesToCloserHosts shortens >= 0.5 mm onto closer trunk, preserves shared knots, removes solo knots, and syncs host diameter', async () => {
     setSettings(createDefaultSettings());
-    const lcMod = await import('../autoSupport/leafConsolidation') as Record<string, unknown>;
-    const rehostLongLeavesToCloserHosts = lcMod.rehostLongLeavesToCloserHosts as
-        | ((draft: SupportState, modelId: string, opts: Record<string, unknown>) => { draft: SupportState; rehostedCount: number })
-        | undefined;
-    assert.equal(typeof rehostLongLeavesToCloserHosts, 'function', 'rehostLongLeavesToCloserHosts must be exported');
-
     const draft = emptyDraft();
     for (const [id, x] of [['T-far', 0], ['T-near', 2.4]] as const) {
         draft.roots[`r-${id}`] = {
@@ -761,17 +756,6 @@ test('4C-3: rehostLongLeavesToCloserHosts shortens >= 0.5 mm onto closer trunk, 
 test('4C-3: resolveCrossOrphansUncapped repairs > 8 cross orphans (10 nearest + 1 standalone trunk + 1 blocked cull -> 0 cross remaining)', async () => {
     initializeBVH();
     setSettings(createDefaultSettings());
-    const lcMod = await import('../autoSupport/leafConsolidation') as Record<string, unknown>;
-    const resolveCrossOrphansUncapped = lcMod.resolveCrossOrphansUncapped as
-        | ((draft: SupportState, crossOrphans: Array<{ id: string; kind: 'leaf' | 'branch'; reason: 'cross'; hostId?: string; knotId?: string }>, opts: Record<string, unknown>) => {
-            draft: SupportState;
-            resolvedCount: number;
-            culledCount: number;
-            standaloneTrunkCount: number;
-        })
-        | undefined;
-    assert.equal(typeof resolveCrossOrphansUncapped, 'function', 'resolveCrossOrphansUncapped must be exported');
-
     const draft = emptyDraft();
     const addTrunk = (id: string, x: number, y: number, zTop = 20, dia = 1.2) => {
         draft.roots[`r-${id}`] = {
@@ -917,7 +901,6 @@ test('4C-3: resolveCrossOrphansUncapped repairs > 8 cross orphans (10 nearest + 
             next = draftAddEntity(next, 'trunk', built.trunk);
             return { draft: next, entityId: built.trunk.id };
         },
-        mesh: blockerMesh,
     });
 
     assert.ok(outcome.resolvedCount >= 11, `expected >= 11 resolved (10 nearest + 1 trunk), got ${outcome.resolvedCount}`);
@@ -1189,13 +1172,6 @@ test('4I2-4: fanLeafToHost with preResolvedTip on z=8 spike tip beneath z=10/z=2
 
 test('4I2-4: resolveCrossOrphansUncapped cascade-deletes branch brace, peer knot, kickstand, kickstand root, and segment knots with 0 dangling refs', async () => {
     setSettings(createDefaultSettings());
-    const lcMod = await import('../autoSupport/leafConsolidation') as Record<string, unknown>;
-    const resolveCrossOrphansUncapped = lcMod.resolveCrossOrphansUncapped as (
-        draft: SupportState,
-        crossOrphans: Array<{ id: string; kind: 'leaf' | 'branch'; reason: string; hostId?: string; knotId?: string }>,
-        opts: Record<string, unknown>,
-    ) => { draft: SupportState; resolvedCount: number; culledCount: number; standaloneTrunkCount: number };
-
     const draft = emptyDraft();
     const addTrunk = (id: string, x: number, y: number) => {
         draft.roots[`r-${id}`] = {
@@ -2017,9 +1993,6 @@ test('4I2-4: Phase 4 post-cull re-closure recovers uncovered non-start islands h
 
 test('4I3-4: buildTaperPathIndex / leafConeCrossesSupports avoids draft.sticks and draft.kickstands taper envelopes', async () => {
     setSettings(createDefaultSettings());
-    const lcMod = await import('../autoSupport/leafConsolidation');
-    const leafConeCrossesSupports = lcMod.leafConeCrossesSupports;
-
     // 1) draft.sticks: shaft + tapered contact cones
     const stickDraft = trunkDraft('T1', 0, 0, 0, 20, 1.0);
     stickDraft.sticks['st-1'] = {
