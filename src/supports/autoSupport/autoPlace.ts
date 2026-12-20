@@ -45,6 +45,7 @@ import {
     type ResolvedIslandPlacementPolicy,
 } from './settings';
 import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount, TIP_CONTACT_MIN_SHAFT_RATIO } from './parameterSizing';
+import { attachModelSupportsToLattice, createLatticeScaffoldForModel, type LatticeStructureMode } from './lattice';
 import {
     candidateFromIsland,
     generateCandidates,
@@ -5767,11 +5768,18 @@ function computeCoverageAnalyticsSnapshot(
         ? collectContactPositions(currentDraft, modelId, spikeTwigExclude)
         : collectContactPositions(currentDraft, modelId);
 
+    const overhangParentIds = new Set(islands.filter((i) => i.source === 'overhang').map((i) => i.id));
+    const duplicateIds = new Set(
+        islands
+            .filter((i) => i.coveredByOverhangId !== undefined && overhangParentIds.has(i.coveredByOverhangId))
+            .map((i) => i.id),
+    );
     let coveredArea = 0;
     let totalArea = 0;
+    let accountedCount = 0;
+    let accountedCoveredCount = 0;
     for (const island of islands) {
         const area = island.areaMm2 ?? 0;
-        totalArea += area;
         const tipsForIsland = (island.source === 'overhang' || island.coveredByOverhangId !== undefined || island.startIsland === true)
             ? nonSpikeTwigAnalyticsTips
             : allTips;
@@ -5800,12 +5808,16 @@ function computeCoverageAnalyticsSnapshot(
             }
             fraction = hit ? 1 : 0;
         }
-        coveredArea += area * fraction;
         if (fraction >= 0.9) supportedIds.add(island.id);
+        if (duplicateIds.has(island.id)) continue;
+        accountedCount += 1;
+        totalArea += area;
+        coveredArea += area * fraction;
+        if (fraction >= 0.9) accountedCoveredCount += 1;
     }
     return {
-        islandsCovered: supportedIds.size,
-        islandsUncovered: islands.length - supportedIds.size,
+        islandsCovered: accountedCoveredCount,
+        islandsUncovered: accountedCount - accountedCoveredCount,
         areaCoverage: totalArea > 0 ? coveredArea / totalArea : 0,
         supportedIds,
         coveredArea,
@@ -6578,6 +6590,9 @@ export function mergeNearbyTrunkRoots(
         for (let j = i + 1; j < current.length; j++) {
             const b = current[j];
             if (b.origin === NEAR_PLATE_ORIGIN) continue;
+            // Two grid pillars are independent columns; merging them is the
+            // same fan-collapse the gridPoint contract forbids during placement.
+            if (options.gridHostIds.has(a.id) && options.gridHostIds.has(b.id)) continue;
             const tb = tipOf(b);
             if (!ta || !tb) continue;
             const ra = rootPos(a);
@@ -8284,30 +8299,11 @@ export function classifyBakedInteriorIslands(
 }
 
 function resolveEffectiveGrid(
-    autoSettings: AutoSupportSettings,
+    _autoSettings: AutoSupportSettings,
     liveGrid: ReturnType<typeof getSettings>['grid'],
 ): ReturnType<typeof getSettings>['grid'] {
-    if (autoSettings.structureStyle === 'lattice') {
-        return {
-            ...liveGrid,
-            enabled: true,
-            spacingMm: autoSettings.latticeSpacingMm,
-        };
-    }
-    if (autoSettings.structureStyle === 'hybrid') {
-        const hybridCanopyAngleFromVert = Math.min(
-            OFF_GRID_MAX_MEMBER_ANGLE_FROM_VERTICAL_DEG,
-            autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-        );
-        const hybridMinRiseDeg = Math.max(45, 90 - hybridCanopyAngleFromVert);
-        return {
-            ...liveGrid,
-            enabled: true,
-            spacingMm: autoSettings.latticeSpacingMm,
-            minBranchAngleDeg: Math.min(liveGrid.minBranchAngleDeg, hybridMinRiseDeg),
-            minRoutedTrunkAngleDeg: Math.min(liveGrid.minRoutedTrunkAngleDeg, 45),
-        };
-    }
+    // Auto-support always owns its contact placement; the build lattice is its
+    // own generated structure, not a forced world-grid support tree.
     return {
         ...liveGrid,
         enabled: false,
@@ -8356,9 +8352,11 @@ export function computeAutoSupportPlan(
         leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
     });
     const effectiveGrid = resolveEffectiveGrid(autoSettings, appSettings.grid);
-    const isLatticeStyle = autoSettings.structureStyle === 'lattice';
-    const isHybridStyle = autoSettings.structureStyle === 'hybrid';
-    const usesLatticeBase = isLatticeStyle || isHybridStyle;
+    const latticeScaffoldMode: LatticeStructureMode | null =
+        autoSettings.structureStyle === 'hybrid' || autoSettings.structureStyle === 'lattice'
+            ? autoSettings.structureStyle
+            : null;
+    let latticeBraceMaxZ: number | undefined;
     return withScopedGridSettings(effectiveGrid, () => {
     const synthesisOpts = buildPlacementNormalSynthesisOptions(
         effective.mode,
@@ -8625,6 +8623,14 @@ export function computeAutoSupportPlan(
     }
     const intentionallyUncoveredIds = new Set<string>(policySuppressedIds);
     const islandsToCover = baseIslandsToCover.filter((i) => !policySuppressedIds.has(i.id));
+    const selectedOverhangIds = new Set(
+        islandsToCover.filter((i) => i.source === 'overhang').map((i) => i.id),
+    );
+    const coveredBySelectedOverhangIds = new Set(
+        islandsToCover
+            .filter((i) => i.coveredByOverhangId !== undefined && selectedOverhangIds.has(i.coveredByOverhangId))
+            .map((i) => i.id),
+    );
 
     const overhangBackingIslands = islandsToCover.filter((i) => i.source === 'overhang');
     const startIds = new Set(islands.filter((i) => i.startIsland).map((i) => i.id));
@@ -8646,7 +8652,11 @@ export function computeAutoSupportPlan(
     timingStart('candidates');
 
     let candidates = generateCandidates(
-        islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
+        islandsToCover.filter(
+            (i) =>
+                !skippedMicroIds.has(i.id)
+                && !(coveredBySelectedOverhangIds.has(i.id) && i.source === 'voxel'),
+        ),
         autoSettings,
         {
             mesh: resolvedMesh,
@@ -8665,7 +8675,15 @@ export function computeAutoSupportPlan(
     // will not (see the placement gate below).
     let stabilizationAnchors = 0;
     if (autoSettings.stabilizationEnabled !== false && resolvedMesh) {
-        const anchors = computeStabilizationAnchors(resolvedMesh, { hasRaft, toppleCoverageNeeded, poseStability });
+        const anchors = computeStabilizationAnchors(resolvedMesh, {
+            hasRaft,
+            toppleCoverageNeeded,
+            poseStability,
+            // Auto-placement supports the model at its own lowest geometry, even
+            // when it is lifted above the plate; its lowest face is the base the
+            // support forest bears against.
+            assumeDroppedToPlate: true,
+        });
         const STAB_COVERED_RADIUS_SQ = 9.0; // 3.0 mm
         const uncoveredAnchors = candidates.length > 0
             ? anchors.filter((a) => !candidates.some((c) => {
@@ -8697,7 +8715,7 @@ export function computeAutoSupportPlan(
     // only, small patches stay on the single-candidate path below. A
     // generation failure must not kill the whole run — fall back to the
     // region's single candidate.
-    const candidateWorldGrid = isLatticeStyle ? effectiveGrid : { ...effectiveGrid, enabled: false };
+    const candidateWorldGrid = { ...effectiveGrid, enabled: false };
     const overhangIslands = islandsToCover.filter((i) => i.source === 'overhang');
     // Class-2 force-augmented surfaces: self-supporting steep flats are never
     // formation targets, but an over-budget cell may have no closer down-facing
@@ -8719,7 +8737,7 @@ export function computeAutoSupportPlan(
                 poseStability?.thicknessMm ?? 0,
                 modelMinZ,
                 baseWindowMm,
-                islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
+                islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && !coveredBySelectedOverhangIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
                 candidateWorldGrid,
                 microAttractors,
                 claimedMicroIds,
@@ -8742,7 +8760,7 @@ export function computeAutoSupportPlan(
     let reinforcementPoints = 0;
     if (autoSettings.minimaReinforcementEnabled !== false && resolvedMesh) {
         const points = computeMinimaReinforcementPoints(
-            islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
+            islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && !coveredBySelectedOverhangIds.has(i.id)),
             resolvedMesh,
             autoSettings,
             {
@@ -8895,7 +8913,6 @@ export function computeAutoSupportPlan(
                 profile: toppleProfile,
                 cavityMesh,
                 supportStrengthMpa,
-                gridConfig: isLatticeStyle ? { enabled: true, spacingMm: effectiveGrid.spacingMm } : undefined,
             },
         );
         candidates = tractionResult.candidates;
@@ -8998,7 +9015,7 @@ export function computeAutoSupportPlan(
     const gridEnabled = effectiveGrid?.enabled;
     console.log(LOG_PREFIX,
         `Structure style: ${autoSettings.structureStyle}` +
-        (usesLatticeBase ? ` (${autoSettings.latticeSpacingMm}mm lattice)` : ' (organic tree)'));
+        (latticeScaffoldMode ? ` (${autoSettings.latticeSpacingMm}mm scaffold)` : ' (organic tree)'));
 
     // ── Model sizing context (mesh volume/extent for the sizing terms) ──
     let modelCtx: ModelSizingContext | undefined;
@@ -9252,10 +9269,8 @@ export function computeAutoSupportPlan(
     // trunk anchors, clustered members, and vertically occluded contacts.
     // Placing ALL trunk anchors first builds a sparse, well-spaced skeleton
     // before any leaves or branches are attached.
-    const synthesisGridConfig: TreeSynthesisGridConfig | undefined = usesLatticeBase
-        ? { enabled: true, spacingMm: effectiveGrid.spacingMm }
-        : undefined;
-    const synthesisMaxAngleDeg = memberMaxAngleFromVerticalDeg(isLatticeStyle);
+    const synthesisGridConfig: TreeSynthesisGridConfig | undefined = undefined;
+    const synthesisMaxAngleDeg = memberMaxAngleFromVerticalDeg(false);
 
     // Pre-Phase-2 selective G1-G4 Spike Auto-Twig routing (`Q8(a)`):
     // Body-proximal spikes partition into Pass 2b `spikeTwigQueue` before
@@ -9373,19 +9388,13 @@ export function computeAutoSupportPlan(
 
     const treePlan = synthesizeTreeClusters(clusterCandidates, {
         maxAngleFromVerticalDeg: synthesisMaxAngleDeg,
-        maxReachMm: isLatticeStyle
-            ? Math.max(GRID_HOST_FAN_RADIUS_MM, effectiveGrid.spacingMm * 1.15)
-            : isHybridStyle
-                ? Math.max(dynamicFanReachMm, effectiveGrid.spacingMm * 1.15)
-                : dynamicFanReachMm,
-        maxAttachmentsPerTrunk: usesLatticeBase
-            ? autoSettings.maxAttachmentsPerTrunk
-            : Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
+        maxReachMm: dynamicFanReachMm,
+        maxAttachmentsPerTrunk: Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
         minTrunkSpacingMm: MIN_TRUNK_SPACING_MM,
         shaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm,
         grid: synthesisGridConfig,
-        preserveLatticeNodes: isLatticeStyle,
-        allowTwoLevelCrowns: !isLatticeStyle,
+        preserveLatticeNodes: false,
+        allowTwoLevelCrowns: true,
         mesh: resolvedMesh ?? undefined,
     });
 
@@ -9529,22 +9538,18 @@ export function computeAutoSupportPlan(
     // (trying their assigned cluster trunk first, then any clear skeleton host)
     // instead of spawning redundant standalone trunks.
     let clusterSkeletonPool: FanShaftPoint[] | null = null;
-    const clusterFanRadiusMm = isHybridStyle
-        ? Math.max(dynamicFanReachMm, effectiveGrid.spacingMm * 1.15)
-        : dynamicFanReachMm;
+    const clusterFanRadiusMm = dynamicFanReachMm;
     const clusterFanMaxAngleDeg = Math.min(
         autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
         synthesisMaxAngleDeg,
     );
-    const clusterMaxAttachments = isHybridStyle
-        ? autoSettings.maxAttachmentsPerTrunk
-        : Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk);
+    const clusterMaxAttachments = Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk);
     for (const { candidate, preferredAnchorId } of treePlan.clusteredMembers) {
         tickProgress();
         const anchorsMayAttach = candidate.source !== 'stabilization'
             || autoSettings.debugSkipAutoBracing !== true;
 
-        if (!isLatticeStyle && anchorsMayAttach && !candidate.interior) {
+        if (anchorsMayAttach && !candidate.interior) {
             if (!clusterSkeletonPool) clusterSkeletonPool = collectFanShaftPoints(draft);
             const preferredHostId = anchorHostIdByCandidateId.get(preferredAnchorId);
             const targetPool = preferredHostId
@@ -10027,15 +10032,10 @@ export function computeAutoSupportPlan(
     const configuredFanAngleDeg = autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG;
     const conFanMaxAngleDeg = Math.min(
         configuredFanAngleDeg,
-        memberMaxAngleFromVerticalDeg(isLatticeStyle),
+        memberMaxAngleFromVerticalDeg(false),
     );
     let consolidated = 0;
-    const worldGridSpacingMm = usesLatticeBase ? effectiveGrid.spacingMm : 0;
-    const conEffectiveRadiusMm = isLatticeStyle
-        ? Math.min(conFanRadiusMm, Math.max(1.25, worldGridSpacingMm * 1.25))
-        : isHybridStyle
-            ? Math.max(conFanRadiusMm, worldGridSpacingMm * 1.15)
-            : conFanRadiusMm;
+    const conEffectiveRadiusMm = conFanRadiusMm;
     // Reused per attempt: the pillar being converted is the host that must not
     // be offered or crossed. Hosts converted earlier are already gone from the
     // draft, so their samples are skipped by the model lookup.
@@ -10052,40 +10052,21 @@ export function computeAutoSupportPlan(
             // Only this model's hosts are ours to convert (and to delete --
             // the conversion replaces the pillar with a leaf of ours).
             if (entity.modelId !== modelId) continue;
-            // Convertible: ring + grid infill, coverage fill, and
-            // sub-threshold overhang singles — the overhang forest reads as
-            // TREES: neighbouring pillars fan into each other so supports
-            // release in chunks (one plate contact per chunk). Chunk size is
-            // bounded by the declared attachment cap; stumps (near-plate) and
-            // island hosts are never converted.
-            //
-            // Reinforcement pillars are the exception among non-overhang
-            // hosts, and the reason the convertibility flag exists: a minima's
-            // ring is one to six contacts 2.5mm apart, the closest neighbours
-            // in the forest, so a crown of pillars becomes a crown of leaves
-            // on the pillar it rings. Read through the origin, never by id.
+            // Density-grid and coverage-fill pillars are independent columns
+            // by contract (`CandidatePoint.gridPoint`): converting them into
+            // fans destroys the flat lattice and turns a flat underside into a
+            // bush of angled branches. Only sub-threshold overhang singles and
+            // reinforcement rings may consolidate into a nearby host.
             const originKind = hostOriginById.get(hostId);
-            const isDensityGridHost = originKind === 'gridInfill'
-                || originKind === 'coverageFill'
-                || gridHostIds.has(hostId);
-            const hostRootId = (entity as { rootId?: string }).rootId;
-            const hostRootPos = hostRootId ? draft.roots[hostRootId]?.transform.pos : undefined;
-            const isHostOnWorldLattice = Boolean(
-                usesLatticeBase && isDensityGridHost && hostRootPos && isPosOnWorldLattice(hostRootPos, worldGridSpacingMm),
-            );
-            const isConvertible = !isHostOnWorldLattice
-                && isOriginConvertibleToTree(entity.origin)
-                && (originKind === 'gridInfill'
-                    || originKind === 'coverageFill'
-                    || entity.origin === 'standalone'
+            if (originKind === 'gridInfill' || originKind === 'coverageFill' || gridHostIds.has(hostId)) {
+                continue;
+            }
+            const isConvertible = isOriginConvertibleToTree(entity.origin)
+                && (entity.origin === 'standalone'
                     || entity.origin === 'reinforcement');
             if (!isConvertible) continue;
-            const hostConRadiusMm = isDensityGridHost
-                ? (usesLatticeBase ? conEffectiveRadiusMm : dynamicFanReachMm)
-                : conEffectiveRadiusMm;
-            const hostMaxChunk = isDensityGridHost
-                ? Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk)
-                : Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
+            const hostConRadiusMm = conEffectiveRadiusMm;
+            const hostMaxChunk = Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
             if (countAttachmentsOnHost(hostTypeId, hostId, draft) > 0) continue;
             const tip = entity.contactCone?.pos;
             if (!tip) continue;
@@ -10282,6 +10263,7 @@ export function computeAutoSupportPlan(
             && !island.interior
             && !policySuppressedIds.has(island.id)
             && !skippedMicroIds.has(island.id)
+            && !coveredBySelectedOverhangIds.has(island.id)
             && (island.startIsland === true
                 || island.source === 'minima'
                 || island.class === 'intersection'
@@ -10349,11 +10331,10 @@ export function computeAutoSupportPlan(
                     coverageTarget = 1.0;
                     countFloor = 1;
                 } else {
-                    // The main density pass honours the user's coverage target;
-                    // this is the final closure and a visibly uncovered island
-                    // reads as a bug no matter what the percentage says. Cover
-                    // the remaining footprint completely.
-                    coverageTarget = 1.0;
+                    // Final closure honors the configured coverage target; forcing
+                    // 100% here added a second dense contact field around every
+                    // sub-millimetre gap left by an already-covered grid.
+                    coverageTarget = Math.min(1, Math.max(0.5, (autoSettings.coverageTargetPercent ?? 95) / 100));
                     const contacts = countIslandContacts(island, eligible, radius, resolvedMesh);
                     const coverage = island.contactVoxels && island.contactVoxels.count > 0
                         ? computeRegionCoverage(island, eligible, radius, resolvedMesh)
@@ -10668,7 +10649,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: false,
+                            gridPoint: !augmented,
                             tipDiameterMm: addTipDiaMm,
                         };
                         if (augmented) {
@@ -10770,7 +10751,7 @@ export function computeAutoSupportPlan(
                             islandAreaMm2: island?.areaMm2 ?? autoSettings.areaPerSupportMm2,
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
-                            gridPoint: false,
+                            gridPoint: !augmented,
                         };
                         if (augmented) {
                             preResolvedCandidates.add(candidate);
@@ -11161,7 +11142,7 @@ export function computeAutoSupportPlan(
         sizingDebug,
     };
     console.log(LOG_PREFIX,
-        `Coverage: ${analytics.islandsCovered}/${islands.length} islands (${(analytics.areaCoverage * 100).toFixed(0)}% of area). ` +
+        `Coverage: ${analytics.islandsCovered}/${analytics.islandsCovered + analytics.islandsUncovered} islands (${(analytics.areaCoverage * 100).toFixed(0)}% of area). ` +
         `${analytics.islandsUncovered} islands uncovered.`);
 
     timingEnd('analytics');
@@ -11200,7 +11181,12 @@ export function computeAutoSupportPlan(
         // the raw island list bypassed that gate and stuck leaves onto the
         // steep side of a part, where the contact resists nothing.
         for (const island of islandsToCover) {
-            if (intentionallyUncoveredIds.has(island.id) || skippedMicroIds.has(island.id) || supportedIds.has(island.id)) {
+            if (
+                intentionallyUncoveredIds.has(island.id)
+                || skippedMicroIds.has(island.id)
+                || coveredBySelectedOverhangIds.has(island.id)
+                || supportedIds.has(island.id)
+            ) {
                 continue;
             }
             // An internal contact may not fan to an exterior host; its only
@@ -11653,11 +11639,10 @@ export function computeAutoSupportPlan(
                 maxAttachments: autoSettings.maxAttachmentsPerTrunk ?? 12,
                 maxAngleDeg: Math.min(
                     autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-                    memberMaxAngleFromVerticalDeg(isLatticeStyle),
+                    memberMaxAngleFromVerticalDeg(false),
                 ),
                 fanRadiusMm: Math.max(MIN_LEAF_FAN_RADIUS_MM, autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM),
                 gridHostFanRadiusMm: GRID_HOST_FAN_RADIUS_MM,
-                worldGridSpacingMm: usesLatticeBase ? effectiveGrid.spacingMm : undefined,
                 autoSettings,
                 tipIndex,
             });
@@ -12472,6 +12457,7 @@ export function computeAutoSupportPlan(
                                         isl.startIsland === true
                                         && !isl.interior
                                         && !isl.grounded
+                                        && !coveredBySelectedOverhangIds.has(isl.id)
                                         && startFootprintAreaMm2(isl) >= minClosureAreaMm2,
                                 );
                                 for (const island of postCullStarts) {
@@ -12800,6 +12786,34 @@ export function computeAutoSupportPlan(
 
             timingEnd('resize');
     reportPhase('Resizing supports', 1, 1);
+
+            if (latticeScaffoldMode) {
+                const band = activeSizingBand(autoSettings);
+                const scaffold = createLatticeScaffoldForModel({
+                    modelId,
+                    mode: latticeScaffoldMode,
+                    islands: islandsToCover,
+                    band,
+                    bracing: autoSettings.bracing,
+                    latticeSpacingMm: autoSettings.latticeSpacingMm,
+                    mesh: resolvedMesh,
+                });
+                if (scaffold) {
+                    const attached = attachModelSupportsToLattice(draft, scaffold, modelId, band);
+                    if (attached.scaffold) {
+                        draft = attached.draft;
+                        changed = true;
+                        latticeBraceMaxZ = scaffold.bounds.maxZ;
+                        console.log(LOG_PREFIX,
+                            `Lattice ${latticeScaffoldMode}: ${scaffold.columns.length} columns, `
+                            + `${attached.convertedContacts} leaders, ${attached.fallbackContacts} fallbacks`);
+                    } else {
+                        console.log(LOG_PREFIX,
+                            `Lattice ${latticeScaffoldMode} skipped: ${attached.skippedReason ?? 'not attached'}`);
+                    }
+                }
+            }
+
             reportPhase('Compiling report', 0, 1);
     timingStart('report');
 
@@ -12829,13 +12843,21 @@ export function computeAutoSupportPlan(
                 areaCoverage: finalCoverage.areaCoverage,
             };
             const forestReport = buildForestReport(draft, forestLedger, modelId);
+            const overhangParentIds = new Set(
+                islands.filter((island) => island.source === 'overhang').map((island) => island.id),
+            );
+            const accountedIslands = islands.filter(
+                (island) =>
+                    island.coveredByOverhangId === undefined
+                    || !overhangParentIds.has(island.coveredByOverhangId),
+            );
             const bySource = { voxel: 0, minima: 0, intersection: 0, overhang: 0 };
-            for (const island of islands) {
+            for (const island of accountedIslands) {
                 (bySource as Record<string, number>)[island.source] = ((bySource as Record<string, number>)[island.source] ?? 0) + 1;
             }
-            const scanTotalAreaMm2 = islands.reduce((sum, island) => sum + (island.areaMm2 ?? 0), 0);
+            const scanTotalAreaMm2 = accountedIslands.reduce((sum, island) => sum + (island.areaMm2 ?? 0), 0);
             forestReport.scan = {
-                islands: islands.length,
+                islands: accountedIslands.length,
                 bySource,
                 overhangRegions: overhangIslands.length,
                 anchorClusters: 0,
@@ -12998,24 +13020,32 @@ export function computeAutoSupportPlan(
     // 5. Auto-bracing (draft-only, folded into the plan)
     // ------------------------------------------------------------------
 
-    const autoBracingEnabled = (autoSettings.bracing?.enabled ?? true) && !autoSettings.debugSkipAutoBracing;
+    const autoBracingEnabled = (autoSettings.bracing?.enabled ?? true)
+        && !autoSettings.debugSkipAutoBracing;
     const baseAutoBracing = toAutoBracingSettings(autoSettings.bracing);
-    const effectiveAutoBracing = usesLatticeBase
+    // One bracing engine for every structure style. A lattice post may be one
+    // cell wider than the tree-oriented max span, so the shared brace span is
+    // widened to at least the lattice spacing; pattern, heights, diameter and
+    // removal all stay the regular auto-bracing settings.
+    const effectiveAutoBracing = latticeScaffoldMode
         ? {
             ...baseAutoBracing,
             maxBraceLengthMm: Math.min(50, Math.max(baseAutoBracing.maxBraceLengthMm, autoSettings.latticeSpacingMm * 1.05)),
         }
         : baseAutoBracing;
-    const bracingGrid = usesLatticeBase
-        ? { enabled: true, spacingMm: autoSettings.latticeSpacingMm }
-        : { enabled: false, spacingMm: effectiveGrid.spacingMm };
+    const bracingGrid = { enabled: false, spacingMm: effectiveGrid.spacingMm };
+    const latticeBraceOptions = latticeBraceMaxZ !== undefined ? { braceMaxZ: latticeBraceMaxZ } : {};
 
     if (changed && autoBracingEnabled) {
         console.log(LOG_PREFIX, 'Running auto-brace...');
         try {
             perfMark('bracing:auto');
             // C1: Phase 5 stress struts intentionally co-locate without tipIndex rejection
-            const braceResult = buildAutoBracedSnapshot(draft, effectiveAutoBracing, { modelId, grid: bracingGrid });
+            const braceResult = buildAutoBracedSnapshot(
+                draft,
+                effectiveAutoBracing,
+                { modelId, grid: bracingGrid, ...latticeBraceOptions },
+            );
             perfMeasure('bracing:auto', 'bracing:auto');
             draft = braceResult.snapshot;
             console.log(LOG_PREFIX,
@@ -13114,8 +13144,8 @@ export function computeAutoSupportPlan(
                                             resolvedMesh: resolvedMesh ?? undefined,
                                             autoSettings,
                                             modelCtx,
-                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(isLatticeStyle),
-                                            gridEnabled: isLatticeStyle,
+                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(false),
+                                            gridEnabled: false,
                                             cavityTester,
                                         },
                                     );
@@ -13190,7 +13220,7 @@ export function computeAutoSupportPlan(
                         const rebraced = buildAutoBracedSnapshot(
                             draft,
                             { ...autoBracingSettings, removeExistingBracing: false },
-                            { modelId, grid: bracingGrid },
+                            { modelId, grid: bracingGrid, ...latticeBraceOptions },
                         );
                         if (rebraced.generatedBraceCount > 0) {
                             draft = rebraced.snapshot;
@@ -13209,6 +13239,7 @@ export function computeAutoSupportPlan(
                             requests,
                             autoBracingSettings,
                             new Set([modelId]),
+                            latticeBraceMaxZ,
                         );
                         if (braced.added > 0) {
                             draft = braced.snapshot;
@@ -13879,7 +13910,7 @@ export function computeAutoSupportPlan(
     console.log(LOG_PREFIX,
         `Placed ${SUPPORT_TYPES.map((d) => `${placed[d.id]} ${d.label.toLowerCase()}`).join(', ')}. ` +
         `${rejectedCount} rejected. ` +
-        `Coverage: ${analytics.islandsCovered}/${islands.length} islands ` +
+        `Coverage: ${analytics.islandsCovered}/${analytics.islandsCovered + analytics.islandsUncovered} islands ` +
         `(${(analytics.areaCoverage * 100).toFixed(0)}%).`);
 
     return {

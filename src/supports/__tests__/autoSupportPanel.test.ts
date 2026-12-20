@@ -748,18 +748,24 @@ test('Detection shows Island Coverage regimes and disables the slider under All 
   assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');
 });
 
-test('Lattice Spacing and Quick Spacing are hidden for tree and shown for hybrid/lattice', () => {
+test('hybrid and full lattice are parked: disabled, marked Coming Soon, and their controls stay hidden', () => {
   const base = getSettings().autoSupport;
-
   const treeHtml = renderBody({ ...base, structureStyle: 'tree' }, { initialTab: 'structure' as never });
   assert.ok(!treeHtml.includes('Lattice Spacing'), 'tree mode must hide Lattice Spacing');
   assert.ok(!treeHtml.includes('Quick Spacing'), 'tree mode must hide Quick Spacing');
+  assert.equal((treeHtml.match(/Coming Soon!/g) ?? []).length, 2, 'both parked options carry a Coming Soon chip');
 
   for (const style of ['hybrid', 'lattice'] as const) {
     const html = renderBody({ ...base, structureStyle: style, latticeSpacingMm: 5 }, { initialTab: 'structure' as never });
-    assert.ok(html.includes('Lattice Spacing'), `${style} mode must show Lattice Spacing`);
-    assert.ok(html.includes('Quick Spacing'), `${style} mode must show Quick Spacing`);
-    assert.ok(html.includes('aria-pressed="true"'), `${style} mode must highlight active quick spacing preset`);
+    assert.ok(!html.includes('Lattice Spacing'), `${style} parked mode must hide Lattice Spacing`);
+    assert.ok(!html.includes('Quick Spacing'), `${style} parked mode must hide Quick Spacing`);
+    assert.equal((html.match(/Coming Soon!/g) ?? []).length, 2, 'parked options keep their Coming Soon chips');
+    const radios = html.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
+    assert.equal(radios.length, 3, 'three structure style cards render');
+    assert.doesNotMatch(radios[0], /\sdisabled=""/, 'tree stays selectable');
+    assert.match(radios[0], /aria-checked="true"/, 'a stale parked style falls back to Tree visually');
+    assert.match(radios[1], /\sdisabled=""/, 'hybrid is disabled');
+    assert.match(radios[2], /\sdisabled=""/, 'lattice is disabled');
   }
 });
 

@@ -524,7 +524,7 @@ test('4C-2: tapered-frustum leafConeCrossesSupports catches thick cone body clip
 // 4C-3 Tests
 // ---------------------------------------------------------------------------
 
-test('4C-3: omitted hostOrder on fanLeafToHost stays steepest and symmetric gridHostFanRadiusMm admits <= 5.0 mm grid consolidation', () => {
+test('4C-3: omitted hostOrder stays steepest and lattice style keeps grid posts and contact columns independent', () => {
     setSettings(createDefaultSettings());
 
     // 1. Default omitted hostOrder stays 'steepest' (fanHost.test.ts:325 compat).
@@ -613,15 +613,27 @@ test('4C-3: omitted hostOrder on fanLeafToHost stays steepest and symmetric grid
             undefined,
             ceilingMesh,
         );
-        assert.ok(plan, 'grid consolidation plan computed');
+        assert.ok(plan, 'lattice plan computed');
         const gridRoots = Object.values(plan.support.trunks).map((t) => plan.support.roots[t.rootId]?.transform.pos);
         assert.ok(
-            gridRoots.some((p) => p && Math.hypot(p.x - 0, p.y - 0) < 0.05),
-            'world-lattice column at (0,0) preserved per 4R-7',
+            gridRoots.some((p) => p && Math.hypot(p.x + 4, p.y) < 0.05),
+            'lattice grid post at (-4,0) keeps its own root',
         );
-        const hostedAt30 = [...Object.values(plan.support.leaves), ...Object.values(plan.support.branches)]
-            .some((m) => m.contactCone && Math.hypot(m.contactCone.pos.x - 3.0, m.contactCone.pos.y) < 0.3);
-        assert.equal(hostedAt30, true, 'convertible overhang 3.0 mm from grid host consolidates cleanly');
+        assert.ok(
+            gridRoots.some((p) => p && Math.hypot(p.x - 4, p.y) < 0.05),
+            'lattice grid post at (4,0) keeps its own root',
+        );
+        const contactColumns = Object.values(plan.support.trunks).filter((t) => t.contactCone);
+        assert.ok(contactColumns.length >= 10, `contacts become straight rooted columns (${contactColumns.length})`);
+        for (const column of contactColumns) {
+            const root = plan.support.roots[column.rootId];
+            const top = column.segments[column.segments.length - 1]?.topJoint?.pos;
+            assert.ok(root && top, 'contact column carries root and top joint');
+            assert.ok(Math.hypot(root.transform.pos.x - top.x, root.transform.pos.y - top.y) < 1e-6,
+                'contact column is vertical above its root');
+        }
+        assert.equal(Object.keys(plan.support.leaves).length, 0, 'grid posts never absorb contacts as fan leaves');
+        assert.equal(Object.keys(plan.support.branches).length, 0, 'grid posts never absorb contacts as routed branches');
     } finally {
         setModelMesh('m-4r7', null);
         setSettings(prev);

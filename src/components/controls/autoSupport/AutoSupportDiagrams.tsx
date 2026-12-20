@@ -54,6 +54,16 @@ function taperedStrutPath(xa: number, ya: number, wa: number, xb: number, yb: nu
   return `M ${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join(' L ')} Z`;
 }
 
+function contactConePath(
+  x: number,
+  tipY: number,
+  stemY: number,
+  baseHalfW = 1.45,
+  tipHalfW = 0.55,
+): string {
+  return `M ${x - baseHalfW} ${stemY} L ${x - tipHalfW} ${tipY} L ${x + tipHalfW} ${tipY} L ${x + baseHalfW} ${stemY} Z`;
+}
+
 function supportProfilePath(
   cx: number,
   topY: number,
@@ -700,12 +710,22 @@ export function FanEnvelopeSvg({
   leafFanMaxAngleDeg: number;
 }) {
   const cx = 140;
-  const baseY = 114;
-  const knotY = 74;
-  const topY = 26;
-  const reach = clamp(leafFanRadiusMm * 7.8, 22, 108);
+  const plateY = 120;
+  const undersideY = 40;
+  const knotY = 78;
+  const rise = knotY - undersideY;
+  const reach = clamp(leafFanRadiusMm * 7.8, 22, 104);
   const angleRad = (clamp(leafFanMaxAngleDeg, 20, 80) * Math.PI) / 180;
-  const spread = Math.min(reach, Math.tan(angleRad) * (knotY - topY));
+  const spread = Math.min(reach, Math.tan(angleRad) * rise);
+  const bracketY = 102;
+  const fanAngle = Math.atan2(spread, rise);
+  const arcRadius = 16;
+  const arcEndX = cx + Math.sin(fanAngle) * arcRadius;
+  const arcEndY = knotY - Math.cos(fanAngle) * arcRadius;
+  const tipXs = [-1, -0.5, 0, 0.5, 1].map((fraction) => cx + fraction * spread);
+  const supportStroke = 'var(--accent)';
+  const supportFill = 'color-mix(in srgb, var(--accent), var(--surface-1) 78%)';
+  const guideStroke = 'color-mix(in srgb, var(--accent), var(--border-subtle) 58%)';
 
   return (
     <svg
@@ -715,37 +735,69 @@ export function FanEnvelopeSvg({
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
-      {/* Model overhang slab */}
-      <rect x="20" y="10" width="240" height={topY - 10} rx="3" fill="var(--surface-2)" stroke="var(--border-subtle)" strokeWidth="1" />
-      {/* Shaded reach cone (borderless so outer leaves form the crisp edges) */}
+      {/* Reach cone */}
       <polygon
-        points={`${cx},${knotY} ${cx - spread},${topY} ${cx + spread},${topY}`}
-        fill="color-mix(in srgb, var(--accent), transparent 84%)"
+        points={`${cx},${knotY} ${cx - spread},${undersideY} ${cx + spread},${undersideY}`}
+        fill="color-mix(in srgb, var(--accent), transparent 85%)"
       />
-      {/* Vertical drop-guides and horizontal reach bracket below the knot */}
-      <g stroke="var(--accent)" strokeWidth="1" opacity="0.45" strokeDasharray="2 3">
-        <line x1={cx - spread} y1={topY + 3} x2={cx - spread} y2={knotY + 18} />
-        <line x1={cx + spread} y1={topY + 3} x2={cx + spread} y2={knotY + 18} />
+      {/* Reach drop-guides and horizontal bracket */}
+      <g stroke={guideStroke} strokeWidth="1" strokeDasharray="2 3" opacity="0.72">
+        <line x1={cx - spread} y1={undersideY + 3} x2={cx - spread} y2={bracketY} />
+        <line x1={cx + spread} y1={undersideY + 3} x2={cx + spread} y2={bracketY} />
       </g>
-      <g stroke="var(--accent)" strokeWidth="1.1" opacity="0.72">
-        <line x1={cx - spread} y1={knotY + 18} x2={cx + spread} y2={knotY + 18} />
-        <line x1={cx - spread} y1={knotY + 14} x2={cx - spread} y2={knotY + 22} />
-        <line x1={cx + spread} y1={knotY + 14} x2={cx + spread} y2={knotY + 22} />
+      <g stroke="var(--accent)" strokeWidth="1.1" opacity="0.7">
+        <line x1={cx - spread} y1={bracketY} x2={cx + spread} y2={bracketY} />
+        <line x1={cx - spread} y1={bracketY - 4} x2={cx - spread} y2={bracketY + 4} />
+        <line x1={cx + spread} y1={bracketY - 4} x2={cx + spread} y2={bracketY + 4} />
       </g>
-      {/* Sample leaves right on the cone boundary + center */}
-      <g stroke="var(--accent)" strokeWidth="2.1" strokeLinecap="round">
-        <line x1={cx} y1={knotY} x2={cx - spread} y2={topY} />
-        <line x1={cx} y1={knotY} x2={cx} y2={topY} />
-        <line x1={cx} y1={knotY} x2={cx + spread} y2={topY} />
-      </g>
-      <circle cx={cx - spread} cy={topY} r="3.2" fill="var(--accent)" />
-      <circle cx={cx} cy={topY} r="3.2" fill="var(--accent)" />
-      <circle cx={cx + spread} cy={topY} r="3.2" fill="var(--accent)" />
-      {/* Trunk & knot drawn on top of leaf origins */}
-      <line x1={cx} y1={baseY} x2={cx} y2={knotY} stroke="var(--text-strong)" strokeWidth="4.2" strokeLinecap="round" />
-      <circle cx={cx} cy={knotY} r="3.8" fill="var(--text-strong)" />
+      {/* Max-angle arc from vertical */}
+      <path
+        d={`M ${cx} ${knotY - arcRadius} A ${arcRadius} ${arcRadius} 0 0 1 ${arcEndX} ${arcEndY}`}
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth="1.15"
+        opacity="0.75"
+      />
+
+      {/* Model overhang slab */}
+      <rect x="18" y="10" width="244" height={undersideY - 10} rx="4" fill="var(--surface-2)" stroke="var(--border-subtle)" strokeWidth="1.1" />
+      <line x1="24" y1="15" x2="256" y2="15" stroke="var(--border-subtle)" strokeWidth="0.8" opacity="0.45" />
+
+      {/* Realistic fan leaf profiles */}
+      {tipXs.map((tipX, index) => (
+        <g key={`fan-${index}`}>
+          <path
+            d={taperedStrutPath(cx, knotY, 1.7, tipX, undersideY + 4, 0.6)}
+            fill={supportFill}
+            stroke={supportStroke}
+            strokeWidth="1.05"
+            strokeLinejoin="round"
+          />
+          <path
+            d={contactConePath(tipX, undersideY, undersideY + 4.2, 1.35, 0.5)}
+            fill={supportStroke}
+          />
+        </g>
+      ))}
+
+      {/* Rooted trunk profile & knot */}
+      <path
+        d={supportProfilePath(cx, knotY, plateY, {
+          topHalfW: 2,
+          shaftHalfW: 3.2,
+          rootHalfW: 7.6,
+          rootDiskH: 4.3,
+          rootConeH: 9.5,
+        })}
+        fill={supportFill}
+        stroke={supportStroke}
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <circle cx={cx} cy={knotY} r="3.1" fill={supportFill} stroke={supportStroke} strokeWidth="1.15" />
+
       {/* Build plate */}
-      <line x1="16" y1={baseY} x2="264" y2={baseY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
+      <line x1="16" y1={plateY} x2="264" y2={plateY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -758,17 +810,28 @@ export function BranchingLoadSvg({
   knotWeightedLeafNormals: boolean;
 }) {
   const cx = 140;
-  const baseY = 114;
+  const plateY = 120;
   const knotY = 76;
   const count = clamp(Math.round(maxAttachmentsPerTrunk), 2, 12);
-  const spanX = 96;
+  const spanX = clamp(62 + count * 3.5, 68, 104);
+  const undersideY = (x: number): number => {
+    const t = clamp((x - 20) / 240, 0, 1);
+    return 36 - 52 * t * (1 - t);
+  };
+  const tangentDegAt = (x: number): number => {
+    const t = clamp((x - 20) / 240, 0, 1);
+    return (Math.atan((-52 * (1 - 2 * t)) / 240) * 180) / Math.PI;
+  };
   const tips: Array<{ x: number; y: number }> = [];
   for (let i = 0; i < count; i += 1) {
     const t = count === 1 ? 0 : i / (count - 1) - 0.5;
     const x = cx + t * spanX * 2;
-    const y = 26 + t * t * 32;
-    tips.push({ x, y });
+    tips.push({ x, y: undersideY(x) });
   }
+  const supportStroke = 'var(--accent)';
+  const supportFill = 'color-mix(in srgb, var(--accent), var(--surface-1) 78%)';
+  const knotHalfW = clamp(1.1 + count * 0.06, 1.25, 1.85);
+  const tipHalfW = clamp(0.45 + count * 0.018, 0.5, 0.66);
 
   return (
     <svg
@@ -778,52 +841,86 @@ export function BranchingLoadSvg({
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
-      {/* Curved overhang edge */}
+      {/* Arched overhang underside */}
       <path
-        d="M 24 12 L 256 12 L 256 34 Q 140 16 24 34 Z"
+        d="M 20 10 L 260 10 L 260 36 Q 140 10 20 36 Z"
         fill="var(--surface-2)"
         stroke="var(--border-subtle)"
-        strokeWidth="1"
+        strokeWidth="1.1"
       />
-      {/* Trunk & knot */}
-      <line x1={cx} y1={baseY} x2={cx} y2={knotY} stroke="var(--text-strong)" strokeWidth="4.2" strokeLinecap="round" />
-      <circle cx={cx} cy={knotY} r="3.8" fill="var(--text-strong)" />
-      {/* Dynamic fan members */}
+      <line x1="27" y1="15" x2="253" y2="15" stroke="var(--border-subtle)" strokeWidth="0.8" opacity="0.45" />
+
+      {/* Branch fan profiles */}
       {tips.map((tip, idx) => (
         <g key={`b-${idx}`}>
-          <line
-            x1={cx}
-            y1={knotY}
-            x2={tip.x}
-            y2={tip.y}
-            stroke="var(--accent)"
-            strokeWidth={count > 8 ? 1.4 : 1.8}
-            strokeLinecap="round"
-            opacity="0.88"
+          <path
+            d={taperedStrutPath(cx, knotY, knotHalfW, tip.x, tip.y + 4, tipHalfW)}
+            fill={supportFill}
+            stroke={supportStroke}
+            strokeWidth={count > 8 ? 0.9 : 1.05}
+            strokeLinejoin="round"
+          />
+          <path
+            d={contactConePath(tip.x, tip.y, tip.y + 4.2, count > 8 ? 1.1 : 1.3, 0.48)}
+            fill={supportStroke}
           />
           {knotWeightedLeafNormals ? (
-            <circle cx={tip.x} cy={tip.y} r="2.6" fill="var(--accent)" />
+            <ellipse
+              cx={tip.x}
+              cy={tip.y}
+              rx={count > 8 ? 2.1 : 2.6}
+              ry={count > 8 ? 1 : 1.25}
+              transform={`rotate(${tangentDegAt(tip.x).toFixed(1)} ${tip.x.toFixed(1)} ${tip.y.toFixed(1)})`}
+              fill={supportStroke}
+            />
           ) : (
             <line
               x1={tip.x}
               y1={tip.y}
               x2={tip.x}
-              y2={tip.y - 5}
+              y2={tip.y - 4.5}
               stroke="var(--text-muted)"
-              strokeWidth="1.6"
+              strokeWidth="1.4"
               strokeLinecap="round"
             />
           )}
         </g>
       ))}
+
+      {/* Rooted trunk profile & knot */}
+      <path
+        d={supportProfilePath(cx, knotY, plateY, {
+          topHalfW: 1.9,
+          shaftHalfW: 3.2,
+          rootHalfW: 7.4,
+          rootDiskH: 4.2,
+          rootConeH: 9.5,
+        })}
+        fill={supportFill}
+        stroke={supportStroke}
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <circle cx={cx} cy={knotY} r="3" fill={supportFill} stroke={supportStroke} strokeWidth="1.15" />
+
       {/* Build plate */}
-      <line x1="16" y1={baseY} x2="264" y2={baseY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
+      <line x1="16" y1={plateY} x2="264" y2={plateY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
 
 export function StabilizationAnchorsSvg({ enabled }: { enabled: boolean }) {
-  const stroke = enabled ? 'var(--accent)' : 'var(--border-subtle)';
+  const plateY = 108;
+  const stroke = enabled
+    ? 'var(--accent)'
+    : 'color-mix(in srgb, var(--text-muted), var(--border-subtle) 48%)';
+  const supportFill = enabled
+    ? 'color-mix(in srgb, var(--accent), var(--surface-1) 80%)'
+    : 'var(--surface-2)';
+  const undersideY = (x: number): number => 66 - ((x - 90) / 140) * 22;
+  const anchorXs = [96, 132, 168, 204];
+  const comX = 150;
+  const comY = 36;
 
   return (
     <svg
@@ -833,47 +930,89 @@ export function StabilizationAnchorsSvg({ enabled }: { enabled: boolean }) {
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
-      {/* Center-of-mass plumb line */}
-      <line x1="146" y1="22" x2="146" y2="104" stroke="var(--border-subtle)" strokeWidth="1" strokeDasharray="3 3" />
-      <circle cx="146" cy="48" r="3" fill="var(--text-muted)" opacity="0.65" />
+      {/* Center-of-mass plumb line and plate target */}
+      <line
+        x1={comX}
+        y1={comY}
+        x2={comX}
+        y2={plateY}
+        stroke={enabled ? 'var(--accent)' : 'var(--border-subtle)'}
+        strokeWidth="1"
+        strokeDasharray="3 3"
+        opacity={enabled ? 0.65 : 0.55}
+      />
+      <circle cx={comX} cy={plateY} r="2.4" fill="none" stroke={stroke} strokeWidth="1" opacity="0.8" />
 
-      {/* Tilted model silhouette */}
+      {/* Tilted model section */}
       <path
-        d="M 52 78 L 194 20 L 218 42 L 82 94 Z"
+        d="M 52 30 L 204 10 Q 222 7 225 22 L 232 44 L 90 66 Q 64 69 54 52 L 44 42 Z"
         fill="var(--surface-2)"
         stroke="var(--border-subtle)"
-        strokeWidth="1.2"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      <ellipse
+        cx="184"
+        cy="30"
+        rx="11"
+        ry="6"
+        transform="rotate(-8 184 30)"
+        fill="var(--surface-0)"
+        stroke="var(--border-subtle)"
+        strokeWidth="1"
+      />
+      <circle
+        cx={comX}
+        cy={comY}
+        r="3"
+        fill={enabled ? 'var(--accent)' : 'var(--text-muted)'}
+        opacity={enabled ? 1 : 0.65}
       />
 
-      {/* Base stabilization anchor struts */}
-      <g
-        stroke={stroke}
-        strokeWidth={enabled ? 2.4 : 1.3}
-        strokeDasharray={enabled ? undefined : '2 3'}
-        strokeLinecap="round"
-      >
-        <line x1="60" y1="80" x2="60" y2="104" />
-        <line x1="82" y1="92" x2="82" y2="104" />
-        <line x1="106" y1="84" x2="106" y2="104" />
-        <line x1="130" y1="74" x2="130" y2="104" />
-      </g>
-      {[
-        [60, 80],
-        [82, 92],
-        [106, 84],
-        [130, 74],
-      ].map(([x, y]) => (
-        <circle key={`sa-${x}`} cx={x} cy={y} r="2.8" fill={stroke} opacity={enabled ? 1 : 0.45} />
+      {/* Full stabilization-anchor support profiles */}
+      {anchorXs.map((x) => (
+        <path
+          key={`sa-${x}`}
+          d={supportProfilePath(x, undersideY(x), plateY, {
+            tip: true,
+            tipH: 8,
+            tipHalfW: 1.05,
+            shaftHalfW: 2.55,
+            rootHalfW: 6.2,
+            rootDiskH: 4,
+            rootConeH: 8.5,
+          })}
+          fill={supportFill}
+          stroke={stroke}
+          strokeWidth={enabled ? 1.2 : 1}
+          strokeDasharray={enabled ? undefined : '2 2.5'}
+          strokeLinejoin="round"
+          opacity={enabled ? 1 : 0.7}
+        />
       ))}
 
       {/* Build plate */}
-      <line x1="18" y1="104" x2="262" y2="104" stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
+      <line x1="18" y1={plateY} x2="262" y2={plateY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
 
 export function MinimaReinforcementSvg({ enabled }: { enabled: boolean }) {
-  const stroke = enabled ? 'var(--accent)' : 'var(--border-subtle)';
+  const plateY = 108;
+  const modelLeft = 38;
+  const modelRight = 242;
+  const stroke = enabled
+    ? 'var(--accent)'
+    : 'color-mix(in srgb, var(--text-muted), var(--border-subtle) 48%)';
+  const supportFill = enabled
+    ? 'color-mix(in srgb, var(--accent), var(--surface-1) 80%)'
+    : 'var(--surface-2)';
+  const primaryFill = 'color-mix(in srgb, var(--text-strong), var(--surface-1) 86%)';
+  const undersideY = (x: number): number => {
+    const t = clamp((x - modelLeft) / (modelRight - modelLeft), 0, 1);
+    return 28 + 2 * t * (1 - t) * 84;
+  };
+  const flankXs = [98, 119, 161, 182];
 
   return (
     <svg
@@ -883,41 +1022,57 @@ export function MinimaReinforcementSvg({ enabled }: { enabled: boolean }) {
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
-      {/* Suspended local minimum */}
+      {/* Suspended local minimum section */}
       <path
-        d="M 68 22 Q 140 108 212 22 L 212 12 L 68 12 Z"
+        d="M 38 16 L 242 16 L 242 28 Q 140 112 38 28 Z"
         fill="var(--surface-2)"
         stroke="var(--border-subtle)"
-        strokeWidth="1.2"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
       />
+      <line x1="48" y1="21" x2="232" y2="21" stroke="var(--border-subtle)" strokeWidth="0.8" opacity="0.4" />
 
-      {/* Primary center minimum support */}
-      <line x1="140" y1="65" x2="140" y2="104" stroke="var(--text-strong)" strokeWidth="2.6" strokeLinecap="round" />
-      <circle cx="140" cy="65" r="3.4" fill="var(--text-strong)" />
-
-      {/* Flank reinforcement ring contacts */}
-      <g
-        stroke={stroke}
-        strokeWidth={enabled ? 2.1 : 1.25}
-        strokeDasharray={enabled ? undefined : '2 3'}
-        strokeLinecap="round"
-      >
-        <line x1="108" y1="54" x2="108" y2="104" />
-        <line x1="124" y1="62" x2="124" y2="104" />
-        <line x1="156" y1="62" x2="156" y2="104" />
-        <line x1="172" y1="54" x2="172" y2="104" />
-      </g>
-      {[
-        [108, 54],
-        [124, 62],
-        [156, 62],
-        [172, 54],
-      ].map(([x, y]) => (
-        <circle key={`mr-${x}`} cx={x} cy={y} r="2.6" fill={stroke} opacity={enabled ? 1 : 0.45} />
+      {/* Flank reinforcement ring support profiles */}
+      {flankXs.map((x) => (
+        <path
+          key={`mr-${x}`}
+          d={supportProfilePath(x, undersideY(x), plateY, {
+            tip: true,
+            tipH: 8,
+            tipHalfW: 0.95,
+            shaftHalfW: 2.05,
+            rootHalfW: 5.15,
+            rootDiskH: 3.8,
+            rootConeH: 8,
+          })}
+          fill={supportFill}
+          stroke={stroke}
+          strokeWidth={enabled ? 1.15 : 1}
+          strokeDasharray={enabled ? undefined : '2 2.5'}
+          strokeLinejoin="round"
+          opacity={enabled ? 1 : 0.68}
+        />
       ))}
 
+      {/* Primary center minimum support profile */}
+      <path
+        d={supportProfilePath(140, undersideY(140), plateY, {
+          tip: true,
+          tipH: 8,
+          tipHalfW: 1,
+          shaftHalfW: 2.4,
+          rootHalfW: 5.8,
+          rootDiskH: 4,
+          rootConeH: 8.5,
+        })}
+        fill={primaryFill}
+        stroke="var(--text-strong)"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+
       {/* Build plate */}
-      <line x1="18" y1="104" x2="262" y2="104" stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
+      <line x1="18" y1={plateY} x2="262" y2={plateY} stroke="var(--text-muted)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }

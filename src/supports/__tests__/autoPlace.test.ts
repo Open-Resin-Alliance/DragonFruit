@@ -168,24 +168,24 @@ test('runAutoPlace grids a large flat region at fixed density (uniform distribut
 
     const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true });
 
-    // Fixed-density grid: spacing = √8 with the default angle/suction curve
-    // → ~200 tips on a 20×20 flat underside. Neighbouring pillars then
-    // consolidate into fan trees — supports release in chunks, so plate
-    // contacts drop well below the candidate count (leaves attach to chunk
-    // hosts; branches only appear when a straight leaf is blocked).
-    assert.ok(result.placed.trunk >= 15 && result.placed.trunk <= 120,
-        `placed ${result.placed.trunk} chunk hosts for ~200 tips (consolidated into trees)`);
-    assert.ok(result.placed.leaf >= 50,
-        `consolidated into fan leaves (${result.placed.leaf})`);
+    // Fixed-density grid points are independent columns: the density pass
+    // places a pillar under every contact, and neither tree clustering nor
+    // root merging may collapse them into angled fan leaves.
+    assert.ok(result.placed.trunk >= 40 && result.placed.trunk <= 120,
+        `placed ${result.placed.trunk} independent grid pillars on the flat underside`);
+    assert.equal(result.placed.leaf, 0,
+        'flat density-grid pillars are never collapsed into fan leaves');
     assert.equal(result.placed.branch, 0,
-        'flat underside leaves fan straight — no routed branches needed');
+        'flat density-grid pillars are never collapsed into routed branches');
 
     const snapshot = getSnapshot();
     const trunks = Object.values(snapshot.trunks);
     assert.ok(trunks.length > 0 && trunks.some((t) => t.origin === 'overhang'),
-        'chunk hosts carry the overhang origin (debug coloring)');
+        'grid trunks carry the overhang origin (debug coloring)');
     assert.equal(Object.keys(snapshot.branches).length, 0,
         'no branches — the flat grid is a pure pillar forest');
+    assert.equal(Object.keys(snapshot.leaves).length, 0,
+        'no leaves — every grid contact keeps its own plate root');
     const trunkCount = Object.keys(snapshot.trunks).length;
     assert.equal(trunkCount, result.placed.trunk, 'trunks committed to the store');
 
@@ -908,11 +908,13 @@ test('runAutoPlace places low undersides as a standalone pillar forest', () => {
 
     const snapshot = getSnapshot();
     const trunks = Object.values(snapshot.trunks);
-    assert.ok(trunks.some((t) => t.origin === 'overhang'), 'chunk hosts carry the overhang origin');
+    assert.ok(trunks.some((t) => t.origin === 'overhang'), 'grid pillars carry the overhang origin');
     assert.ok(trunks.some((t) => t.origin === 'standalone'),
         'the isolated o15 sliver keeps its own standalone pillar');
-    assert.ok(result.placed.leaf >= 5,
-        `o0 consolidates into fan leaves (${result.placed.leaf})`);
+    assert.equal(result.placed.leaf, 0,
+        'o0 grid pillars stay independent instead of consolidating into fan leaves');
+    assert.ok(trunks.length >= 10,
+        `flat grid remains a pillar forest (${trunks.length} trunks)`);
 
     setModelMesh('model-a', null);
     disposeHandlers();
@@ -1126,7 +1128,7 @@ test('no branch leaves its host shallower than the branch-angle rule', () => {
     disposeHandlers();
 });
 
-test('grid mode attaches the tips on a flat region instead of dropping most of them', () => {
+test('lattice structure builds a scaffold and leaders across a flat region', () => {
     resetStore();
     resetKickstandsInState();
     clearHistory();
@@ -1154,19 +1156,45 @@ test('grid mode attaches the tips on a flat region instead of dropping most of t
     const facet: DetectedIsland = {
         id: 'o0',
         source: 'overhang',
-        contact: new THREE.Vector3(0, 0, 6.5),
-        baseZ: 6.5,
+        contact: new THREE.Vector3(0, 0, 20),
+        baseZ: 20,
         areaMm2: 400,
         contactVoxels: footprintFromPoints(contactVoxels),
     };
 
     try {
-        const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true });
+        const result = runAutoPlace([facet], 'model-a', {});
 
-        assert.ok(result.placed.trunk >= 20,
-            `the nodes carry pillars (${result.placed.trunk})`);
-        assert.ok(result.placed.branch + result.placed.leaf >= 35,
-            `the tips between nodes attach (${result.placed.leaf} leaves, ${result.placed.branch} branches)`);
+        const snapshot = getSnapshot();
+        const contactColumns = Object.values(snapshot.trunks).filter((trunk) => trunk.contactCone);
+        assert.ok(contactColumns.length >= 20,
+            `contacts become straight, plate-rooted columns (${contactColumns.length})`);
+        for (const column of contactColumns) {
+            const root = snapshot.roots[column.rootId];
+            assert.ok(root, 'each contact column owns a real root');
+            const top = column.segments[column.segments.length - 1]?.topJoint?.pos;
+            assert.ok(top, 'contact column reaches the socket');
+            assert.ok(Math.hypot(root.transform.pos.x - top.x, root.transform.pos.y - top.y) < 1e-6,
+                'contact column is vertical above its root');
+        }
+        const posts = Object.values(snapshot.trunks).filter((trunk) => !trunk.contactCone);
+        assert.ok(posts.length >= 4, `a floor-filled bottom lattice adds trunks (${posts.length})`);
+        for (const post of posts) {
+            assert.ok(snapshot.roots[post.rootId], 'each lattice post owns a real root');
+            assert.ok(post.segments.length >= 1, 'each post is a segmented trunk');
+        }
+        const braces = Object.values(snapshot.braces);
+        assert.ok(braces.length > 0, 'regular auto-bracing connects the bottom lattice');
+        for (const brace of braces) {
+            const start = snapshot.knots[brace.startKnotId];
+            const end = snapshot.knots[brace.endKnotId];
+            assert.ok(start && end, 'braces join ordinary knots');
+            assert.ok(Math.abs(start.pos.z - end.pos.z) > 0.1, 'lattice braces are diagonal, not horizontal rails');
+            assert.equal(brace.generatedBy, 'autoBracing', 'lattice braces use the shared bracing engine');
+        }
+        assert.equal(Object.keys(snapshot.branches).length, 0,
+            'contacts are straight columns, not top-fanned branches');
+        assert.equal('lattices' in snapshot, false, 'no private lattice geometry collection is committed');
         const areaCoverage = result.analytics?.areaCoverage ?? 0;
         assert.ok(areaCoverage >= 0.95,
             `the region ends up covered (${(areaCoverage * 100).toFixed(0)}%)`);

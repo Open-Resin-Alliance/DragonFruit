@@ -56,6 +56,7 @@ import { Button } from '@/components/atoms';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import type { AutoSupportSettings } from '@/supports/autoSupport';
+import { withAvailableStructureStyle } from '@/supports/autoSupport/settings';
 import {
   commitAutoSupportSettings,
   createAutoSupportPreset,
@@ -145,7 +146,7 @@ export function selectAutoSupportPreset(
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>,
 ): void {
   setActiveAutoSupportPreset(id);
-  setDraft(getSettings().autoSupport);
+  setDraft(withAvailableStructureStyle(getSettings().autoSupport));
 }
 
 /**
@@ -287,7 +288,7 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
     try {
       importAutoSupportPresetFromJson(text);
       setErrorMessage(null);
-      setDraft(getSettings().autoSupport);
+      setDraft(withAvailableStructureStyle(getSettings().autoSupport));
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
     }
@@ -319,12 +320,12 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
     const name = nameDialog.name.trim();
     if (name.length === 0) return;
     if (nameDialog.mode === 'create') {
-      createAutoSupportPreset(name, draft);
+      createAutoSupportPreset(name, withAvailableStructureStyle(draft));
     } else if (activePreset && !activePreset.isBuiltIn) {
       renameAutoSupportPreset(activePreset.id, name);
     }
     setNameDialog(null);
-    setDraft(getSettings().autoSupport);
+    setDraft(withAvailableStructureStyle(getSettings().autoSupport));
   };
 
   return (
@@ -578,8 +579,8 @@ export function AutoSupportSettingsFooterActions({
   const handleSave = React.useCallback(() => {
     // One call: the live settings and the preset they belong to are one decision
     // (see `commitAutoSupportSettings`).
-    commitAutoSupportSettings(draft);
-    setDraft(getSettings().autoSupport);
+    commitAutoSupportSettings(withAvailableStructureStyle(draft));
+    setDraft(withAvailableStructureStyle(getSettings().autoSupport));
     setSaved(true);
     if (savedTimeoutRef.current !== null) window.clearTimeout(savedTimeoutRef.current);
     savedTimeoutRef.current = window.setTimeout(() => {
@@ -615,7 +616,7 @@ export function AutoSupportSettingsFooterActions({
           <Button
             onClick={() => {
               resetToActivePreset();
-              setDraft(getSettings().autoSupport);
+              setDraft(withAvailableStructureStyle(getSettings().autoSupport));
             }}
             disabled={!hasChanges}
             variant="secondary"

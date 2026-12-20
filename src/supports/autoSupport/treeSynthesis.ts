@@ -372,17 +372,38 @@ export function synthesizeTreeClusters(
 ): TreeClusterPlan {
     const nearPlate: CandidatePoint[] = [];
     const elevated: CandidatePoint[] = [];
+    const standaloneGrid: CandidatePoint[] = [];
 
     for (const c of candidates) {
         if (c.interior || c.tipPos.z < ANCHOR_HEIGHT_THRESHOLD_MM) {
             nearPlate.push(c);
+        } else if (c.gridPoint) {
+            // Density-grid contacts are independent pillars: they must never
+            // be absorbed into a neighbouring trunk's fan cone.
+            standaloneGrid.push(c);
         } else {
             elevated.push(c);
         }
     }
+    const gridClear = standaloneGrid.length > 0
+        ? computePlateReachability(standaloneGrid, options.mesh)
+        : [];
+    const gridTrunkAnchors: CandidatePoint[] = [];
+    const gridOccluded: CandidatePoint[] = [];
+    for (let i = 0; i < standaloneGrid.length; i++) {
+        (gridClear[i] ? gridTrunkAnchors : gridOccluded).push(standaloneGrid[i]);
+    }
+    gridTrunkAnchors.sort(deterministicCompare);
+    gridOccluded.sort(deterministicCompare);
 
     if (elevated.length === 0) {
-        return { nearPlate, trunkAnchors: [], clusteredMembers: [], upperClusters: [], occludedQueue: [] };
+        return {
+            nearPlate,
+            trunkAnchors: gridTrunkAnchors,
+            clusteredMembers: [],
+            upperClusters: [],
+            occludedQueue: gridOccluded,
+        };
     }
 
     let centroidX = 0;
@@ -679,7 +700,7 @@ export function synthesizeTreeClusters(
     // Group deferred tall-sparse flagpoles and elevated occluded contacts near
     // a trunk into Pass 2c 2-level `Trunk -> Branch -> Leaf` crown groups.
     const upperClusters: UpperClusterGroup[] = [];
-    const occludedQueue: CandidatePoint[] = [];
+    const occludedQueue: CandidatePoint[] = [...gridOccluded];
 
     const crownAnchors = [
         ...deferredFlagpoles,
@@ -738,9 +759,10 @@ export function synthesizeTreeClusters(
         }
     }
 
-    const trunkAnchors = chosenAnchorIndices
-        .map((i) => elevated[i])
-        .sort(deterministicCompare);
+    const trunkAnchors = [
+        ...gridTrunkAnchors,
+        ...chosenAnchorIndices.map((i) => elevated[i]),
+    ].sort(deterministicCompare);
     clusteredMembers.sort((a, b) => deterministicCompare(a.candidate, b.candidate));
     upperClusters.sort((a, b) => deterministicCompare(a.anchor, b.anchor));
     occludedQueue.sort(deterministicCompare);

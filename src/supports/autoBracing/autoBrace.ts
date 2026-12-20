@@ -75,6 +75,8 @@ type SupportSample = {
     segments: SegmentSample[];
     topReferenceZ: number;
     bottomReferenceZ: number;
+    /** Ceiling for brace anchors when a structure only braces its lower band. */
+    maxAnchorZ?: number;
     sortAnchor: Vec3;
     bottomSortAnchor: Vec3;
     hostSegmentId?: string;
@@ -226,7 +228,7 @@ function collectSegmentExtrema(segments: SegmentSample[]): {
  * Endpoints now come from the shared walker, and which types take part is
  * declared as `isAutoBraceable`.
  */
-function buildSupportSamples(snapshot: SupportState, targetModelId?: string): SupportSample[] {
+function buildSupportSamples(snapshot: SupportState, targetModelId?: string, maxAnchorZ?: number): SupportSample[] {
     const supports: SupportSample[] = [];
 
     for (const descriptor of SUPPORT_TYPES) {
@@ -263,13 +265,18 @@ function buildSupportSamples(snapshot: SupportState, targetModelId?: string): Su
             });
             if (segments.length === 0) continue;
 
+            const extrema = collectSegmentExtrema(segments);
             supports.push({
                 supportId: entity.id,
                 supportKind: descriptor.id,
                 modelId: resolvedModelId,
                 segments,
-                ...collectSegmentExtrema(segments),
+                ...extrema,
                 ...(entity.hostSegmentId ? { hostSegmentId: entity.hostSegmentId } : {}),
+                ...(maxAnchorZ !== undefined ? {
+                    topReferenceZ: Math.min(extrema.topReferenceZ, maxAnchorZ),
+                    maxAnchorZ,
+                } : {}),
             });
         }
     }
@@ -295,6 +302,7 @@ function buildStabiliserSamples(stabiliserState: StabiliserSource, targetModelId
 }
 
 function resolveAnchorAtZ(support: SupportSample, targetZ: number): AnchorPoint | null {
+    if (support.maxAnchorZ !== undefined && targetZ > support.maxAnchorZ + EPS) return null;
     let best: AnchorCandidate | null = null;
 
     for (const segment of support.segments) {
@@ -580,7 +588,12 @@ function buildGroupPairs(
 export function buildAutoBracedSnapshot(
     snapshot: SupportState,
     rawSettings?: Partial<AutoBracingSettings>,
-    options?: { modelId?: string; grid?: { enabled: boolean; spacingMm: number } },
+    options?: {
+        modelId?: string;
+        grid?: { enabled: boolean; spacingMm: number };
+        /** Upper Z limit for brace anchors; used by bottom-weighted lattice modes. */
+        braceMaxZ?: number;
+    },
 ): BuildSnapshotResult {
     const targetModelId = options?.modelId;
     const stabiliserBase: StabiliserSource = {
@@ -643,7 +656,8 @@ export function buildAutoBracedSnapshot(
 
     // Every declared braceable shaft type -- trunk AND branch. This filtered on
     // the literal 'trunk', so branch samples were built and then discarded here.
-    const trunkSamples = buildSupportSamples(snapshot, targetModelId).filter(s => isAutoBraceableShaftType(s.supportKind));
+    const trunkSamples = buildSupportSamples(snapshot, targetModelId, options?.braceMaxZ)
+        .filter(s => isAutoBraceableShaftType(s.supportKind));
 
     const hasMandatoryTallSupport = trunkSamples.some((s) => {
         const trunkEntity = snapshot.trunks[s.supportId];
@@ -1807,9 +1821,10 @@ export function addTargetedStressBraces(
     requests: readonly StressBraceRequest[],
     settings: AutoBracingSettings,
     allowedModelIds?: ReadonlySet<string>,
+    braceMaxZ?: number,
 ): StressBraceResult {
     const next = cloneSupportState(snapshot);
-    const samples = buildSupportSamples(next);
+    const samples = buildSupportSamples(next, undefined, braceMaxZ);
     const sampleById = new Map(samples.map((sample) => [sample.supportId, sample]));
     const supportBySegment = new Map<string, string>();
     for (const sample of samples) {
@@ -1924,7 +1939,11 @@ export function addTargetedStressBraces(
             const zLow = Math.max(a.bottomReferenceZ, b.bottomReferenceZ);
             const zHigh = Math.min(a.topReferenceZ, b.topReferenceZ) - BRACE_CANOPY_KEEP_OUT_MM;
             if (zHigh - zLow < 0.5) continue;
-            const rungTarget = Math.round(request.atZMm / BRACE_RUNG_MM) * BRACE_RUNG_MM;
+            const requestZMm = braceMaxZ !== undefined
+                ? Math.min(request.atZMm, braceMaxZ - 0.25)
+                : request.atZMm;
+            if (requestZMm <= zLow + 0.1) continue;
+            const rungTarget = Math.round(requestZMm / BRACE_RUNG_MM) * BRACE_RUNG_MM;
             const clampedTarget = THREE.MathUtils.clamp(rungTarget, zLow + 0.25, zHigh - 0.25);
             const attempts = [...new Set([
                 Math.round(clampedTarget * 1000) / 1000,

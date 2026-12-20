@@ -108,8 +108,16 @@ function capacityFor(tier: SizingPreset, areaPerSupportMm2: number, shaftDiamete
 export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
     const { islands, contacts, areaPerSupportMm2, poseDragMomentMm3, toppleCoverageNeeded } = input;
 
-    const withArea = islands.filter((island) => (island.areaMm2 ?? 0) > 0);
-    const islandsWithoutArea = islands.length - withArea.length;
+    const overhangParentIds = new Set(
+        islands.filter((island) => island.source === 'overhang').map((island) => island.id),
+    );
+    const accountedIslands = islands.filter(
+        (island) =>
+            island.coveredByOverhangId === undefined
+            || !overhangParentIds.has(island.coveredByOverhangId),
+    );
+    const withArea = accountedIslands.filter((island) => (island.areaMm2 ?? 0) > 0);
+    const islandsWithoutArea = accountedIslands.length - withArea.length;
     const forestDemandMm2 = withArea.reduce((sum, island) => sum + (island.areaMm2 ?? 0), 0);
 
     // Demand, top down: an island's own area plus the share of what sits above it

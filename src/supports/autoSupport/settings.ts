@@ -41,6 +41,23 @@ export type SizingBandFieldKey = keyof SizingBand;
 export type AutoSupportStructureStyle = 'tree' | 'hybrid' | 'lattice';
 
 /**
+ * Structure styles still accepted by persisted settings and the engine, but
+ * temporarily unavailable in the UI while their scaffold generation is reworked.
+ */
+export const DISABLED_STRUCTURE_STYLES: Record<AutoSupportStructureStyle, boolean> = {
+    tree: false,
+    hybrid: true,
+    lattice: true,
+};
+
+/** Collapse a parked structure style to Tree for an automatic-support run or save. */
+export function withAvailableStructureStyle(settings: AutoSupportSettings): AutoSupportSettings {
+    return DISABLED_STRUCTURE_STYLES[settings.structureStyle]
+        ? { ...settings, structureStyle: 'tree' }
+        : settings;
+}
+
+/**
  * The three factory Support Studio presets, whose bands `SIZING_BANDS` mirrors.
  * `presetForArea` still names the tier a supported area falls in for the forest
  * ledger, and the load budget weighs a support's cross-section against them.

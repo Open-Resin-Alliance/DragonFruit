@@ -17,6 +17,7 @@ import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAut
 import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
+import { withAvailableStructureStyle } from '@/supports/autoSupport/settings';
 import {
   getActiveAutoSupportPresetId,
   getAutoSupportPresetsServerSnapshot,
@@ -173,7 +174,7 @@ async function planAutoSupports(
     const result = await runAutoPlaceInWorker(
       list,
       modelId,
-      getSettings().autoSupport,
+      withAvailableStructureStyle(getSettings().autoSupport),
       onProgress,
       cavity,
       replaceBefore ?? undefined,
@@ -230,7 +231,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const [draft, setDraft] = React.useState(supportSettings.autoSupport);
 
   const openSettings = React.useCallback(() => {
-    setDraft(getSettings().autoSupport);
+    setDraft(withAvailableStructureStyle(getSettings().autoSupport));
     setShowSettings(true);
   }, []);
 
@@ -671,7 +672,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
             <Button
               onClick={() => {
                 setShowDiscardSettingsDialog(false);
-                setDraft(getSettings().autoSupport);
+                setDraft(withAvailableStructureStyle(getSettings().autoSupport));
                 setShowSettings(false);
               }}
               size="md"
