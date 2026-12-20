@@ -365,8 +365,10 @@ export const POLICY_AUTO_SUPPORT_KEYS = KNOWN_AUTO_SUPPORT_KEYS.filter(
 
 /** Whether two blocks differ on any policy key. By value: a block holds objects. */
 export function autoSupportPolicyDiffers(a: AutoSupportSettings, b: AutoSupportSettings): boolean {
+    const na = normalizeAutoSupportSettings(a);
+    const nb = normalizeAutoSupportSettings(b);
     return POLICY_AUTO_SUPPORT_KEYS.some(
-        (key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]),
+        (key) => JSON.stringify(na[key]) !== JSON.stringify(nb[key]),
     );
 }
 
@@ -481,8 +483,12 @@ function insertPreset(preset: AutoSupportPreset, activate: boolean): AutoSupport
     return preset;
 }
 
-/** Captures the live `autoSupport` block as a new preset and makes it active. */
-export function createAutoSupportPreset(name: string): AutoSupportPreset {
+/** Captures the live `autoSupport` block (or `initialSettings` if provided) as a new preset and makes it active. */
+export function createAutoSupportPreset(name: string, initialSettings?: AutoSupportSettings): AutoSupportPreset {
+    if (initialSettings) {
+        updateAutoSupportSettings(initialSettings);
+        saveSettingsToLocalStorage();
+    }
     return insertPreset({
         id: makeAutoSupportPresetId(),
         name: ensureUniquePresetName(name),
@@ -536,6 +542,7 @@ export function saveAutoSupportPreset(id: string): void {
  */
 export function commitAutoSupportSettings(draft: AutoSupportSettings): void {
     updateAutoSupportSettings(draft);
+    saveSettingsToLocalStorage();
     const activeId = state.activeId;
     if (activeId && isAutoSupportPresetDirty()) saveAutoSupportPreset(activeId);
 }

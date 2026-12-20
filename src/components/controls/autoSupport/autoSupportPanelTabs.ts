@@ -33,6 +33,7 @@ export const AUTO_SUPPORT_SECTION_CARD: CSSProperties = {
 export type AutoSupportSectionKey =
   | 'structure'
   | 'geometry'
+  | 'bracing'
   | 'overhangs'
   | 'detection'
   | 'distribution'
@@ -57,6 +58,11 @@ const POLICY_SECTIONS: ReadonlyArray<AutoSupportSectionDef> = [
     key: 'geometry',
     label: msg`Support Geometry`,
     hint: msg`Self-contained tip, shaft, and root dimensions stored on this auto-support preset`,
+  },
+  {
+    key: 'bracing',
+    label: msg`Auto Bracing`,
+    hint: msg`Cross-bracing pattern, thickness, and spacing generated automatically for columns`,
   },
   {
     key: 'overhangs',
@@ -258,7 +264,8 @@ export type AutoSupportFieldRef =
   | { kind: 'knob'; key: NumericAutoSupportSettingKey }
   | { kind: 'islandCoverage' }
   | { kind: 'structureStyle' }
-  | { kind: 'sizingGeometry' };
+  | { kind: 'sizingGeometry' }
+  | { kind: 'bracingSection' };
 
 /** A run of related fields, drawn as one grid with a divider between runs. */
 export type AutoSupportFieldGroupDef = {
@@ -288,6 +295,12 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
         { kind: 'sizingGeometry' },
         { kind: 'knob', key: 'sizeScale' },
       ],
+    },
+  ],
+  bracing: [
+    {
+      key: 'bracing',
+      fields: [{ kind: 'bracingSection' }],
     },
   ],
   overhangs: [
@@ -401,7 +414,7 @@ export const AUTO_SUPPORT_TABS: ReadonlyArray<AutoSupportTabDef> = [
     label: msg`Structure & Sizing`,
     description: msg`Topology, tip, shaft and root`,
     title: msg`Choose the support topology and self-contained tip, shaft, and root geometry`,
-    sections: ['structure', 'geometry'],
+    sections: ['structure', 'geometry', 'bracing'],
   },
   {
     key: 'detection',
@@ -430,6 +443,7 @@ export const AUTO_SUPPORT_TABS: ReadonlyArray<AutoSupportTabDef> = [
 export const AUTO_SUPPORT_TAB_FOR_SECTION: Record<AutoSupportSectionKey, AutoSupportTabKey> = {
   structure: 'structure',
   geometry: 'structure',
+  bracing: 'structure',
   overhangs: 'detection',
   detection: 'detection',
   distribution: 'stability',

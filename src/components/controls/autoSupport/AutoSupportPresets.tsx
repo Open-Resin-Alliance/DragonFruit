@@ -68,7 +68,6 @@ import {
   getAutoSupportPresetsServerSnapshot,
   getAutoSupportPresetsSnapshot,
   importAutoSupportPresetFromJson,
-  isAutoSupportPresetDirty,
   renameAutoSupportPreset,
   resetToActivePreset,
   setActiveAutoSupportPreset,
@@ -228,17 +227,16 @@ function useAutoSupportPresetState(): {
     getActiveAutoSupportPresetId,
     getActiveAutoSupportPresetId,
   );
-  const dirty = React.useSyncExternalStore(
-    subscribeToAutoSupportPresets,
-    isAutoSupportPresetDirty,
-    isAutoSupportPresetDirty,
-  );
   const live = React.useSyncExternalStore(subscribeToSettings, getSettings, getSettings).autoSupport;
+  const activePreset = activeId
+    ? (presets.find((preset) => preset.id === activeId) ?? getAutoSupportPreset(activeId))
+    : undefined;
+  const dirty = activePreset ? autoSupportPolicyDiffers(activePreset.settings, live) : false;
 
   return {
     presets,
     activeId,
-    activePreset: React.useMemo(() => (activeId ? getAutoSupportPreset(activeId) : undefined), [activeId]),
+    activePreset,
     dirty,
     live,
   };
@@ -321,7 +319,7 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
     const name = nameDialog.name.trim();
     if (name.length === 0) return;
     if (nameDialog.mode === 'create') {
-      createAutoSupportPreset(name);
+      createAutoSupportPreset(name, draft);
     } else if (activePreset && !activePreset.isBuiltIn) {
       renameAutoSupportPreset(activePreset.id, name);
     }

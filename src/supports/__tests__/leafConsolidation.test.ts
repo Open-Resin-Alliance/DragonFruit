@@ -559,6 +559,8 @@ test('4C-3: omitted hostOrder on fanLeafToHost stays steepest and symmetric grid
         const s = createDefaultSettings();
         s.grid.enabled = true;
         s.grid.spacingMm = 4.0;
+        s.autoSupport.structureStyle = 'lattice';
+        s.autoSupport.latticeSpacingMm = 4.0;
         setSettings(s);
 
         const sheetGeo = new THREE.BoxGeometry(7.2, 10, 2).translate(-2.8, 0, 25).toNonIndexed(); // underside z = 24

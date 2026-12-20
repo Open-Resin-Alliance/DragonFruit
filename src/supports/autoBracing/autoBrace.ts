@@ -580,7 +580,7 @@ function buildGroupPairs(
 export function buildAutoBracedSnapshot(
     snapshot: SupportState,
     rawSettings?: Partial<AutoBracingSettings>,
-    options?: { modelId?: string },
+    options?: { modelId?: string; grid?: { enabled: boolean; spacingMm: number } },
 ): BuildSnapshotResult {
     const targetModelId = options?.modelId;
     const stabiliserBase: StabiliserSource = {
@@ -589,7 +589,9 @@ export function buildAutoBracedSnapshot(
         knots: snapshot.knots,
     };
     const settings = normalizeAutoBracingSettings(rawSettings);
-    const activeGridSettings = getSettings().grid;
+    const activeGridSettings = options?.grid
+        ? { ...getSettings().grid, ...options.grid }
+        : getSettings().grid;
     const maxRun = maxHorizontalRunFromBraceLen(settings.maxBraceLengthMm);
 
     const activePlateModelIds = new Set<string>();

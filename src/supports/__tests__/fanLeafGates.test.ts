@@ -215,10 +215,16 @@ test('off-grid placement honors leafFanMaxAngleDeg without clamping to grid.minB
     const onGridPlan = computeAutoSupportPlan(
         [hostIsland, subThresholdOverhang],
         MODEL,
-        { leafFanMaxAngleDeg: 45, debugSkipAutoBracing: true, stabilizationEnabled: false },
+        {
+            structureStyle: 'lattice',
+            latticeSpacingMm: onGridSettings.grid.spacingMm,
+            leafFanMaxAngleDeg: 45,
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+        },
     );
     assert.ok(onGridPlan, 'grid-enabled plan computed');
-    assert.equal(onGridPlan.result.placed.leaf, 0, 'grid-enabled mode enforces 90 - minBranchAngleDeg = 30° cap');
+    assert.equal(onGridPlan.result.placed.leaf, 0, 'lattice mode enforces 90 - minBranchAngleDeg = 30° cap');
 });
 
 function createSpyBaffleMesh(baffle: { x: number; z: number; sx: number; sy: number; sz: number }): {

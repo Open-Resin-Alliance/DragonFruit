@@ -38,6 +38,7 @@ import {
     normalizeAutoSupportSettings,
     resolveEffectiveAutoNormalSynthesis,
     resolveIslandPlacementPolicy,
+    toAutoBracingSettings,
     selectIslandsForPlacement,
     AUTO_SUPPORT_CONSTRAINTS,
     MIN_CONTACT_TIP_DIAMETER_MM,
@@ -113,7 +114,7 @@ import {
     resolveCrossOrphansUncapped,
 } from './leafConsolidation';
 import type { ModelSizingContext } from './parameterSizing';
-import { getSettings, withScopedTipConePolicy } from '../Settings/state';
+import { getSettings, withScopedGridSettings, withScopedTipConePolicy } from '../Settings/state';
 import { decodeSupportSettingsHex, encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import { memberDepartureAngleFromVerticalDeg } from '../PlacementLogic/smartPlacementSearchUtils';
 
@@ -7283,10 +7284,11 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         {
             const fanMaxDeg = autoSettings?.leafFanMaxAngleDeg ?? getSettings().autoSupport?.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG;
             const cap = autoSettings?.maxAttachmentsPerTrunk ?? getSettings().autoSupport?.maxAttachmentsPerTrunk ?? 12;
-            const maxFromVertical = memberMaxAngleFromVerticalDeg();
+            const isLattice = (autoSettings?.structureStyle ?? getSettings().autoSupport?.structureStyle) === 'lattice';
+            const maxFromVertical = memberMaxAngleFromVerticalDeg(isLattice);
             const effectiveFan = Math.min(fanMaxDeg, maxFromVertical);
             const effectiveLink = Math.min(fanMaxDeg, maxFromVertical);
-            const riseClause = getSettings().grid?.enabled
+            const riseClause = isLattice
                 ? `Every member must rise ≥${90 - maxFromVertical}° above horizontal (grid.minBranchAngleDeg), so placement `
                 : `Every member must rise ≥${90 - maxFromVertical}° above horizontal (photopolymer self-support floor), so placement `;
             lines.push(
@@ -8281,6 +8283,37 @@ export function classifyBakedInteriorIslands(
     }
 }
 
+function resolveEffectiveGrid(
+    autoSettings: AutoSupportSettings,
+    liveGrid: ReturnType<typeof getSettings>['grid'],
+): ReturnType<typeof getSettings>['grid'] {
+    if (autoSettings.structureStyle === 'lattice') {
+        return {
+            ...liveGrid,
+            enabled: true,
+            spacingMm: autoSettings.latticeSpacingMm,
+        };
+    }
+    if (autoSettings.structureStyle === 'hybrid') {
+        const hybridCanopyAngleFromVert = Math.min(
+            OFF_GRID_MAX_MEMBER_ANGLE_FROM_VERTICAL_DEG,
+            autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
+        );
+        const hybridMinRiseDeg = Math.max(45, 90 - hybridCanopyAngleFromVert);
+        return {
+            ...liveGrid,
+            enabled: true,
+            spacingMm: autoSettings.latticeSpacingMm,
+            minBranchAngleDeg: Math.min(liveGrid.minBranchAngleDeg, hybridMinRiseDeg),
+            minRoutedTrunkAngleDeg: Math.min(liveGrid.minRoutedTrunkAngleDeg, 45),
+        };
+    }
+    return {
+        ...liveGrid,
+        enabled: false,
+    };
+}
+
 export function computeAutoSupportPlan(
     islands: DetectedIsland[],
     modelId: string,
@@ -8322,6 +8355,11 @@ export function computeAutoSupportPlan(
         enabled: appSettings.devToolsEnabled,
         leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
     });
+    const effectiveGrid = resolveEffectiveGrid(autoSettings, appSettings.grid);
+    const isLatticeStyle = autoSettings.structureStyle === 'lattice';
+    const isHybridStyle = autoSettings.structureStyle === 'hybrid';
+    const usesLatticeBase = isLatticeStyle || isHybridStyle;
+    return withScopedGridSettings(effectiveGrid, () => {
     const synthesisOpts = buildPlacementNormalSynthesisOptions(
         effective.mode,
         activeSizingBand(autoSettings).tipContactDiameterMm,
@@ -8653,27 +8691,13 @@ export function computeAutoSupportPlan(
         }
     }
 
-function resolveEffectiveGrid(
-    autoSettings: AutoSupportSettings,
-    liveGrid: ReturnType<typeof getSettings>['grid'],
-): ReturnType<typeof getSettings>['grid'] {
-    if (autoSettings.structureStyle === 'lattice') {
-        return {
-            ...liveGrid,
-            enabled: true,
-            spacingMm: autoSettings.latticeSpacingMm,
-        };
-    }
-    return liveGrid;
-}
-
     // Candidate generation phase: every overhang region above the threshold
     // gets the unified fixed-density distribution (2D-projected boundary ring
     // + grid infill). Shape decides the degenerate cases — slivers get a ring
     // only, small patches stay on the single-candidate path below. A
     // generation failure must not kill the whole run — fall back to the
     // region's single candidate.
-    const effectiveGrid = resolveEffectiveGrid(autoSettings, getSettings().grid);
+    const candidateWorldGrid = isLatticeStyle ? effectiveGrid : { ...effectiveGrid, enabled: false };
     const overhangIslands = islandsToCover.filter((i) => i.source === 'overhang');
     // Class-2 force-augmented surfaces: self-supporting steep flats are never
     // formation targets, but an over-budget cell may have no closer down-facing
@@ -8696,7 +8720,7 @@ function resolveEffectiveGrid(
                 modelMinZ,
                 baseWindowMm,
                 islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
-                effectiveGrid,
+                candidateWorldGrid,
                 microAttractors,
                 claimedMicroIds,
             )
@@ -8860,7 +8884,6 @@ function resolveEffectiveGrid(
     // single synthetic layer and a coarse peel curve.
     let tractionProfile: RepresentativeLayerProfile | undefined = toppleProfile;
     if (overhangIslands.length > 0 && candidates.length > 0) {
-        const liveGrid = getSettings().grid;
         const tractionResult = optimizeContactsByTraction(
             candidates,
             eligible,
@@ -8872,7 +8895,7 @@ function resolveEffectiveGrid(
                 profile: toppleProfile,
                 cavityMesh,
                 supportStrengthMpa,
-                gridConfig: liveGrid?.enabled ? { enabled: true, spacingMm: liveGrid.spacingMm } : undefined,
+                gridConfig: isLatticeStyle ? { enabled: true, spacingMm: effectiveGrid.spacingMm } : undefined,
             },
         );
         candidates = tractionResult.candidates;
@@ -8974,7 +8997,8 @@ function resolveEffectiveGrid(
 
     const gridEnabled = effectiveGrid?.enabled;
     console.log(LOG_PREFIX,
-        `Grid mode: ${gridEnabled ? 'ENABLED (supports share grid nodes, branch/leaf fan-out active)' : 'DISABLED (all supports become standalone trunks)'}`);
+        `Structure style: ${autoSettings.structureStyle}` +
+        (usesLatticeBase ? ` (${autoSettings.latticeSpacingMm}mm lattice)` : ' (organic tree)'));
 
     // ── Model sizing context (mesh volume/extent for the sizing terms) ──
     let modelCtx: ModelSizingContext | undefined;
@@ -9228,11 +9252,10 @@ function resolveEffectiveGrid(
     // trunk anchors, clustered members, and vertically occluded contacts.
     // Placing ALL trunk anchors first builds a sparse, well-spaced skeleton
     // before any leaves or branches are attached.
-    const liveGrid = getSettings().grid;
-    const synthesisGridConfig: TreeSynthesisGridConfig | undefined = gridEnabled
-        ? { enabled: true, spacingMm: liveGrid?.spacingMm ?? 2.0 }
+    const synthesisGridConfig: TreeSynthesisGridConfig | undefined = usesLatticeBase
+        ? { enabled: true, spacingMm: effectiveGrid.spacingMm }
         : undefined;
-    const synthesisMaxAngleDeg = memberMaxAngleFromVerticalDeg(Boolean(gridEnabled));
+    const synthesisMaxAngleDeg = memberMaxAngleFromVerticalDeg(isLatticeStyle);
 
     // Pre-Phase-2 selective G1-G4 Spike Auto-Twig routing (`Q8(a)`):
     // Body-proximal spikes partition into Pass 2b `spikeTwigQueue` before
@@ -9350,15 +9373,19 @@ function resolveEffectiveGrid(
 
     const treePlan = synthesizeTreeClusters(clusterCandidates, {
         maxAngleFromVerticalDeg: synthesisMaxAngleDeg,
-        maxReachMm: gridEnabled
-            ? Math.max(GRID_HOST_FAN_RADIUS_MM, (liveGrid?.spacingMm ?? 2.0) * 1.5)
-            : dynamicFanReachMm,
-        maxAttachmentsPerTrunk: gridEnabled
+        maxReachMm: isLatticeStyle
+            ? Math.max(GRID_HOST_FAN_RADIUS_MM, effectiveGrid.spacingMm * 1.15)
+            : isHybridStyle
+                ? Math.max(dynamicFanReachMm, effectiveGrid.spacingMm * 1.15)
+                : dynamicFanReachMm,
+        maxAttachmentsPerTrunk: usesLatticeBase
             ? autoSettings.maxAttachmentsPerTrunk
             : Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
         minTrunkSpacingMm: MIN_TRUNK_SPACING_MM,
         shaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm,
         grid: synthesisGridConfig,
+        preserveLatticeNodes: isLatticeStyle,
+        allowTwoLevelCrowns: !isLatticeStyle,
         mesh: resolvedMesh ?? undefined,
     });
 
@@ -9502,17 +9529,22 @@ function resolveEffectiveGrid(
     // (trying their assigned cluster trunk first, then any clear skeleton host)
     // instead of spawning redundant standalone trunks.
     let clusterSkeletonPool: FanShaftPoint[] | null = null;
-    const clusterFanRadiusMm = dynamicFanReachMm;
+    const clusterFanRadiusMm = isHybridStyle
+        ? Math.max(dynamicFanReachMm, effectiveGrid.spacingMm * 1.15)
+        : dynamicFanReachMm;
     const clusterFanMaxAngleDeg = Math.min(
         autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
         synthesisMaxAngleDeg,
     );
+    const clusterMaxAttachments = isHybridStyle
+        ? autoSettings.maxAttachmentsPerTrunk
+        : Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk);
     for (const { candidate, preferredAnchorId } of treePlan.clusteredMembers) {
         tickProgress();
         const anchorsMayAttach = candidate.source !== 'stabilization'
             || autoSettings.debugSkipAutoBracing !== true;
 
-        if (!gridEnabled && anchorsMayAttach && !candidate.interior) {
+        if (!isLatticeStyle && anchorsMayAttach && !candidate.interior) {
             if (!clusterSkeletonPool) clusterSkeletonPool = collectFanShaftPoints(draft);
             const preferredHostId = anchorHostIdByCandidateId.get(preferredAnchorId);
             const targetPool = preferredHostId
@@ -9531,7 +9563,7 @@ function resolveEffectiveGrid(
                     clusterFanRadiusMm,
                     clusterFanRadiusMm,
                     clusterFanMaxAngleDeg,
-                    Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk),
+                    clusterMaxAttachments,
                     draft,
                     resolvedMesh ?? undefined,
                     attachOrigin,
@@ -9995,13 +10027,15 @@ function resolveEffectiveGrid(
     const configuredFanAngleDeg = autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG;
     const conFanMaxAngleDeg = Math.min(
         configuredFanAngleDeg,
-        memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
+        memberMaxAngleFromVerticalDeg(isLatticeStyle),
     );
     let consolidated = 0;
-    const worldGridSpacingMm = gridEnabled ? (effectiveGrid?.spacingMm ?? 4) : 0;
-    const conEffectiveRadiusMm = gridEnabled
+    const worldGridSpacingMm = usesLatticeBase ? effectiveGrid.spacingMm : 0;
+    const conEffectiveRadiusMm = isLatticeStyle
         ? Math.min(conFanRadiusMm, Math.max(1.25, worldGridSpacingMm * 1.25))
-        : conFanRadiusMm;
+        : isHybridStyle
+            ? Math.max(conFanRadiusMm, worldGridSpacingMm * 1.15)
+            : conFanRadiusMm;
     // Reused per attempt: the pillar being converted is the host that must not
     // be offered or crossed. Hosts converted earlier are already gone from the
     // draft, so their samples are skipped by the model lookup.
@@ -10037,7 +10071,7 @@ function resolveEffectiveGrid(
             const hostRootId = (entity as { rootId?: string }).rootId;
             const hostRootPos = hostRootId ? draft.roots[hostRootId]?.transform.pos : undefined;
             const isHostOnWorldLattice = Boolean(
-                gridEnabled && isDensityGridHost && hostRootPos && isPosOnWorldLattice(hostRootPos, worldGridSpacingMm),
+                usesLatticeBase && isDensityGridHost && hostRootPos && isPosOnWorldLattice(hostRootPos, worldGridSpacingMm),
             );
             const isConvertible = !isHostOnWorldLattice
                 && isOriginConvertibleToTree(entity.origin)
@@ -10047,8 +10081,8 @@ function resolveEffectiveGrid(
                     || entity.origin === 'reinforcement');
             if (!isConvertible) continue;
             const hostConRadiusMm = isDensityGridHost
-                ? (gridEnabled ? conEffectiveRadiusMm : dynamicFanReachMm)
-                : conFanRadiusMm;
+                ? (usesLatticeBase ? conEffectiveRadiusMm : dynamicFanReachMm)
+                : conEffectiveRadiusMm;
             const hostMaxChunk = isDensityGridHost
                 ? Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk)
                 : Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK);
@@ -11619,11 +11653,11 @@ function resolveEffectiveGrid(
                 maxAttachments: autoSettings.maxAttachmentsPerTrunk ?? 12,
                 maxAngleDeg: Math.min(
                     autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-                    memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
+                    memberMaxAngleFromVerticalDeg(isLatticeStyle),
                 ),
                 fanRadiusMm: Math.max(MIN_LEAF_FAN_RADIUS_MM, autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM),
                 gridHostFanRadiusMm: GRID_HOST_FAN_RADIUS_MM,
-                worldGridSpacingMm: gridEnabled ? (effectiveGrid?.spacingMm ?? 4) : undefined,
+                worldGridSpacingMm: usesLatticeBase ? effectiveGrid.spacingMm : undefined,
                 autoSettings,
                 tipIndex,
             });
@@ -12964,12 +12998,24 @@ function resolveEffectiveGrid(
     // 5. Auto-bracing (draft-only, folded into the plan)
     // ------------------------------------------------------------------
 
-    if (changed && !autoSettings.debugSkipAutoBracing) {
+    const autoBracingEnabled = (autoSettings.bracing?.enabled ?? true) && !autoSettings.debugSkipAutoBracing;
+    const baseAutoBracing = toAutoBracingSettings(autoSettings.bracing);
+    const effectiveAutoBracing = usesLatticeBase
+        ? {
+            ...baseAutoBracing,
+            maxBraceLengthMm: Math.min(50, Math.max(baseAutoBracing.maxBraceLengthMm, autoSettings.latticeSpacingMm * 1.05)),
+        }
+        : baseAutoBracing;
+    const bracingGrid = usesLatticeBase
+        ? { enabled: true, spacingMm: autoSettings.latticeSpacingMm }
+        : { enabled: false, spacingMm: effectiveGrid.spacingMm };
+
+    if (changed && autoBracingEnabled) {
         console.log(LOG_PREFIX, 'Running auto-brace...');
         try {
             perfMark('bracing:auto');
             // C1: Phase 5 stress struts intentionally co-locate without tipIndex rejection
-            const braceResult = buildAutoBracedSnapshot(draft, getSettings().autoBracing, { modelId });
+            const braceResult = buildAutoBracedSnapshot(draft, effectiveAutoBracing, { modelId, grid: bracingGrid });
             perfMeasure('bracing:auto', 'bracing:auto');
             draft = braceResult.snapshot;
             console.log(LOG_PREFIX,
@@ -13012,7 +13058,7 @@ function resolveEffectiveGrid(
                 let stressFlankSpawns = 0;
                 const struttedEntityIds = new Set<string>();
                 const stressTouchedEntityIds = new Set<string>();
-                const autoBracingSettings = getSettings().autoBracing;
+                const autoBracingSettings = effectiveAutoBracing;
                 for (let pass = 0; pass < MAX_STRESS_REINFORCE_PASSES; pass++) {
                     const tipOverTarget = frameStress.maxTipUtilizationPct > STRESS_TARGET_UTIL_PCT;
                     const memberOverTarget = frameStress.maxMemberUtilizationPct > STRESS_TARGET_UTIL_PCT;
@@ -13068,8 +13114,8 @@ function resolveEffectiveGrid(
                                             resolvedMesh: resolvedMesh ?? undefined,
                                             autoSettings,
                                             modelCtx,
-                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
-                                            gridEnabled: Boolean(gridEnabled),
+                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(isLatticeStyle),
+                                            gridEnabled: isLatticeStyle,
                                             cavityTester,
                                         },
                                     );
@@ -13144,7 +13190,7 @@ function resolveEffectiveGrid(
                         const rebraced = buildAutoBracedSnapshot(
                             draft,
                             { ...autoBracingSettings, removeExistingBracing: false },
-                            { modelId },
+                            { modelId, grid: bracingGrid },
                         );
                         if (rebraced.generatedBraceCount > 0) {
                             draft = rebraced.snapshot;
@@ -13842,6 +13888,7 @@ function resolveEffectiveGrid(
         analytics,
         result,
     };
+    });
     });
 }
 

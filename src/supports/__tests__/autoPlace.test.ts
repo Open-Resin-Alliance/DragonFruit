@@ -469,6 +469,8 @@ function elevatedJawScenario(gridEnabled: boolean): () => void {
         const settings = createDefaultSettings();
         settings.grid.enabled = true;
         settings.grid.spacingMm = 4;
+        settings.autoSupport.structureStyle = 'lattice';
+        settings.autoSupport.latticeSpacingMm = 4;
         setSettings(settings);
     }
 
@@ -1139,6 +1141,8 @@ test('grid mode attaches the tips on a flat region instead of dropping most of t
     const settings = createDefaultSettings();
     settings.grid.enabled = true;
     settings.grid.spacingMm = 4;
+    settings.autoSupport.structureStyle = 'lattice';
+    settings.autoSupport.latticeSpacingMm = 4;
     setSettings(settings);
 
     const contactVoxels: { x: number; y: number }[] = [];
@@ -1253,6 +1257,7 @@ for (const gridEnabled of [false, true]) {
         clearHistory();
         const settings = createDefaultSettings();
         settings.grid.enabled = gridEnabled;
+        settings.autoSupport.structureStyle = gridEnabled ? 'lattice' : 'tree';
         setSettings(settings);
 
         try {
@@ -1289,6 +1294,7 @@ for (const gridEnabled of [false, true]) {
         const previous = getSettings();
         const settings = createDefaultSettings();
         settings.grid.enabled = gridEnabled;
+        settings.autoSupport.structureStyle = gridEnabled ? 'lattice' : 'tree';
         settings.tip.lengthMm = 6;
         setSettings(settings);
         const preset = createPreset('below-plate auto-placement regression');

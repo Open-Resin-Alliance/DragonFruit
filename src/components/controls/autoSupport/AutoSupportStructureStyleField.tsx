@@ -7,6 +7,7 @@ import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import type { AutoSupportSettings, AutoSupportStructureStyle } from '@/supports/autoSupport/settings';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { StructureStyleSvg } from './AutoSupportDiagrams';
 import { LOCKED_PROFILE_HINT, STRUCTURE_STYLE_FIELD } from './autoSupportPanelTabs';
 
@@ -15,6 +16,8 @@ type StyleOption = {
   label: MessageDescriptor;
   description: MessageDescriptor;
 };
+
+const QUICK_LATTICE_SPACINGS_MM = [3, 5, 8, 10] as const;
 
 const STYLE_OPTIONS: ReadonlyArray<StyleOption> = [
   {
@@ -25,7 +28,7 @@ const STYLE_OPTIONS: ReadonlyArray<StyleOption> = [
   {
     value: 'hybrid',
     label: msg`Hybrid Lattice`,
-    description: msg`Cross-braced lattice base transitioning into an organic branching canopy near the model.`,
+    description: msg`Cross-braced lattice base topped with an organic branching canopy.`,
   },
   {
     value: 'lattice',
@@ -46,6 +49,7 @@ export function AutoSupportStructureStyleField({
   latticeSpacingControl?: React.ReactNode;
 }) {
   const { _ } = useLingui();
+  const fmt = useLocaleFormat();
   const group = (
     <div className="col-span-full space-y-3">
       <div
@@ -75,7 +79,7 @@ export function AutoSupportStructureStyleField({
                     background: 'var(--surface-1)',
                   }}
             >
-              <StructureStyleSvg style={option.value} active={selected} />
+              <StructureStyleSvg style={option.value} active={selected} latticeSpacingMm={draft.latticeSpacingMm} />
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold leading-tight" style={{ color: 'var(--text-strong)' }}>
@@ -103,15 +107,45 @@ export function AutoSupportStructureStyleField({
         })}
       </div>
 
-      {latticeSpacingControl && (
+      {latticeSpacingControl && draft.structureStyle !== 'tree' && (
         <div
-          className="flex flex-col gap-2 border-t pt-2.5 sm:flex-row sm:items-end sm:justify-between"
+          className="grid grid-cols-1 gap-2.5 border-t pt-3 sm:grid-cols-3 sm:items-end"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="w-full sm:w-[200px]">{latticeSpacingControl}</div>
-          <p className="text-[11px] leading-snug sm:pb-2 sm:text-right" style={{ color: 'var(--text-muted)' }}>
-            {_(msg`Column spacing applies to Hybrid Lattice and Full Lattice modes.`)}
-          </p>
+          <div className="min-w-0 sm:col-span-1">{latticeSpacingControl}</div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              {_(msg`Quick Spacing`)}
+            </span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {QUICK_LATTICE_SPACINGS_MM.map((value) => {
+                const active = Math.abs(draft.latticeSpacingMm - value) < 1e-6;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    onClick={() => setDraft((current) => ({ ...current, latticeSpacingMm: value }))}
+                    className="h-[36px] rounded-sm border text-xs font-medium tabular-nums transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-60"
+                    style={active
+                      ? {
+                          borderColor: 'color-mix(in srgb, var(--accent), var(--border-subtle) 35%)',
+                          background: 'color-mix(in srgb, var(--accent), var(--surface-0) 84%)',
+                          color: 'var(--text-strong)',
+                        }
+                      : {
+                          borderColor: 'var(--border-subtle)',
+                          background: 'var(--surface-0)',
+                          color: 'var(--text-muted)',
+                        }}
+                  >
+                    {fmt.quantity(value, 0, 'mm')}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>

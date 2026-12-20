@@ -218,6 +218,7 @@ test('every section has a tab, and its card renders on that tab', () => {
       assert.ok(tabMarkup.includes(String(toggle.label.message)), `"${toggle.label.message}" must be on its section's tab`);
     }
     for (const knob of knobsBySection[section.key]) {
+      if (knob.key === 'latticeSpacingMm') continue;
       assert.ok(tabMarkup.includes(String(knob.label.message)), `"${knob.label.message}" must be on its section's tab`);
     }
   }
@@ -301,9 +302,11 @@ test('every control sits in exactly one field group, and the groups cover its se
       ? 'structureStyle:'
       : section.key === 'geometry'
         ? 'sizingGeometry:'
-        : section.key === 'detection'
-          ? 'islandCoverage:'
-          : null;
+        : section.key === 'bracing'
+          ? 'bracingSection:'
+          : section.key === 'detection'
+            ? 'islandCoverage:'
+            : null;
     if (special) assert.ok(seen.has(special), `"${special}" belongs to no group`);
   }
 });
@@ -906,6 +909,21 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
   const lockedRange = lockedHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
   assert.match(lockedRange, /\sdisabled=""/, 'slider must be disabled when presetLocked is true');
   assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');
+});
+
+test('Lattice Spacing and Quick Spacing are hidden for tree and shown for hybrid/lattice', () => {
+  const base = getSettings().autoSupport;
+
+  const treeHtml = renderBody({ ...base, structureStyle: 'tree' }, { initialTab: 'structure' as never });
+  assert.ok(!treeHtml.includes('Lattice Spacing'), 'tree mode must hide Lattice Spacing');
+  assert.ok(!treeHtml.includes('Quick Spacing'), 'tree mode must hide Quick Spacing');
+
+  for (const style of ['hybrid', 'lattice'] as const) {
+    const html = renderBody({ ...base, structureStyle: style, latticeSpacingMm: 5 }, { initialTab: 'structure' as never });
+    assert.ok(html.includes('Lattice Spacing'), `${style} mode must show Lattice Spacing`);
+    assert.ok(html.includes('Quick Spacing'), `${style} mode must show Quick Spacing`);
+    assert.ok(html.includes('aria-pressed="true"'), `${style} mode must highlight active quick spacing preset`);
+  }
 });
 
 

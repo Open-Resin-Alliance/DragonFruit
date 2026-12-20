@@ -200,6 +200,10 @@ export interface TreeSynthesisOptions {
     shaftDiameterMm?: number;
     /** Active grid settings; when enabled, cluster trunks occupy distinct grid nodes. */
     grid?: TreeSynthesisGridConfig;
+    /** Keep distinct world-lattice nodes as independent columns instead of absorbing them. Defaults to `grid.enabled`. */
+    preserveLatticeNodes?: boolean;
+    /** Allow 2-level Trunk -> Branch -> Leaf upper crowns. Defaults to `!grid.enabled`. */
+    allowTwoLevelCrowns?: boolean;
     /** World-frame model mesh for fast vertical plate-reachability raycasts. */
     mesh?: THREE.Mesh;
 }
@@ -422,6 +426,8 @@ export function synthesizeTreeClusters(
     }
 
     const gridOn = Boolean(options.grid?.enabled);
+    const preserveLatticeNodes = options.preserveLatticeNodes ?? gridOn;
+    const allowTwoLevelCrowns = options.allowTwoLevelCrowns ?? !gridOn;
     const worldGridSpacingMm = gridOn && (options.grid?.spacingMm ?? 0) > 0
         ? options.grid!.spacingMm
         : 0;
@@ -452,7 +458,7 @@ export function synthesizeTreeClusters(
                 if (!list) continue;
                 for (const j of list) {
                     if (j === i) continue;
-                    if (gridOn && isOnWorldLattice(elevated[j].tipPos) && !sameWorldGridNode(a.tipPos, elevated[j].tipPos)) {
+                    if (preserveLatticeNodes && isOnWorldLattice(elevated[j].tipPos) && !sameWorldGridNode(a.tipPos, elevated[j].tipPos)) {
                         continue;
                     }
                     if (canAnchorCoverMember(a, elevated[j], maxReachSq, baseMaxAngleDeg, shaftDiaMm)) {
@@ -552,12 +558,12 @@ export function synthesizeTreeClusters(
             // Tall sparse candidates incur a flagpole penalty ONLY when an
             // already-chosen trunk sits within 2-level branch reach so primary
             // discrete islands still beat overhangs when choosing initial trunks.
-            const hasTwoLevelHost = !gridOn
+            const hasTwoLevelHost = allowTwoLevelCrowns
                 && a.tipPos.z >= UPPER_CLUSTER_MIN_Z_MM
                 && cover.length <= 2
                 && (findTwoLevelHostTrunk(a) >= 0 || cover.some((j) => findTwoLevelHostTrunk(elevated[j]) >= 0));
             const flagpolePenalty = hasTwoLevelHost ? 4.0 : 0.0;
-            const latticeBonus = gridOn && isOnWorldLattice(a.tipPos) ? 25.0 : 0.0;
+            const latticeBonus = preserveLatticeNodes && isOnWorldLattice(a.tipPos) ? 25.0 : 0.0;
             const score = cover.length * 10.0 + discreteBonus + lowZBonus + a.priority + latticeBonus - flagpolePenalty;
 
             if (
@@ -578,7 +584,7 @@ export function synthesizeTreeClusters(
         // and its covered neighbors so an outer sibling does not plant a flagpole
         // when its lower/inner neighbor can host the branch arm off an existing trunk.
         const chosen = elevated[bestIdx];
-        if (!gridOn && chosen.tipPos.z >= UPPER_CLUSTER_MIN_Z_MM && bestCover.length <= 2) {
+        if (allowTwoLevelCrowns && chosen.tipPos.z >= UPPER_CLUSTER_MIN_Z_MM && bestCover.length <= 2) {
             const groupIndices = [bestIdx, ...bestCover];
             let deferAnchorIdx = -1;
             let deferAnchorZ = Infinity;
@@ -677,14 +683,14 @@ export function synthesizeTreeClusters(
 
     const crownAnchors = [
         ...deferredFlagpoles,
-        ...rawOccludedIndices.filter((i) => !gridOn && elevated[i].tipPos.z >= 12.0 && findTwoLevelHostTrunk(elevated[i]) >= 0),
+        ...rawOccludedIndices.filter((i) => allowTwoLevelCrowns && elevated[i].tipPos.z >= 12.0 && findTwoLevelHostTrunk(elevated[i]) >= 0),
     ];
     // Siblings only need to sit within `UPPER_CLUSTER_SIBLING_RADIUS_MM` of a valid
     // 2-level branch anchor — they fan as 2nd-level Leaves off that Branch's upper shaft,
     // so they do NOT need to reach the parent Trunk directly.
     const siblingCandidates = [
         ...deferredFlagpoles,
-        ...rawOccludedIndices.filter((i) => !gridOn && elevated[i].tipPos.z >= 12.0),
+        ...rawOccludedIndices.filter((i) => allowTwoLevelCrowns && elevated[i].tipPos.z >= 12.0),
     ];
     // Sort lowest-Z first so the primary angled branch lands on the lowest
     // contact in each local crown and sibling leaves fan upward off its shaft.

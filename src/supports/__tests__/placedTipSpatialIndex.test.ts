@@ -441,6 +441,8 @@ test('S1b & S3 & S4 integration: computeAutoSupportPlan suppresses pre-existing 
     try {
         const settings = createDefaultSettings();
         settings.grid.enabled = true;
+        settings.autoSupport.structureStyle = 'lattice';
+        settings.autoSupport.latticeSpacingMm = settings.grid.spacingMm;
         setSettings(settings);
         resetStore();
         resetKickstandsInState();

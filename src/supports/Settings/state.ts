@@ -399,6 +399,20 @@ export function getSettingsSnapshot(): SupportSettings {
     return currentSettings;
 }
 
+/** Temporarily swap `grid` without notifying listeners or touching storage. */
+export function withScopedGridSettings<T>(grid: SupportSettings['grid'], fn: () => T): T {
+    const previous = currentSettings;
+    currentSettings = {
+        ...currentSettings,
+        grid,
+    };
+    try {
+        return fn();
+    } finally {
+        currentSettings = previous;
+    }
+}
+
 // --- Persistence ---
 
 const STORAGE_KEY = 'support-settings';

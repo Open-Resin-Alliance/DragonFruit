@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Bug, Compass, GitBranch, Layers, Ruler, ScanSearch, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { Bug, Compass, GitBranch, Grid2x2, Layers, Ruler, ScanSearch, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { CSSProperties } from 'react';
@@ -11,6 +11,7 @@ import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './A
 import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
 import { AutoSupportStructureStyleField } from './AutoSupportStructureStyleField';
 import { AutoSupportGeometrySection, CopyFromManualPresetControl } from './AutoSupportGeometrySection';
+import { AutoSupportBracingSection } from './AutoSupportBracingSection';
 import {
   BranchingLoadSvg,
   FanEnvelopeSvg,
@@ -133,6 +134,8 @@ function renderSectionIcon(key: AutoSupportSectionDef['key']) {
       return <Layers {...iconProps} />;
     case 'geometry':
       return <Ruler {...iconProps} />;
+    case 'bracing':
+      return <Grid2x2 {...iconProps} />;
     case 'overhangs':
       return <Compass {...iconProps} />;
     case 'detection':
@@ -355,6 +358,15 @@ export function AutoSupportSettingsBody({
             ) : undefined}
           />
         );
+      case 'bracingSection':
+        return (
+          <AutoSupportBracingSection
+            key="bracingSection"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+          />
+        );
       case 'toggle': {
         const toggle = TOGGLE_BY_KEY.get(field.key);
         return toggle ? (
@@ -387,6 +399,14 @@ export function AutoSupportSettingsBody({
           headerAction={<CopyFromManualPresetControl setDraft={setDraft} disabled={presetLocked} />}
         >
           {renderField({ kind: 'sizingGeometry' })}
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'bracing') {
+      return (
+        <FieldCard key={section.key} section={section}>
+          {renderField({ kind: 'bracingSection' })}
         </FieldCard>
       );
     }

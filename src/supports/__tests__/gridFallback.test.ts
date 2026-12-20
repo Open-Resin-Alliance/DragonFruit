@@ -76,7 +76,12 @@ test('a tip whose lattice node cannot take it is placed without the grid', () =>
         const plan = computeAutoSupportPlan(
             islands,
             MODEL_ID,
-            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            {
+                structureStyle: 'lattice',
+                latticeSpacingMm: GRID_SPACING_MM,
+                debugSkipAutoBracing: true,
+                stabilizationEnabled: false,
+            },
             undefined,
             mesh,
         );

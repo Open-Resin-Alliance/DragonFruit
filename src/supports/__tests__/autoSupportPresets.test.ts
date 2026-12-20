@@ -577,3 +577,55 @@ test('with no storage at all the store still runs on its built-ins', () => {
     assert.deepEqual(store.getAutoSupportPresets().map((preset) => preset.id), ['light', 'medium', 'heavy']);
     assert.ok(live);
 });
+
+test('commitAutoSupportSettings persists structureStyle, latticeSpacingMm, sizingBand, and bracing to storage', () => {
+    installMemoryLocalStorage();
+    const store = reloadStore();
+    const created = store.createAutoSupportPreset('Lattice Test');
+    const draft = {
+        ...getAutoSupportSettings(),
+        structureStyle: 'lattice' as const,
+        latticeSpacingMm: 8,
+        sizingBand: {
+            ...getAutoSupportSettings().sizingBand,
+            shaftDiameterMm: 1.25,
+        },
+        bracing: {
+            ...getAutoSupportSettings().bracing,
+            braceDiameterMm: 1.15,
+        },
+    };
+
+    store.commitAutoSupportSettings(draft);
+
+    const savedSettings = JSON.parse(globalThis.localStorage.getItem('support-settings') ?? '{}');
+    assert.equal(savedSettings.autoSupport.structureStyle, 'lattice');
+    assert.equal(savedSettings.autoSupport.latticeSpacingMm, 8);
+    assert.equal(savedSettings.autoSupport.sizingBand.shaftDiameterMm, 1.25);
+    assert.equal(savedSettings.autoSupport.bracing.braceDiameterMm, 1.15);
+
+    const storedPreset = store.getAutoSupportPreset(created.id);
+    assert.equal(storedPreset?.settings.structureStyle, 'lattice');
+    assert.equal(storedPreset?.settings.latticeSpacingMm, 8);
+    assert.equal(store.isAutoSupportPresetDirty(), false);
+});
+
+test('createAutoSupportPreset saves staged draft settings into the new preset and storage', () => {
+    installMemoryLocalStorage();
+    const store = reloadStore();
+    const draft = {
+        ...getAutoSupportSettings(),
+        structureStyle: 'hybrid' as const,
+        latticeSpacingMm: 6.5,
+    };
+
+    const created = store.createAutoSupportPreset('Hybrid Draft', draft);
+    assert.equal(created.settings.structureStyle, 'hybrid');
+    assert.equal(created.settings.latticeSpacingMm, 6.5);
+    assert.equal(getAutoSupportSettings().structureStyle, 'hybrid');
+    assert.equal(getAutoSupportSettings().latticeSpacingMm, 6.5);
+
+    const savedSettings = JSON.parse(globalThis.localStorage.getItem('support-settings') ?? '{}');
+    assert.equal(savedSettings.autoSupport.structureStyle, 'hybrid');
+    assert.equal(savedSettings.autoSupport.latticeSpacingMm, 6.5);
+});

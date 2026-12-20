@@ -1,6 +1,22 @@
 import { MIN_LEAF_FAN_RADIUS_MM } from './constants';
 import type { PlacementNormalSynthesisMode } from './types';
 import type { DetectedIsland, PlacementSuppressionReason } from '@/volumeAnalysis/Islands/types';
+import {
+    AUTO_BRACING_CONSTRAINTS,
+    createDefaultAutoBracingSettings,
+    type AutoBracingPattern,
+    type AutoBracingSettings,
+} from '../autoBracing/settings';
+
+export interface AutoSupportBracingSettings {
+    enabled: boolean;
+    braceDiameterMm: number;
+    initialPattern: AutoBracingPattern;
+    initialDistanceMm: number;
+    repeatingPattern: AutoBracingPattern;
+    patternIntervalMm: number;
+    maxBraceLengthMm: number;
+}
 
 
 /**
@@ -116,6 +132,8 @@ export interface AutoSupportSettings {
     structureStyle: AutoSupportStructureStyle;
     /** Column spacing (mm) for Full Lattice and Hybrid Lattice modes. */
     latticeSpacingMm: number;
+    /** Self-contained auto-bracing settings used by auto-support runs. */
+    bracing: AutoSupportBracingSettings;
     /** Leaf fanning: max horizontal reach from a trunk shaft (mm). */
     leafFanRadiusMm: number;
     /** Leaf fanning: max angle from vertical for a fan leaf (deg). */
@@ -326,6 +344,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         sizingBand: { ...SIZING_BANDS.structure },
         structureStyle: 'tree',
         latticeSpacingMm: AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm.defaultValue,
+        bracing: createDefaultAutoSupportBracingSettings(),
         leafFanRadiusMm: AUTO_SUPPORT_CONSTRAINTS.leafFanRadiusMm.defaultValue,
         leafFanMaxAngleDeg: AUTO_SUPPORT_CONSTRAINTS.leafFanMaxAngleDeg.defaultValue,
         tipContactMarginScale: AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue,
@@ -383,6 +402,7 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         sizingBand: normalizeSizingBand(source.sizingBand, defaults.sizingBand),
         structureStyle: normalizeStructureStyle(source.structureStyle, defaults.structureStyle),
         latticeSpacingMm: clampNumeric(source.latticeSpacingMm, AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm),
+        bracing: normalizeAutoSupportBracingSettings(source.bracing, defaults.bracing),
         leafFanRadiusMm: clampNumeric(source.leafFanRadiusMm, AUTO_SUPPORT_CONSTRAINTS.leafFanRadiusMm),
         leafFanMaxAngleDeg: clampNumeric(source.leafFanMaxAngleDeg, AUTO_SUPPORT_CONSTRAINTS.leafFanMaxAngleDeg),
         tipContactMarginScale: clampNumeric(source.tipContactMarginScale, AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale),
@@ -474,7 +494,65 @@ export function applyAutoSupportSettingsPatch(
         ...current,
         ...patch,
         ...(patch.sizingBand ? { sizingBand: { ...current.sizingBand, ...patch.sizingBand } } : {}),
+        ...(patch.bracing ? { bracing: { ...current.bracing, ...patch.bracing } } : {}),
     });
+}
+
+function normalizeBracingPattern(value: unknown, fallback: AutoBracingPattern): AutoBracingPattern {
+    return value === 'singleDiagonal' || value === 'crossDiagonal' || value === 'zigZag' ? value : fallback;
+}
+
+export function createDefaultAutoSupportBracingSettings(): AutoSupportBracingSettings {
+    return {
+        enabled: true,
+        braceDiameterMm: AUTO_BRACING_CONSTRAINTS.braceDiameterMm.defaultValue,
+        initialPattern: 'crossDiagonal',
+        initialDistanceMm: AUTO_BRACING_CONSTRAINTS.initialDistanceMm.defaultValue,
+        repeatingPattern: 'crossDiagonal',
+        patternIntervalMm: AUTO_BRACING_CONSTRAINTS.patternIntervalMm.defaultValue,
+        maxBraceLengthMm: AUTO_BRACING_CONSTRAINTS.maxBraceLengthMm.defaultValue,
+    };
+}
+
+export function normalizeAutoSupportBracingSettings(
+    value: unknown,
+    fallback: AutoSupportBracingSettings = createDefaultAutoSupportBracingSettings(),
+): AutoSupportBracingSettings {
+    const candidate = isPlainBandRecord(value) ? value : {};
+    return {
+        enabled: normalizeBoolean(candidate.enabled, fallback.enabled),
+        braceDiameterMm: clampNumeric(candidate.braceDiameterMm, {
+            ...AUTO_BRACING_CONSTRAINTS.braceDiameterMm,
+            defaultValue: fallback.braceDiameterMm,
+        }),
+        initialPattern: normalizeBracingPattern(candidate.initialPattern, fallback.initialPattern),
+        initialDistanceMm: clampNumeric(candidate.initialDistanceMm, {
+            ...AUTO_BRACING_CONSTRAINTS.initialDistanceMm,
+            defaultValue: fallback.initialDistanceMm,
+        }),
+        repeatingPattern: normalizeBracingPattern(candidate.repeatingPattern, fallback.repeatingPattern),
+        patternIntervalMm: clampNumeric(candidate.patternIntervalMm, {
+            ...AUTO_BRACING_CONSTRAINTS.patternIntervalMm,
+            defaultValue: fallback.patternIntervalMm,
+        }),
+        maxBraceLengthMm: clampNumeric(candidate.maxBraceLengthMm, {
+            ...AUTO_BRACING_CONSTRAINTS.maxBraceLengthMm,
+            defaultValue: fallback.maxBraceLengthMm,
+        }),
+    };
+}
+
+export function toAutoBracingSettings(bracing: AutoSupportBracingSettings): AutoBracingSettings {
+    return {
+        ...createDefaultAutoBracingSettings(),
+        braceDiameterMm: bracing.braceDiameterMm,
+        initialPattern: bracing.initialPattern,
+        initialDistanceMm: bracing.initialDistanceMm,
+        repeatingPattern: bracing.repeatingPattern,
+        patternIntervalMm: bracing.patternIntervalMm,
+        maxBraceLengthMm: bracing.maxBraceLengthMm,
+        removeExistingBracing: true,
+    };
 }
 
 function isPlainBandRecord(value: unknown): value is Record<string, unknown> {
