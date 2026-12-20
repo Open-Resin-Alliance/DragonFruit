@@ -205,13 +205,10 @@ test('every section has a tab, and its card renders on that tab', () => {
   assert.ok(!strip.includes('Origin Colors'), 'the diagnostics card must not render on the detection tab');
   assert.ok(!strip.includes('<details'), 'no section is behind a disclosure');
 
-  // Each split card separates its subject runs: Detection (coverage | candidates)
-  // and Density & Sizing (size | grid). Stability is one run, so it has none.
-  const cardRegion = (from: string, to: string) => strip.slice(strip.indexOf(from), strip.indexOf(to));
+  // Detection separates coverage | filters with a hairline divider.
+  const detection = renderBody(undefined, { initialTab: 'detection' as never });
   const dividersIn = (markup: string) => (markup.match(/col-span-full border-t/g) ?? []).length;
-  assert.equal(dividersIn(cardRegion('Detection', 'Distribution')), 1, 'detection runs are divided');
-  assert.equal(dividersIn(cardRegion('Density & Sizing', 'Stability')), 1, 'density runs are divided');
-  assert.equal(dividersIn(cardRegion('Stability', 'Post-processing')), 0, 'stability is one run, so it needs no divider');
+  assert.equal(dividersIn(detection), 1, 'detection runs are divided');
 
   // Every section's own fields render on its own tab, and only there.
   for (const section of policySections) {
@@ -300,7 +297,13 @@ test('every control sits in exactly one field group, and the groups cover its se
     for (const knob of knobsBySection[section.key]) {
       assert.ok(seen.has(`knob:${knob.key}`), `"${knob.label.message}" belongs to no group`);
     }
-    const special = section.key === 'detection' ? 'islandCoverage:' : section.key === 'density' ? 'sizingTier:' : null;
+    const special = section.key === 'structure'
+      ? 'structureStyle:'
+      : section.key === 'geometry'
+        ? 'sizingGeometry:'
+        : section.key === 'detection'
+          ? 'islandCoverage:'
+          : null;
     if (special) assert.ok(seen.has(special), `"${special}" belongs to no group`);
   }
 });
@@ -337,7 +340,7 @@ test('the diagnostic switches read the store, not the dialog’s draft', () => {
 test('a built-in’s fields are locked, and each says to duplicate it', () => {
   // The fields live on their sections' tabs now, so the sweep covers every tab
   // that holds run policy; the diagnostics tab is deliberately excluded below.
-  const policyTabKeys = [...policySections.map((section) => section.key), advancedSection.key];
+  const policyTabKeys = [...new Set(autoSupportTabs.filter((tab) => tab.key !== 'advanced').map((tab) => tab.key))];
   const renderTab = (tab: string, presetLocked: boolean) => renderBody(undefined, { initialTab: tab as never, presetLocked });
 
   // Every field control — a knob's input, a toggle's switch, the tier's trigger —
@@ -365,9 +368,9 @@ test('a built-in’s fields are locked, and each says to duplicate it', () => {
   // the markup, and the hover popover, whose content is a prop and only mounts on
   // hover. What a static render can prove is the first; the second is the same
   // string handed to the app's tooltip.
-  const locked = renderTab('general', true);
+  const locked = renderTab('structure', true);
   assert.ok(locked.includes('Duplicate it and edit the copy'), 'a locked field must say how to edit it');
-  assert.ok(!renderTab('general', false).includes('Duplicate it and edit the copy'), 'an editable field must not claim to be locked');
+  assert.ok(!renderTab('structure', false).includes('Duplicate it and edit the copy'), 'an editable field must not claim to be locked');
 
   // The two switches that are not run policy stay live: a diagnostic is a view
   // switch, excluded from the preset's dirtiness, and reading the scene with one has
@@ -383,9 +386,8 @@ test('a built-in’s fields are locked, and each says to duplicate it', () => {
 });
 
 test('a numeric knob is a labelled field with its unit and a stepper, never a slider', () => {
-  const markup = renderBody();
-  // Self-Support Angle is the Stability tab's field, not the default tab's.
-  const stability = renderBody(undefined, { initialTab: 'general' });
+  const markup = renderBody(undefined, { initialTab: 'detection' as never });
+  const stability = markup;
 
   // Only the dedicated Island Coverage policy control uses a range slider;
   // every numeric knob stays a labelled stepper field.
@@ -413,7 +415,7 @@ test('a numeric knob is a labelled field with its unit and a stepper, never a sl
 });
 
 test('the preset strip carries the reference actions, and the footer the commit pair', () => {
-  const markup = renderBody();
+  const markup = renderBody(undefined, { initialTab: 'detection' as never });
   const visibleText = markup.replace(/<[^>]*>/g, ' ');
 
   // The strip sits above the fields: the selector, then exactly the three
@@ -883,7 +885,7 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
     [1, '100%', 'All Islands'],
   ];
   for (const [value, pct, label] of regimes) {
-    const html = renderBody({ ...base, islandCoverageSlider: value, supportAllIslands: false });
+    const html = renderBody({ ...base, islandCoverageSlider: value, supportAllIslands: false }, { initialTab: 'detection' as never });
     assert.ok(html.includes(pct), `expected ${pct} for slider=${value}`);
     assert.ok(html.includes(label), `expected regime "${label}" for slider=${value}`);
     const rangeTag = html.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
@@ -892,7 +894,7 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
   }
 
   // supportAllIslands === true overrides display to 100% / All Islands and disables slider
-  const allOnHtml = renderBody({ ...base, islandCoverageSlider: 0.2, supportAllIslands: true });
+  const allOnHtml = renderBody({ ...base, islandCoverageSlider: 0.2, supportAllIslands: true }, { initialTab: 'detection' as never });
   const allOnRange = allOnHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
   assert.match(allOnRange, /\sdisabled=""/, 'slider must be disabled when supportAllIslands is true');
   assert.match(allOnRange, /value="1"/, 'slider value must show 1 (100%) when supportAllIslands is true');
@@ -900,7 +902,7 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
   assert.ok(allOnHtml.includes('Support All Islands is enabled'), 'help text must explain why slider is overridden');
 
   // presetLocked === true disables slider and uses LOCKED_PROFILE_HINT
-  const lockedHtml = renderBody({ ...base, islandCoverageSlider: 0.3, supportAllIslands: false }, { presetLocked: true });
+  const lockedHtml = renderBody({ ...base, islandCoverageSlider: 0.3, supportAllIslands: false }, { presetLocked: true, initialTab: 'detection' as never });
   const lockedRange = lockedHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
   assert.match(lockedRange, /\sdisabled=""/, 'slider must be disabled when presetLocked is true');
   assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');

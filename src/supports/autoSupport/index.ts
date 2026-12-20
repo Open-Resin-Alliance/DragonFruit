@@ -14,19 +14,25 @@ export type {
 export {
   AUTO_SUPPORT_CONSTRAINTS,
   SIZING_BANDS,
+  SIZING_BAND_CONSTRAINTS,
+  MIN_CONTACT_TIP_DIAMETER_MM,
   DIAGNOSTIC_AUTO_SUPPORT_KEYS,
   createDefaultAutoSupportSettings,
   normalizeAutoSupportSettings,
+  normalizeSizingBand,
+  normalizeStructureStyle,
   applyAutoSupportSettingsPatch,
   migrateLegacySizingPreset,
   resolveEffectiveAutoNormalSynthesis,
 } from "./settings";
 export type {
   AutoSupportSettings,
+  AutoSupportStructureStyle,
   AutoSupportDiagnosticKey,
   NumericConstraint,
   NumericAutoSupportSettingKey,
   SizingBand,
+  SizingBandFieldKey,
   SizingPreset,
 } from "./settings";
 
@@ -37,7 +43,7 @@ export {
   candidatesFromIsland,
 } from "./candidateGeneration";
 
-export { sizeParameters } from "./parameterSizing";
+export { sizeParameters, sizingBandFromSupportSettings } from "./parameterSizing";
 export type { SizeOverrides } from "./parameterSizing";
 
 export { runAutoPlace, commitAutoPlacePlan, forestReportToText, syncContactConeDiameters } from "./autoPlace";

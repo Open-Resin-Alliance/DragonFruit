@@ -11,6 +11,7 @@ import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCacheP
 import { resetKickstandsInState, resetStore } from '../../state';
 import type { SupportState } from '../../types';
 import { computeAutoSupportPlan } from '../autoPlace';
+import { SIZING_BANDS } from '../settings';
 import { generateDiskCoveringPerturbations } from '../contactPerturbation';
 import { collectSupportTips } from '../coverage';
 import { setModelMesh } from '../meshStore';
@@ -513,7 +514,7 @@ test('O7.2c: close pair of minima/coincident islands 0.26 mm apart both receive 
                 supportAllMinimaIslands: true,
                 supportAllIslands: false,
                 suppressTrivialOverhangLedges: true,
-                sizingPreset: 'detail',
+                sizingBand: { ...SIZING_BANDS.detail },
             },
             undefined,
             mesh,

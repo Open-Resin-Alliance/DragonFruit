@@ -155,7 +155,7 @@ function runSphereConfig(args: {
         const plan = computeAutoSupportPlan(
             islands,
             modelId,
-            { sizingPreset: 'medium', stabilizationEnabled: false },
+            { stabilizationEnabled: false },
             undefined,
             args.mesh,
             undefined,

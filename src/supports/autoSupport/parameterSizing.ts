@@ -1,8 +1,12 @@
 import { clamp, round } from '@/utils/math';
 import type { CandidatePoint } from './types';
 import { getSettings } from '../Settings/state';
-import { getPresetById } from '../Settings/presets';
-import { AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM, SIZING_BANDS } from './settings';
+import {
+    AUTO_SUPPORT_CONSTRAINTS,
+    MIN_CONTACT_TIP_DIAMETER_MM,
+    SIZING_BANDS,
+    normalizeSizingBand,
+} from './settings';
 import type { AutoSupportSettings, SizingBand, SizingPreset } from './settings';
 import type { SupportSettings } from '../Settings/types';
 import { GRIDLESS_MERGE_RADIUS_MM } from './constants';
@@ -62,68 +66,54 @@ export function applySizingOverridesToSettings(
     };
 }
 
-/** The band a Support Studio preset carries: its tip, shaft and roots, read as
- *  the seven numbers the sizing paths use. Pure read — the preset is never
- *  written here. */
-function sizingBandOfPreset(id: string | null | undefined): SizingBand | null {
-    const preset = id ? getPresetById(id) : undefined;
-    if (!preset) return null;
-    const { tip, shaft, roots } = preset.settings;
-    return {
-        shaftDiameterMm: shaft.diameterMm,
-        tipContactDiameterMm: tip.contactDiameterMm,
-        tipLengthMm: tip.lengthMm,
-        tipPenetrationMm: tip.penetrationMm,
-        rootDiameterMm: roots.diameterMm,
-        rootDiskHeightMm: roots.diskHeightMm,
-        rootConeHeightMm: roots.coneHeightMm,
-    };
+/** Extract and clamp a self-contained sizing band from a Support Studio preset's settings. */
+export function sizingBandFromSupportSettings(
+    settings: Pick<SupportSettings, 'tip' | 'shaft' | 'roots'>,
+): SizingBand {
+    return normalizeSizingBand({
+        shaftDiameterMm: settings.shaft.diameterMm,
+        tipContactDiameterMm: settings.tip.contactDiameterMm,
+        tipLengthMm: settings.tip.lengthMm,
+        tipPenetrationMm: settings.tip.penetrationMm,
+        rootDiameterMm: settings.roots.diameterMm,
+        rootDiskHeightMm: settings.roots.diskHeightMm,
+        rootConeHeightMm: settings.roots.coneHeightMm,
+    });
 }
 
-/**
- * The band table a worker run resolves against, set from the payload it is handed.
- *
- * The worker has no storage, so it has no Support Studio presets beyond the
- * factory ones: a run naming a preset the user made would fall back to
- * `structure` there while the app resolved the user's own numbers. The main
- * thread therefore resolves every id the run can name and hands the numbers over,
- * and the worker reads them verbatim.
- */
+/** Optional worker-provided overrides for the three analytic tier bands. */
 let resolvedSizingBands: Record<string, SizingBand> | null = null;
 
 export function setResolvedSizingBands(bands: Record<string, SizingBand> | null): void {
     resolvedSizingBands = bands;
 }
 
-/**
- * The bands a worker run may resolve, by Support Studio preset id: the run's own
- * tier plus the three analytic tiers the load budget weighs against. Called on the
- * thread that can reach the preset table, before the run is handed to a worker.
- */
-export function resolvedSizingBandsForRun(id: string | null | undefined): Record<string, SizingBand> {
-    const ids = new Set(['detail', 'structure', 'anchor', id ?? 'structure']);
-    return Object.fromEntries([...ids].map((presetId) => [presetId, resolveSizingBand(presetId)]));
+/** Return the three factory analytic bands (`detail` / `structure` / `anchor`) for worker runs. */
+export function resolvedSizingBandsForRun(): Record<string, SizingBand> {
+    return {
+        detail: resolveSizingBand('detail'),
+        structure: resolveSizingBand('structure'),
+        anchor: resolveSizingBand('anchor'),
+    };
 }
 
 /**
- * The band a tier id resolves to: the band this thread was handed (a worker run),
- * else the Support Studio preset's own numbers, else the factory `structure` band.
- * Never throws — a user can delete a preset an auto-support block still names, and
- * the run has to size with something.
+ * Resolve one of the analytic tier ids (`detail` / `structure` / `anchor`),
+ * checking worker overrides first, then `SIZING_BANDS`, else `structure`.
  */
 export function resolveSizingBand(id: string | null | undefined): SizingBand {
-    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? sizingBandOfPreset(id) ?? SIZING_BANDS.structure;
-    // A preset's tip is an editable profile field. A run never prints a contact
-    // below the published floor, whatever the preset (or a worker's resolved
-    // copy of it) carries.
+    const factory = id && Object.hasOwn(SIZING_BANDS, id) ? SIZING_BANDS[id as SizingPreset] : undefined;
+    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? factory ?? SIZING_BANDS.structure;
     return band.tipContactDiameterMm >= MIN_CONTACT_TIP_DIAMETER_MM
         ? band
         : { ...band, tipContactDiameterMm: MIN_CONTACT_TIP_DIAMETER_MM };
 }
 
-/** The band the run sizes with: the Support Studio preset the run or live settings name. */
+/** The self-contained sizing band the run sizes with. */
 export function activeSizingBand(autoSettings?: Partial<AutoSupportSettings>): SizingBand {
-    return resolveSizingBand((autoSettings ?? getSettings().autoSupport)?.sizingPreset ?? getSettings().autoSupport?.sizingPreset);
+    const raw = autoSettings?.sizingBand ?? getSettings().autoSupport?.sizingBand;
+    if (!raw) return SIZING_BANDS.structure;
+    return normalizeSizingBand(raw, SIZING_BANDS.structure);
 }
 
 /** Tip contact for small-island candidates: the factory `detail` tier's tip,

@@ -56,11 +56,11 @@ export function AutoSupportIslandCoverageField({
           own gap), so this box lines up with the number fields beside it. */}
       <label className="block space-y-1">
       <div className="flex items-center justify-between gap-2">
-        <span className="ui-label font-medium inline-flex items-center gap-1.5">
+        <span className="ui-label font-medium inline-flex items-center gap-1.5 whitespace-nowrap">
           {label}
           <FieldHelpTooltip label={label} help={help} />
         </span>
-        <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-muted)' }}>
+        <span className="text-[11px] font-medium tabular-nums whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
           {`${pct}% · ${regime}`}
         </span>
       </div>

@@ -571,19 +571,26 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
       {showSettings && createPortal(
         <div
-          className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/58 backdrop-blur-sm p-5 ui-modal-backdrop-enter"
+          className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/60 backdrop-blur-sm p-5 ui-modal-backdrop-enter"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) closeSettings();
           }}
         >
           <div
-            className="w-full max-w-[1120px] h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden ui-modal-panel-enter"
-            style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)' }}
+            className="w-full max-w-[72rem] h-full flex flex-col rounded-2xl border shadow-2xl overflow-hidden ui-modal-panel-enter"
+            style={{
+              background: 'var(--surface-0)',
+              borderColor: 'var(--border-strong)',
+              boxShadow: '0 26px 64px rgba(0, 0, 0, 0.46)',
+            }}
             role="dialog"
             aria-modal="true"
             aria-label={_(msg`Auto-support settings`)}
           >
-            <div className="flex items-center justify-between gap-4 px-4 py-3 shrink-0" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+            <div
+              className="flex items-center justify-between px-4 py-3 shrink-0"
+              style={{ borderBottom: '1px solid var(--border-subtle)' }}
+            >
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
@@ -592,14 +599,14 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
                     background: 'linear-gradient(135deg, color-mix(in srgb, var(--accent), var(--surface-1) 84%), color-mix(in srgb, var(--accent-secondary), var(--surface-1) 90%))',
                   }}
                 >
-                  <Settings2 className="h-4 w-4" style={{ color: 'var(--accent)' }} />
+                  <Settings2 className="h-4.5 w-4.5" style={{ color: 'var(--accent)' }} />
                 </span>
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold" style={{ color: 'var(--text-strong)' }}>
                     {_(msg`Auto Supports Settings`)}
                   </h2>
                   <p className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
-                    {_(msg`Detected surfaces, density and sizing, stability, and the saved presets a run follows`)}
+                    {_(msg`Structure style, support geometry, overhang density, stability, and saved presets`)}
                   </p>
                 </div>
               </div>

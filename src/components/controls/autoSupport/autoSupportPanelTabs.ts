@@ -31,11 +31,12 @@ export const AUTO_SUPPORT_SECTION_CARD: CSSProperties = {
  * scrolls past a debug switch to reach the fields they came for.
  */
 export type AutoSupportSectionKey =
+  | 'structure'
+  | 'geometry'
+  | 'overhangs'
   | 'detection'
   | 'distribution'
-  | 'density'
   | 'stability'
-  | 'postProcessing'
   | 'debug';
 
 export type AutoSupportSectionDef = {
@@ -48,29 +49,34 @@ export type AutoSupportSectionDef = {
 /** The sections that hold the ordinary run policy, in reading order. */
 const POLICY_SECTIONS: ReadonlyArray<AutoSupportSectionDef> = [
   {
+    key: 'structure',
+    label: msg`Structure Style`,
+    hint: msg`Choose between organic branching trees, a hybrid lattice-to-tree canopy, or a full cross-braced lattice`,
+  },
+  {
+    key: 'geometry',
+    label: msg`Support Geometry`,
+    hint: msg`Self-contained tip, shaft, and root dimensions stored on this auto-support preset`,
+  },
+  {
+    key: 'overhangs',
+    label: msg`Overhangs & Density`,
+    hint: msg`Self-support angle threshold and spacing rules across flat ceilings and slopes`,
+  },
+  {
     key: 'detection',
-    label: msg`Detection`,
+    label: msg`Island Detection`,
     hint: msg`What counts as a support-needing surface, and how tightly neighbouring detections merge`,
   },
   {
     key: 'distribution',
-    label: msg`Distribution`,
-    hint: msg`How a region's contacts scatter across it, and how far leaves fan out from a trunk`,
-  },
-  {
-    key: 'density',
-    label: msg`Density & Sizing`,
-    hint: msg`How dense and how thick the supports are`,
+    label: msg`Branching & Fan-out`,
+    hint: msg`How far leaves fan out from a trunk and how many members a column carries`,
   },
   {
     key: 'stability',
-    label: msg`Stability`,
-    hint: msg`How the part is held against toppling and peel — self-support angle, stabilization anchors and minima reinforcement`,
-  },
-  {
-    key: 'postProcessing',
-    label: msg`Post-processing`,
-    hint: msg`Passes that run after placement — how much one trunk may carry, and the coverage the gap-filler must reach`,
+    label: msg`Print Stability`,
+    hint: msg`Stabilization anchors and minima reinforcement contacts that keep the part steady`,
   },
 ];
 
@@ -144,24 +150,25 @@ const KNOB_SOURCE: ReadonlyArray<{
   unit: string;
   hint: MessageDescriptor;
 }> = [
-  // Detection — what needs support.
+  // Structure — overall support topology.
+  { key: 'latticeSpacingMm', section: 'structure', label: msg`Lattice Spacing`, unit: 'mm', hint: msg`Column spacing for Full Lattice and Hybrid Lattice modes` },
+  // Geometry — master scale alongside the sizing band.
+  { key: 'sizeScale', section: 'geometry', label: msg`Support Size`, unit: '×', hint: msg`Master multiplier over the preset sizing bands — thicker or thinner everywhere` },
+  // Overhangs & Density — angles and spacing.
+  { key: 'overhangSelfSupportAngleDeg', section: 'overhangs', label: msg`Self-Support Angle`, unit: '°', hint: msg`Surfaces flatter than this angle get supports (resin standard: 45°). Higher = fewer, mostly on the steepest parts.` },
+  { key: 'areaPerSupportMm2', section: 'overhangs', label: msg`Support Density`, unit: 'mm²', hint: msg`Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)` },
+  { key: 'gridAreaThresholdMm2', section: 'overhangs', label: msg`Grid Threshold`, unit: 'mm²', hint: msg`Flat regions at/above this area get a full grid; smaller regions get a single support` },
+  { key: 'flatDensityBoost', section: 'overhangs', label: msg`Flat Boost`, unit: '×', hint: msg`Grid spacing on flat ceilings — lower = denser supports on anchor surfaces (0.7 = ~2× the supports)` },
+  { key: 'slopeRelaxFactor', section: 'overhangs', label: msg`Slope Relax`, unit: '×', hint: msg`Grid spacing on slopes at the self-support angle — higher = sparser` },
+  { key: 'suctionAreaExponent', section: 'overhangs', label: msg`Suction Scale`, unit: '', hint: msg`How strongly flat density grows with region area — large shallow ceilings carry more peel. 0 = off` },
+  // Island Detection — what needs support.
   { key: 'minIslandAreaMm2', section: 'detection', label: msg`Min Island Size`, unit: 'mm²', hint: msg`Skip detected areas smaller than this — tiny specks rarely need supports` },
   { key: 'tipInfluenceRadiusMm', section: 'detection', label: msg`Merge Radius`, unit: 'mm', hint: msg`Candidate dedup radius — nearby support candidate points within this distance are merged, keeping the highest-priority point` },
-  // Distribution — where contacts land and how members fan out.
+  { key: 'coverageTargetPercent', section: 'detection', label: msg`Coverage Target`, unit: '%', hint: msg`How much of each region's footprint the grid must cover before gap-filling stops` },
+  // Branching & Fan-out — how members share trunks.
   { key: 'leafFanRadiusMm', section: 'distribution', label: msg`Fan Reach`, unit: 'mm', hint: msg`Max horizontal distance a fan-out leaf may span from a trunk shaft` },
   { key: 'leafFanMaxAngleDeg', section: 'distribution', label: msg`Fan Angle`, unit: '°', hint: msg`Max angle from vertical for fan-out leaves` },
-  // Density & Sizing — how many and how thick.
-  { key: 'areaPerSupportMm2', section: 'density', label: msg`Support Density`, unit: 'mm²', hint: msg`Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)` },
-  { key: 'sizeScale', section: 'density', label: msg`Support Size`, unit: '×', hint: msg`Master multiplier over the preset sizing bands — thicker or thinner everywhere` },
-  { key: 'gridAreaThresholdMm2', section: 'density', label: msg`Grid Threshold`, unit: 'mm²', hint: msg`Flat regions at/above this area get a full grid; smaller regions get a single support` },
-  { key: 'flatDensityBoost', section: 'density', label: msg`Flat Boost`, unit: '×', hint: msg`Grid spacing on flat ceilings — lower = denser supports on anchor surfaces (0.7 = ~2× the supports)` },
-  { key: 'slopeRelaxFactor', section: 'density', label: msg`Slope Relax`, unit: '×', hint: msg`Grid spacing on slopes at the self-support angle — higher = sparser` },
-  { key: 'suctionAreaExponent', section: 'density', label: msg`Suction Scale`, unit: '', hint: msg`How strongly flat density grows with region area — large shallow ceilings carry more peel. 0 = off` },
-  // Stability — will it stay put, and stay straight.
-  { key: 'overhangSelfSupportAngleDeg', section: 'stability', label: msg`Self-Support Angle`, unit: '°', hint: msg`Surfaces flatter than this angle get supports (resin standard: 45°). Higher = fewer, mostly on the steepest parts.` },
-  // Post-processing — the passes after placement.
-  { key: 'maxAttachmentsPerTrunk', section: 'postProcessing', label: msg`Branches per Column`, unit: '', hint: msg`Max branches + leaves one trunk may carry before new trunks are started — the cap on chunk consolidation` },
-  { key: 'coverageTargetPercent', section: 'postProcessing', label: msg`Coverage Target`, unit: '%', hint: msg`How much of each region's footprint the grid must cover before gap-filling stops` },
+  { key: 'maxAttachmentsPerTrunk', section: 'distribution', label: msg`Branches per Column`, unit: '', hint: msg`Max branches + leaves one trunk may carry before new trunks are started — the cap on chunk consolidation` },
 ];
 
 export const KNOBS: readonly KnobDef[] = KNOB_SOURCE.map((knob) => {
@@ -250,7 +257,8 @@ export type AutoSupportFieldRef =
   | { kind: 'toggle'; key: BooleanAutoSupportSettingKey }
   | { kind: 'knob'; key: NumericAutoSupportSettingKey }
   | { kind: 'islandCoverage' }
-  | { kind: 'sizingTier' };
+  | { kind: 'structureStyle' }
+  | { kind: 'sizingGeometry' };
 
 /** A run of related fields, drawn as one grid with a divider between runs. */
 export type AutoSupportFieldGroupDef = {
@@ -264,48 +272,30 @@ export type AutoSupportFieldGroupDef = {
  * knob" order, which scattered a card's subject across two unrelated blocks.
  */
 export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyArray<AutoSupportFieldGroupDef>> = {
-  detection: [
+  structure: [
     {
-      key: 'coverage',
+      key: 'style',
       fields: [
-        // The slider is one cell now, so the size floor sits beside it.
-        { kind: 'islandCoverage' },
-        { kind: 'knob', key: 'minIslandAreaMm2' },
-        { kind: 'toggle', key: 'supportAllIslands' },
-        { kind: 'toggle', key: 'supportAllMinimaIslands' },
-      ],
-    },
-    {
-      key: 'candidates',
-      fields: [
-        { kind: 'toggle', key: 'prioritizeIntersection' },
-        { kind: 'toggle', key: 'suppressTrivialOverhangLedges' },
-        { kind: 'knob', key: 'tipInfluenceRadiusMm' },
+        { kind: 'structureStyle' },
+        { kind: 'knob', key: 'latticeSpacingMm' },
       ],
     },
   ],
-  distribution: [
+  geometry: [
     {
-      key: 'fan',
+      key: 'geometry',
       fields: [
-        { kind: 'toggle', key: 'knotWeightedLeafNormals' },
-        { kind: 'knob', key: 'leafFanRadiusMm' },
-        { kind: 'knob', key: 'leafFanMaxAngleDeg' },
-      ],
-    },
-  ],
-  density: [
-    {
-      key: 'size',
-      fields: [
-        { kind: 'sizingTier' },
+        { kind: 'sizingGeometry' },
         { kind: 'knob', key: 'sizeScale' },
-        { kind: 'knob', key: 'areaPerSupportMm2' },
       ],
     },
+  ],
+  overhangs: [
     {
-      key: 'grid',
+      key: 'density',
       fields: [
+        { kind: 'knob', key: 'overhangSelfSupportAngleDeg' },
+        { kind: 'knob', key: 'areaPerSupportMm2' },
         { kind: 'knob', key: 'gridAreaThresholdMm2' },
         { kind: 'knob', key: 'flatDensityBoost' },
         { kind: 'knob', key: 'slopeRelaxFactor' },
@@ -313,24 +303,43 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
       ],
     },
   ],
-  // One run, not two: splitting the angle off left a row with a single field in
-  // it and three empty columns. A divider is for runs long enough to earn one.
+  detection: [
+    {
+      key: 'coverage',
+      fields: [
+        { kind: 'islandCoverage' },
+        { kind: 'knob', key: 'minIslandAreaMm2' },
+        { kind: 'knob', key: 'tipInfluenceRadiusMm' },
+        { kind: 'knob', key: 'coverageTargetPercent' },
+      ],
+    },
+    {
+      key: 'filters',
+      fields: [
+        { kind: 'toggle', key: 'prioritizeIntersection' },
+        { kind: 'toggle', key: 'supportAllIslands' },
+        { kind: 'toggle', key: 'supportAllMinimaIslands' },
+        { kind: 'toggle', key: 'suppressTrivialOverhangLedges' },
+      ],
+    },
+  ],
+  distribution: [
+    {
+      key: 'fan',
+      fields: [
+        { kind: 'knob', key: 'leafFanRadiusMm' },
+        { kind: 'knob', key: 'leafFanMaxAngleDeg' },
+        { kind: 'knob', key: 'maxAttachmentsPerTrunk' },
+        { kind: 'toggle', key: 'knotWeightedLeafNormals' },
+      ],
+    },
+  ],
   stability: [
     {
       key: 'contacts',
       fields: [
         { kind: 'toggle', key: 'stabilizationEnabled' },
         { kind: 'toggle', key: 'minimaReinforcementEnabled' },
-        { kind: 'knob', key: 'overhangSelfSupportAngleDeg' },
-      ],
-    },
-  ],
-  postProcessing: [
-    {
-      key: 'caps',
-      fields: [
-        { kind: 'knob', key: 'maxAttachmentsPerTrunk' },
-        { kind: 'knob', key: 'coverageTargetPercent' },
       ],
     },
   ],
@@ -373,7 +382,7 @@ export const DEBUG_DIAGNOSTICS_HEADING = msg`Diagnostics`;
  * Both are question-shaped somewhere else (a card per section, in reading order);
  * the split exists only so the diagnostics never sit in the path of a run.
  */
-export type AutoSupportTabKey = 'general' | 'advanced';
+export type AutoSupportTabKey = 'structure' | 'detection' | 'stability' | 'advanced';
 
 export type AutoSupportTabDef = {
   key: AutoSupportTabKey;
@@ -388,16 +397,30 @@ export type AutoSupportTabDef = {
 
 export const AUTO_SUPPORT_TABS: ReadonlyArray<AutoSupportTabDef> = [
   {
-    key: 'general',
-    label: msg`General`,
-    description: msg`Detection, placement, density and stability`,
-    title: msg`What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held`,
-    sections: ['detection', 'distribution', 'density', 'stability', 'postProcessing'],
+    key: 'structure',
+    label: msg`Structure & Sizing`,
+    description: msg`Topology, tip, shaft and root`,
+    title: msg`Choose the support topology and self-contained tip, shaft, and root geometry`,
+    sections: ['structure', 'geometry'],
+  },
+  {
+    key: 'detection',
+    label: msg`Overhangs & Islands`,
+    description: msg`Angles, density and detection`,
+    title: msg`Overhang thresholds, density spacing, and island detection rules`,
+    sections: ['overhangs', 'detection'],
+  },
+  {
+    key: 'stability',
+    label: msg`Branching & Stability`,
+    description: msg`Fan reach, anchors and minima`,
+    title: msg`How leaves fan out from columns, stabilization anchors, and minima reinforcement`,
+    sections: ['distribution', 'stability'],
   },
   {
     key: 'advanced',
     label: msg`Advanced`,
-    description: msg`Debug switches and calibration`,
+    description: msg`Diagnostics and calibration`,
     title: msg`Debug switches, and the calibration constants the engine ships with`,
     sections: [AUTO_SUPPORT_ADVANCED_SECTION.key],
   },
@@ -405,11 +428,12 @@ export const AUTO_SUPPORT_TABS: ReadonlyArray<AutoSupportTabDef> = [
 
 /** Which tab a section's card renders on. */
 export const AUTO_SUPPORT_TAB_FOR_SECTION: Record<AutoSupportSectionKey, AutoSupportTabKey> = {
-  detection: 'general',
-  distribution: 'general',
-  density: 'general',
-  stability: 'general',
-  postProcessing: 'general',
+  structure: 'structure',
+  geometry: 'structure',
+  overhangs: 'detection',
+  detection: 'detection',
+  distribution: 'stability',
+  stability: 'stability',
   debug: 'advanced',
 };
 
@@ -420,10 +444,14 @@ export const TIER_HINTS: Record<string, MessageDescriptor> = {
   heavy: msg`Dense supports — the anchor sizing band`,
 };
 
-/** The Sizing Tier control's own label and tooltip. */
-export const SIZING_TIER_FIELD = {
-  label: msg`Sizing Tier`,
-  hint: msg`The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run.`,
+export const STRUCTURE_STYLE_FIELD = {
+  label: msg`Structure Style`,
+  hint: msg`Select how supports are routed from the build plate to the model overhang.`,
+} as const;
+
+export const SIZING_GEOMETRY_FIELD = {
+  label: msg`Support Geometry`,
+  hint: msg`Self-contained tip, shaft, and root dimensions stored on this auto-support preset.`,
 } as const;
 
 /** The Island Coverage continuous placement slider's own label and tooltip. */

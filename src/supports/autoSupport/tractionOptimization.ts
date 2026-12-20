@@ -7,7 +7,7 @@ import type { AutoSupportSettings } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
 import { erodeFootprint } from './gridPlacement';
-import { resolveSizingBand } from './parameterSizing';
+import { activeSizingBand } from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 
@@ -1781,7 +1781,7 @@ export function optimizeContactsByTraction(
         0.01,
         options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
     );
-    const bandTipDiameterMm = Math.max(0.1, resolveSizingBand(settings.sizingPreset).tipContactDiameterMm);
+    const bandTipDiameterMm = Math.max(0.1, activeSizingBand(settings).tipContactDiameterMm);
     const capacityByCandidate = new Map<CandidatePoint, number>();
     /** A contact's break load in the demand units above: N / (N/mm²). */
     const capacityDemandFor = (candidate: CandidatePoint): number => {

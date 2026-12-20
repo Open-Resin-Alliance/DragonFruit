@@ -391,8 +391,8 @@ test('a partial document is completed from the defaults, so importing it is not 
 
     // The named keys win, everything else comes from the defaults.
     assert.equal(getAutoSupportSettings().areaPerSupportMm2, 7);
-    // The payload names a tier: it survives as the preset id the run resolves.
-    assert.equal(getAutoSupportSettings().sizingPreset, 'detail');
+    // The payload names a legacy tier: it migrates to its factory sizing band.
+    assert.deepEqual(getAutoSupportSettings().sizingBand, SIZING_BANDS.detail);
     assert.equal(getAutoSupportSettings().overhangSelfSupportAngleDeg, defaults.overhangSelfSupportAngleDeg);
     assert.equal(getAutoSupportSettings().tipContactMarginScale, defaults.tipContactMarginScale);
     // Applying a complete block leaves nothing to save.

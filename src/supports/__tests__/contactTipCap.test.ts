@@ -78,13 +78,10 @@ function sdfFor(mesh: THREE.Mesh): SDFCache {
     return sdf;
 }
 
-/**
- * Pin the run's sizing tier for one case. The band is borrowed from a Support
- * Studio preset now, so a factory band is that preset's id.
- */
 function withTier<T>(id: string, fn: () => T): T {
     const prev = getSettings().autoSupport;
-    updateAutoSupportSettings({ sizingPreset: id });
+    const tier = id in SIZING_BANDS ? (id as keyof typeof SIZING_BANDS) : 'structure';
+    updateAutoSupportSettings({ sizingBand: { ...SIZING_BANDS[tier] } });
     try {
         return fn();
     } finally {
@@ -92,37 +89,12 @@ function withTier<T>(id: string, fn: () => T): T {
     }
 }
 
-/**
- * Pin a band no factory preset ships: a Support Studio preset IS its tip, shaft
- * and roots, so the profile fields are written to the band's numbers, a preset is
- * created from them, and the block names its id. Everything is restored after.
- */
-function withBand<T>(band: SizingBand, fn: () => T): T {
+function withBand<T>(band: typeof SIZING_BANDS.structure, fn: () => T): T {
     const prevAutoSupport = getSettings().autoSupport;
-    const prevSettings = getSettings();
-    setSettings({
-        ...prevSettings,
-        tip: {
-            ...prevSettings.tip,
-            contactDiameterMm: band.tipContactDiameterMm,
-            lengthMm: band.tipLengthMm,
-            penetrationMm: band.tipPenetrationMm,
-        },
-        shaft: { ...prevSettings.shaft, diameterMm: band.shaftDiameterMm },
-        roots: {
-            ...prevSettings.roots,
-            diameterMm: band.rootDiameterMm,
-            diskHeightMm: band.rootDiskHeightMm,
-            coneHeightMm: band.rootConeHeightMm,
-        },
-    });
-    const created = createPreset('test band');
-    updateAutoSupportSettings({ sizingPreset: created.id });
+    updateAutoSupportSettings({ sizingBand: { ...band } });
     try {
         return fn();
     } finally {
-        deletePreset(created.id);
-        setSettings(prevSettings);
         updateAutoSupportSettings({ ...prevAutoSupport });
     }
 }
@@ -318,7 +290,7 @@ test('computeAutoSupportPlan caps standalone trunks and hosted members on a slop
         grid: { ...prevSettings.grid, enabled: false },
         autoSupport: {
             ...prevSettings.autoSupport,
-            sizingPreset: 'anchor',
+            sizingBand: { ...SIZING_BANDS.anchor },
             sizeScale: 1.2,
             tipContactMarginScale: 0.9,
             stabilizationEnabled: false,

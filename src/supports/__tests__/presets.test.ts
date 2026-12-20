@@ -105,9 +105,9 @@ test('preset autoSupport blocks equal defaults except the density and the band (
         for (const key of Object.keys(defaults) as Array<keyof AutoSupportSettings>) {
             if (key === 'areaPerSupportMm2') {
                 assert.equal(block.areaPerSupportMm2, area, `${preset.id} density`);
-            } else if (key === 'sizingPreset') {
-                assert.equal(block.sizingPreset, tiers[preset.id as keyof typeof tiers],
-                    `${preset.id} sizing tier`);
+            } else if (key === 'sizingBand') {
+                assert.deepEqual(block.sizingBand, SIZING_BANDS[tiers[preset.id as keyof typeof tiers] as keyof typeof SIZING_BANDS],
+                    `${preset.id} sizing band`);
             } else {
                 assert.deepEqual(block[key], defaults[key], `${key} matches defaults for ${preset.id}`);
             }

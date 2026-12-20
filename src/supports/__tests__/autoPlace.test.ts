@@ -1292,7 +1292,7 @@ for (const gridEnabled of [false, true]) {
         settings.tip.lengthMm = 6;
         setSettings(settings);
         const preset = createPreset('below-plate auto-placement regression');
-        setSettings({ ...settings, autoSupport: { ...settings.autoSupport, sizingPreset: preset.id } });
+        setSettings({ ...settings, autoSupport: { ...settings.autoSupport, sizingBand: { ...settings.autoSupport.sizingBand, tipLengthMm: preset.settings.tip.lengthMm } } });
 
         try {
             for (const tipZ of [0.5, 5]) {
@@ -1794,7 +1794,6 @@ test('1B: trunk side-wall guard rejects 76.67° rendered adaptive cone without d
         settings.tip.coneAngleMode = 'adaptive';
         settings.tip.adaptiveConeAngleOffsetDeg = 10;
         settings.tip.bodyDiameterMm = 0.6;
-        settings.autoSupport.sizingPreset = 'structure';
         settings.autoSupport.sizeScale = 0.6;
         setSettings(settings);
 

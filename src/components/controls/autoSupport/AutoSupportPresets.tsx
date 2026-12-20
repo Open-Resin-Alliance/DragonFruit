@@ -86,7 +86,8 @@ import {
   readPrintArtifactBytesFromPath,
   savePrintArtifactWithNativeDialog,
 } from '@/features/slicing/tauri/nativeSlicerBridge';
-import { sizingTierName, useSupportStudioPresets } from './AutoSupportSizingTierField';
+import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { SIZING_BANDS } from '@/supports/autoSupport/settings';
 import { NO_ACTIVE_PRESET_LABEL } from '@/supports/Settings/autoSupportPresetMessages';
 import { attemptAsync } from '@/utils/compilerControlFlow';
 
@@ -257,10 +258,8 @@ type AutoSupportPresetSelectorProps = {
  */
 export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPresetSelectorProps) {
   const { _ } = useLingui();
+  const fmt = useLocaleFormat();
   const { presets, activeId, activePreset } = useAutoSupportPresetState();
-  // The tier a preset names lives in Support Studio's collection, so the rows
-  // resolve it from there — a renamed manual preset renames the row here too.
-  const supportStudioPresets = useSupportStudioPresets();
   // "Modified" is everything uncommitted — a knob edit staged in the draft counts,
   // which is the case a user means when they say the preset is modified.
   const modified = useAutoSupportDialogChanges(draft);
@@ -283,7 +282,7 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
     icon: preset.id === activeId ? <Check className="h-3.5 w-3.5" /> : undefined,
     // The references label the type on the right (`Built-in` / `Custom`); the tier
     // the preset sizes with is the other fact a user picks by, so both ride there.
-    rightContent: `${sizingTierName(preset.settings.sizingPreset, supportStudioPresets)} · ${preset.isBuiltIn ? _(msg`Built-in`) : _(msg`Custom`)}`,
+    rightContent: `${fmt.fixed((preset.settings.sizingBand ?? SIZING_BANDS.structure).tipContactDiameterMm, 2)}/${fmt.quantity((preset.settings.sizingBand ?? SIZING_BANDS.structure).shaftDiameterMm, 2, 'mm')} · ${preset.isBuiltIn ? _(msg`Built-in`) : _(msg`Custom`)}`,
   }));
 
   const applyImportedText = (text: string) => {
@@ -331,9 +330,9 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
   };
 
   return (
-    <section
-      className="rounded-xl border p-3"
-      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-2)' }}
+    <div
+      className="shrink-0 border-b px-4 py-2"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
     >
       {/* One row: the selector, then the three actions the reference keeps
           beside it. `New` is the menu's own entry. */}
@@ -510,7 +509,7 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
           />
         </div>
       </StructuredDialogModal>
-    </section>
+    </div>
   );
 }
 

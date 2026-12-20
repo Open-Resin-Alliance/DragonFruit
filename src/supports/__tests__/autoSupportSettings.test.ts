@@ -37,7 +37,9 @@ test('defaults match constraints', () => {
     assert.equal(defaults.modelSizeFactorCap, 1.45, 'measured size-factor cap');
     assert.equal(defaults.modelLoadFactorCap, 1.3, 'measured load-factor cap');
     assert.equal(defaults.heightFactorCap, 1.35, 'measured height-factor cap');
-    assert.equal(defaults.sizingPreset, 'structure', 'the default tier is the factory structure preset');
+    assert.deepEqual(defaults.sizingBand, SIZING_BANDS.structure, 'the default sizing band is structure');
+    assert.equal(defaults.structureStyle, 'tree', 'the default structure style is organic tree');
+    assert.equal(defaults.latticeSpacingMm, AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm.defaultValue);
     assert.equal(defaults.debugSkipAutoBracing, false);
 });
 
@@ -143,65 +145,67 @@ test('defaults include distribution mode and perimeter factor', () => {
     assert.equal(defaults.debugSlenderProtrusionOverlay, false, 'the slender protrusion overlay is a diagnostic and ships off');
 });
 
-test('the tier is an open preset id, and only the default repairs it', () => {
-    // Any non-empty string is kept: the id names a Support Studio preset, the user's
-    // own included, and a deleted one is a run-time fallback rather than an error.
-    const custom = normalizeAutoSupportSettings({ sizingPreset: 'my-thick-preset' });
-    assert.equal(custom.sizingPreset, 'my-thick-preset');
-    assert.equal(normalizeAutoSupportSettings({ sizingPreset: 'anchor' }).sizingPreset, 'anchor');
+test('sizingBand is normalized and clamped with the tip floor enforced', () => {
+    const custom = normalizeAutoSupportSettings({
+        sizingBand: {
+            ...SIZING_BANDS.structure,
+            shaftDiameterMm: 1.5,
+            tipContactDiameterMm: 0.1,
+        },
+        structureStyle: 'hybrid',
+        latticeSpacingMm: 6.5,
+    });
+    assert.equal(custom.sizingBand.shaftDiameterMm, 1.5);
+    assert.equal(custom.sizingBand.tipContactDiameterMm, 0.22);
+    assert.equal(custom.structureStyle, 'hybrid');
+    assert.equal(custom.latticeSpacingMm, 6.5);
 
-    // Missing, empty or not a string: the default tier.
-    assert.equal(normalizeAutoSupportSettings({}).sizingPreset, 'structure');
-    assert.equal(normalizeAutoSupportSettings({ sizingPreset: '   ' }).sizingPreset, 'structure');
-    assert.equal(normalizeAutoSupportSettings({ sizingPreset: 7 as unknown as string }).sizingPreset, 'structure');
+    const defaulted = normalizeAutoSupportSettings({
+        structureStyle: 'invalid' as unknown as 'tree',
+    });
+    assert.deepEqual(defaulted.sizingBand, SIZING_BANDS.structure);
+    assert.equal(defaulted.structureStyle, 'tree');
 });
 
-test('a band-era block migrates back to the factory preset whose band it was', () => {
-    // The band-as-data build wrote the seven numbers into the block; the field
-    // names a Support Studio preset again, so the band maps to the factory preset
-    // it matches — and to `structure` for a band the factory never shipped.
+test('a legacy sizingPreset block migrates to a self-contained sizingBand', () => {
     const anchor = {
         areaPerSupportMm2: 5,
         sizingBand: { ...SIZING_BANDS.anchor },
     } as unknown as Parameters<typeof normalizeAutoSupportSettings>[0];
     const migrated = normalizeAutoSupportSettings(anchor);
-    assert.equal(migrated.sizingPreset, 'anchor', 'the matching factory preset');
+    assert.deepEqual(migrated.sizingBand, SIZING_BANDS.anchor, 'the matching factory band');
     assert.equal(migrated.areaPerSupportMm2, 5, 'the rest of the block is untouched');
-    assert.ok(!('sizingBand' in migrated), 'the obsolete key is gone');
+    assert.ok(!('sizingPreset' in migrated), 'the obsolete key is gone');
 
-    // Merged over the defaults (what the settings store does on load) the band
-    // still wins over the default tier.
+    // Explicit sizingBand wins if both are present.
     const merged = normalizeAutoSupportSettings({
         ...createDefaultAutoSupportSettings(),
         ...anchor,
-    } as unknown as Parameters<typeof normalizeAutoSupportSettings>[0]);
-    assert.equal(merged.sizingPreset, 'anchor');
-    assert.ok(!('sizingBand' in merged));
-
-    const detail = normalizeAutoSupportSettings({
         sizingBand: { ...SIZING_BANDS.detail },
     } as unknown as Parameters<typeof normalizeAutoSupportSettings>[0]);
-    assert.equal(detail.sizingPreset, 'detail');
+    assert.deepEqual(merged.sizingBand, SIZING_BANDS.detail);
+    assert.ok(!('sizingPreset' in merged));
 
-    // A band nobody ships is `structure`, the engine's own fallback.
-    const unknown = normalizeAutoSupportSettings({
-        sizingBand: { ...SIZING_BANDS.detail, shaftDiameterMm: 0.97 },
+    const detail = normalizeAutoSupportSettings({
+        sizingPreset: 'detail',
     } as unknown as Parameters<typeof normalizeAutoSupportSettings>[0]);
-    assert.equal(unknown.sizingPreset, 'structure');
+    assert.deepEqual(detail.sizingBand, SIZING_BANDS.detail);
+
+    // An unknown legacy preset id falls back to structure.
+    const unknown = normalizeAutoSupportSettings({
+        sizingPreset: 'custom-deleted-preset',
+    } as unknown as Parameters<typeof normalizeAutoSupportSettings>[0]);
+    assert.deepEqual(unknown.sizingBand, SIZING_BANDS.structure);
 });
 
 test("migrateLegacySizingPreset keeps a preset payload's unknown keys", () => {
-    // This is the call the preset store makes on a payload it must store
-    // verbatim: the tier comes from the band, the obsolete key goes, and a key
-    // this build cannot name survives.
-    const payload = { areaPerSupportMm2: 7, sizingBand: { ...SIZING_BANDS.detail }, futureKnobMm: 3 };
+    const payload = { areaPerSupportMm2: 7, sizingPreset: 'detail', futureKnobMm: 3 };
     assert.deepEqual(migrateLegacySizingPreset(payload), {
         areaPerSupportMm2: 7,
-        sizingPreset: 'detail',
+        sizingBand: { ...SIZING_BANDS.detail },
         futureKnobMm: 3,
     });
 
-    // No legacy key: the same object comes back (no copy on every read).
     const clean = { areaPerSupportMm2: 7 };
     assert.equal(migrateLegacySizingPreset(clean), clean);
 });
@@ -239,7 +243,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
         areaPerSupportMm2: 20,
         leafFanMaxAngleDeg: 20,
         memberHostShaftRatio: 0.65,
-        sizingPreset: 'anchor',
+        sizingBand: { ...SIZING_BANDS.anchor },
         modelScaleEnabled: true,
         tipContactMarginScale: 0.95,
     });
@@ -272,7 +276,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
             {
                 gridAreaThresholdMm2: 25,
                 modelScaleEnabled: false,
-                sizingPreset: 'detail',
+                sizingBand: { ...SIZING_BANDS.detail },
                 tipContactMarginScale: 0.5,
                 leafFanMaxAngleDeg: undefined,
                 debugSkipAutoBracing: true,
@@ -285,7 +289,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
 
         assert.ok(plan, 'plan computed');
         // Global store was NOT mutated by overrides
-        assert.equal(getSettings().autoSupport.sizingPreset, 'anchor');
+        assert.deepEqual(getSettings().autoSupport.sizingBand, SIZING_BANDS.anchor);
         assert.equal(getSettings().autoSupport.modelScaleEnabled, true);
         assert.equal(getSettings().autoSupport.tipContactMarginScale, 0.95);
         assert.equal(getSettings().autoSupport.leafFanMaxAngleDeg, 20);
@@ -298,7 +302,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
                 areaPerSupportMm2: 10,
                 gridAreaThresholdMm2: 25,
                 modelScaleEnabled: false,
-                sizingPreset: 'detail',
+                sizingBand: { ...SIZING_BANDS.detail },
                 tipContactMarginScale: 0.5,
                 leafFanMaxAngleDeg: undefined,
                 debugSkipAutoBracing: true,
@@ -364,14 +368,14 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
         const planTightScaled = computeAutoSupportPlan(
             [island60],
             'm-tight-s',
-            { sizingPreset: 'structure', sizeScale: 0.75, modelScaleEnabled: false, tipContactMarginScale: 0.4, debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            { sizingBand: { ...SIZING_BANDS.structure }, sizeScale: 0.75, modelScaleEnabled: false, tipContactMarginScale: 0.4, debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
             undefined,
             rib60Mesh,
         );
         const planWideScaled = computeAutoSupportPlan(
             [island60],
             'm-wide-s',
-            { sizingPreset: 'structure', sizeScale: 0.75, modelScaleEnabled: false, tipContactMarginScale: 0.95, debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            { sizingBand: { ...SIZING_BANDS.structure }, sizeScale: 0.75, modelScaleEnabled: false, tipContactMarginScale: 0.95, debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
             undefined,
             rib60Mesh,
         );

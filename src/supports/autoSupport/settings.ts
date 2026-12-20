@@ -4,13 +4,11 @@ import type { DetectedIsland, PlacementSuppressionReason } from '@/volumeAnalysi
 
 
 /**
- * The seven numbers a run sizes every shaft, tip and root from — a Support
- * Studio preset's tip, shaft and roots, read as one band.
+ * The seven numbers a run sizes every shaft, tip and root from.
  *
- * They are not the auto-support block's own data: `autoSupport.sizingPreset`
- * names the Support Studio preset the run borrows them from, and the engine
- * resolves that id on every run. The coupling is deliberate — see the backlog
- * entry — so editing a manual preset changes what auto-support prints.
+ * Stored directly on each auto-support preset as self-contained data; a user
+ * can copy values from a Support Studio preset once via the settings UI without
+ * keeping an ongoing link to that preset.
  */
 export interface SizingBand {
     shaftDiameterMm: number;
@@ -21,6 +19,10 @@ export interface SizingBand {
     rootDiskHeightMm: number;
     rootConeHeightMm: number;
 }
+
+export type SizingBandFieldKey = keyof SizingBand;
+
+export type AutoSupportStructureStyle = 'tree' | 'hybrid' | 'lattice';
 
 /**
  * The three factory Support Studio presets, whose bands `SIZING_BANDS` mirrors.
@@ -106,17 +108,14 @@ export interface AutoSupportSettings {
             /** Percentage of each region's projected footprint the auto grid must
      *  cover before gap-fill stops (75–100). */
     coverageTargetPercent: number;
-    /** The band auto supports are sized with — shaft, tip contact/length/
-     *  penetration and the root pad. Independent of the active trunk preset
-     *  (which is for manual placement only). Default = the `structure` band,
-     *  the block the removed `sizingPreset` default selected. */
-    /**
-     * The Support Studio preset whose tip, shaft and roots numbers size this run.
-     * An open id — the three factory presets plus any preset the user made — and a
-     * value that no longer resolves (a deleted preset) falls back to the factory
-     * structure band rather than failing the run.
-     */
-    sizingPreset: string;
+    /** Self-contained geometry band auto supports are sized with (shaft, tip
+     *  contact/length/penetration and root pad). Independent of Support Studio
+     *  manual presets. */
+    sizingBand: SizingBand;
+    /** Support structure topology for auto-support generation. */
+    structureStyle: AutoSupportStructureStyle;
+    /** Column spacing (mm) for Full Lattice and Hybrid Lattice modes. */
+    latticeSpacingMm: number;
     /** Leaf fanning: max horizontal reach from a trunk shaft (mm). */
     leafFanRadiusMm: number;
     /** Leaf fanning: max angle from vertical for a fan leaf (deg). */
@@ -241,7 +240,18 @@ export type NumericAutoSupportSettingKey =
     | 'modelSizeFactorCap'
     | 'modelLoadFactorCap'
     | 'heightFactorCap'
-    | 'islandCoverageSlider';
+    | 'islandCoverageSlider'
+    | 'latticeSpacingMm';
+
+export const SIZING_BAND_CONSTRAINTS: Record<SizingBandFieldKey, NumericConstraint> = {
+    shaftDiameterMm: { min: 0.4, max: 3.0, step: 0.05, defaultValue: 1.0 },
+    tipContactDiameterMm: { min: MIN_CONTACT_TIP_DIAMETER_MM, max: 1.5, step: 0.02, defaultValue: 0.28 },
+    tipLengthMm: { min: 0.5, max: 10.0, step: 0.1, defaultValue: 2.5 },
+    tipPenetrationMm: { min: 0, max: 1.0, step: 0.05, defaultValue: 0 },
+    rootDiameterMm: { min: 1.0, max: 6.0, step: 0.1, defaultValue: 2.0 },
+    rootDiskHeightMm: { min: 0.2, max: 2.0, step: 0.05, defaultValue: 0.5 },
+    rootConeHeightMm: { min: 0.2, max: 3.0, step: 0.1, defaultValue: 1.0 },
+};
 
 export const AUTO_SUPPORT_CONSTRAINTS = {
     minIslandAreaMm2: { min: 0.01, max: 10, step: 0.01, defaultValue: 0.02 },
@@ -263,6 +273,7 @@ export const AUTO_SUPPORT_CONSTRAINTS = {
     modelLoadFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.3 },
     heightFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.35 },
     islandCoverageSlider: { min: 0, max: 1, step: 0.05, defaultValue: 0.30 },
+    latticeSpacingMm: { min: 2, max: 12, step: 0.5, defaultValue: 5 },
 } satisfies Record<NumericAutoSupportSettingKey, NumericConstraint>;
 
 function precisionFromStep(step: number): number {
@@ -312,7 +323,9 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         slopeRelaxFactor: AUTO_SUPPORT_CONSTRAINTS.slopeRelaxFactor.defaultValue,
         suctionAreaExponent: AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent.defaultValue,
         coverageTargetPercent: AUTO_SUPPORT_CONSTRAINTS.coverageTargetPercent.defaultValue,
-        sizingPreset: 'structure',
+        sizingBand: { ...SIZING_BANDS.structure },
+        structureStyle: 'tree',
+        latticeSpacingMm: AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm.defaultValue,
         leafFanRadiusMm: AUTO_SUPPORT_CONSTRAINTS.leafFanRadiusMm.defaultValue,
         leafFanMaxAngleDeg: AUTO_SUPPORT_CONSTRAINTS.leafFanMaxAngleDeg.defaultValue,
         tipContactMarginScale: AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue,
@@ -367,7 +380,9 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         slopeRelaxFactor: clampNumeric(source.slopeRelaxFactor, AUTO_SUPPORT_CONSTRAINTS.slopeRelaxFactor),
         suctionAreaExponent: clampNumeric(source.suctionAreaExponent, AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent),
         coverageTargetPercent: clampNumeric(source.coverageTargetPercent, AUTO_SUPPORT_CONSTRAINTS.coverageTargetPercent),
-        sizingPreset: normalizeSizingPreset(source.sizingPreset, defaults.sizingPreset),
+        sizingBand: normalizeSizingBand(source.sizingBand, defaults.sizingBand),
+        structureStyle: normalizeStructureStyle(source.structureStyle, defaults.structureStyle),
+        latticeSpacingMm: clampNumeric(source.latticeSpacingMm, AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm),
         leafFanRadiusMm: clampNumeric(source.leafFanRadiusMm, AUTO_SUPPORT_CONSTRAINTS.leafFanRadiusMm),
         leafFanMaxAngleDeg: clampNumeric(source.leafFanMaxAngleDeg, AUTO_SUPPORT_CONSTRAINTS.leafFanMaxAngleDeg),
         tipContactMarginScale: clampNumeric(source.tipContactMarginScale, AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale),
@@ -458,55 +473,60 @@ export function applyAutoSupportSettingsPatch(
     return normalizeAutoSupportSettings({
         ...current,
         ...patch,
+        ...(patch.sizingBand ? { sizingBand: { ...current.sizingBand, ...patch.sizingBand } } : {}),
     });
 }
 
-// ---------------------------------------------------------------------------
-// Migration off the band-as-data block
-//
-// One build in this session wrote the seven numbers into the block as
-// `autoSupport.sizingBand`. The field names a Support Studio preset again, so a
-// block carrying a band is rewritten to the factory preset whose band matches
-// (or `structure`, the default). This is the only place that key is read.
-// ---------------------------------------------------------------------------
+function isPlainBandRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-/** The factory preset a band's seven numbers are, or `structure` when they match none. */
-function sizingPresetForBand(value: unknown): SizingPreset {
-    if (typeof value !== 'object' || value === null) return 'structure';
-    const band = value as Record<string, unknown>;
-    const tier = (Object.keys(SIZING_BANDS) as SizingPreset[]).find((name) =>
-        (Object.keys(SIZING_BANDS[name]) as (keyof SizingBand)[])
-            .every((field) => SIZING_BANDS[name][field] === band[field]),
-    );
-    return tier ?? 'structure';
+/** Clamp and sanitize a sizing band, enforcing the contact tip diameter floor. */
+export function normalizeSizingBand(
+    value: unknown,
+    fallback: SizingBand = SIZING_BANDS.structure,
+): SizingBand {
+    const candidate = isPlainBandRecord(value) ? value : {};
+    const band: SizingBand = {
+        shaftDiameterMm: clampNumeric(candidate.shaftDiameterMm, { ...SIZING_BAND_CONSTRAINTS.shaftDiameterMm, defaultValue: fallback.shaftDiameterMm }),
+        tipContactDiameterMm: clampNumeric(candidate.tipContactDiameterMm, { ...SIZING_BAND_CONSTRAINTS.tipContactDiameterMm, defaultValue: fallback.tipContactDiameterMm }),
+        tipLengthMm: clampNumeric(candidate.tipLengthMm, { ...SIZING_BAND_CONSTRAINTS.tipLengthMm, defaultValue: fallback.tipLengthMm }),
+        tipPenetrationMm: clampNumeric(candidate.tipPenetrationMm, { ...SIZING_BAND_CONSTRAINTS.tipPenetrationMm, defaultValue: fallback.tipPenetrationMm }),
+        rootDiameterMm: clampNumeric(candidate.rootDiameterMm, { ...SIZING_BAND_CONSTRAINTS.rootDiameterMm, defaultValue: fallback.rootDiameterMm }),
+        rootDiskHeightMm: clampNumeric(candidate.rootDiskHeightMm, { ...SIZING_BAND_CONSTRAINTS.rootDiskHeightMm, defaultValue: fallback.rootDiskHeightMm }),
+        rootConeHeightMm: clampNumeric(candidate.rootConeHeightMm, { ...SIZING_BAND_CONSTRAINTS.rootConeHeightMm, defaultValue: fallback.rootConeHeightMm }),
+    };
+    if (band.tipContactDiameterMm < MIN_CONTACT_TIP_DIAMETER_MM) {
+        band.tipContactDiameterMm = MIN_CONTACT_TIP_DIAMETER_MM;
+    }
+    return band;
+}
+
+export function normalizeStructureStyle(
+    value: unknown,
+    fallback: AutoSupportStructureStyle = 'tree',
+): AutoSupportStructureStyle {
+    return value === 'tree' || value === 'hybrid' || value === 'lattice' ? value : fallback;
 }
 
 /**
- * Rewrite a stored auto-support block off the removed `sizingBand` object: the
- * obsolete key is dropped and the factory preset whose band it matched is written
- * in its place (`structure` for a band the factory never shipped). Unknown keys
- * pass through untouched, because a preset payload carries keys this build cannot
- * name and must keep them.
- *
- * The band wins over any id in the same payload: no build wrote both, so an id
- * sitting beside a band can only have come from merging the defaults over a
- * band-era block, and the band is the honest value there. A payload without a
- * band is returned as it is, same reference.
+ * Rewrite a stored auto-support block off the legacy `sizingPreset` string id:
+ * drops `sizingPreset` and preserves an explicit `sizingBand` if present,
+ * otherwise maps `'detail' | 'structure' | 'anchor'` to its factory band
+ * (falling back to `structure` for unknown/custom ids). Unknown keys pass
+ * through untouched.
  */
 export function migrateLegacySizingPreset<T extends object>(payload: T): T {
     const record = payload as Record<string, unknown>;
-    if (!Object.hasOwn(record, 'sizingBand')) return payload;
-    const { sizingBand, ...rest } = record;
-    return { ...rest, sizingPreset: sizingPresetForBand(sizingBand) } as unknown as T;
-}
-
-/**
- * The tier a block names: any non-empty string is an id to resolve at run time
- * (a user's own preset is as valid as a factory one, and a deleted one is a
- * fallback rather than an error), so the only repair here is the default.
- */
-function normalizeSizingPreset(value: unknown, fallback: string): string {
-    return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
+    if (!Object.hasOwn(record, 'sizingPreset')) return payload;
+    const { sizingPreset, ...rest } = record;
+    if (Object.hasOwn(rest, 'sizingBand') && isPlainBandRecord(rest.sizingBand)) {
+        return rest as unknown as T;
+    }
+    const tier = typeof sizingPreset === 'string' && Object.hasOwn(SIZING_BANDS, sizingPreset)
+        ? (sizingPreset as SizingPreset)
+        : 'structure';
+    return { ...rest, sizingBand: { ...SIZING_BANDS[tier] } } as unknown as T;
 }
 
 // ---------------------------------------------------------------------------

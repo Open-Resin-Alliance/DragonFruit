@@ -340,9 +340,7 @@ export function buildAutoPlaceWorkerPayload(
         // The worker has no storage, so it cannot resolve a Support Studio preset
         // the user made: every band the run can name is resolved here, where the
         // preset table is, and handed over with the request.
-        sizingBands: resolvedSizingBandsForRun(
-            settingsOverride?.sizingPreset ?? appSettings.autoSupport.sizingPreset,
-        ),
+        sizingBands: resolvedSizingBandsForRun(),
         appSettings,
         raftState,
         baseState,

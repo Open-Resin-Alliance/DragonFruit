@@ -180,7 +180,7 @@ test('1. G1 single shapecast per fanLeafToHost tip across multi-host pool + cont
         const totalDist = dir.length();
         dir.normalize();
         const cleanBox = makeBoxMesh(10, 10, 10, [0, 0, 15]);
-        const contactRadiusMm = resolveSizingBand(createDefaultAutoSupportSettings().sizingPreset).tipContactDiameterMm * 0.5;
+        const contactRadiusMm = createDefaultAutoSupportSettings().sizingBand.tipContactDiameterMm * 0.5;
         const unorbited = synthesizePlacementNormal(
             cleanBox,
             target,

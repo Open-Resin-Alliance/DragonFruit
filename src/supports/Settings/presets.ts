@@ -13,7 +13,7 @@ import {
 } from './types';
 import { getSettings, setSettings, saveSettingsToLocalStorage } from './state';
 import { createDefaultAutoBracingSettings } from '../autoBracing/settings';
-import { createDefaultAutoSupportSettings, migrateLegacySizingPreset } from '../autoSupport/settings';
+import { createDefaultAutoSupportSettings, migrateLegacySizingPreset, SIZING_BANDS } from '../autoSupport/settings';
 import type { AutoSupportSettings } from '../autoSupport/settings';
 import {
     CURRENT_AUTO_SUPPORT_DEFAULTS_VERSION,
@@ -124,7 +124,9 @@ function designedAutoSupportKeysOf(presetSettings: SupportSettings): Set<string>
     const keys = new Set<string>();
 
     for (const key of Object.keys(presetSettings.autoSupport) as Array<keyof AutoSupportSettings>) {
-        if (presetSettings.autoSupport[key] !== defaults.autoSupport[key]) keys.add(key);
+        if (JSON.stringify(presetSettings.autoSupport[key]) !== JSON.stringify(defaults.autoSupport[key])) {
+            keys.add(key);
+        }
     }
     return keys;
 }
@@ -212,7 +214,8 @@ const DETAIL_PRESET: SupportPreset = {
         autoSupport: {
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 16,
-            sizingPreset: 'detail',
+            sizingBand: { ...SIZING_BANDS.detail },
+            structureStyle: 'tree',
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
@@ -320,7 +323,8 @@ const ANCHOR_PRESET: SupportPreset = {
         autoSupport: {
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 5,
-            sizingPreset: 'anchor',
+            sizingBand: { ...SIZING_BANDS.anchor },
+            structureStyle: 'tree',
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
@@ -515,7 +519,11 @@ function savePresetsToStorage() {
 type PresetListener = () => void;
 const listeners = new Set<PresetListener>();
 
+let presetListSnapshot: SupportPreset[] = presets.allIds.map((id) => presets.byId[id]).filter(Boolean);
+const SERVER_PRESET_LIST_SNAPSHOT: SupportPreset[] = [DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET];
+
 function notify() {
+    presetListSnapshot = presets.allIds.map((id) => presets.byId[id]).filter(Boolean);
     listeners.forEach((listener) => {
         try {
             listener();
@@ -526,6 +534,14 @@ function notify() {
 }
 
 // --- Getters ---
+
+export function getPresetListSnapshot(): SupportPreset[] {
+    return presetListSnapshot;
+}
+
+export function getPresetListServerSnapshot(): SupportPreset[] {
+    return SERVER_PRESET_LIST_SNAPSHOT;
+}
 
 export function getActivePreset(): SupportPreset | null {
     if (!presets.activePresetId) return null;

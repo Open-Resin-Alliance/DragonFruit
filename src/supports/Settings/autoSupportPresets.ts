@@ -20,6 +20,7 @@ import {
     migrateLegacySizingPreset,
     normalizeAutoSupportSettings,
     DIAGNOSTIC_AUTO_SUPPORT_KEYS,
+    SIZING_BANDS,
     type AutoSupportSettings,
 } from '../autoSupport/settings';
 import {
@@ -91,15 +92,16 @@ const BUILT_IN_PRESETS: readonly AutoSupportPreset[] = [
         id: 'light',
         name: 'Light',
         isBuiltIn: true,
-        settings: {
+        settings: snapshotPresetSettings({
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 16,
-            sizingPreset: 'detail',
+            sizingBand: { ...SIZING_BANDS.detail },
+            structureStyle: 'tree',
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
             suppressTrivialOverhangLedges: true,
-        },
+        }),
     },
     {
         id: 'medium',
@@ -107,6 +109,8 @@ const BUILT_IN_PRESETS: readonly AutoSupportPreset[] = [
         isBuiltIn: true,
         settings: snapshotPresetSettings({
             ...createDefaultAutoSupportSettings(),
+            sizingBand: { ...SIZING_BANDS.structure },
+            structureStyle: 'tree',
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
@@ -117,15 +121,16 @@ const BUILT_IN_PRESETS: readonly AutoSupportPreset[] = [
         id: 'heavy',
         name: 'Heavy',
         isBuiltIn: true,
-        settings: {
+        settings: snapshotPresetSettings({
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 5,
-            sizingPreset: 'anchor',
+            sizingBand: { ...SIZING_BANDS.anchor },
+            structureStyle: 'tree',
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
             suppressTrivialOverhangLedges: true,
-        },
+        }),
     },
 ];
 

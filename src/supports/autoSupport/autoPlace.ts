@@ -8653,12 +8653,27 @@ export function computeAutoSupportPlan(
         }
     }
 
+function resolveEffectiveGrid(
+    autoSettings: AutoSupportSettings,
+    liveGrid: ReturnType<typeof getSettings>['grid'],
+): ReturnType<typeof getSettings>['grid'] {
+    if (autoSettings.structureStyle === 'lattice') {
+        return {
+            ...liveGrid,
+            enabled: true,
+            spacingMm: autoSettings.latticeSpacingMm,
+        };
+    }
+    return liveGrid;
+}
+
     // Candidate generation phase: every overhang region above the threshold
     // gets the unified fixed-density distribution (2D-projected boundary ring
     // + grid infill). Shape decides the degenerate cases — slivers get a ring
     // only, small patches stay on the single-candidate path below. A
     // generation failure must not kill the whole run — fall back to the
     // region's single candidate.
+    const effectiveGrid = resolveEffectiveGrid(autoSettings, getSettings().grid);
     const overhangIslands = islandsToCover.filter((i) => i.source === 'overhang');
     // Class-2 force-augmented surfaces: self-supporting steep flats are never
     // formation targets, but an over-budget cell may have no closer down-facing
@@ -8681,7 +8696,7 @@ export function computeAutoSupportPlan(
                 modelMinZ,
                 baseWindowMm,
                 islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
-                getSettings().grid,
+                effectiveGrid,
                 microAttractors,
                 claimedMicroIds,
             )
@@ -8957,7 +8972,7 @@ export function computeAutoSupportPlan(
     console.log(LOG_PREFIX,
         `Mesh for ${modelId}: ${resolvedMesh ? 'available (pathfinding + SDF active)' : 'UNAVAILABLE (supports route straight, no collision avoidance)'}`);
 
-    const gridEnabled = getSettings().grid?.enabled;
+    const gridEnabled = effectiveGrid?.enabled;
     console.log(LOG_PREFIX,
         `Grid mode: ${gridEnabled ? 'ENABLED (supports share grid nodes, branch/leaf fan-out active)' : 'DISABLED (all supports become standalone trunks)'}`);
 
@@ -8971,7 +8986,7 @@ export function computeAutoSupportPlan(
         const cavityBaked = Boolean(resolvedMesh && cavityMesh && isCavityBakedInMesh(resolvedMesh, cavityMesh));
         const cavityVolMm3 = cavityMesh && !cavityBaked ? computeMeshVolumeMm3(cavityMesh) : 0;
         const modelVolumeMm3 = Math.max(0, outerVolMm3 - cavityVolMm3);
-        const rawGrid = getSettings().grid;
+        const rawGrid = effectiveGrid;
         const clampedSizingGrid = rawGrid?.enabled && rawGrid.spacingMm
             ? { ...rawGrid, spacingMm: Math.min(6.0, Math.max(2.0, rawGrid.spacingMm)) }
             : rawGrid;
@@ -9983,7 +9998,7 @@ export function computeAutoSupportPlan(
         memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
     );
     let consolidated = 0;
-    const worldGridSpacingMm = gridEnabled ? (getSettings().grid?.spacingMm ?? 4) : 0;
+    const worldGridSpacingMm = gridEnabled ? (effectiveGrid?.spacingMm ?? 4) : 0;
     const conEffectiveRadiusMm = gridEnabled
         ? Math.min(conFanRadiusMm, Math.max(1.25, worldGridSpacingMm * 1.25))
         : conFanRadiusMm;
@@ -11608,7 +11623,7 @@ export function computeAutoSupportPlan(
                 ),
                 fanRadiusMm: Math.max(MIN_LEAF_FAN_RADIUS_MM, autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM),
                 gridHostFanRadiusMm: GRID_HOST_FAN_RADIUS_MM,
-                worldGridSpacingMm: gridEnabled ? (getSettings().grid?.spacingMm ?? 4) : undefined,
+                worldGridSpacingMm: gridEnabled ? (effectiveGrid?.spacingMm ?? 4) : undefined,
                 autoSettings,
                 tipIndex,
             });
@@ -12083,7 +12098,7 @@ export function computeAutoSupportPlan(
                                     priority: 0,
                                     tipDiameterMm: contact.tipDiameterMm,
                                 };
-                                const liveGridSettings = getSettings().grid;
+                                const liveGridSettings = effectiveGrid;
                                 const dogleg = buildSilhouetteDoglegCore({
                                     candidate: synthCand,
                                     draftForRoots: draftWithoutOld,

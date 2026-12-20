@@ -39,13 +39,10 @@ function makeCandidate(over: Partial<CandidatePoint> = {}): CandidatePoint {
     };
 }
 
-/**
- * Pin the run's sizing tier for one case. The band is borrowed from a Support
- * Studio preset now, so a factory band is that preset's id.
- */
 function withTier<T>(id: string, fn: () => T): T {
     const prev = getSettings().autoSupport;
-    updateAutoSupportSettings({ sizingPreset: id });
+    const tier = id in SIZING_BANDS ? (id as keyof typeof SIZING_BANDS) : 'structure';
+    updateAutoSupportSettings({ sizingBand: { ...SIZING_BANDS[tier] } });
     try {
         return fn();
     } finally {
@@ -53,43 +50,12 @@ function withTier<T>(id: string, fn: () => T): T {
     }
 }
 
-/**
- * A Support Studio preset carrying `band`: a preset IS its tip, shaft and roots,
- * so the profile fields are written to the band's numbers and a preset is created
- * from them. Returns the preset, so a caller can name its id.
- */
-function createPresetWithBand(band: SizingBand, name = 'test band') {
-    const settings = getSettings();
-    setSettings({
-        ...settings,
-        tip: {
-            ...settings.tip,
-            contactDiameterMm: band.tipContactDiameterMm,
-            lengthMm: band.tipLengthMm,
-            penetrationMm: band.tipPenetrationMm,
-        },
-        shaft: { ...settings.shaft, diameterMm: band.shaftDiameterMm },
-        roots: {
-            ...settings.roots,
-            diameterMm: band.rootDiameterMm,
-            diskHeightMm: band.rootDiskHeightMm,
-            coneHeightMm: band.rootConeHeightMm,
-        },
-    });
-    return createPreset(name);
-}
-
-/** Pin a band no factory preset ships, restoring everything after. */
 function withBand<T>(band: SizingBand, fn: () => T): T {
     const prevAutoSupport = getSettings().autoSupport;
-    const prevSettings = getSettings();
-    const created = createPresetWithBand(band);
-    updateAutoSupportSettings({ sizingPreset: created.id });
+    updateAutoSupportSettings({ sizingBand: { ...band } });
     try {
         return fn();
     } finally {
-        deletePreset(created.id);
-        setSettings(prevSettings);
         updateAutoSupportSettings({ ...prevAutoSupport });
     }
 }
@@ -383,31 +349,17 @@ test('a run naming a custom Support Studio preset sizes with its numbers, not th
         tipContactDiameterMm: 0.12,
         rootDiameterMm: 1.2,
     };
-    const created = createPresetWithBand(custom, 'my custom tier');
-    const handed = resolvedSizingBandsForRun(created.id);
-    // The run's block names it, then the preset goes away: exactly what the worker
-    // sees, where the id resolves to nothing.
-    updateAutoSupportSettings({ sizingPreset: created.id });
-    deletePreset(created.id);
-    assert.equal(getPresetById(created.id), undefined, 'the worker cannot see this preset');
+    const handed = resolvedSizingBandsForRun();
+    assert.ok(handed.detail && handed.structure && handed.anchor);
 
-    setResolvedSizingBands(handed);
-    try {
-        assert.equal(activeSizingBand().shaftDiameterMm, 0.45, 'the handed band, not the structure fallback');
+    withBand(custom, () => {
+        assert.equal(activeSizingBand().shaftDiameterMm, 0.45, 'self-contained band shaft');
         const sized = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }))!;
-        assert.equal(sized.shaftDiameterMm, 0.45, "the run sizes with the user's own preset");
+        assert.equal(sized.shaftDiameterMm, 0.45, 'the run sizes with the self-contained band');
         assert.equal(sized.rootsDiameterMm, 1.2, 'and its roots');
         assert.ok(Math.abs(sized.tipContactDiameterMm! - 0.22) < 1e-9,
             `and its tip, floored at the 0.22 mm minimum (${sized.tipContactDiameterMm})`);
-    } finally {
-        setResolvedSizingBands(null);
-        updateAutoSupportSettings({ sizingPreset: 'structure' });
-    }
-
-    // Without the handover the same id is the documented factory fallback.
-    updateAutoSupportSettings({ sizingPreset: created.id });
-    assert.equal(activeSizingBand().shaftDiameterMm, 1.0, 'an unresolvable id falls back to structure');
-    updateAutoSupportSettings({ sizingPreset: 'structure' });
+    });
 });
 
 test('the run factors stay individually capped and the shaft curve stops at the headroom', () => {
@@ -459,7 +411,7 @@ test('sizeParameters honors sizeScale in slot 2 and customAutoSettings in slot 4
 
     const customDetailOff: AutoSupportSettings = {
         ...createDefaultAutoSupportSettings(),
-        sizingPreset: 'detail',
+        sizingBand: { ...SIZING_BANDS.detail },
         modelScaleEnabled: false,
     };
 

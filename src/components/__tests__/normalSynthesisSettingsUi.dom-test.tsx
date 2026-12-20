@@ -17,13 +17,13 @@ import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom
 function AutoSupportHarness({
     initial,
     presetLocked = false,
-    initialTab = 'general',
+    initialTab = 'stability',
     onDraftChange,
 }: {
     initial?: AutoSupportSettings;
     presetLocked?: boolean;
     /** A tab is named explicitly so these tests do not depend on the default. */
-    initialTab?: 'general' | 'advanced';
+    initialTab?: 'structure' | 'detection' | 'stability' | 'advanced';
     onDraftChange: (draft: AutoSupportSettings) => void;
 }) {
     const [draft, setDraft] = useState<AutoSupportSettings>(() => initial ?? createDefaultAutoSupportSettings());
@@ -112,7 +112,7 @@ test('AutoSupportSettingsBody toggles Leaf Cap Orbiting and renders no normal-sy
     let latestDraft = createDefaultAutoSupportSettings();
     const tree = await renderWithProviders(
         <AutoSupportHarness
-            initialTab="general"
+            initialTab="stability"
             onDraftChange={(next) => {
                 latestDraft = next;
             }}
@@ -145,7 +145,7 @@ test('AutoSupportSettingsBody toggles Leaf Cap Orbiting and renders no normal-sy
 test('AutoSupportSettingsBody locks Leaf Cap Orbiting when presetLocked is true', async () => {
     const tree = await renderWithProviders(
         <AutoSupportHarness
-            initialTab="general"
+            initialTab="stability"
             presetLocked
             onDraftChange={() => {}}
         />,

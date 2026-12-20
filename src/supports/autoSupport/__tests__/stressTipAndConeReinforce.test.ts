@@ -127,7 +127,7 @@ test('O9.4: lifted pure-discrete model slices tractionProfile, reinforces tips/c
         const plan = computeAutoSupportPlan(
             islands,
             modelId,
-            { sizingPreset: 'medium', stabilizationEnabled: false },
+            { stabilizationEnabled: false },
             undefined,
             mesh,
             undefined,
@@ -211,7 +211,7 @@ test('O9.4: solid 30 mm sphere has 0 Phase 5 exceptions and <= 85% peak tip & me
                 const plan = computeAutoSupportPlan(
                     islands,
                     modelId,
-                    { sizingPreset: 'medium', stabilizationEnabled: false },
+                    { stabilizationEnabled: false },
                     undefined,
                     mesh,
                     undefined,
