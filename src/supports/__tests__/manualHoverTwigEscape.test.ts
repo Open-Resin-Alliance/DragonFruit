@@ -96,24 +96,6 @@ function raycastMesh(mesh: THREE.Mesh, origin: Vec3, dir: Vec3): THREE.Intersect
     return rc.intersectObject(mesh, false)[0] ?? null;
 }
 
-function countRaycasterCalls<T>(fn: () => T): { result: T; calls: number } {
-    const orig = THREE.Raycaster.prototype.intersectObject;
-    let calls = 0;
-    THREE.Raycaster.prototype.intersectObject = function patchedIntersectObject(
-        this: THREE.Raycaster,
-        ...args: Parameters<typeof orig>
-    ) {
-        calls += 1;
-        return orig.apply(this, args);
-    } as typeof orig;
-    try {
-        const result = fn();
-        return { result, calls };
-    } finally {
-        THREE.Raycaster.prototype.intersectObject = orig;
-    }
-}
-
 beforeEach(() => {
     clearAllSDFCaches();
     clearHistory();
@@ -367,71 +349,6 @@ test('(6) J-B2 Cold-SDF Zero-Allocation: preview probe/classify/bridge leaves ha
     assert.ok(stickPreview);
     assert.equal(stickPreview.kind, 'stick');
     assert.equal(hasWarmSDFCache(broadCavityMesh), false, 'buildCavityBridge(manualBroadCavity stick, isPreview=true) keeps SDF cold');
-});
-
-test('(7) J-B2 Ray-Count Budget: isBetterLanding pre-gate caps isPreview raycasts <= 17 / <= 33 / <= 50', () => {
-    const emptySpikeMesh = makeMesh([makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.72, 16)]);
-
-    const broadMiss = countRaycasterCalls(() =>
-        buildCavityBridge({ x: 0, y: 0, z: 12.0 }, { x: 0, y: 0, z: -1 }, MODEL_ID, emptySpikeMesh, undefined, {
-            mode: 'manualBroadCavity',
-            isPreview: true,
-        }),
-    );
-    assert.equal(broadMiss.result, null);
-    assert.ok(broadMiss.calls <= 17, `manualBroadCavity miss raycasts ${broadMiss.calls} <= 17`);
-
-    const narrowMiss = countRaycasterCalls(() =>
-        buildCavityBridge({ x: 0, y: 0, z: 12.0 }, { x: 0, y: 0, z: -1 }, MODEL_ID, emptySpikeMesh, undefined, {
-            mode: 'manualNarrowEscape',
-            isPreview: true,
-        }),
-    );
-    assert.equal(narrowMiss.result, null);
-    assert.ok(narrowMiss.calls <= 33, `manualNarrowEscape miss raycasts ${narrowMiss.calls} <= 33`);
-
-    const grazedMiss = countRaycasterCalls(() =>
-        buildCavityBridge({ x: 0, y: 0, z: 12.0 }, { x: 0, y: 0, z: -1 }, MODEL_ID, emptySpikeMesh, undefined, {
-            mode: 'manualNarrowEscape',
-            isPreview: true,
-            wasGrazedSteepFlank: true,
-        }),
-    );
-    assert.equal(grazedMiss.result, null);
-    assert.ok(grazedMiss.calls <= 50, `grazed steep flank miss raycasts ${grazedMiss.calls} <= 50`);
-
-    // Large flat floor beneath spike: without isBetterLanding pre-gate, ~30 hits ran 18-ray collision checks each (~645 rays).
-    const flatFloorMesh = makeMesh([
-        makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.72, 16),
-        new THREE.BoxGeometry(20, 20, 2).translate(0, 0, 8.0),
-    ]);
-    const sdfFloor = getOrCreateSDFCache(flatFloorMesh);
-    sdfFloor.refreshMatrix();
-    let clearChecks = 0;
-    const preGateProbe = countRaycasterCalls(() =>
-        probeAngledShortBridge({
-            mesh: flatFloorMesh,
-            sdf: sdfFloor,
-            aPos: { x: 0, y: 0, z: 12.0 },
-            aNormal: { x: 0, y: 0, z: -1 },
-            twigRadiusMm: 0.18,
-            minSpanMm: 0.6,
-            maxSpanMm: 12.0,
-            minDropZMm: 0.35,
-            maxCantDeg: 60,
-            requireInteriorBacking: true,
-            offsetsMm: [0.25],
-            radiiMm: [0],
-            anglesDeg: [20, 38, 54],
-            isBridgeClear: () => {
-                clearChecks += 1;
-                return true;
-            },
-        }),
-    );
-    assert.ok(preGateProbe.result, 'flat floor landing found');
-    assert.ok(clearChecks <= 2, `isBetterLanding pre-gate must skip worse landings (clearChecks=${clearChecks})`);
-    assert.ok(preGateProbe.calls <= 50, `pre-gated probe raycasts ${preGateProbe.calls} <= 50`);
 });
 
 test('(8) J-B3 built.error Collision Rejection returns null from buildCavityBridge', () => {

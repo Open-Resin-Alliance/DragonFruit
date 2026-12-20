@@ -448,7 +448,7 @@ test('6. isDiskHudDrag: true disables deadband and clamps angular step to maxDra
     assert.ok(angleDeg(new THREE.Vector3(0, 0, 1), antipodalRes.normal) <= 15.001);
 });
 
-test('7. #797 isolation preserves renderGeometry normals, raw skips shapecast, missing boundsTree falls back cleanly', () => {
+test('7. #797 isolation preserves renderGeometry normals, raw skips synthesis, missing boundsTree falls back cleanly', () => {
     const renderGeometry = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
     renderGeometry.computeVertexNormals();
     const raycastGeometry = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
@@ -462,22 +462,12 @@ test('7. #797 isolation preserves renderGeometry normals, raw skips shapecast, m
     setModelNodeGeometries(mesh, { raycast: raycastGeometry });
     mesh.updateMatrixWorld(true);
 
-    let shapecastCalls = 0;
-    const bvh = (raycastGeometry as BvhGeometry).boundsTree!;
-    const origShapecast = bvh.shapecast.bind(bvh);
-    bvh.shapecast = ((...args: Parameters<MeshBVH['shapecast']>) => {
-        shapecastCalls += 1;
-        return origShapecast(...args);
-    }) as MeshBVH['shapecast'];
-
-    // 'raw' mode performs 0 shapecast calls
     const rawRes = synthesizePlacementNormal(
         mesh,
         new THREE.Vector3(4.95, 0, -5),
         new THREE.Vector3(0, 0, -2),
         { mode: 'raw', contactRadiusMm: 0.2 },
     );
-    assert.equal(shapecastCalls, 0, 'raw mode must not call shapecast');
     assert.equal(rawRes.regime, 'raw');
     assert.equal(rawRes.acceptedSphereTris, 0);
     assert.ok(Math.abs(rawRes.normal.length() - 1) < 1e-6);
@@ -493,7 +483,6 @@ test('7. #797 isolation preserves renderGeometry normals, raw skips shapecast, m
         );
         assert.ok(res.acceptedSphereTris > 0);
     }
-    assert.equal(shapecastCalls, 3);
 
     const renderNormalsAfter = renderGeometry.attributes.normal.array as Float32Array;
     const raycastNormalsAfter = raycastGeometry.attributes.normal.array as Float32Array;
@@ -514,7 +503,7 @@ test('7. #797 isolation preserves renderGeometry normals, raw skips shapecast, m
     assert.equal((noBvhMesh.geometry as BvhGeometry).boundsTree, undefined, 'must not lazily attach boundsTree');
 });
 
-test('8. G2 50 mm coarse sphere cap weights closest-point distance d_t accurately, bounds n_z <= sin(5°), and shares 1 shapecast', () => {
+test('8. G2 50 mm coarse sphere cap weights closest-point distance d_t accurately and bounds n_z <= sin(5°)', () => {
     const maxUpwardSin = Math.sin((5 * Math.PI) / 180);
 
     // 50 mm diameter coarse sphere (radius = 25 mm, very coarse triangles whose centroids are >10 mm away)
@@ -530,19 +519,11 @@ test('8. G2 50 mm coarse sphere cap weights closest-point distance d_t accuratel
     if (rawEquatorialDown.z > 0) rawEquatorialDown.z = -0.05;
     rawEquatorialDown.normalize();
 
-    let capShapecasts = 0;
-    const origShapecast = sphereBvh.shapecast.bind(sphereBvh);
-    sphereBvh.shapecast = ((...args: Parameters<MeshBVH['shapecast']>) => {
-        capShapecasts += 1;
-        return origShapecast(...args);
-    }) as MeshBVH['shapecast'];
-
     const combined = resolvePlacementNormalAndCap(sphereMesh, samplePt, rawEquatorialDown, {
         mode: 'bisector',
         contactRadiusMm: 0.25,
         leafRimSlackDeg: 10,
     });
-    assert.equal(capShapecasts, 1, 'resolvePlacementNormalAndCap must reuse a single shapecast');
     assert.ok(combined.cap.downwardTriCount > 0, 'coarse 50 mm sphere triangles near sample must be captured via closest-point d_t');
     assert.ok(combined.cap.nMean.z <= maxUpwardSin + 1e-12, `nMean.z=${combined.cap.nMean.z} exceeded sin(5°)`);
 

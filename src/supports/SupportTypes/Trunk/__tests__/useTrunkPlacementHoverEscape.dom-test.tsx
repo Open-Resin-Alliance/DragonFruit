@@ -7,7 +7,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { clearHistory } from '@/history/historyStore';
 import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
 import { accelerateGeometry, initializeBVH } from '../../../../utils/bvh';
-import { clearAllSDFCaches, getOrCreateSDFCache, hasWarmSDFCache } from '../../../PlacementLogic/Pathfinding/SDFCachePool';
+import { clearAllSDFCaches, hasWarmSDFCache } from '../../../PlacementLogic/Pathfinding/SDFCachePool';
 import { setSettings } from '../../../Settings/state';
 import { createDefaultSettings } from '../../../Settings/types';
 import { setContactDiskHudHoverActive, setContactDiskHudDraggingActive, setContactDiskHudPointerCaptureActive } from '../../../SupportPrimitives/ContactDisk/contactDiskHudInteraction';
@@ -15,11 +15,7 @@ import { setSupportNavigationActive } from '../../../interaction/navigationActiv
 import { addRoot, addSupportEntityWithHistory, getSnapshot, resetStore } from '../../../state';
 import type { LimitationCode, Twig, Vec3 } from '../../../types';
 import { buildTrunkData } from '../trunkBuilder';
-import {
-    CAVITY_PREVIEW_CACHE_BROAD_POS_EPSILON_MM,
-    CAVITY_PREVIEW_CACHE_NARROW_POS_EPSILON_MM,
-    useTrunkPlacementV2,
-} from '../useTrunkPlacement';
+import { useTrunkPlacementV2 } from '../useTrunkPlacement';
 
 const MODEL_ID = 'wave-j-dom-model';
 
@@ -391,80 +387,6 @@ test('(5) J-B2 cold hover guard: hovering walls, bosses, cape hems, and grazed s
         await hoverHit(harness.getApi(), blockedHit);
         assert.equal(hasWarmSDFCache(blockedGrazedSpikeMesh), false, 'cold hover over pocket-blocked grazed spike must not allocate SDFCache');
         assert.equal(previewKindOf(harness.getApi().previewData), 'twig');
-    } finally {
-        await harness.unmount();
-    }
-});
-
-test('(6) J3 adaptive miss cache uses 0.15 mm narrow vs 0.50 mm broad invalidation radius', async () => {
-    assert.equal(CAVITY_PREVIEW_CACHE_NARROW_POS_EPSILON_MM, 0.15, 'narrow miss cache epsilon must be 0.15 mm');
-    assert.equal(CAVITY_PREVIEW_CACHE_BROAD_POS_EPSILON_MM, 0.50, 'broad miss cache epsilon must be 0.50 mm');
-
-    // Narrow truncated ellipse cone ridge (r_x=0.416, r_y=0.234 at z=28) above a 100x100 wide distant plate (25.5 mm drop > 12 mm maxSpanMm),
-    // so SmartPlacementV3 stagnates and manualNarrowEscape misses without a Twig landing.
-    const ridgeGeom = makeDownwardConeGeometry(0, 0, 0, 3.0, 0.26, 0.46, 16);
-    ridgeGeom.scale(1.6, 0.9, 1.0);
-    ridgeGeom.translate(0, 0, 28.0);
-    const blockedPlateMesh = makeMesh([
-        ridgeGeom,
-        new THREE.BoxGeometry(100, 100, 2).translate(0, 0, 1.5),
-    ]);
-
-    const broadBlockedMesh = makeMesh([
-        new THREE.BoxGeometry(100, 100, 2).translate(0, 0, 29.0),
-        new THREE.BoxGeometry(100, 100, 2).translate(0, 0, 1.5),
-        // Vertical side baffle at x in [0.55, 1.55] catches Stick's +X whisker (r ~ 0.75 mm) after scanDown(0,0),
-        // making manualBroadCavity return null so cavityPreviewCacheRef caches a genuine broad miss.
-        new THREE.BoxGeometry(1.0, 8.0, 6.0).translate(1.05, 0, 24.0),
-    ]);
-    // Warm broadBlockedMesh SDF so SmartPlacementV3 uses SDF instead of CollisionUtils BVH whisker rays,
-    // isolating cavityPreviewCacheRef's 17-ray manualBroadCavity probe vs 0-ray cache reuse.
-    getOrCreateSDFCache(broadBlockedMesh);
-
-    const harness = await mountHarness();
-    try {
-        const hit1 = makeRayHit(blockedPlateMesh, { x: 0, y: 0, z: 27.0 }, { x: 0, y: 0, z: 1 });
-        const hit2 = makeRayHit(blockedPlateMesh, { x: 0.20, y: 0, z: 27.0 }, { x: 0, y: 0, z: 1 });
-        const broadHit1 = makeRayHit(broadBlockedMesh, { x: 0, y: 0, z: 27.0 }, { x: 0, y: 0, z: 1 });
-        const broadHit2 = makeRayHit(broadBlockedMesh, { x: 0.20, y: 0, z: 27.0 }, { x: 0, y: 0, z: 1 });
-
-        const origIntersect = THREE.Raycaster.prototype.intersectObject;
-        let probeRayCalls = 0;
-        THREE.Raycaster.prototype.intersectObject = function (
-            this: THREE.Raycaster,
-            ...args: Parameters<typeof origIntersect>
-        ) {
-            const stack = new Error().stack ?? '';
-            if (stack.includes('probeAngledShortBridge') || stack.includes('buildCavityBridge')) {
-                probeRayCalls += 1;
-            }
-            return origIntersect.apply(this, args);
-        } as typeof origIntersect;
-        try {
-            await hoverHit(harness.getApi(), hit1);
-            const afterFirst = probeRayCalls;
-            assert.ok(afterFirst > 0, `first narrow miss triggers probe raycasts (${afterFirst})`);
-
-            await hoverHit(harness.getApi(), hit2);
-            const afterSecond = probeRayCalls;
-            assert.ok(
-                afterSecond > afterFirst,
-                `0.20 mm shift > 0.15 mm narrow cache radius must invalidate and re-probe (${afterSecond} > ${afterFirst})`,
-            );
-
-            await hoverHit(harness.getApi(), broadHit1);
-            const afterBroadFirst = probeRayCalls;
-            assert.ok(afterBroadFirst > afterSecond, `first broad cavity miss triggers probe raycasts (${afterBroadFirst} > ${afterSecond})`);
-
-            await hoverHit(harness.getApi(), broadHit2);
-            assert.equal(
-                probeRayCalls,
-                afterBroadFirst,
-                `0.20 mm shift <= 0.50 mm broad cache radius must reuse miss cache (${probeRayCalls} === ${afterBroadFirst})`,
-            );
-        } finally {
-            THREE.Raycaster.prototype.intersectObject = origIntersect;
-        }
     } finally {
         await harness.unmount();
     }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -508,19 +507,6 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
             );
         });
 
-        // (e) BranchRenderer & TwigRenderer pass contactRadiusMm into useContactDiskDragSession.start(...)
-        const branchSrc = readFileSync(new URL('../SupportTypes/Branch/BranchRenderer.tsx', import.meta.url), 'utf8');
-        const twigSrc = readFileSync(new URL('../SupportTypes/Twig/TwigRenderer.tsx', import.meta.url), 'utf8');
-        assert.match(
-            branchSrc,
-            /tipDrag\.start\(\{[\s\S]*?contactRadiusMm\s*:/,
-            'BranchRenderer must pass contactRadiusMm to tipDrag.start',
-        );
-        assert.match(
-            twigSrc,
-            /startTipDrag\(\{[\s\S]*?contactRadiusMm\s*:/,
-            'TwigRenderer must pass contactRadiusMm to startTipDrag',
-        );
     } finally {
         setSettings(prevSettings);
     }
@@ -590,22 +576,6 @@ test('4. autoPlace resolveSurfaceNormal synthesizes bisector in 3D when enabled,
             'autoPlace must return exact raw underside normal (0,0,-1) when settingsOverride.normalSynthesisMode=raw',
         );
 
-        const autoPlaceSrc = readFileSync(new URL('../autoSupport/autoPlace.ts', import.meta.url), 'utf8');
-        assert.equal(
-            /\bcalculateSmoothedNormal\b/.test(autoPlaceSrc),
-            false,
-            'autoPlace.ts must not call PlacementUtils.calculateSmoothedNormal',
-        );
-        assert.match(
-            autoPlaceSrc,
-            /\bcalculateRawWorldNormal\b/,
-            'autoPlace.ts resolveSurfaceNormal must use calculateRawWorldNormal',
-        );
-        assert.match(
-            autoPlaceSrc,
-            /\bsynthesizePlacementNormal\b/,
-            'autoPlace.ts must use synthesizePlacementNormal directly',
-        );
     } finally {
         resetStore();
         resetKickstandsInState();

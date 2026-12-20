@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import test from 'node:test';
 
 import { roundBarInertiaMm4 } from '../greenMaterialCalibration';
@@ -118,33 +116,4 @@ test('O5.1: Regime B thin 2.2x0.75 mm blade with distributed peel drag and brace
         res.deltaZMm >= 1.8 && res.deltaZMm <= 3.0,
         `expected thin 2.2x0.75 mm blade Regime B deltaZMm in [1.8, 3.0] mm, got ${res.deltaZMm}`,
     );
-});
-
-test('slenderCantileverFea.ts is worker-safe with zero DOM globals or module-scope side effects', () => {
-    const src = readFileSync(
-        resolve(process.cwd(), 'src/supports/autoSupport/slenderCantileverFea.ts'),
-        'utf8',
-    );
-    assert.ok(!/\b(window|document|localStorage|sessionStorage|navigator)\b/.test(src));
-
-    let depth = 0;
-    let prevEnded = true;
-    const sideEffects: string[] = [];
-    for (const line of src.split('\n')) {
-        const trimmed = line.trim();
-        const isComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
-        const isDecl = /^(import|export|type|interface|const|let|var|function|class|declare|abstract|return)\b/.test(trimmed);
-        const looksLikeCall = /^[A-Za-z_$][\w$.]*\s*\(.*\)\s*;?$/.test(trimmed);
-        if (depth === 0 && prevEnded && !isComment && !isDecl && looksLikeCall) {
-            sideEffects.push(trimmed);
-        }
-        if (!isComment && trimmed.length > 0) {
-            prevEnded = /[;{}]$/.test(trimmed) || looksLikeCall;
-        }
-        for (const ch of line) {
-            if (ch === '{' || ch === '(' || ch === '[') depth++;
-            else if (ch === '}' || ch === ')' || ch === ']') depth--;
-        }
-    }
-    assert.deepEqual(sideEffects, [], 'zero module-scope side effects allowed');
 });

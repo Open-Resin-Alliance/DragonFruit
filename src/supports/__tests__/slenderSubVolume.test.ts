@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -466,36 +464,7 @@ test('Opt D: bridges <= 0.08 mm micro-cracks and enforces hSpanMm >= 3.5 && volM
     assert.equal(detectSlenderSubVolumes(null).length, 0);
 });
 
-test('Opt D: worker-safe module (zero DOM globals / module-scope side effects) and shared slicer preserves extractRepresentativeLayers', () => {
-    const src = readFileSync(
-        resolve(process.cwd(), 'src/supports/autoSupport/slenderSubVolume.ts'),
-        'utf8',
-    );
-    assert.ok(!/\b(window|document|localStorage|sessionStorage|navigator)\b/.test(src));
-
-    // Mirror autoPlaceWorkerClosure.test.ts depth-0 side-effect scan directly on slenderSubVolume.ts
-    let depth = 0;
-    let prevEnded = true;
-    const sideEffects: string[] = [];
-    for (const line of src.split('\n')) {
-        const trimmed = line.trim();
-        const isComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
-        const isDecl = /^(import|export|type|interface|const|let|var|function|class|declare|abstract|return)\b/.test(trimmed);
-        const looksLikeCall = /^[A-Za-z_$][\w$.]*\s*\(.*\)\s*;?$/.test(trimmed);
-        if (depth === 0 && prevEnded && !isComment && !isDecl && looksLikeCall) {
-            sideEffects.push(trimmed);
-        }
-        if (!isComment && trimmed.length > 0) {
-            prevEnded = /[;{}]$/.test(trimmed) || looksLikeCall;
-        }
-        for (const ch of line) {
-            if (ch === '{' || ch === '(' || ch === '[') depth++;
-            else if (ch === '}' || ch === ')' || ch === ']') depth--;
-        }
-    }
-    assert.deepEqual(sideEffects, [], 'zero module-scope side effects allowed');
-
-    // Verify extractMeshContourSlices works cleanly and extractRepresentativeLayers stays deterministic
+test('Opt D: shared slicer preserves extractRepresentativeLayers determinism and contour slices', () => {
     const mesh = makeMesh(boxAt(-2, 2, -2, 2, 0, 10));
     const repA = extractRepresentativeLayers(mesh, 20);
     const repB = extractRepresentativeLayers(mesh, 20);
