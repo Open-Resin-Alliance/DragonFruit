@@ -32,6 +32,7 @@ import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
 import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
 import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
+import { cancelAutoSupportRun as cancelWorkerAutoSupportRun } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import { selectAutoSupportPreset, useAutoSupportDialogChanges } from './autoSupport/AutoSupportPresets';
 import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupportPanelTabs';
 /** Set to true while auto-support is busy (scanning or placing).
@@ -60,6 +61,11 @@ let _autoSupportProgress: AutoPlaceProgress | null = null;
 const _progressListeners = new Set<() => void>();
 
 export function getAutoSupportProgress(): AutoPlaceProgress | null { return _autoSupportProgress; }
+export function cancelAutoSupportRun(): boolean {
+  const cancelled = cancelWorkerAutoSupportRun();
+  if (cancelled) setAutoSupportBusy(false);
+  return cancelled;
+}
 export function subscribeAutoSupportProgress(fn: () => void): () => void {
   _progressListeners.add(fn);
   return () => _progressListeners.delete(fn);
@@ -172,6 +178,7 @@ const RUN_DEDUP_HINT = msg`No distinct support positions remained to place.`;
 const RUN_DISABLED_HINT = msg`Automatic supports are disabled in the current settings.`;
 const RUN_NO_CHANGE_HINT = msg`No supports were added.`;
 const RUN_REPLACE_EMPTY_HINT = msg`Replacement found no supports to place; existing supports were kept.`;
+const RUN_CANCELLED_HINT = msg`Support generation was cancelled.`;
 
 export function autoPlaceNoopMessage(status: AutoPlaceStatus, changed: boolean): MessageDescriptor | null {
     if (changed) return null;
@@ -186,6 +193,8 @@ export function autoPlaceNoopMessage(status: AutoPlaceStatus, changed: boolean):
             return RUN_DISABLED_HINT;
         case 'stale':
             return RUN_STALE_HINT;
+        case 'cancelled':
+            return RUN_CANCELLED_HINT;
         default:
             return RUN_NO_CHANGE_HINT;
     }
@@ -217,6 +226,10 @@ async function planAutoSupports(
     );
     if (result.status === 'stale') {
       console.warn('[AutoSupport] Discarding the auto-support result: supports changed while it ran.');
+      return { result };
+    }
+    if (result.status === 'cancelled') {
+      handleReplaceSupportsError(replaceBefore, new Error('cancelled'), plannedCollections);
       return { result };
     }
     handleReplaceSupportsOutcome(replaceBefore, result);
@@ -337,9 +350,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       } else if (planned.result && !planned.result.changed) {
         const message = planned.result.status === 'stale'
           ? RUN_STALE_HINT
-          : replaceBefore
-            ? RUN_REPLACE_EMPTY_HINT
-            : autoPlaceNoopMessage(planned.result.status, false) ?? RUN_NO_CHANGE_HINT;
+          : planned.result.status === 'cancelled'
+            ? RUN_CANCELLED_HINT
+            : replaceBefore
+              ? RUN_REPLACE_EMPTY_HINT
+              : autoPlaceNoopMessage(planned.result.status, false) ?? RUN_NO_CHANGE_HINT;
         setRunFeedback({ tone: 'info', message });
       }
     }

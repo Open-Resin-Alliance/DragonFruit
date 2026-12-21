@@ -19,6 +19,9 @@ interface BlockingOverlayProps {
   children?: React.ReactNode;
   /** Stacking class. The copies this replaces ranged from `z-[120]` to `z-[123]`. */
   zIndexClassName?: string;
+  /** Optional user-initiated cancel for cancellable operations. */
+  onCancel?: () => void;
+  cancelLabel?: React.ReactNode;
   /** Panel width. Defaults to the 520px sheet most copies used. */
   widthClassName?: string;
   /** Backdrop tint. Defaults to `bg-black/45 backdrop-blur-[1px]`. */
@@ -46,6 +49,8 @@ export function BlockingOverlay({
   progress,
   progressLabel,
   children,
+  onCancel,
+  cancelLabel,
   zIndexClassName = 'z-[120]',
   widthClassName = 'w-[min(520px,92vw)]',
   backdropClassName = 'bg-black/45 backdrop-blur-[1px]',
@@ -87,6 +92,18 @@ export function BlockingOverlay({
           </div>
         ) : null}
         {children}
+        {onCancel && (
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-md border px-3 py-1.5 text-xs font-medium"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)', color: 'var(--text-strong)' }}
+            >
+              {cancelLabel ?? 'Cancel'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

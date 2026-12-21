@@ -8,7 +8,7 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from '../autoSupport/settings';
 import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
-import { clearHistory } from '../../history/historyStore';
+import { clearHistory, getUndoCount } from '../../history/historyStore';
 import { addRoot, getSnapshot, getSupportCollectionsSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { computeAutoSupportPlan, runAutoPlace } from '../autoSupport/autoPlace';
@@ -49,9 +49,11 @@ import {
 import {
     AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS,
     buildAutoPlaceWorkerPayload,
+    cancelAutoSupportRun,
     resetAutoPlaceWorker,
     runAutoPlaceInWorker,
 } from '../autoSupport/autoPlaceWorkerClient';
+import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
 
 /**
  * The worker runs the same plan as the main thread only because every piece of
@@ -475,6 +477,102 @@ test('worker post transfers fresh mesh copies and leaves display buffers attache
         setModelMesh(MODEL, null);
         dispose();
     } finally {
+        restoreWorker();
+        resetAutoPlaceWorker();
+    }
+});
+
+test('cancelling an in-flight worker run discards it without fallback or commit', async () => {
+    const { mesh, island } = rotatedUnderside();
+    let posted = false;
+    const { restore: restoreWorker } = stubWorker({
+        postMessage: () => {
+            posted = true;
+        },
+    });
+
+    try {
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const dispose = registerSupportHistoryHandlers();
+        initializeBVH();
+        setModelMesh(MODEL, mesh);
+        const before = JSON.stringify(getSnapshot());
+
+        const run = runAutoPlaceInWorker([island], MODEL, {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+        });
+        assert.equal(posted, true, 'the worker request is pending');
+        assert.equal(cancelAutoSupportRun(), true, 'the active run can be cancelled');
+        assert.equal(cancelAutoSupportRun(), false, 'a second cancel is a no-op');
+        const result = await run;
+
+        assert.equal(result.status, 'cancelled');
+        assert.equal(result.changed, false);
+        assert.equal(JSON.stringify(getSnapshot()), before, 'no support state was committed');
+        assert.equal(getUndoCount(), 0, 'no history entry was pushed');
+        setModelMesh(MODEL, null);
+        dispose();
+    } finally {
+        restoreWorker();
+        resetAutoPlaceWorker();
+    }
+});
+
+test('cancelling during final slice verification prevents a late commit', async () => {
+    const { mesh, island } = rotatedUnderside();
+    const override = { debugSkipAutoBracing: true, stabilizationEnabled: false };
+    let resolveVerifyStarted: (() => void) | null = null;
+    const verifyStarted = new Promise<void>((resolve) => { resolveVerifyStarted = resolve; });
+    let restoreWindow: (() => void) | null = null;
+    const { stub, restore: restoreWorker } = stubWorker({
+        postMessage: (message: { requestId: number; type?: string }) => {
+            if (message.type !== 'run') return;
+            queueMicrotask(() => {
+                const plan = computeAutoSupportPlan([island], MODEL, override, undefined, mesh);
+                stub.onmessage?.({ data: { type: 'result', requestId: message.requestId, plan } });
+            });
+        },
+    });
+
+    try {
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const dispose = registerSupportHistoryHandlers();
+        initializeBVH();
+        setModelMesh(MODEL, mesh);
+        const before = JSON.stringify(getSnapshot());
+        restoreWindow = installFakeWindow({
+            dispatchEvent: () => true,
+            __TAURI_INTERNALS__: {
+                invoke: async (cmd: string) => {
+                    if (cmd === 'mesh_store_open_client') return 0;
+                    if (cmd === 'mesh_store_put') return `mesh-${Math.random()}`;
+                    if (cmd === 'mesh_store_drop') return null;
+                    if (cmd === 'verify_supports_slice_islands') {
+                        resolveVerifyStarted?.();
+                        return new Promise(() => undefined);
+                    }
+                    throw new Error(`Unexpected command ${cmd}`);
+                },
+            },
+        });
+
+        const run = runAutoPlaceInWorker([island], MODEL, override);
+        await verifyStarted;
+        assert.equal(cancelAutoSupportRun(), true, 'verification can be cancelled');
+        const result = await run;
+
+        assert.equal(result.status, 'cancelled');
+        assert.equal(JSON.stringify(getSnapshot()), before, 'the late verification never reaches commit');
+        assert.equal(getUndoCount(), 0);
+        setModelMesh(MODEL, null);
+        dispose();
+    } finally {
+        restoreWindow?.();
         restoreWorker();
         resetAutoPlaceWorker();
     }

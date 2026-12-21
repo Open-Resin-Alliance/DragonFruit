@@ -275,7 +275,7 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 // agents/Claude/20260613-1404-Implementation-dev-islands-islands-panel-...md.
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
-import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
+import { AutoSupportPanel, cancelAutoSupportRun, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
 import {
   loadSupportStudioMode,
   saveSupportStudioMode,
@@ -7116,7 +7116,7 @@ export default function Home() {
   // edit starts reports through the panels and never blocks.
   const islandsScanBlocks = islandsPoc.scanning && islandsPoc.scanKind !== 'auto';
   useEscapeToClose(islandsScanBlocks && !autoSupportDrivingScan, undefined);
-  useEscapeToClose(autoSupportBusy, undefined);
+  useEscapeToClose(autoSupportBusy, islandsPoc.scanning ? undefined : cancelAutoSupportRun);
   useEscapeToClose(orientationBusy, undefined);
   useEscapeToClose(isExporting, undefined);
 
@@ -11293,6 +11293,8 @@ export default function Home() {
           elapsed={islandsPoc.scanning ? formatElapsedLabel(_, islandsPoc.elapsedLabel) : <OrientElapsed />}
           footnote={_(msg`Processing 1 model`)}
           zIndexClassName="z-[122]"
+          onCancel={islandsPoc.scanning ? undefined : () => { cancelAutoSupportRun(); }}
+          cancelLabel={_(msg`Cancel Generation`)}
         >
           <ScanProgressBar progress={autoSupportRunProgress} />
         </BlockingOverlay>

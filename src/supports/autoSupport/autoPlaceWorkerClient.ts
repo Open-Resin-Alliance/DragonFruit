@@ -13,14 +13,13 @@
 import type { DetectedIsland, SubVolumeBranch } from '@/volumeAnalysis/Islands/types';
 import { getSettings } from '../Settings/state';
 import { getActiveMaterialProfile, getActivePrinterProfile } from '@/features/profiles/profileStore';
-import { resolvePixelPitchMm } from '@/features/slicing/sliceAntiAliasing';
 import { getSnapshot, getSupportCollectionsSnapshot } from '../state';
 import { getRaftStateSnapshot } from '../Rafts/Crenelated/RaftState';
 import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStore';
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
-import { commitAutoPlacePlan, logAutoPlaceTimings, runAutoPlace, staleAutoPlaceResult } from './autoPlace';
-import { verifyAndCloseSliceIslands, withSliceVerificationReport } from './sliceVerification';
+import { cancelledAutoPlaceResult, commitAutoPlacePlan, computeAutoSupportPlan, logAutoPlaceTimings, staleAutoPlaceResult } from './autoPlace';
+import { verifyAndCloseSliceIslands, withSliceVerificationReport, type SliceRasterGrid } from './sliceVerification';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh } from './meshStore';
@@ -162,6 +161,68 @@ const failAll = (error: Error) => {
     }
     pending.clear();
 };
+
+class AutoSupportCancelledError extends Error {
+    constructor() {
+        super('AutoSupport cancelled');
+        this.name = 'AutoSupportCancelledError';
+    }
+}
+
+interface ActiveRunToken {
+    cancelled: boolean;
+    listeners: Set<() => void>;
+}
+
+let activeRunToken: ActiveRunToken | null = null;
+
+function raceWithCancel<T>(promise: Promise<T>, token: ActiveRunToken): Promise<T> {
+    if (token.cancelled) {
+        promise.catch(() => undefined);
+        return Promise.reject(new AutoSupportCancelledError());
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onCancel = (): void => {
+            promise.catch(() => undefined);
+            reject(new AutoSupportCancelledError());
+        };
+        token.listeners.add(onCancel);
+        promise.then(
+            (value) => {
+                token.listeners.delete(onCancel);
+                resolve(value);
+            },
+            (error) => {
+                token.listeners.delete(onCancel);
+                reject(error);
+            },
+        );
+    });
+}
+
+function isCancellation(error: unknown, token?: ActiveRunToken): boolean {
+    return Boolean(token?.cancelled) || error instanceof AutoSupportCancelledError;
+}
+
+/**
+ * Cancel the active auto-support run. The worker is terminated and any pending
+ * scan request is rejected; verification is raced against the same token so a
+ * late reply can never reach commit.
+ */
+export function cancelAutoSupportRun(): boolean {
+    const token = activeRunToken;
+    if (!token || token.cancelled) return false;
+    token.cancelled = true;
+    const listeners = [...token.listeners];
+    token.listeners.clear();
+    for (const listener of listeners) listener();
+    if (worker) {
+        const target = worker;
+        dropWorker(target);
+        failAll(new AutoSupportCancelledError());
+    }
+    return true;
+}
 
 const ensureWorker = (): Worker | null => {
     if (typeof Worker === 'undefined' || workerUnusable) return null;
@@ -506,6 +567,89 @@ export async function analyzeSupportState(
     }
 }
 
+const UNVERIFIED_SLICE_SUMMARY = {
+    verified: false,
+    passes: 0,
+    residualCount: 0,
+    closedCount: 0,
+    unresolvedCount: 0,
+};
+
+function activeRasterGrid(): SliceRasterGrid | undefined {
+    const printer = getActivePrinterProfile();
+    if (!printer?.buildVolumeMm || !printer?.display) return undefined;
+    return {
+        buildWidthMm: printer.buildVolumeMm.width,
+        buildDepthMm: printer.buildVolumeMm.depth,
+        sourceWidthPx: printer.display.resolutionX,
+        sourceHeightPx: printer.display.resolutionY,
+    };
+}
+
+/** Final slice cross-check shared by the worker path and the in-process fallback. */
+async function verifyPlanBeforeCommit(
+    plan: AutoSupportPlan | null,
+    modelId: string,
+    settingsOverride?: Partial<AutoSupportSettings>,
+    token?: ActiveRunToken,
+): Promise<AutoSupportPlan | null> {
+    if (!plan) return plan;
+    if (token?.cancelled) return plan;
+    const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
+    if (!verifyMesh) {
+        return withSliceVerificationReport(plan, UNVERIFIED_SLICE_SUMMARY);
+    }
+    try {
+        const rasterGrid = activeRasterGrid();
+        const verification = verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
+            layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
+            ...(rasterGrid ? { rasterGrid } : {}),
+            settingsOverride,
+        });
+        const verified = token ? await raceWithCancel(verification, token) : await verification;
+        return verified.plan;
+    } catch (error) {
+        if (isCancellation(error, token)) return plan;
+        // The planner's own numbers are still valid, but the slice cross-check
+        // did not run; say so instead of omitting the verification outcome.
+        console.warn('[AutoSupport] Slice verification pass skipped (non-fatal):', error);
+        return withSliceVerificationReport(plan, UNVERIFIED_SLICE_SUMMARY);
+    }
+}
+
+async function runInProcessWithVerification(
+    islands: DetectedIsland[],
+    modelId: string,
+    settingsOverride: Partial<AutoSupportSettings> | undefined,
+    cavityMesh: THREE.Mesh | undefined,
+    beforeOverride: SupportState | undefined,
+    subVolumeBranches: SubVolumeBranch[] | undefined,
+    plannedCollections: ReturnType<typeof getSupportCollectionsSnapshot>,
+    token: ActiveRunToken,
+): Promise<AutoPlaceResult> {
+    if (token.cancelled) return cancelledAutoPlaceResult();
+    const material = getActiveMaterialProfile();
+    const plan = computeAutoSupportPlan(
+        islands,
+        modelId,
+        settingsOverride,
+        undefined,
+        undefined,
+        undefined,
+        cavityMesh,
+        material?.layerHeightMm,
+        material?.tensileStrengthMpa,
+        subVolumeBranches,
+    );
+    const verifiedPlan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
+    if (token.cancelled) return cancelledAutoPlaceResult();
+    if (getSupportCollectionsSnapshot() !== plannedCollections) {
+        console.warn('[AutoSupport] Discarding the auto-support fallback: the support state changed while it ran.');
+        return staleAutoPlaceResult();
+    }
+    return commitAutoPlacePlan(verifiedPlan, beforeOverride);
+}
+
 /**
  * Run auto-placement on the worker and commit the plan. Same result and same
  * history entry as `runAutoPlace`, without blocking the main thread.
@@ -528,6 +672,9 @@ export async function runAutoPlaceInWorker(
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
     const plannedCollections = getSupportCollectionsSnapshot();
+    const token: ActiveRunToken = { cancelled: false, listeners: new Set() };
+    activeRunToken = token;
+    try {
     const target = ensureWorker();
     const cavityPose = cavityGeometry ? getModelMesh(modelId) : null;
     const cavityMesh = cavityGeometry && cavityPose
@@ -536,7 +683,16 @@ export async function runAutoPlaceInWorker(
     if (!target) {
         // No worker in this environment (tests, plain browser), or one that has
         // already failed: the plan is still correct, it just runs on this thread.
-        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa, subVolumeBranches);
+        return runInProcessWithVerification(
+            islands,
+            modelId,
+            settingsOverride,
+            cavityMesh,
+            beforeOverride,
+            subVolumeBranches,
+            plannedCollections,
+            token,
+        );
     }
 
     let plan: AutoSupportPlan | null;
@@ -548,8 +704,9 @@ export async function runAutoPlaceInWorker(
             cavityGeometry,
             subVolumeBranches,
         );
-        plan = await requestPlan(target, payload, onProgress);
+        plan = await raceWithCancel(requestPlan(target, payload, onProgress), token);
     } catch (error) {
+        if (isCancellation(error, token)) return cancelledAutoPlaceResult();
         clearWorkerSessionCaches();
         console.error(
             '[AutoSupport] worker run failed, falling back to the in-process run. ' +
@@ -560,41 +717,24 @@ export async function runAutoPlaceInWorker(
             console.warn('[AutoSupport] Discarding the auto-support fallback: the support state changed while the worker ran.');
             return staleAutoPlaceResult();
         }
-        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa, subVolumeBranches);
+        return runInProcessWithVerification(
+            islands,
+            modelId,
+            settingsOverride,
+            cavityMesh,
+            beforeOverride,
+            subVolumeBranches,
+            plannedCollections,
+            token,
+        );
     }
 
     // The worker's own logs do not reach `dragonfruit.log`, and the run's
     // timing breakdown is the whole point of having it: log it here, where the
     // log bridge can see it.
     logAutoPlaceTimings(plan?.analytics.timings);
-
-    if (plan) {
-        const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
-        if (verifyMesh) {
-            try {
-                const pitch = resolvePixelPitchMm(getActivePrinterProfile());
-                const verified = await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
-                    layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
-                    // The scanner's grid is square; use the finer axis so an
-                    // anisotropic printer does not miss a narrow residual.
-                    pxMm: Math.max(0.02, Math.min(pitch.x, pitch.y)),
-                    settingsOverride,
-                });
-                plan = verified.plan;
-            } catch (error) {
-                // The planner's own numbers are still valid, but the slice cross-check
-                // did not run; say so instead of omitting the verification outcome.
-                plan = withSliceVerificationReport(plan, {
-                    verified: false,
-                    passes: 0,
-                    residualCount: 0,
-                    closedCount: 0,
-                    unresolvedCount: 0,
-                });
-                console.warn('[AutoSupport] Slice verification pass skipped (non-fatal):', error);
-            }
-        }
-    }
+    plan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
+    if (token.cancelled) return cancelledAutoPlaceResult();
 
     if (getSupportCollectionsSnapshot() !== plannedCollections) {
         console.warn('[AutoSupport] Discarding the auto-support plan: the support state changed while it ran.');
@@ -602,5 +742,8 @@ export async function runAutoPlaceInWorker(
     }
 
     return commitAutoPlacePlan(plan, beforeOverride);
+    } finally {
+        if (activeRunToken === token) activeRunToken = null;
+    }
 }
 

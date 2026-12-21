@@ -632,7 +632,7 @@ test('MED-03[b] modelHasExistingSupports detects all support types per model', (
 
 test('run outcome messages distinguish no-op and stale states', () => {
   assert.equal(autoPlaceNoopMessage('placed', true), null, 'a changed run needs no notice');
-  const states = ['no-candidates', 'already-supported', 'all-deduplicated', 'disabled', 'stale'] as const;
+  const states = ['no-candidates', 'already-supported', 'all-deduplicated', 'disabled', 'stale', 'cancelled'] as const;
   const messages = states.map((status) => autoPlaceNoopMessage(status, false)?.message);
   assert.ok(messages.every(Boolean), 'every unchanged status has a notice');
   assert.equal(new Set(messages).size, states.length, 'each status reads differently');
