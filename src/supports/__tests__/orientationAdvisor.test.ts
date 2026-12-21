@@ -10,6 +10,7 @@ import {
     restingPoseCandidates,
     suggestOrientation,
     suggestOrientationForGeometry,
+    summarizeOrientationSuggestion,
 } from '../autoSupport/orientationAdvisor';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 
@@ -461,5 +462,18 @@ test('hasRaft option waives stability penalty on an unstable pose', () => {
     assert.equal(withRaft.baseline.stabilityPenaltyMm2, 0, 'hasRaft waives stability penalty on baseline');
     assert.equal(withRaft.suggested.stabilityPenaltyMm2, 0, 'hasRaft waives stability penalty on suggested');
     assert.ok(withRaft.baseline.cost < withoutRaft.baseline.cost, 'waived penalty reduces baseline cost');
+});
+
+test('orientation preview reports the selected metric and never calls a trade-off an improvement', () => {
+    const suggestion = suggestOrientation(tenMmCube(), { objective: 'height', candidateCount: 32 });
+    const preview = summarizeOrientationSuggestion(suggestion, 'height');
+    assert.equal(preview.primary.metric, 'heightMm');
+    assert.equal(preview.primary.unit, 'mm');
+    assert.equal(preview.primary.before, suggestion.baseline.heightMm);
+    assert.equal(preview.primary.after, suggestion.suggested.heightMm);
+    if (preview.tradeoff) {
+        assert.notEqual(preview.tradeoff.metric, 'heightMm');
+        assert.ok(preview.tradeoff.delta > 0, 'trade-off is a measured regression');
+    }
 });
 

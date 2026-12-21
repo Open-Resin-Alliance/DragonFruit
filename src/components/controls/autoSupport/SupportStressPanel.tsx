@@ -317,20 +317,26 @@ function formatCoverageChecklistLabel(
   fmt: LocaleFmt,
   printability: PrintabilityReport,
 ): string {
+  const excludedCount = (printability.policyExcludedIslands ?? 0)
+    + (printability.excludedIslands ?? 0)
+    + (printability.unscoredIslands ?? 0);
+  const excludedSuffix = excludedCount > 0
+    ? (excludedCount === 1 ? ` · ${_(msg`1 excluded`)}` : ` · ${_(msg`${excludedCount} excluded`)}`)
+    : '';
   if (printability.uncoveredAreaMm2 > 0.02) {
     const area = fmt.quantity(printability.uncoveredAreaMm2, 1, 'mm2');
-    return _(msg`${area} uncovered`);
+    return `${_(msg`${area} uncovered`)}${excludedSuffix}`;
   }
   if (printability.deficientRegions > 0) {
     const count = printability.deficientRegions;
-    if (count === 1) return _(msg`1 short region`);
-    return _(msg`${count} short regions`);
+    if (count === 1) return `${_(msg`1 short region`)}${excludedSuffix}`;
+    return `${_(msg`${count} short regions`)}${excludedSuffix}`;
   }
   if (printability.maxFreeSpanMm >= HIGH_LEVERAGE_SPAN_MM) {
     const span = fmt.quantity(printability.maxFreeSpanMm, 1, 'mm');
-    return _(msg`Span ${span}`);
+    return `${_(msg`Span ${span}`)}${excludedSuffix}`;
   }
-  return _(msg`All covered`);
+  return `${_(msg`All covered`)}${excludedSuffix}`;
 }
 
 function formatLoadChecklistLabel(

@@ -112,6 +112,65 @@ export interface OrientationSuggestion {
     deltaPercent: number;
 }
 
+export type OrientationPreviewMetric =
+    | 'overhangAreaMm2'
+    | 'cupAreaMm2'
+    | 'heightMm'
+    | 'footprintMm2'
+    | 'scarAreaMm2'
+    | 'blockedAreaMm2';
+
+export interface OrientationPreviewValue {
+    metric: OrientationPreviewMetric;
+    before: number;
+    after: number;
+    delta: number;
+    unit: 'mm' | 'mm2';
+}
+
+export interface OrientationPreview {
+    primary: OrientationPreviewValue;
+    /** Largest estimated regression against the current orientation, if any. */
+    tradeoff?: OrientationPreviewValue;
+}
+
+/**
+ * Describe the selected objective's estimated improvement beside its largest
+ * estimated trade-off. These are geometry proxies, not a generated support count.
+ */
+export function summarizeOrientationSuggestion(
+    suggestion: Pick<OrientationSuggestion, 'baseline' | 'suggested'>,
+    objective: OrientationObjective,
+): OrientationPreview {
+    const metricOf = (metric: OrientationPreviewMetric): OrientationPreviewValue => ({
+        metric,
+        before: suggestion.baseline[metric],
+        after: suggestion.suggested[metric],
+        delta: suggestion.suggested[metric] - suggestion.baseline[metric],
+        unit: metric === 'heightMm' ? 'mm' : 'mm2',
+    });
+    const primaryMetric: OrientationPreviewMetric =
+        objective === 'height' ? 'heightMm' : objective === 'scarring' ? 'scarAreaMm2' : 'overhangAreaMm2';
+    const metrics: OrientationPreviewMetric[] = [
+        'overhangAreaMm2',
+        'scarAreaMm2',
+        'cupAreaMm2',
+        'blockedAreaMm2',
+        'heightMm',
+        'footprintMm2',
+    ];
+    const regressions = metrics
+        .filter((metric) => metric !== primaryMetric)
+        .map(metricOf)
+        .filter((value) => value.delta > 1e-6)
+        .sort((a, b) => (
+            b.delta / Math.max(1e-6, b.before) - a.delta / Math.max(1e-6, a.before)
+            || b.delta - a.delta
+            || a.metric.localeCompare(b.metric)
+        ));
+    return { primary: metricOf(primaryMetric), ...(regressions[0] ? { tradeoff: regressions[0] } : {}) };
+}
+
 /** One sweep candidate: tilt (rotX) and turntable (rotY) in radians. */
 export interface OrientationCandidate {
     rotXRad: number;

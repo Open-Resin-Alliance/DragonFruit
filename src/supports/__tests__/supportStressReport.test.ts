@@ -82,6 +82,9 @@ function makePrintability(overrides: Partial<PrintabilityReport> = {}): Printabi
         peakAreaJumpRatio: 1.8,
         maxFreeSpanMm: 2.4,
         frameMaxUtilizationPct: 55,
+        policyExcludedIslands: 0,
+        excludedIslands: 0,
+        unscoredIslands: 0,
         ...overrides,
     };
 }
