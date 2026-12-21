@@ -4,7 +4,6 @@
 //! not depend on the draft are prepared once here from the persistent native
 //! mesh soup and read by the worker as typed arrays.
 
-use dragonfruit_auto_support::branch_cone::{self, BranchConeRequest};
 use dragonfruit_auto_support::frame_solver::{solve_frame_cg, FrameSystem};
 use dragonfruit_auto_support::router_search::{self, EscapeJointRequest};
 use dragonfruit_auto_support::{
@@ -229,42 +228,6 @@ fn parse_frame_system(
     Ok(system)
 }
 
-/// Matrix-free frame PCG over raw binary IPC from the auto-support worker.
-///
-/// Request: `[magic, hasSystem, freeCount, elementCount, maxIter, keyLen,
-/// keyBytes(padded to 8), rhs f64*dof, (optional system arrays)]`.
-/// Response: `[status u32, dof u32, zero u64, u f64*dof]` where status is
-/// 0 = converged, 1 = iteration cap, 2 = system cache miss, 3 = bad request.
-#[tauri::command]
-pub async fn auto_support_branch_cone_raw(request: Request<'_>) -> Result<Response, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => {
-            return Err("auto_support_branch_cone_raw expects a raw binary body".into())
-        }
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let response = match serde_json::from_slice::<BranchConeRequest>(&bytes) {
-            Ok(parsed) => branch_cone::search_cached(&parsed.cache_key, &parsed),
-            Err(_) => branch_cone::empty_response(3, "bad-request"),
-        };
-        if response.status == 0 {
-            log::debug!(
-                "[auto-support-branch-cone] {} selected={} tested={} {:.2}ms",
-                response.outcome,
-                response.selected,
-                response.candidates_tested,
-                response.solve_ms,
-            );
-        }
-        let bytes = serde_json::to_vec(&response)
-            .map_err(|e| format!("auto_support_branch_cone_raw encode: {e}"))?;
-        Ok::<Response, String>(Response::new(bytes))
-    })
-    .await
-    .map_err(|e| format!("Auto-support branch cone search panicked: {e}"))?
-}
-
 #[tauri::command]
 pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
@@ -295,6 +258,12 @@ pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Respo
     .map_err(|e| format!("Auto-support escape search panicked: {e}"))?
 }
 
+/// Matrix-free frame PCG over raw binary IPC from the auto-support worker.
+///
+/// Request: `[magic, hasSystem, freeCount, elementCount, maxIter, keyLen,
+/// keyBytes(padded to 8), rhs f64*dof, (optional system arrays)]`.
+/// Response: `[status u32, dof u32, zero u64, u f64*dof]` where status is
+/// 0 = converged, 1 = iteration cap, 2 = system cache miss, 3 = bad request.
 #[tauri::command]
 pub async fn auto_support_frame_solve_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {

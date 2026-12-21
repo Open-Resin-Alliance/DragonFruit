@@ -116,16 +116,6 @@ requires Tauri to produce a plan.
   verdict and roots-volume base check. Without either native input, or on a
   native cache miss, `findEscapeJoint` runs its existing JS loop. The native
   reply's probe and roots counts feed the normal router diagnostics.
-- **Branch cone construction.** When a leaf's or branch's final contact cone
-  can share the active pooled SDF's native precompute, `branchBuilder.ts` calls
-  `auto_support_branch_cone_raw` through
-  `src/supports/SupportTypes/Branch/nativeBranchCone.ts`. Rust resolves the
-  contact cap against triangle bounds, picks the face normal, and builds the
-  cone profile from the actual face width with the same caps as the JS builder.
-  Native refusals fall back to the JS path; both paths feed the normal
-  `contactConeInvariant` and diagnostics counts. Successful results are memoized
-  in the worker realm by native cache key plus the full numeric request, so
-  repeated host attempts for one tip do not re-run the search or RPC.
 - **Geometry warmup and speculative plans.** While a model is idle in Support
   Studio, the client can seed the persistent worker with geometry analysis
   caches (`warmAutoPlaceWorker`) and, after a scan is available, run the current
@@ -140,14 +130,19 @@ requires Tauri to produce a plan.
   verifier, populating the verified-plan cache. A matching Generate click
   awaits an in-flight preverification and then reuses the verified result; a
   failed warmup retires the worker so confirmed mesh/island keys cannot leak
-  into a later run.
+  into a later run. Existing-support models also pre-verify their warmed
+  Replace plan.
 - **Plan and verification caches.** The worker caches the last completed plan
   by a hash of the model mesh, pose/cavity, app/support settings, material,
-  islands and base support state. Slice verification caches its verified
-  result per model mesh, pose/cavity, grid/profile settings and support
-  geometry hash. Cache entries are returned as clones so callers can mutate
-  the returned plan without changing the cache, and cache fields remain out of
-  deterministic geometry comparisons.
+  islands and canonical base support state: support collections plus
+  other-model suppression policy, excluding pointer selection/hover fields and
+  the current model's previous suppression bookkeeping. A cache hit overlays
+  the caller's live interaction state so committing never restores stale
+  selection. Slice verification hashes the same canonical support geometry
+  with mesh, pose/cavity, grid/profile settings and support state, and its
+  cache hit also overlays live interaction state. Cache entries are returned
+  as clones so callers can mutate the returned plan without changing the
+  cache, and cache fields remain out of deterministic geometry comparisons.
 - **Verification soup reuse.** Export-side support triangle soup imported by
   `sliceVerification.ts` keeps a per-verification-run cache keyed by support
   entity identity and JSON signature (including host/root dependencies). The

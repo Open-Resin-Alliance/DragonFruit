@@ -398,9 +398,6 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
           baseStateOverride,
         });
         if (!plan || cancelled || getAutoSupportBusy()) return;
-        // Avoid spending main-thread idle time pre-verifying the Replace plan
-        // when the user may instead choose Add (which keeps existing supports).
-        if (hasExistingSupports) return;
         cancelPreverifyIdle?.();
         const startPreverify = () => {
           cancelPreverifyIdle = null;

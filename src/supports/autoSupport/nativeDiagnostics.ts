@@ -16,9 +16,6 @@ export interface NativeRunDiagnosticsSnapshot {
     frameNativeCalls: number;
     frameJsFallbacks: number;
     frameNativeSolveMs: number;
-    branchConeNativeCalls: number;
-    branchConeJsFallbacks: number;
-    branchConeNativeSolveMs: number;
 }
 
 function freshDiagnostics(): NativeRunDiagnosticsSnapshot {
@@ -29,9 +26,6 @@ function freshDiagnostics(): NativeRunDiagnosticsSnapshot {
         frameNativeCalls: 0,
         frameJsFallbacks: 0,
         frameNativeSolveMs: 0,
-        branchConeNativeCalls: 0,
-        branchConeJsFallbacks: 0,
-        branchConeNativeSolveMs: 0,
     };
 }
 
@@ -63,15 +57,6 @@ export function noteNativeFrameSolve(usedNative: boolean, solveMs = 0): void {
         current.frameNativeSolveMs += solveMs;
     } else {
         current.frameJsFallbacks += 1;
-    }
-}
-
-export function noteNativeBranchCone(usedNative: boolean, solveMs = 0): void {
-    if (usedNative) {
-        current.branchConeNativeCalls += 1;
-        current.branchConeNativeSolveMs += solveMs;
-    } else {
-        current.branchConeJsFallbacks += 1;
     }
 }
 

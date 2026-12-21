@@ -41,6 +41,7 @@ import type { NativeAutoSupportPrecompute } from './nativePrecomputeTypes';
 import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
 import { setNativeSolverEnabled } from './nativeRpcClient';
 import { resetNativeRunDiagnostics } from './nativeDiagnostics';
+import { canonicalSupportStateKey, copySupportInteractionState } from './supportCacheKey';
 
 /**
  * A scene mesh on the wire. Arrays are **copied from** the scene mesh; the fresh
@@ -499,7 +500,7 @@ function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | nul
             JSON.stringify(payload.appSettings),
             JSON.stringify(payload.raftState ?? null),
         ].join('|');
-        const statePart = hashString(JSON.stringify(payload.baseState));
+        const statePart = hashString(canonicalSupportStateKey(payload.baseState, payload.modelId));
         const extraPart = [
             payload.modelId,
             payload.meshKey,
@@ -522,9 +523,13 @@ function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | nul
 const lastPlans = new Map<string, AutoSupportPlan | null>();
 const MAX_CACHED_PLANS = 4;
 
-function clonePlanForReuse(plan: AutoSupportPlan | null): AutoSupportPlan | null {
+function clonePlanForReuse(plan: AutoSupportPlan | null, baseState: SupportState): AutoSupportPlan | null {
     if (!plan) return null;
     const cloned = typeof structuredClone === 'function' ? structuredClone(plan) : plan;
+    copySupportInteractionState(cloned.support, baseState);
+    if (cloned.before && cloned.before !== cloned.support) {
+        copySupportInteractionState(cloned.before, baseState);
+    }
     if (cloned.analytics?.timings) {
         cloned.analytics = {
             ...cloned.analytics,
@@ -532,7 +537,7 @@ function clonePlanForReuse(plan: AutoSupportPlan | null): AutoSupportPlan | null
                 ...cloned.analytics.timings,
                 totalMs: 0,
                 phases: [],
-                detail: [],
+                detail: [{ label: 'plan-cache-hit', durationMs: 0, calls: 1 }],
                 spikes: [],
             },
         };
@@ -555,7 +560,7 @@ export function runAutoPlaceRequest(
         const cached = lastPlans.get(cacheKey) ?? null;
         lastPlans.delete(cacheKey);
         lastPlans.set(cacheKey, cached);
-        return clonePlanForReuse(cached);
+        return clonePlanForReuse(cached, payload.baseState);
     }
     // Seeding rebuilds the mesh and its BVH (hundreds of milliseconds on a
     // large model); the bar must already be on screen for that.

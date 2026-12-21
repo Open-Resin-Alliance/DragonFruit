@@ -165,9 +165,6 @@ export interface NativeAccelerationTimings {
     frameNativeCalls: number;
     frameJsFallbacks: number;
     frameNativeSolveMs: number;
-    branchConeNativeCalls: number;
-    branchConeJsFallbacks: number;
-    branchConeNativeSolveMs: number;
 }
 
 /** Wall-clock and accelerator diagnostics attached to a forest report. */
@@ -184,6 +181,7 @@ export interface ForestReportSpeedDiagnostics {
         closeMs: number;
         scans: number;
         closures: number;
+        cacheHit?: boolean;
         soupMs?: number;
         uploadMs?: number;
         nativeScanMs?: number;

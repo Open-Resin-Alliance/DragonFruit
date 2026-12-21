@@ -48,9 +48,6 @@ const EMPTY_NATIVE: NativeAccelerationTimings = {
     frameNativeCalls: 0,
     frameJsFallbacks: 0,
     frameNativeSolveMs: 0,
-    branchConeNativeCalls: 0,
-    branchConeJsFallbacks: 0,
-    branchConeNativeSolveMs: 0,
 };
 
 function phaseDurations(timings: AutoPlaceTimings | undefined): ForestReportSpeedDiagnostics['phasesMs'] {
@@ -100,6 +97,7 @@ export function buildSpeedDiagnostics(
                 closeMs: verification.closeMs,
                 scans: verification.scans,
                 closures: verification.closures,
+                ...(verification.cacheHit ? { cacheHit: true } : {}),
                 ...(verification.soupMs !== undefined ? { soupMs: verification.soupMs } : {}),
                 ...(verification.uploadMs !== undefined ? { uploadMs: verification.uploadMs } : {}),
                 ...(verification.nativeScanMs !== undefined ? { nativeScanMs: verification.nativeScanMs } : {}),

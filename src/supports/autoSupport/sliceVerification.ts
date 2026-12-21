@@ -17,6 +17,7 @@ import {
 } from '@/utils/modelTriangleSoup';
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands, forestReportSnapshotSummary, type ClosureTimingBreakdown } from './autoPlace';
+import { canonicalSupportStateKey, copySupportInteractionState } from './supportCacheKey';
 import type { AutoSupportSettings } from './settings';
 import type { AutoSupportPlan, ForestReport } from './types';
 
@@ -121,6 +122,7 @@ export interface SliceVerificationBreakdown {
     closureFanMs?: number;
     closurePlaceMs?: number;
     closureBridgeMs?: number;
+    cacheHit?: boolean;
 }
 
 export interface SliceVerificationOutcome {
@@ -173,7 +175,7 @@ function verificationCacheKey(
         grid.approximate ? 1 : 0,
         supportBufferMm ?? '',
         JSON.stringify(settingsOverride ?? null),
-        JSON.stringify(plan.support),
+        canonicalSupportStateKey(plan.support, modelId),
         JSON.stringify(settingsSnapshotForVerification()),
     ].join('|'));
 }
@@ -517,7 +519,14 @@ export async function verifyAndCloseSliceIslands(
     if (cachedVerified) {
         verifiedPlanCache.delete(cacheKey);
         verifiedPlanCache.set(cacheKey, cachedVerified);
-        return typeof structuredClone === 'function' ? structuredClone(cachedVerified) : cachedVerified;
+        lastVerificationBreakdown = { scanMs: 0, closeMs: 0, scans: 0, closures: 0, cacheHit: true };
+        console.log(LOG_PREFIX, 'Slice verification cache hit — reusing verified plan.');
+        const cloned = typeof structuredClone === 'function' ? structuredClone(cachedVerified) : cachedVerified;
+        copySupportInteractionState(cloned.plan.support, initialPlan.support);
+        if (cloned.plan.before && cloned.plan.before !== cloned.plan.support) {
+            copySupportInteractionState(cloned.plan.before, initialPlan.support);
+        }
+        return cloned;
     }
     const scanResidualsOnCachedModel = (
         support: SupportState,

@@ -741,6 +741,7 @@ export async function preverifyAutoPlacePlan(
                 ...(settingsOverride ? { settingsOverride } : {}),
             });
             consumeSliceVerificationBreakdown();
+            console.log('[AutoSupport] Warmed plan pre-verified in background; Generate can reuse it.');
         } catch (error) {
             console.warn('[AutoSupport] Idle slice preverification skipped:', error);
         }

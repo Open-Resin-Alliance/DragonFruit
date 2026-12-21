@@ -7798,6 +7798,9 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         );
         if (speed.verification) {
             const v = speed.verification;
+            if (v.cacheHit) {
+                lines.push('  verification split: cache hit — reused verified plan');
+            } else {
             lines.push(
                 `  verification split: scans ${v.scans} · scan ${v.scanMs.toFixed(0)}ms`
                 + ` (soup ${(v.soupMs ?? 0).toFixed(0)} · upload ${(v.uploadMs ?? 0).toFixed(0)}`
@@ -7809,6 +7812,7 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
                         + ` · bridge ${(v.closureBridgeMs ?? 0).toFixed(0)})`
                     : ''),
             );
+            }
         }
         if (phases) lines.push(`  phases: ${phases}`);
         const native = speed.native;
@@ -7821,9 +7825,7 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
                 ? ` (hits ${native.columnMapHits}, misses ${native.columnMapMisses ?? 0})`
                 : '')
             + ` · frame CG native ${native.frameNativeCalls} / JS fallback ${native.frameJsFallbacks}`
-            + ` (${native.frameNativeSolveMs.toFixed(1)}ms native)`
-            + ` · branch cone native ${native.branchConeNativeCalls} / JS fallback ${native.branchConeJsFallbacks}`
-            + ` (${native.branchConeNativeSolveMs.toFixed(1)}ms native)`,
+            + ` (${native.frameNativeSolveMs.toFixed(1)}ms native)`,
         );
         const meshes = speed.meshes;
         lines.push(
