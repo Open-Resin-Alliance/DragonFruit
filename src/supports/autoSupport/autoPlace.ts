@@ -924,7 +924,7 @@ export function collectContactPositions(
  * Remove candidates whose tip position is already covered by an existing
  * support contact. Prevents stacking duplicate supports on repeated runs.
  */
-function filterAlreadySupported(
+export function filterAlreadySupported(
     candidates: CandidatePoint[],
     draft: SupportState,
     modelId?: string,
@@ -937,19 +937,39 @@ function filterAlreadySupported(
 
     if (existingTips.length === 0) return candidates;
 
+    // The 3 mm coverage cutoff only reaches tips in the candidate's own cell
+    // or the eight neighbors at 6 mm cells. Bucket once so dense forests do
+    // not rescan every tip for every candidate.
+    const cellMm = ALREADY_SUPPORTED_RADIUS_MM * 2;
+    const buckets = new Map<string, Array<{ x: number; y: number; z: number }>>();
+    for (const tip of existingTips) {
+        const key = `${Math.floor(tip.x / cellMm)},${Math.floor(tip.y / cellMm)}`;
+        const bucket = buckets.get(key);
+        if (bucket) bucket.push(tip);
+        else buckets.set(key, [tip]);
+    }
+
     const r2 = ALREADY_SUPPORTED_RADIUS_MM * ALREADY_SUPPORTED_RADIUS_MM;
     return candidates.filter(c => {
-        for (const tip of existingTips) {
-            const dx = c.tipPos.x - tip.x;
-            const dy = c.tipPos.y - tip.y;
-            const dz = c.tipPos.z - tip.z;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 <= r2) {
-                if (!mesh) return false;
-                if (tip.z > c.tipPos.z + 0.25) continue;
-                if (d2 <= 0.25 * 0.25) return false;
-                if (hasSolidSurfaceBridge(mesh, c.tipPos, tip)) {
-                    return false;
+        const cx = Math.floor(c.tipPos.x / cellMm);
+        const cy = Math.floor(c.tipPos.y / cellMm);
+        for (let ox = -1; ox <= 1; ox++) {
+            for (let oy = -1; oy <= 1; oy++) {
+                const bucket = buckets.get(`${cx + ox},${cy + oy}`);
+                if (!bucket) continue;
+                for (const tip of bucket) {
+                    const dx = c.tipPos.x - tip.x;
+                    const dy = c.tipPos.y - tip.y;
+                    const dz = c.tipPos.z - tip.z;
+                    const d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 <= r2) {
+                        if (!mesh) return false;
+                        if (tip.z > c.tipPos.z + 0.25) continue;
+                        if (d2 <= 0.25 * 0.25) return false;
+                        if (hasSolidSurfaceBridge(mesh, c.tipPos, tip)) {
+                            return false;
+                        }
+                    }
                 }
             }
         }
@@ -1198,6 +1218,8 @@ const LOAD_CULL_MAX_ISLAND_AREA_MM2 = 1.0;
 const LOAD_CULL_TINY_ISLAND_AREA_MM2 = 0.75;
 
 export interface LoadCullOptions {
+    /** Never cull supports without a tool provenance tag (hand-placed). */
+    preserveManual?: boolean;
     gridHostIds?: ReadonlySet<string>;
     gridEnabled?: boolean;
     policy?: ResolvedIslandPlacementPolicy;
@@ -1381,6 +1403,7 @@ export function cullLoadSurplusStandaloneOverhangs(
 
         if (
             entityModelId !== modelId
+            || (options?.preserveManual && !entityGeneratedBy)
             || entityGeneratedBy === 'forceBudget'
             || entityGeneratedBy === 'stressReinforce'
             || (entityOrigin !== 'standalone' && entityOrigin !== 'overhang')
@@ -5107,6 +5130,31 @@ const HOST_TIP_PULLBACK_MM = 0.35;
  * Samples a built trunk's legs against the exact distance field. The collision
  * SDF is a coarse grid, so a leg can thread a thin wall between its cells.
  */
+function segmentSweepsMeshExact(
+    sdf: ReturnType<typeof getOrCreateSDFCache>,
+    start: Vec3,
+    end: Vec3,
+    clearanceRadiusMm: number,
+    tip?: Vec3,
+    tipPullbackMm = 0,
+): boolean {
+    const len = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+    if (len < 1e-4) {
+        return sdf.exactSignedDistanceAt(start.x, start.y, start.z, clearanceRadiusMm + 0.25) < clearanceRadiusMm;
+    }
+    const step = Math.min(0.4, Math.max(0.05, clearanceRadiusMm * 0.75));
+    const steps = Math.max(1, Math.ceil(len / step));
+    for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const x = start.x + (end.x - start.x) * t;
+        const y = start.y + (end.y - start.y) * t;
+        const z = start.z + (end.z - start.z) * t;
+        if (tip && tipPullbackMm > 0 && Math.hypot(x - tip.x, y - tip.y, z - tip.z) < tipPullbackMm) continue;
+        if (sdf.exactSignedDistanceAt(x, y, z, clearanceRadiusMm + 0.25) < clearanceRadiusMm) return true;
+    }
+    return false;
+}
+
 export function doglegLegEntersMesh(
     trunk: {
         segments: ReadonlyArray<{
@@ -5121,25 +5169,13 @@ export function doglegLegEntersMesh(
 ): boolean {
     const sdf = getOrCreateSDFCache(mesh);
     const tip = trunk.contactCone?.pos;
-    const STEP_MM = 0.4;
-    const TIP_PULLBACK_MM = 0.8;
     let next = origin;
     for (const seg of trunk.segments) {
         const start = seg.bottomJoint?.pos ?? next;
         const end = seg.topJoint?.pos;
         if (!end) break;
-        const len = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
         const radius = Math.max(0.05, (seg.diameter ?? 1.0) * 0.5) + HOST_SHAFT_CLEARANCE_MARGIN_MM;
-        const step = Math.min(STEP_MM, Math.max(0.05, radius * 0.75));
-        const steps = Math.max(1, Math.ceil(len / step));
-        for (let i = 1; i <= steps; i++) {
-            const t = i / steps;
-            const x = start.x + (end.x - start.x) * t;
-            const y = start.y + (end.y - start.y) * t;
-            const z = start.z + (end.z - start.z) * t;
-            if (tip && Math.hypot(x - tip.x, y - tip.y, z - tip.z) < TIP_PULLBACK_MM) continue;
-            if (sdf.exactSignedDistanceAt(x, y, z, radius + 0.25) < radius) return true;
-        }
+        if (segmentSweepsMeshExact(sdf, start, end, radius, tip, 0.8)) return true;
         next = end;
     }
     return false;
@@ -5164,6 +5200,7 @@ function isHostShaftBlocked(
     shaftOrigin?: Vec3,
 ): boolean {
     const tip = entity.contactCone?.pos;
+    const sdf = getOrCreateSDFCache(mesh);
     for (const seg of entity.segments) {
         // The first segment of a plate-rooted trunk has no bottom joint; without
         // the caller's origin that leg would never be checked against the mesh.
@@ -5185,8 +5222,11 @@ function isHostShaftBlocked(
                 };
             }
         }
-        const radius = (seg.diameter ?? 1.0) / 2;
-        if (isShaftBlocked(start, checkEnd, radius + HOST_SHAFT_CLEARANCE_MARGIN_MM, mesh)) {
+        const clearanceRadius = (seg.diameter ?? 1.0) / 2 + HOST_SHAFT_CLEARANCE_MARGIN_MM;
+        if (isShaftBlocked(start, checkEnd, clearanceRadius, mesh)) {
+            return true;
+        }
+        if (segmentSweepsMeshExact(sdf, start, checkEnd, clearanceRadius, tip, HOST_TIP_PULLBACK_MM)) {
             return true;
         }
     }
@@ -5269,6 +5309,7 @@ export function validateAndCullOrphans(
     mesh: THREE.Mesh | undefined,
     modelId?: string,
     cavity?: CavityTester,
+    options?: { preserveManual?: boolean },
 ): { draft: SupportState; orphans: OrphanInfo[] } {
     const orphans: OrphanInfo[] = [];
     const DRIFT_TOL_SQ = 0.25; // 0.5mm
@@ -5288,6 +5329,9 @@ export function validateAndCullOrphans(
         // pillar whatever type built it.
         for (const { hostTypeId, hostId, entity } of collectHostEntities(nextDraft)) {
             if (modelId !== undefined && entity.modelId !== modelId) continue;
+            if (options?.preserveManual && (!hasToolProvenance(entity) || hostHasManualDependent(nextDraft, hostId, entity, modelId))) {
+                continue;
+            }
             // A host is a vertical pillar — any segment that is blocked (excluding the tip contact itself)
             // is a mis-placed pillar that would print through the model.
             if (isHostShaftBlocked(entity, mesh)) {
@@ -5311,6 +5355,9 @@ export function validateAndCullOrphans(
     if (cavity) {
         for (const { hostTypeId, hostId, entity } of collectHostEntities(nextDraft)) {
             if (modelId !== undefined && entity.modelId !== modelId) continue;
+            if (options?.preserveManual && (!hasToolProvenance(entity) || hostHasManualDependent(nextDraft, hostId, entity, modelId))) {
+                continue;
+            }
             if (!crossesCavityBoundary(hostCavityPaths(nextDraft, entity), cavity, entity.modelId)) continue;
             const tip = entity.contactCone?.pos;
             const where = tip ? ` @ (${tip.x.toFixed(1)}, ${tip.y.toFixed(1)}, Z${tip.z.toFixed(1)})` : '';
@@ -5332,6 +5379,7 @@ export function validateAndCullOrphans(
         member: ShaftHostedMemberEntity,
         tipPos: { x: number; y: number; z: number } | undefined,
     ) => {
+        if (options?.preserveManual && !hasToolProvenance(member)) return true;
         const parentKnotId = memberKnotId(member, knotField);
         if (!parentKnotId) {
             orphans.push({ id, kind, reason: 'missingKnot', detail: 'no parentKnotId' });
@@ -6640,6 +6688,99 @@ function isAutoGeneratedEntity(draft: SupportState, entityId: string): boolean {
     return false;
 }
 
+function hasToolProvenance(entity: unknown): boolean {
+    return typeof entity === 'object' && entity !== null
+        && 'generatedBy' in entity
+        && typeof entity.generatedBy === 'string'
+        && entity.generatedBy.length > 0;
+}
+
+export interface MomentRepairTarget {
+    entityId: string;
+    pos: Vec3;
+    direction: { x: number; y: number };
+    baselineDot: number;
+}
+
+/**
+ * Pick a reachable contact target on the deficient side of an unbalanced peel
+ * moment. The first-moment residual vector points from the carried centre of
+ * pressure toward the required one; the hull extreme along that direction is
+ * where an additional support can contribute the most moment.
+ */
+export function selectMomentRepairTarget(
+    tips: ReadonlyArray<{ entityId: string; pos: Vec3 }>,
+    residualXNmm: number,
+    residualYNmm: number,
+    layerZMm: number,
+): MomentRepairTarget | null {
+    const norm = Math.hypot(residualXNmm, residualYNmm);
+    if (!(norm > 1e-6)) return null;
+    // residualX = required Σ(y·F) - carried Σ(y·f), residualY likewise for X.
+    // A contact at (x,y) adds (y,x) to those moments, so choose the direction
+    // (residualY, residualX) normalised.
+    const dirX = residualYNmm / norm;
+    const dirY = residualXNmm / norm;
+    let best: { entityId: string; pos: Vec3; dot: number } | null = null;
+    for (const tip of tips) {
+        if (tip.pos.z > layerZMm + 0.5) continue;
+        const dot = tip.pos.x * dirX + tip.pos.y * dirY;
+        if (!best || dot > best.dot) best = { entityId: tip.entityId, pos: tip.pos, dot };
+    }
+    if (!best) return null;
+    return {
+        entityId: best.entityId,
+        pos: {
+            x: best.pos.x,
+            y: best.pos.y,
+            z: layerZMm > 0 ? layerZMm : best.pos.z,
+        },
+        direction: { x: dirX, y: dirY },
+        baselineDot: best.dot,
+    };
+}
+
+/** True when an otherwise auto-generated host still supports hand-authored geometry. */
+function hostHasManualDependent(
+    draft: SupportState,
+    hostId: string,
+    entity: { segments?: Array<{ id: string }>; rootId?: string },
+    modelId?: string,
+): boolean {
+    const segmentIds = new Set<string>([hostId]);
+    for (const seg of entity.segments ?? []) segmentIds.add(seg.id);
+    const knotIds = new Set<string>();
+    for (const knot of Object.values(draft.knots ?? {})) {
+        if (segmentIds.has(knot.parentShaftId)) knotIds.add(knot.id);
+    }
+    for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+        const collection = draft[collectionKey] as unknown as
+            | Record<string, { modelId?: string; generatedBy?: string }>
+            | undefined;
+        for (const member of Object.values(collection ?? {})) {
+            if (modelId !== undefined && member.modelId !== modelId) continue;
+            if (hasToolProvenance(member)) continue;
+            const knotId = (member as Record<string, unknown>)[knotField];
+            if (typeof knotId === 'string' && knotIds.has(knotId)) return true;
+        }
+    }
+    for (const brace of Object.values(draft.braces ?? {})) {
+        if (hasToolProvenance(brace)) continue;
+        if (knotIds.has(brace.startKnotId) || knotIds.has(brace.endKnotId)) return true;
+    }
+    for (const kickstand of Object.values(draft.kickstands ?? {})) {
+        if (hasToolProvenance(kickstand)) continue;
+        const legacyHostId = (kickstand as { hostId?: string }).hostId;
+        if (knotIds.has(kickstand.hostKnotId)
+            || segmentIds.has(kickstand.hostSegmentId)
+            || (entity.rootId !== undefined && kickstand.rootId === entity.rootId)
+            || legacyHostId === hostId) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export interface RootMergeOptions {
     mesh?: THREE.Mesh;
     maxRootDistanceMm?: number;
@@ -7187,6 +7328,28 @@ export function mergeNearbyTrunkRoots(
     return { draft, merged: mergedTrunkIds.length, mergedTrunkIds, refusals };
 }
 
+export function forestReportSnapshotSummary(
+    draft: SupportState,
+    modelId?: string,
+): Pick<ForestReport, 'modelId' | 'tipCount' | 'hostCount' | 'stumpCount' | 'leafCount' | 'branchCount' | 'stickCount' | 'twigCount'> {
+    const countCollection = (collection: Record<string, { modelId?: string }> | undefined): number => {
+        if (!collection) return 0;
+        return modelId === undefined
+            ? Object.keys(collection).length
+            : Object.values(collection).filter((e) => e.modelId === modelId).length;
+    };
+    return {
+        ...(modelId !== undefined ? { modelId } : {}),
+        tipCount: collectSupportTips(draft, modelId).length,
+        hostCount: collectHostEntities(draft).filter(({ entity }) => modelId === undefined || entity.modelId === modelId).length,
+        stumpCount: countCollection(draft.stumps),
+        leafCount: countCollection(draft.leaves),
+        branchCount: countCollection(draft.branches),
+        stickCount: countCollection(draft.sticks),
+        twigCount: countCollection(draft.twigs),
+    };
+}
+
 export function buildForestReport(draft: SupportState, ledger: ForestLedgerEntry[], modelId?: string): ForestReport {
     const displayByEntity = new Map<string, string>();
     const entryByEntity = new Map<string, ForestLedgerEntry>();
@@ -7279,20 +7442,8 @@ export function buildForestReport(draft: SupportState, ledger: ForestLedgerEntry
     trees.sort((a, b) => b.members.length - a.members.length);
     bareHosts.sort((a, b) => a.z - b.z);
 
-    const countCollection = (collection: Record<string, { modelId?: string }> | undefined): number => {
-        if (!collection) return 0;
-        return modelId === undefined
-            ? Object.keys(collection).length
-            : Object.values(collection).filter((e) => e.modelId === modelId).length;
-    };
-
     return {
-        hostCount: hostEntities.length,
-        stumpCount: countCollection(draft.stumps),
-        leafCount: countCollection(draft.leaves),
-        branchCount: countCollection(draft.branches),
-        stickCount: countCollection(draft.sticks),
-        twigCount: countCollection(draft.twigs),
+        ...forestReportSnapshotSummary(draft, modelId),
         trees,
         bareHosts,
     };
@@ -7330,6 +7481,7 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
             const remaining = sv.verified ? `${sv.unresolvedCount} remaining` : 'not verified';
             const planes = sv.layerHeightMm !== undefined && sv.pxMm !== undefined
                 ? ` · lh ${sv.layerHeightMm.toFixed(2)}mm / px ${sv.pxMm.toFixed(3)}mm`
+                    + (sv.approximateSampling ? ' approximate' : '')
                 : '';
             lines.push(`  → slice verify: ${sv.passes} pass(es) · ${sv.closedCount} residual closed · ${remaining}${planes}`);
         }
@@ -10266,6 +10418,9 @@ export function computeAutoSupportPlan(
             // Only this model's hosts are ours to convert (and to delete --
             // the conversion replaces the pillar with a leaf of ours).
             if (entity.modelId !== modelId) continue;
+            // Hand-authored supports and hosts carrying manual dependents stay put.
+            if (!hasToolProvenance(entity)) continue;
+            if (hostHasManualDependent(draft, hostId, entity, modelId)) continue;
             // Density-grid and coverage-fill pillars are independent columns
             // by contract (`CandidatePoint.gridPoint`): converting them into
             // fans destroys the flat lattice and turns a flat underside into a
@@ -11267,6 +11422,7 @@ export function computeAutoSupportPlan(
             poseStability?.totalDragMomentMm3,
             toppleCoverageNeeded,
             {
+                preserveManual: true,
                 gridHostIds,
                 gridEnabled: Boolean(gridEnabled),
                 policy: placementPolicy,
@@ -12077,7 +12233,7 @@ export function computeAutoSupportPlan(
             try {
                 const preCullDraft = draft;
                 perfMark('resize:validate');
-                const culled = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester);
+                const culled = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                 perfMeasure('resize:validate', 'resize:validate');
                 if (culled.orphans.length > 0) {
                     draft = culled.draft;
@@ -12168,7 +12324,7 @@ export function computeAutoSupportPlan(
                         perfMeasure('resize:requeue', 'resize:requeue');
                         console.log(LOG_PREFIX, `Orphan re-place: ${replaced}/${requeueItems.length} culled contacts re-placed.`);
                         const preRecheckDraft = draft;
-                        const recheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester);
+                        const recheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                         if (recheck.draft !== draft) {
                             draft = recheck.draft;
                             unregisterCulledOrphans(tipIndex, draft, recheck.orphans);
@@ -12463,6 +12619,7 @@ export function computeAutoSupportPlan(
                             );
                             return resolveCrossOrphansUncapped(targetDraft, targetOrphans, {
                                 modelId,
+                                preserveManual: true,
                                 collectCrossPool: (d, pos) => [
                                     ...collectFanShaftPoints(d, pos, CROSS_REHOST_RADIUS_MM + 1),
                                     ...collectBranchFanShaftPoints(
@@ -12545,7 +12702,7 @@ export function computeAutoSupportPlan(
                         if (crossResult.resolvedCount > 0 || crossResult.culledCount > 0) {
                             draft = crossResult.draft;
                             bumpDraftVersion(draft);
-                            let postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester);
+                            let postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                             draft = postCrossCheck.draft;
                             unregisterCulledOrphans(tipIndex, draft, postCrossCheck.orphans);
                             const remainingCross = postCrossCheck.orphans.filter((o) => o.reason === 'cross');
@@ -12559,7 +12716,7 @@ export function computeAutoSupportPlan(
                                 if (pass2.resolvedCount > 0 || pass2.culledCount > 0) {
                                     draft = pass2.draft;
                                     bumpDraftVersion(draft);
-                                    postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester);
+                                    postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                                     draft = postCrossCheck.draft;
                                     unregisterCulledOrphans(tipIndex, draft, postCrossCheck.orphans);
                                 }
@@ -12932,7 +13089,7 @@ export function computeAutoSupportPlan(
                             candidateResync = { ...resynced, trunks: safeResyncTrunks };
                         }
                     }
-                    const resyncCheck = validateAndCullOrphans(candidateResync, resolvedMesh ?? undefined, modelId, cavityTester);
+                    const resyncCheck = validateAndCullOrphans(candidateResync, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                     const blockingAfterResync = resyncCheck.orphans.filter(
                         (o) => o.reason === 'cross' || o.reason === 'hostBlocked',
                     );
@@ -12952,7 +13109,7 @@ export function computeAutoSupportPlan(
                             }
                         }
                         candidateResync = { ...candidateResync, trunks: revertedTrunks };
-                        const verifyFallback = validateAndCullOrphans(candidateResync, resolvedMesh ?? undefined, modelId, cavityTester);
+                        const verifyFallback = validateAndCullOrphans(candidateResync, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                         if (verifyFallback.orphans.some((o) => o.reason === 'cross' || o.reason === 'hostBlocked')) {
                             candidateResync = { ...candidateResync, trunks: preResyncTrunks };
                         }
@@ -13341,7 +13498,8 @@ export function computeAutoSupportPlan(
                     const memberOverTarget = frameStress.memberEvaluation === 'evaluated'
                         && frameStress.maxMemberUtilizationPct > STRESS_TARGET_UTIL_PCT;
                     const rockingOver = frameStress.maxTipRockingMm > ROCKING_THRESHOLD_MM;
-                    if (!tipOverTarget && !memberOverTarget && !rockingOver) break;
+                    const momentsOver = !frameStress.peelMomentsBalanced;
+                    if (!tipOverTarget && !memberOverTarget && !rockingOver && !momentsOver) break;
 
                     perfMark('bracing:stress:actions');
 
@@ -13691,6 +13849,9 @@ export function computeAutoSupportPlan(
                         origin?: SupportOrigin;
                         targetCapMm: number;
                         peakUtilPct: number;
+                        momentDirection?: { x: number; y: number };
+                        momentBaselineDot?: number;
+                        maxSpawns?: number;
                     }
                     const flankSpawnTargets: FlankSpawnTarget[] = [];
 
@@ -13756,6 +13917,30 @@ export function computeAutoSupportPlan(
                         }
                     }
 
+                    if (resolvedMesh && !frameStress.peelMomentsBalanced) {
+                        const momentTarget = selectMomentRepairTarget(
+                            frameStress.tipPoints,
+                            frameStress.worstPeelMomentResidualXNmm ?? 0,
+                            frameStress.worstPeelMomentResidualYNmm ?? 0,
+                            frameStress.worstPeelMomentResidualZMm,
+                        );
+                        if (momentTarget) {
+                            const entity = draft.trunks[momentTarget.entityId]
+                                ?? draft.branches[momentTarget.entityId]
+                                ?? draft.leaves[momentTarget.entityId];
+                            flankSpawnTargets.unshift({
+                                entityId: momentTarget.entityId,
+                                pos: momentTarget.pos,
+                                origin: entity?.origin,
+                                targetCapMm: Math.min(0.5, entity?.contactCone?.profile?.maxContactDiameterMm ?? 0.5),
+                                peakUtilPct: frameStress.maxTipUtilizationPct,
+                                momentDirection: momentTarget.direction,
+                                momentBaselineDot: momentTarget.baselineDot,
+                                maxSpawns: 1,
+                            });
+                        }
+                    }
+
                     if (resolvedMesh && flankSpawnTargets.length > 0) {
                         perfMark('bracing:stress:flanks');
                         const MAX_FLANK_SPAWNS_PER_PASS = 6;
@@ -13798,12 +13983,25 @@ export function computeAutoSupportPlan(
                                     });
                                 }
                             }
-                            ringCandidates.sort((a, b) => b.minDistSq - a.minDistSq);
+                            if (target.momentDirection) {
+                                const dir = target.momentDirection;
+                                ringCandidates.sort((a, b) =>
+                                    (b.pos.x * dir.x + b.pos.y * dir.y) - (a.pos.x * dir.x + a.pos.y * dir.y)
+                                    || b.minDistSq - a.minDistSq);
+                            } else {
+                                ringCandidates.sort((a, b) => b.minDistSq - a.minDistSq);
+                            }
 
                             let spawnedForTarget = 0;
+                            const maxSpawnsForTarget = target.maxSpawns ?? MAX_FLANK_SPAWNS_PER_HOTSPOT;
                             const hotspotOwnerTrunkId = owningTrunkId(draft, target.entityId);
                             for (const rc of ringCandidates) {
-                                if (spawnedForTarget >= MAX_FLANK_SPAWNS_PER_HOTSPOT || spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
+                                if (spawnedForTarget >= maxSpawnsForTarget || spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
+                                if (target.momentDirection && target.momentBaselineDot !== undefined
+                                    && rc.pos.x * target.momentDirection.x + rc.pos.y * target.momentDirection.y
+                                        <= target.momentBaselineDot + 0.05) {
+                                    continue;
+                                }
                                 if (existingTips.some((et) =>
                                     (et.x - rc.pos.x) ** 2 + (et.y - rc.pos.y) ** 2 + (et.z - rc.pos.z) ** 2 < minSpacingSq,
                                 )) {
@@ -14399,6 +14597,10 @@ export function closeResidualSliceIslands(
 /** Result for a plan discarded because the support state changed before commit. */
 export function staleAutoPlaceResult(): AutoPlaceResult {
     return makeResult(emptyPlacedCounts(), 0, false, 'stale');
+}
+
+export function cancelledAutoPlaceResult(): AutoPlaceResult {
+    return makeResult(emptyPlacedCounts(), 0, false, 'cancelled');
 }
 
 /**

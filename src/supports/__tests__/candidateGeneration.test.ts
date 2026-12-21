@@ -10,7 +10,7 @@ import {
     candidatesFromIsland,
     isLowZNoiseMicroTextureIsland,
 } from '../autoSupport/candidateGeneration';
-import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
+import { computeAutoSupportPlan, filterAlreadySupported } from '../autoSupport/autoPlace';
 import { setModelMesh } from '../autoSupport/meshStore';
 import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
@@ -87,6 +87,34 @@ test('generateCandidates does not filter by supported flag (handled by filterAlr
     const candidates = generateCandidates(islands, settings);
 
     assert.equal(candidates.length, 3);
+});
+
+test('filterAlreadySupported keeps ordered IDs across XY bucket edges and dense clusters', () => {
+    const make = (id: string, x: number, y: number): CandidatePoint => ({
+        id,
+        tipPos: { x, y, z: 10 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'overhang',
+        islandAreaMm2: 1,
+        zHeight: 10,
+        priority: 0,
+    });
+    const draft = {
+        trunks: {
+            t1: { id: 't1', modelId: 'm', contactCone: { pos: { x: 5.9, y: 0, z: 10 } } },
+            t2: { id: 't2', modelId: 'm', contactCone: { pos: { x: -5.9, y: 0, z: 10 } } },
+        },
+    } as never;
+    const candidates = [
+        make('near-edge-hit', 6.1, 0),
+        make('clear-a', 9.5, 0),
+        make('clear-b', 0, 0),
+        make('near-left-hit', -6.1, 0),
+        make('clear-c', 2.5, 2.5),
+    ];
+    const kept = filterAlreadySupported(candidates, draft, 'm');
+    assert.deepEqual(kept.map((c) => c.id), ['clear-a', 'clear-b', 'clear-c']);
 });
 
 test('generateCandidates does not filter grounded islands (handled upstream by Plate toggle)', () => {

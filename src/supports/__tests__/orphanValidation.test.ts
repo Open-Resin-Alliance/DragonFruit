@@ -472,13 +472,13 @@ test('resolved cross orphans and culled pre-existing before supports do not unde
 
         seeded.knots['k-pre-d1'] = { id: 'k-pre-d1', parentShaftId: 'seg-pre-host', t: 0.5, pos: { x: 3, y: 0, z: 10 }, diameter: 1.2 } as unknown as SupportState['knots'][string];
         seeded.leaves['pre-drift-1'] = {
-            id: 'pre-drift-1', modelId: 'm', parentKnotId: 'k-pre-d1',
+            id: 'pre-drift-1', modelId: 'm', generatedBy: 'autoSupport', parentKnotId: 'k-pre-d1',
             contactCone: { id: 'c-pd1', pos: { x: 3, y: 0, z: 12 }, normal: { x: 0, y: 0, z: -1 } },
         } as unknown as SupportState['leaves'][string];
 
         seeded.knots['k-pre-d2'] = { id: 'k-pre-d2', parentShaftId: 'seg-pre-host', t: 0.6, pos: { x: -3, y: 0, z: 12 }, diameter: 1.2 } as unknown as SupportState['knots'][string];
         seeded.leaves['pre-drift-2'] = {
-            id: 'pre-drift-2', modelId: 'm', parentKnotId: 'k-pre-d2',
+            id: 'pre-drift-2', modelId: 'm', generatedBy: 'autoSupport', parentKnotId: 'k-pre-d2',
             contactCone: { id: 'c-pd2', pos: { x: -3, y: 0, z: 14 }, normal: { x: 0, y: 0, z: -1 } },
         } as unknown as SupportState['leaves'][string];
 

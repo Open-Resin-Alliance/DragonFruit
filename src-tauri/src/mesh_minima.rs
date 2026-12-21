@@ -1590,6 +1590,8 @@ pub fn verify_combined_slice_islands(
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
 ) -> Vec<VoxelIsland> {
     if model_mesh.triangle_count() == 0 {
         return Vec::new();
@@ -1606,14 +1608,14 @@ pub fn verify_combined_slice_islands(
     }
     let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&combined_soup);
 
-    let ox = bbox.min.x as f64;
-    let oz = -bbox.max.y as f64;
-    let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px_mm)
-        .ceil()
-        .max(1.0) as i32;
-    let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm)
-        .ceil()
-        .max(1.0) as i32;
+    // Optional plate-lattice origin from the printer raster; without it the
+    // crop starts at the model bbox. Cell centers are origin + (i + 0.5) * px
+    // in X and -(origin_z + (row + 0.5) * px) in world Y.
+    let ox = grid_origin_x_mm.unwrap_or(bbox.min.x as f64);
+    let oz = grid_origin_z_mm.unwrap_or(-bbox.max.y as f64);
+    let top_y = -oz;
+    let gw = (((bbox.max.x as f64 - ox) / px_mm).ceil().max(1.0) as i32) + 1;
+    let gh = (((top_y - bbox.min.y as f64) / px_mm).ceil().max(1.0) as i32) + 1;
     // Production slices plate layer centers at `(k + 0.5) * H`. The island
     // stream samples at `scan_z_min + (l + 1) * H`, so put scan_z_min at
     // `(k - 0.5) * H`: the first sample then lands on a printer layer center
@@ -1748,6 +1750,8 @@ pub async fn verify_supports_slice_islands(
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: Option<f64>,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
 ) -> Result<Vec<VoxelIsland>, String> {
     let model_soup = crate::take_stored_soup(&model_mesh_id, "Slice verification model")?;
     let support_soup = match support_mesh_id.as_deref() {
@@ -1758,8 +1762,15 @@ pub async fn verify_supports_slice_islands(
 
     tauri::async_runtime::spawn_blocking(move || {
         let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
-        let residuals =
-            verify_combined_slice_islands(&model_mesh, &support_soup, layer_height_mm, px_mm, buf);
+        let residuals = verify_combined_slice_islands(
+            &model_mesh,
+            &support_soup,
+            layer_height_mm,
+            px_mm,
+            buf,
+            grid_origin_x_mm,
+            grid_origin_z_mm,
+        );
         log::info!(
             "[slice-verify] {} residual detached island(s) at lh={} px={}",
             residuals.len(),
@@ -2643,13 +2654,13 @@ endsolid tet
         let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
         let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
 
-        let without_support = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10);
+        let without_support = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
         assert_eq!(without_support.len(), 1, "expected 1 detached floating island: {without_support:?}");
 
         // Support pillar rising to Z=2.05 connects the floating box to the plate (Z=0)
         let full_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 2.05);
         let with_support =
-            verify_combined_slice_islands(&model_mesh, &full_support, 0.05, 0.05, 0.10);
+            verify_combined_slice_islands(&model_mesh, &full_support, 0.05, 0.05, 0.10, None, None);
         assert!(
             with_support.is_empty(),
             "support touching Z=2.0 must clear residual island: {with_support:?}"
@@ -2658,7 +2669,7 @@ endsolid tet
         // Short support stopping 0.40 mm below the floating box leaves the island detached
         let short_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 1.6);
         let with_short =
-            verify_combined_slice_islands(&model_mesh, &short_support, 0.05, 0.05, 0.10);
+            verify_combined_slice_islands(&model_mesh, &short_support, 0.05, 0.05, 0.10, None, None);
         assert_eq!(
             with_short.len(),
             1,
@@ -2695,7 +2706,7 @@ endsolid tet
         // and 0.10. It must be measured on the printer plane and reported.
         let model_soup = make_box(0.0, 0.0, 0.070, 4.0, 4.0, 0.080);
         let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
-        let residuals = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10);
+        let residuals = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
         assert_eq!(
             residuals.len(),
             1,

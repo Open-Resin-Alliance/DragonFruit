@@ -6,16 +6,17 @@ import { clearHistory } from '../../../history/historyStore';
 import { accelerateGeometry, initializeBVH } from '../../../utils/bvh';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
-import { resetKickstandsInState, resetStore } from '../../state';
+import { getSnapshot, resetKickstandsInState, resetStore } from '../../state';
 import { getSettings, setSettings } from '../../Settings/state';
 import { createDefaultSettings } from '../../Settings/types';
 import { createEmptySupportCollections } from '../../supportTypeRegistry';
 import type { SupportState } from '../../types';
 import { buildCavityBridge } from '../../SupportTypes/Trunk/useTrunkPlacement';
-import { closeResidualSliceIslands, computeAutoSupportPlan, forestReportToText } from '../autoPlace';
+import { buildForestReport, closeResidualSliceIslands, commitAutoPlacePlan, computeAutoSupportPlan, forestReportToText } from '../autoPlace';
+import { collectSupportTips } from '../coverage';
 import { deduplicateCandidates, generateCandidates } from '../candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../settings';
-import { buildSupportTriangleSoup, mapResidualToDetectedIsland, verifyAndCloseSliceIslands, withSliceVerificationReport } from '../sliceVerification';
+import { buildSupportTriangleSoup, mapResidualToDetectedIsland, resolveSliceVerificationGrid, verifyAndCloseSliceIslands, withSliceVerificationReport } from '../sliceVerification';
 import { installFakeWindow } from '../../../utils/__tests__/helpers/fakeWindow';
 import { optimizeContactsByTraction } from '../tractionOptimization';
 import type { CandidatePoint } from '../types';
@@ -313,6 +314,7 @@ function installVerifyScanner(responses: Array<() => unknown>): {
     let verifyCalls = 0;
     let meshSeq = 0;
     const restore = installFakeWindow({
+        dispatchEvent: () => true,
         __TAURI_INTERNALS__: {
             invoke: async (cmd: string) => {
                 if (cmd === 'mesh_store_open_client') return 0;
@@ -402,6 +404,7 @@ test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining
             unresolvedCount: 1,
             layerHeightMm: 0.05,
             pxMm: 0.05,
+            approximateSampling: true,
         });
         const metadataReportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
         assert.ok(
@@ -409,6 +412,28 @@ test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining
             `expected verification sampling metadata in report:\n${metadataReportText}`,
         );
         assert.equal(outcome.plan.result.analytics?.forestReport?.staleAfterSliceClosure, true);
+        commitAutoPlacePlan(outcome.plan);
+        const committed = getSnapshot();
+        const rebuilt = buildForestReport(committed, [], 'slice-verify-model');
+        const report = outcome.plan.result.analytics?.forestReport;
+        assert.equal(report?.modelId, 'slice-verify-model', 'report carries the assessed model id');
+        assert.equal(rebuilt.modelId, report?.modelId);
+        assert.equal(report?.tipCount, rebuilt.tipCount, 'tip count matches the committed support state');
+        assert.equal(report?.tipCount, collectSupportTips(committed, 'slice-verify-model').length);
+        assert.equal(report?.hostCount, rebuilt.hostCount, 'host count matches committed state');
+        assert.equal(report?.leafCount, rebuilt.leafCount);
+        assert.equal(report?.branchCount, rebuilt.branchCount);
+        assert.equal(
+            report?.sliceVerification?.unresolvedCount,
+            outcome.unresolved.length,
+            'reported unresolved slice starts match the final read-only scan',
+        );
+        assert.ok(report?.frameStress?.solverMode, 'frame solver mode is carried on the report');
+        assert.equal(
+            outcome.plan.result.analytics?.forestReport?.frameStress?.solverMode,
+            outcome.plan.analytics.forestReport?.frameStress?.solverMode,
+            'result and plan carry the same solver mode',
+        );
 
         const reportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
         assert.ok(reportText.includes('1 remaining'), `expected remaining residual in report:\n${reportText}`);
@@ -420,6 +445,40 @@ test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining
         scanner.restore();
         setSettings(prevSettings);
     }
+});
+
+test('resolveSliceVerificationGrid aligns anisotropic or isotropic crops to the printer raster', () => {
+    const soup = new Float32Array([
+        10, 10, 0,
+        20, 10, 0,
+        10, 20, 0,
+    ]);
+    const isotropic = resolveSliceVerificationGrid(soup, undefined, {
+        buildWidthMm: 200,
+        buildDepthMm: 200,
+        sourceWidthPx: 1001,
+        sourceHeightPx: 1001,
+    });
+    assert.equal(isotropic.approximate, false, 'equal XY pitches align exactly');
+    assert.ok(Math.abs(isotropic.pxMm - 0.2) < 1e-9, 'spacing comes from build size over resolution-1');
+    assert.ok(isotropic.originXMm !== undefined && isotropic.originZMm !== undefined);
+    assert.ok(isotropic.originXMm <= 10 && isotropic.originXMm + isotropic.pxMm > 9.8);
+    assert.ok(-isotropic.originZMm >= 20, 'top row edge sits above the model');
+    // Every scanner cell center lies on a production plate pixel center.
+    const cellCenterX = isotropic.originXMm + 0.5 * isotropic.pxMm;
+    const latticeIndex = (cellCenterX + 100) / isotropic.pxMm - 0.5;
+    assert.ok(Math.abs(latticeIndex - Math.round(latticeIndex)) < 1e-9);
+    const plateX = -100 + (Math.round(latticeIndex) + 0.5) * isotropic.pxMm;
+    assert.ok(Math.abs(cellCenterX - plateX) < 1e-9);
+
+    const anisotropic = resolveSliceVerificationGrid(soup, undefined, {
+        buildWidthMm: 200,
+        buildDepthMm: 180,
+        sourceWidthPx: 1001,
+        sourceHeightPx: 801,
+    });
+    assert.equal(anisotropic.approximate, true, 'different pitches are labelled approximate');
+    assert.ok(anisotropic.pxMm <= isotropic.pxMm);
 });
 
 test('verifyAndCloseSliceIslands marks a plan not verified when the desktop scanner is unavailable', async () => {

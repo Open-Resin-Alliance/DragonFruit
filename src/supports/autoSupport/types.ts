@@ -153,6 +153,10 @@ export interface ForestScanMetrics {
 
 /** Structured per-run summary of the placed forest. */
 export interface ForestReport {
+    /** Model this report was assessed for; prevents cross-model reuse. */
+    modelId?: string;
+    /** All placed support contact tips on the assessed model. */
+    tipCount?: number;
     /** Hosts the forest is built from, one count per declared host type. */
     hostCount: number;
     stumpCount: number;
@@ -177,6 +181,8 @@ export interface ForestReport {
         layerHeightMm?: number;
         /** XY pixel pitch used for the verification raster, when run. */
         pxMm?: number;
+        /** True when the verifier cannot exactly match the printer's pixel lattice. */
+        approximateSampling?: boolean;
     };
     /**
      * Set when slice-closure added supports after the planner had already
@@ -618,7 +624,9 @@ export type AutoPlaceStatus =
     /** Auto-support is switched off in the settings. */
     | 'disabled'
     /** The support state changed while the plan ran, so the plan was discarded. */
-    | 'stale';
+    | 'stale'
+    /** The user cancelled the run before it was committed. */
+    | 'cancelled';
 
 /** Result returned by the auto-place orchestrator. */
 export interface AutoPlaceResult {

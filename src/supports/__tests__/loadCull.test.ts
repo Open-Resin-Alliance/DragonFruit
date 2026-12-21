@@ -81,6 +81,22 @@ test('a sub-0.75 mm² sliver is culled even when its contact is not credited to 
     assert.deepEqual(result.removed, ['o217-a']);
 });
 
+test('preserveManual keeps a hand-authored bare pillar out of the load cull', () => {
+    const result = cullLoadSurplusStandaloneOverhangs(
+        draftWithStandalone(),
+        LEDGER,
+        [island('o217', 0.53)],
+        'm',
+        5.5,
+        undefined,
+        undefined,
+        undefined,
+        { preserveManual: true },
+    );
+    assert.deepEqual(result.removed, []);
+    assert.ok(result.draft.trunks.t, 'manual trunk remains');
+});
+
 test('a 2 mm² overhang keeps its standalone pillar', () => {
     const result = cullLoadSurplusStandaloneOverhangs(
         draftWithStandalone(), LEDGER, [island('o217', 2)], 'm', 5.5,
