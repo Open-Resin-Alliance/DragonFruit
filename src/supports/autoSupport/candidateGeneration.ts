@@ -416,12 +416,7 @@ export function measureCandidateCantileverStandoffMm(
         ? [[-localN.x / hMag, -localN.y / hMag]]
         : AZIMUTH_8_DIRS;
 
-    const deepCheck = (x: number, y: number, z: number): { pass: boolean; value?: number } => {
-        const bounds = sdf.nativeSignedDistanceBounds?.(x, y, z);
-        if (bounds) {
-            if (bounds[0] > -0.25) return { pass: false };
-            if (bounds[1] <= -0.25) return { pass: true };
-        }
+    const deepCheck = (x: number, y: number, z: number): { pass: boolean; value: number } => {
         const value = sdf.exactSignedDistanceAt(x, y, z);
         return { pass: value <= -0.25, value };
     };
@@ -441,19 +436,11 @@ export function measureCandidateCantileverStandoffMm(
             if (!deep.pass) continue;
             const bridgeX = pt.x + 0.5 * s * ux;
             const bridgeY = pt.y + 0.5 * s * uy;
-            const bridgeBounds = sdf.nativeSignedDistanceBounds?.(bridgeX, bridgeY, zBridge);
-            let bridgePass: boolean;
-            if (bridgeBounds && bridgeBounds[0] > 0) {
-                bridgePass = false;
-            } else if (bridgeBounds && bridgeBounds[1] <= 0) {
-                bridgePass = true;
-            } else {
-                bridgePass = sdf.exactSignedDistanceAt(bridgeX, bridgeY, zBridge) <= 0;
-            }
+            const bridgePass = sdf.exactSignedDistanceAt(bridgeX, bridgeY, zBridge) <= 0;
             if (bridgePass) {
-                const sdfNear = near.value ?? sdf.exactSignedDistanceAt(px, py, zNear);
-                const sdfMid = mid.value ?? sdf.exactSignedDistanceAt(px, py, zMidCol);
-                const sdfDeep = deep.value ?? sdf.exactSignedDistanceAt(px, py, zDeep);
+                const sdfNear = near.value;
+                const sdfMid = mid.value;
+                const sdfDeep = deep.value;
                 const est = Math.max(0, s + Math.max(sdfNear, sdfMid, sdfDeep));
                 if (est < bestAtStep) bestAtStep = est;
             }

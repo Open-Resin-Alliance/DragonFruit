@@ -161,7 +161,6 @@ export interface ContactConeSweep {
 export type ContactConeSdf = Pick<SDFCache, 'cellSize'> & {
     exactSignedDistanceAt(wx: number, wy: number, wz: number, maxDistance?: number): number;
     distanceAt?: (wx: number, wy: number, wz: number) => number;
-    nativeSignedDistanceBounds?: (wx: number, wy: number, wz: number) => [number, number] | null;
 };
 
 /**
@@ -267,21 +266,6 @@ export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep
             // Guaranteed blocked via 1-Lipschitz cell bound (catches deep solid interior with 0 BVH walks).
             if (dGrid + g < radius) {
                 return true;
-            }
-            // Before a BVH walk, the eight nearest grid samples give a rigorous
-            // 1-Lipschitz interval: if it clears or blocks the radius, the
-            // exact query cannot change the verdict.
-            const bounds = canUseTightBound ? sdf.nativeSignedDistanceBounds?.(px, py, pz) : null;
-            if (bounds) {
-                if (bounds[0] >= radius) {
-                    if (t >= 1) break;
-                    const advanceMm = Math.max(bounds[0] - maxRadius, minStep);
-                    t = Math.min(1, t + advanceMm / length);
-                    continue;
-                }
-                if (bounds[1] < radius) {
-                    return true;
-                }
             }
             // Ambiguous band: pass interior-safe world bound B_stride(t) = max(r_max + 0.25, g - d_grid) + 1e-4
             // for positive-det uniform-scale meshes, else Infinity.

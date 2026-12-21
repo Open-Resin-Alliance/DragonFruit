@@ -6,6 +6,8 @@ import { callNativeSyncRpc, canUseNativeRpc } from '../../autoSupport/nativeRpcC
 import { noteNativeBranchCone } from '../../autoSupport/nativeDiagnostics';
 
 const BRANCH_CONE_RESPONSE_BYTES = 2048;
+const BRANCH_CONE_CACHE_MAX = 512;
+const branchConeResultCache = new Map<string, NativeBranchConeResult>();
 
 export interface NativeBranchConeResult {
     normal: Vec3;
@@ -57,9 +59,9 @@ export function findBranchConeNative(
     const context = sdf.getNativeQueryContext();
     if (!context || !sdf.hasNativeDistanceGrid()) return null;
 
-    let requestBytes: Uint8Array;
+    let requestJson: string;
     try {
-        requestBytes = new TextEncoder().encode(JSON.stringify({
+        requestJson = JSON.stringify({
             cacheKey: context.cacheKey,
             tipPos: [tipPos.x, tipPos.y, tipPos.z],
             tipNormal: [tipNormal.x, tipNormal.y, tipNormal.z],
@@ -73,10 +75,20 @@ export function findBranchConeNative(
                 maxStandoffMm: tipProfile.maxStandoffMm,
                 standoffAngleThreshold: tipProfile.standoffAngleThreshold,
             },
-        }));
+        });
     } catch {
         return null;
     }
+    const cached = branchConeResultCache.get(requestJson);
+    if (cached) {
+        // Fresh vectors: builders may attach the cone normal object directly.
+        return {
+            ...cached,
+            normal: { ...cached.normal },
+            socketPos: { ...cached.socketPos },
+        };
+    }
+    const requestBytes = new TextEncoder().encode(requestJson);
     const responseBytes = callNativeSyncRpc(
         'auto_support_branch_cone_raw',
         requestBytes,
@@ -95,6 +107,7 @@ export function findBranchConeNative(
     }
     if (response.status === 2) {
         sdf.invalidateNativeQueryContext(context.cacheKey);
+        branchConeResultCache.clear();
         noteNativeBranchCone(false);
         return null;
     }
@@ -114,12 +127,22 @@ export function findBranchConeNative(
         && Number.isFinite(response.diskLengthOverride)
         ? response.diskLengthOverride
         : undefined;
-    return {
+    const result: NativeBranchConeResult = {
         normal,
         socketPos,
         lengthMm,
         ...(diskLengthOverride !== undefined ? { diskLengthOverride } : {}),
         rerouted: response.rerouted === true,
         blocked: response.blocked === true,
+    };
+    if (branchConeResultCache.size >= BRANCH_CONE_CACHE_MAX) {
+        const oldest = branchConeResultCache.keys().next().value;
+        if (oldest !== undefined) branchConeResultCache.delete(oldest);
+    }
+    branchConeResultCache.set(requestJson, result);
+    return {
+        ...result,
+        normal: { ...result.normal },
+        socketPos: { ...result.socketPos },
     };
 }

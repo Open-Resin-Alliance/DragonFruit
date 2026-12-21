@@ -8878,6 +8878,7 @@ export function warmAutoSupportPlannerForMesh(
     const effectiveLayerHeightMm = layerHeightMm !== undefined && Number.isFinite(layerHeightMm) && layerHeightMm > 0
         ? layerHeightMm
         : 0.05;
+    computeMeshVolumeMm3(mesh);
     const hasRaft = getRaftSettingsForModel(modelId).bottomMode !== 'off';
     const poseStability = getCachedPoseStability(mesh, hasRaft);
     let toppleCoverageNeeded = needsToppleCoverage(poseStability);
