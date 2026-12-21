@@ -359,6 +359,36 @@ export function removeSupportEntitiesForModels(modelIds: Iterable<string>): numb
     return seeds.length;
 }
 
+/**
+ * The state `removeSupportEntitiesForModels` would leave behind, without
+ * touching the store. Used to speculatively plan the Replace path while the
+ * user still has their existing supports on screen.
+ */
+export function cloneSupportStateWithoutModelSupports(
+    source: SupportState,
+    modelIds: Iterable<string>,
+): SupportState {
+    const ids = [...modelIds];
+    const seeds = modelCascadeSeeds({ collections: source, modelIds: ids });
+    if (seeds.length === 0) return source;
+    const doomed = collectCascade(source, seeds);
+    const byCollection = groupByCollection(doomed);
+    const next: Record<string, unknown> = { ...source };
+    for (const [key, collectionIds] of byCollection) {
+        const record = { ...source[key] } as Record<string, unknown>;
+        for (const entityId of collectionIds) delete record[entityId];
+        next[key] = record;
+    }
+    const selectionDoomed = source.selectedId !== null
+        && source.selectedId !== undefined
+        && [...byCollection.values()].some((collectionIds) => collectionIds.has(source.selectedId as string));
+    if (selectionDoomed) {
+        next.selectedId = null;
+        next.selectedCategory = null;
+    }
+    return normaliseSupportState(next as unknown as SupportState);
+}
+
 function resolveLowerSegmentIndex(segments: Segment[], jointId: string) {
     const byTop = segments.findIndex((seg) => seg.topJoint?.id === jointId);
     if (byTop !== -1) return byTop;

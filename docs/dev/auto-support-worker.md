@@ -129,9 +129,12 @@ requires Tauri to produce a plan.
   caches (`warmAutoPlaceWorker`) and, after a scan is available, run the current
   plan speculatively. The worker stores it under the normal plan cache key, so
   a Generate click with unchanged model, settings and support state returns the
-  cached plan; any difference misses and recomputes normally. A failed warmup
-  retires the worker so confirmed mesh/island keys cannot leak into a later
-  run.
+  cached plan; any difference misses and recomputes normally. After the warm
+  plan arrives and the UI is idle, the client can also pre-verify it through
+  the normal slice verifier, populating the verified-plan cache. A matching
+  Generate click awaits an in-flight preverification and then reuses the
+  verified result; a failed warmup retires the worker so confirmed mesh/island
+  keys cannot leak into a later run.
 - **Plan and verification caches.** The worker caches the last completed plan
   by a hash of the model mesh, pose/cavity, app/support settings, material,
   islands and base support state. Slice verification caches its verified

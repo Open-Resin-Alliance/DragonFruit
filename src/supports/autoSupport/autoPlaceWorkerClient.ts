@@ -298,7 +298,7 @@ const ensureWorker = (): Worker | null => {
             } else if (response.type === 'analysis') {
                 entry.resolve(response.result);
             } else if (response.type === 'warm-done') {
-                entry.resolve(undefined);
+                entry.resolve(response.plan ?? null);
             } else {
                 entry.resolve(response.plan);
             }
@@ -433,9 +433,10 @@ export function buildAutoPlaceWorkerPayload(
     settingsOverride?: Partial<AutoSupportSettings>,
     cavityGeometry?: THREE.BufferGeometry | null,
     subVolumeBranches?: SubVolumeBranch[],
+    baseStateOverride?: SupportState,
 ): AutoPlaceWorkerPayload {
     const appSettings = getSettings();
-    const baseState = getSnapshot();
+    const baseState = baseStateOverride ?? getSnapshot();
     const raftState = getRaftStateSnapshot();
     const primaryMesh = getModelMesh(modelId);
     const encodedPrimary = encodeMeshForWorker(modelId, primaryMesh);
@@ -533,15 +534,15 @@ const requestWarm = (
     target: Worker,
     payload: AutoPlaceWorkerPayload,
     plan = false,
-): Promise<void> => {
+): Promise<AutoSupportPlan | null> => {
     const requestId = requestSeq++;
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<AutoSupportPlan | null>((resolve, reject) => {
         const startupTimer = setTimeout(() => {
             pending.delete(requestId);
             reject(new Error('auto-support worker did not answer warmup'));
         }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS * 3);
         pending.set(requestId, {
-            resolve: () => resolve(),
+            resolve: (result) => resolve(result as AutoSupportPlan | null),
             reject,
             startupTimer,
         });
@@ -572,10 +573,11 @@ export async function warmAutoPlaceWorker(
         settingsOverride?: Partial<AutoSupportSettings>;
         nativePrecompute?: NativeAutoSupportPrecompute | null;
         speculativePlan?: boolean;
+        baseStateOverride?: SupportState;
     },
-): Promise<void> {
+): Promise<AutoSupportPlan | null> {
     const target = ensureWorker();
-    if (!target) return;
+    if (!target) return null;
     try {
         const payload = buildAutoPlaceWorkerPayload(
             options?.islands ?? [],
@@ -583,9 +585,10 @@ export async function warmAutoPlaceWorker(
             options?.settingsOverride,
             cavityGeometry ?? undefined,
             options?.subVolumeBranches,
+            options?.baseStateOverride,
         );
         if (options?.nativePrecompute) payload.nativePrecompute = options.nativePrecompute;
-        await requestWarm(target, payload, options?.speculativePlan === true);
+        return await requestWarm(target, payload, options?.speculativePlan === true);
     } catch (error) {
         // A failed warmup may have already advanced the client's confirmed
         // mesh/island keys; retire the worker so the next Generate re-seeds it
@@ -593,6 +596,87 @@ export async function warmAutoPlaceWorker(
         clearWorkerSessionCaches();
         if (worker) dropWorker(worker);
         console.warn('[AutoSupport] worker geometry warmup skipped:', error);
+        return null;
+    }
+}
+
+function hashPreverifyKey(value: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < value.length; i++) {
+        const ch = value.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+function preverificationKey(
+    plan: AutoSupportPlan,
+    modelId: string,
+    settingsOverride: Partial<AutoSupportSettings> | undefined,
+): string {
+    try {
+        return hashPreverifyKey(JSON.stringify([
+            modelId,
+            settingsOverride ?? null,
+            getActiveMaterialProfile()?.layerHeightMm ?? null,
+            activeRasterGrid() ?? null,
+            plan.support,
+            getSettings(),
+            getRaftStateSnapshot(),
+            resolvedSizingBandsForRun(),
+        ]));
+    } catch {
+        return '';
+    }
+}
+
+let activePreverification: {
+    key: string;
+    promise: Promise<void>;
+} | null = null;
+
+/**
+ * Run slice verification for a speculatively warmed plan while the panel is
+ * idle. The normal Generate path awaits an in-flight matching preverification
+ * and then hits `verifiedPlanCache`, so a warm click skips both planning and
+ * verification. Failures are ignored; Generate will verify normally.
+ */
+export async function preverifyAutoPlacePlan(
+    plan: AutoSupportPlan,
+    modelId: string,
+    settingsOverride?: Partial<AutoSupportSettings>,
+): Promise<void> {
+    const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
+    if (!verifyMesh) return;
+    const key = preverificationKey(plan, modelId, settingsOverride);
+    if (!key) return;
+    if (activePreverification?.key === key) {
+        await activePreverification.promise;
+        return;
+    }
+    const promise = (async () => {
+        try {
+            const rasterGrid = activeRasterGrid();
+            await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
+                layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
+                ...(rasterGrid ? { rasterGrid } : {}),
+                ...(settingsOverride ? { settingsOverride } : {}),
+            });
+            consumeSliceVerificationBreakdown();
+        } catch (error) {
+            console.warn('[AutoSupport] Idle slice preverification skipped:', error);
+        }
+    })();
+    const entry = { key, promise };
+    activePreverification = entry;
+    try {
+        await promise;
+    } finally {
+        if (activePreverification === entry) activePreverification = null;
     }
 }
 
@@ -718,6 +802,15 @@ async function verifyPlanBeforeCommit(
         return withSliceVerificationReport(plan, UNVERIFIED_SLICE_SUMMARY);
     }
     try {
+        if (activePreverification?.key === preverificationKey(plan, modelId, settingsOverride)) {
+            const pre = activePreverification.promise;
+            if (token) {
+                await raceWithCancel(pre, token);
+            } else {
+                await pre;
+            }
+            if (token?.cancelled) return plan;
+        }
         const rasterGrid = activeRasterGrid();
         const verification = verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
             layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
