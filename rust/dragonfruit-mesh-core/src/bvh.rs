@@ -273,7 +273,7 @@ impl Bvh {
                     let closest = closest_point_on_triangle(q, a, b, c);
                     let d = q.sub(closest);
                     let distance2 = d.dot(d);
-                    if best.is_none_or(|(bd, _)| distance2 < bd) {
+                    if distance2 <= max_distance2 && best.is_none_or(|(bd, _)| distance2 < bd) {
                         best = Some((distance2, face));
                     }
                 }
