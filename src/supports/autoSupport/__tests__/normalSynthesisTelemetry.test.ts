@@ -17,7 +17,7 @@ import { generateGridCandidates } from '../gridPlacement';
 import { computeNormalSynthesisMetrics } from '../normalSynthesisTelemetry';
 import { createDefaultAutoSupportSettings } from '../settings';
 import type { NormalSynthesisSupportKind } from '../types';
-import { parseArgs } from '../../../../scripts/bench-auto-supports';
+import { compareWithBaseline, parseArgs } from '../../../../scripts/bench-auto-supports';
 
 const ALL_KINDS: readonly NormalSynthesisSupportKind[] = [
     'trunk',
@@ -1067,4 +1067,66 @@ test('autoPlace leaf fanning does not push analytics.areaCoverage above 1.0', ()
     } finally {
         setSettings(prevSettings);
     }
+});
+
+test('benchmark regression gates report stress, residual, illegal-contact, and verification regressions separately', () => {
+    const base = {
+        name: 'gate-fixture',
+        islands: 1,
+        candidates: 1,
+        entities: 1,
+        contacts: 1,
+        roots: 1,
+        joints: 1,
+        curvedSegments: 0,
+        aboveContact: 0,
+        islandsCovered: 1,
+        islandsUncovered: 0,
+        orphans: 0,
+        routerProbes: 1,
+        deterministic: true,
+        entitiesByType: { trunk: 1 },
+        placedByType: { trunk: 1 },
+        refusals: { fan: 0, merge: 0, consolidation: 0, cavityFallbacks: 0 },
+        orphansByReason: {},
+        memberVolumeMm3: 1,
+        memberLengthMm: 1,
+        coveragePct: 100,
+        stress: { overloadedTips: 0, overloadedMembers: 0 },
+        residualStarts: null as number | null,
+        sliceVerified: false,
+        illegalContacts: 0,
+        limits: {
+            maxOverloadedTips: 0,
+            maxOverloadedMembers: 0,
+            maxResidualStarts: 0,
+            maxIllegalContacts: 0,
+            requireVerified: false,
+        },
+    };
+    const stressDiff = compareWithBaseline(
+        { ...base, stress: { overloadedTips: 1, overloadedMembers: 0 } } as never,
+        base as never,
+    );
+    assert.ok(stressDiff.hard.some((line) => line.startsWith('overloadedTips:')));
+    assert.ok(!stressDiff.hard.some((line) => line.startsWith('overloadedMembers:')));
+    const memberDiff = compareWithBaseline(
+        { ...base, stress: { overloadedTips: 0, overloadedMembers: 2 } } as never,
+        base as never,
+    );
+    assert.ok(memberDiff.hard.some((line) => line.startsWith('overloadedMembers:')));
+    const contactDiff = compareWithBaseline({ ...base, illegalContacts: 1 } as never, base as never);
+    assert.ok(contactDiff.hard.some((line) => line.startsWith('illegalContacts:')));
+    const unverifiedAllowed = compareWithBaseline(base as never, base as never);
+    assert.ok(!unverifiedAllowed.hard.some((line) => line.startsWith('residualStarts:')));
+    const verifiedDiff = compareWithBaseline(
+        { ...base, residualStarts: 2, sliceVerified: true } as never,
+        { ...base, residualStarts: 0, sliceVerified: true } as never,
+    );
+    assert.ok(verifiedDiff.hard.some((line) => line.startsWith('residualStarts: limit 0 -> 2')));
+    const verificationRequired = compareWithBaseline(
+        base as never,
+        { ...base, limits: { ...base.limits, requireVerified: true } } as never,
+    );
+    assert.ok(verificationRequired.hard.some((line) => line.startsWith('sliceVerified:')));
 });

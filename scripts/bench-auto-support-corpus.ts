@@ -21,11 +21,20 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { footprintFromPoints } from '../src/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../src/volumeAnalysis/Islands/types';
 
+export interface CorpusExpectedTopology {
+    roots?: number;
+    entitiesByType?: Record<string, number>;
+    refusals?: Partial<Record<'fan' | 'merge' | 'consolidation' | 'cavityFallbacks', number>>;
+    minCoveragePct?: number;
+}
+
 export interface CorpusEntry {
     /** Stable name, used as the model id and in the baseline. */
     name: string;
     /** The pipeline branch this entry exists to exercise. */
     exercises: string;
+    /** Assertions independent of the stored baseline for the branch this entry pins. */
+    expectedTopology?: CorpusExpectedTopology;
     /** World-space mesh, already posed and BVH-able. */
     geometry: () => THREE.BufferGeometry;
     /**
@@ -109,13 +118,19 @@ export const SYNTHETIC_CORPUS: CorpusEntry[] = [
     },
     {
         name: 'staggered-twins',
-        exercises: 'two contacts 3 mm apart in plan and 3 mm apart in height: the fan and merge gates refuse the link (the chord to the higher trunk is past the angle bound), so both stand as plate contacts. Pins the refusal path.',
+        exercises: 'two isolated contacts 3 mm apart in plan and 3 mm apart in height: the initial fan/merge chord is refused, then one root and one branch still carry both contacts. Pins the refusal path with an explicit shared-root topology.',
+        expectedTopology: {
+            roots: 1,
+            entitiesByType: { trunk: 1, branch: 1 },
+            refusals: { fan: 1, merge: 1 },
+            minCoveragePct: 100,
+        },
         geometry: () => {
             // Floating plates: nothing stands under the contacts, so the roots
             // volume fits and the only question left is whether the second
             // contact attaches to the first support or stands on its own.
-            const high = new THREE.BoxGeometry(4, 4, 1.5).translate(-1.5, 0, 14.75); // underside at z = 14
-            const low = new THREE.BoxGeometry(4, 4, 1.5).translate(1.5, 0, 11.75); // underside at z = 11
+            const high = new THREE.BoxGeometry(1.2, 1.2, 0.8).translate(-1.5, 0, 14.4); // underside at z = 14
+            const low = new THREE.BoxGeometry(1.2, 1.2, 0.8).translate(1.5, 0, 11.4); // underside at z = 11
             return mergeGeometries([high, low])!;
         },
         islands: () => [
@@ -124,20 +139,24 @@ export const SYNTHETIC_CORPUS: CorpusEntry[] = [
                 source: 'overhang',
                 contact: new THREE.Vector3(-1.5, 0, 14),
                 baseZ: 14,
-                areaMm2: 16,
+                areaMm2: 2,
                 overhangAngleDeg: 0,
                 surfaceNormal: { x: 0, y: 0, z: -1 },
-                contactVoxels: footprintFromPoints(patch(-3.5, 0.5, -2, 2, 0.5, () => 14)),
+                contactVoxels: footprintFromPoints([
+                    { x: -1.5, y: 0, z: 14 },
+                ]),
             },
             {
                 id: 'o-low',
                 source: 'overhang',
                 contact: new THREE.Vector3(1.5, 0, 11),
                 baseZ: 11,
-                areaMm2: 16,
+                areaMm2: 2,
                 overhangAngleDeg: 0,
                 surfaceNormal: { x: 0, y: 0, z: -1 },
-                contactVoxels: footprintFromPoints(patch(0.5, 3.5, -2, 2, 0.5, () => 11)),
+                contactVoxels: footprintFromPoints([
+                    { x: 1.5, y: 0, z: 11 },
+                ]),
             },
         ],
     },

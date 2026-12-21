@@ -119,6 +119,16 @@ interface ModelMetrics {
     orphansByReason: Record<string, number>;
     /** Candidates the grid refused and the fallback then placed without it. */
     gridFallbacks: number;
+    /** Residual detached starts reported by slice verification, or null when unverified. */
+    residualStarts: number | null;
+    /** Whether the committed geometry passed final slice verification. */
+    sliceVerified: boolean;
+    /** True when the verifier used an approximate grid/phase. */
+    verificationApproximate?: boolean;
+    /** Contact geometry failures: cone above tip or overlapping coplanar contacts. */
+    illegalContacts: number;
+    /** Explicit per-case regression limits stored in a baseline entry. */
+    limits?: ModelRegressionLimits;
     /** Load budget, report only: supports a deficit model would add. */
     budgetAdd: number;
     /** ...and how many it would call redundant. */
@@ -135,6 +145,15 @@ interface ModelMetrics {
     stress: StressMetrics | null;
     /** Pre-constraint normal-synthesis & disk-thickness telemetry (H1-H4). */
     normalSynthesis?: NormalSynthesisMetrics;
+}
+
+export interface ModelRegressionLimits {
+    maxOverloadedTips?: number;
+    maxOverloadedMembers?: number;
+    maxResidualStarts?: number;
+    maxIllegalContacts?: number;
+    /** Require final slice verification on this case (off for pre-verification benchmarks). */
+    requireVerified?: boolean;
 }
 
 export interface StressMetrics {
@@ -277,6 +296,29 @@ export function parseArgs(argv: string[]): {
     if (leafRimSlackDeg !== undefined) options.settings.leafRimSlackDeg = leafRimSlackDeg;
     if (edgeSafeguards !== undefined) options.settings.edgeSafeguards = edgeSafeguards;
     return options;
+}
+
+function assertExpectedTopology(entry: CorpusEntry, metrics: ModelMetrics): void {
+    const expected = entry.expectedTopology;
+    if (!expected) return;
+    const failures: string[] = [];
+    if (expected.roots !== undefined && metrics.roots !== expected.roots) {
+        failures.push(`roots ${metrics.roots} !== ${expected.roots}`);
+    }
+    for (const [type, count] of Object.entries(expected.entitiesByType ?? {})) {
+        const observed = metrics.entitiesByType[type] ?? 0;
+        if (observed !== count) failures.push(`${type} ${observed} !== ${count}`);
+    }
+    for (const [kind, count] of Object.entries(expected.refusals ?? {})) {
+        const observed = metrics.refusals[kind as keyof typeof metrics.refusals] ?? 0;
+        if (observed !== count) failures.push(`refusals.${kind} ${observed} !== ${count}`);
+    }
+    if (expected.minCoveragePct !== undefined && metrics.coveragePct < expected.minCoveragePct) {
+        failures.push(`coverage ${metrics.coveragePct.toFixed(1)}% < ${expected.minCoveragePct}%`);
+    }
+    if (failures.length > 0) {
+        throw new Error(`${entry.name} topology expectation failed: ${failures.join('; ')}`);
+    }
 }
 
 /** Every `.stl` in a directory, as `--corpus` reads them. */
@@ -707,6 +749,7 @@ async function runModel(
             const again = await runModel(entry, { ...options, repeat: 1 });
             metrics.deterministic = sameForestAs(metrics, again);
         }
+        assertExpectedTopology(entry, metrics);
         return metrics;
     } finally {
         setModelMesh(entry.name, null);
@@ -785,6 +828,12 @@ function metricsFrom(
         coveragePct: plan.analytics.areaCoverage * 100,
         islandsCovered: plan.analytics.islandsCovered,
         islandsUncovered: plan.analytics.islandsUncovered,
+        residualStarts: report?.sliceVerification?.unresolvedCount ?? null,
+        sliceVerified: report?.sliceVerification?.verified ?? false,
+        ...(report?.sliceVerification?.approximateSampling !== undefined
+            ? { verificationApproximate: report.sliceVerification.approximateSampling }
+            : {}),
+        illegalContacts: aboveContact.count + (tipOverlaps.overlapPairs ?? 0),
         gridFallbacks: diagnostics?.gridFallbacks ?? 0,
         budgetAdd: report?.loadBudget?.wouldAdd ?? 0,
         budgetCull: report?.loadBudget?.wouldCull ?? 0,
@@ -866,7 +915,10 @@ const INTERVALS: Partial<Record<keyof ModelMetrics, Interval>> = {
     coveragePct: { low: -0.01, high: Infinity },
 };
 
-function compareWithBaseline(metrics: ModelMetrics, baseline: ModelMetrics | undefined): { hard: string[]; soft: string[] } {
+export function compareWithBaseline(
+    metrics: ModelMetrics,
+    baseline: ModelMetrics | undefined,
+): { hard: string[]; soft: string[] } {
     if (!baseline) return { hard: ['no baseline entry'], soft: [] };
     const hard = HARD_METRIC_KEYS
         .filter((key) => JSON.stringify(metrics[key]) !== JSON.stringify(baseline[key]))
@@ -878,6 +930,38 @@ function compareWithBaseline(metrics: ModelMetrics, baseline: ModelMetrics | und
         if (JSON.stringify(metrics[key]) !== JSON.stringify(baseline[key])) {
             hard.push(`${key}: ${JSON.stringify(baseline[key])} -> ${JSON.stringify(metrics[key])}`);
         }
+    }
+    const limits = baseline.limits ?? {};
+    const maxTips = limits.maxOverloadedTips ?? baseline.stress?.overloadedTips ?? 0;
+    const maxMembers = limits.maxOverloadedMembers ?? baseline.stress?.overloadedMembers ?? 0;
+    const observedTips = metrics.stress?.overloadedTips;
+    const observedMembers = metrics.stress?.overloadedMembers;
+    if (metrics.stress && observedTips !== undefined && observedTips > maxTips) {
+        hard.push(`overloadedTips: limit ${maxTips} -> ${observedTips}`);
+    } else if (!metrics.stress && limits.maxOverloadedTips !== undefined) {
+        hard.push(`overloadedTips: limit ${maxTips} -> not measured`);
+    }
+    if (metrics.stress && observedMembers !== undefined && observedMembers > maxMembers) {
+        hard.push(`overloadedMembers: limit ${maxMembers} -> ${observedMembers}`);
+    } else if (!metrics.stress && limits.maxOverloadedMembers !== undefined) {
+        hard.push(`overloadedMembers: limit ${maxMembers} -> not measured`);
+    }
+    const residualLimit = limits.maxResidualStarts ?? (typeof baseline.residualStarts === 'number' ? baseline.residualStarts : undefined);
+    if (residualLimit !== undefined) {
+        if (metrics.residualStarts === null) {
+            if (limits.requireVerified) {
+                hard.push(`residualStarts: limit ${residualLimit} -> not measured (unverified)`);
+            }
+        } else if (metrics.residualStarts > residualLimit) {
+            hard.push(`residualStarts: limit ${residualLimit} -> ${metrics.residualStarts}`);
+        }
+    }
+    const illegalLimit = limits.maxIllegalContacts ?? baseline.illegalContacts ?? 0;
+    if (metrics.illegalContacts > illegalLimit) {
+        hard.push(`illegalContacts: limit ${illegalLimit} -> ${metrics.illegalContacts}`);
+    }
+    if ((limits.requireVerified || baseline.sliceVerified === true) && !metrics.sliceVerified) {
+        hard.push(`sliceVerified: required -> unverified`);
     }
     const soft = Object.entries(INTERVALS)
         .map(([key, interval]) => ({ key: key as keyof ModelMetrics, interval: interval! }))
@@ -1131,7 +1215,12 @@ async function main(): Promise<void> {
     }
 
     if (options.updateBaseline) {
-        writeFileSync(options.baselinePath, `${JSON.stringify({ mode, models: metrics }, null, 2)}\n`);
+        const limitsByName = new Map(baseline.filter((entry) => entry.limits).map((entry) => [entry.name, entry.limits]));
+        const models = metrics.map((entry) => {
+            const limits = limitsByName.get(entry.name);
+            return limits ? { ...entry, limits } : entry;
+        });
+        writeFileSync(options.baselinePath, `${JSON.stringify({ mode, models }, null, 2)}\n`);
         console.log(`\nbaseline written to ${options.baselinePath}`);
     }
 
