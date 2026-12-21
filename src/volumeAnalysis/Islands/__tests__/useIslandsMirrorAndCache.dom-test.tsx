@@ -6,9 +6,10 @@ import * as THREE from 'three';
 import { I18nClientProvider } from '@/components/I18nClientProvider';
 import { HotkeyProvider } from '@/hotkeys/HotkeyContext';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
-import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
+import { renderWithProviders, settle, type MountedTree } from '@/utils/__tests__/helpers/renderDom';
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
 import { useIslands, type UseIslandsInput, type UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
+import { updateAutoSupportSettings } from '@/supports/Settings/state';
 import { dispatchScanlineWorkerMessage } from '@/volumeAnalysis/IslandScan/scanlineScan.worker';
 
 after(() => disposeEventLoopChannel());
@@ -957,6 +958,79 @@ test('a fresh pose scans itself once it settles, as a background pass', async ()
     assert.equal(hook().voxelIslands.length, 1, 'and commits the islands it found');
   } finally {
     await tree?.unmount();
+    geom.geometry.dispose();
+    tauri.uninstall();
+  }
+});
+
+test('changing overhangSelfSupportAngleDeg invalidates the scan cache and rescans with the new angle', async () => {
+  updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 45 });
+  let scanCount = 0;
+  const angles: unknown[] = [];
+  const tauri = installTauriMock({
+    onScanStaged: (args) => {
+      scanCount += 1;
+      angles.push(args.overhangSelfSupportAngleDeg);
+      return makeMockScanResult(`v-angle-${scanCount}`, 10);
+    },
+  });
+
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: MountedTree | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: false,
+          plateZ: 0,
+          modelId: 'angle-model',
+          sourcePath: 'C:\\models\\angle.stl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    await act(async () => {
+      await latest!.onRunScan();
+    });
+    assert.equal(scanCount, 1);
+    assert.deepEqual(angles, [45]);
+    assert.equal(latest!.voxelIslands[0]?.id, 'v-angle-1');
+    const keyAt45 = latest!.poseKey;
+    assert.ok(keyAt45);
+
+    await act(async () => {
+      updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 40 });
+    });
+    assert.notEqual(latest!.poseKey, keyAt45, 'the scan key must carry the overhang angle');
+
+    await act(async () => {
+      await latest!.onRunScan();
+    });
+    assert.equal(scanCount, 2, 'a changed angle must rescan instead of reusing the cached 45 degree classification');
+    assert.deepEqual(angles, [45, 40]);
+    assert.equal(latest!.voxelIslands[0]?.id, 'v-angle-2');
+
+    // Restoring the original angle restores the original cached scan.
+    await act(async () => {
+      updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 45 });
+    });
+    assert.equal(latest!.poseKey, keyAt45);
+    assert.equal(scanCount, 2, 'restoring a cached angle must not trigger another scan');
+    assert.equal(latest!.voxelIslands[0]?.id, 'v-angle-1');
+  } finally {
+    await act(async () => {
+      updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 45 });
+      await tree?.unmount();
+    });
     geom.geometry.dispose();
     tauri.uninstall();
   }

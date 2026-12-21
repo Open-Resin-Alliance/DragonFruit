@@ -245,6 +245,40 @@ test('syncContactConeDiameters lifts leaf cones to thickened hosts', () => {
         'leaf contact rises to the floor of its member-proportioned body');
 });
 
+test('syncContactConeDiameters refuses a cone widening that would hit a neighbor', () => {
+    const s = createEmptySnapshot();
+    s.roots['r1'] = createRoot('r1', 'm', 0);
+    s.trunks['t1'] = createTrunk('t1', 'm', 'r1', 'seg-1', 0, 0, 10, 1.6);
+    s.knots['k1'] = { id: 'k1', parentShaftId: 'seg-1', pos: { x: 0, y: 0, z: 5.5 }, diameter: 1.0 };
+    s.leaves['l1'] = {
+        id: 'l1',
+        modelId: 'm',
+        parentKnotId: 'k1',
+        contactCone: {
+            id: 'cone-l1',
+            pos: { x: 1, y: 0, z: 8 },
+            normal: { x: 0, y: 0, z: 1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.28,
+                bodyDiameterMm: 1.0,
+                lengthMm: 2.5,
+                penetrationMm: 0,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    };
+    // A neighbor shaft sits between the old and widened cone envelopes.
+    s.roots['r2'] = createRoot('r2', 'm', 0, 0.6);
+    s.trunks['t2'] = createTrunk('t2', 'm', 'r2', 'seg-2', 0, 0.6, 8, 0.1);
+
+    const synced = syncContactConeDiameters(s);
+    assert.equal(synced.leaves['l1'].contactCone?.profile.bodyDiameterMm, 1.0,
+        'widening is refused when the new cone would cross the neighbor');
+});
+
 test('syncContactConeDiameters is a no-op when bodies already match', () => {
     const s = createEmptySnapshot();
     s.roots['r1'] = createRoot('r1', 'm', 0);
@@ -301,6 +335,35 @@ test('computeForestDiameterProfile scoped to model-b resizes model-b while leavi
     // Model A is byte-for-byte untouched
     assert.equal(JSON.stringify(resized.trunks['ta']), beforeTrunkA, 'model-a trunk untouched');
     assert.equal(JSON.stringify(resized.knots['ka']), beforeKnotA, 'model-a knot untouched');
+});
+
+test('auto-support resize preserves hand-authored trunks when asked', () => {
+    const s = createEmptySnapshot();
+    s.roots['rm'] = createRoot('rm', 'm', -10);
+    s.trunks['tm'] = createTrunk('tm', 'm', 'rm', 'seg-m', -10, 0, 10, 0.8);
+    s.knots['km'] = { id: 'km', parentShaftId: 'seg-m', t: 0.5, pos: { x: -10, y: 0, z: 5.5 }, diameter: 1.0 };
+    for (let i = 0; i < 4; i++) {
+        s.branches[`bm-${i}`] = createBranch(`bm-${i}`, 'm', 'km', 1.2);
+    }
+
+    s.roots['ra'] = createRoot('ra', 'm', 10);
+    s.trunks['ta'] = {
+        ...createTrunk('ta', 'm', 'ra', 'seg-a', 10, 0, 10, 0.8),
+        generatedBy: 'autoSupport',
+    };
+    s.knots['ka'] = { id: 'ka', parentShaftId: 'seg-a', t: 0.5, pos: { x: 10, y: 0, z: 5.5 }, diameter: 1.0 };
+    for (let i = 0; i < 4; i++) {
+        s.branches[`ba-${i}`] = createBranch(`ba-${i}`, 'm', 'ka', 1.2);
+    }
+
+    const beforeManualTrunk = JSON.stringify(s.trunks['tm']);
+    const beforeManualKnot = JSON.stringify(s.knots['km']);
+
+    const resized = computeForestDiameterProfile(s, 'm', { preserveManual: true });
+    assert.equal(JSON.stringify(resized.trunks['tm']), beforeManualTrunk, 'manual trunk geometry untouched');
+    assert.equal(JSON.stringify(resized.knots['km']), beforeManualKnot, 'manual knot untouched');
+    assert.ok(resized.trunks['ta'].segments.length >= 2, 'auto-generated trunk still resizes');
+    assert.equal(resized.trunks['ta'].segments[0].diameter, 1.2, 'auto-generated trunk thickens');
 });
 
 test('syncContactConeDiameters respects maxContactDiameterMm ceiling while allowing growth below cap', () => {

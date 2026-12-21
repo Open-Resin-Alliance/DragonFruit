@@ -1614,7 +1614,14 @@ pub fn verify_combined_slice_islands(
     let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm)
         .ceil()
         .max(1.0) as i32;
-    let scan_z_min = (bbox.min.z as f64 - 2.0 * layer_height_mm).max(0.0);
+    // Production slices plate layer centers at `(k + 0.5) * H`. The island
+    // stream samples at `scan_z_min + (l + 1) * H`, so put scan_z_min at
+    // `(k - 0.5) * H`: the first sample then lands on a printer layer center
+    // at least two layers below the model (k = 0 starts at 0.5 * H above the plate).
+    let first_layer_k = (((bbox.min.z as f64 - 2.0 * layer_height_mm) / layer_height_mm)
+        .floor()
+        .max(0.0)) as i64;
+    let scan_z_min = (first_layer_k as f64 - 0.5) * layer_height_mm;
     let num_layers = ((bbox.max.z as f64 - scan_z_min) / layer_height_mm)
         .ceil()
         .max(1.0) as u32;
@@ -1680,7 +1687,8 @@ pub fn verify_combined_slice_islands(
         {
             continue;
         }
-        // Mirror `stream.rs` slice height `scan_z_min + (l + 1) * layer_height_mm`.
+        // Mirror `stream.rs` slice height `scan_z_min + (l + 1) * layer_height_mm`;
+        // with the plate-phase scan_z_min above this is a printer layer center.
         let raw_base_z = scan_z_min + (island.first_layer as f64 + 1.0) * layer_height_mm;
         if raw_base_z < model_min_z_guard {
             continue;
@@ -2655,6 +2663,43 @@ endsolid tet
             with_short.len(),
             1,
             "support stopping 0.40 mm short must still flag residual island: {with_short:?}"
+        );
+    }
+
+    #[test]
+    fn verify_combined_slice_islands_samples_printer_layer_centers() {
+        let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2], [0, 2, 1],
+                [4, 5, 6], [4, 6, 7],
+                [0, 5, 4], [0, 1, 5],
+                [3, 7, 6], [3, 6, 2],
+                [0, 4, 7], [0, 7, 3],
+                [1, 6, 5], [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+
+        // A 0.01 mm slab spanning Z 0.070..0.080 at H=0.05 crosses the printer
+        // layer center Z=0.075 but falls between the old verifier planes 0.05
+        // and 0.10. It must be measured on the printer plane and reported.
+        let model_soup = make_box(0.0, 0.0, 0.070, 4.0, 4.0, 0.080);
+        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let residuals = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10);
+        assert_eq!(
+            residuals.len(),
+            1,
+            "the thin slab must be sampled at the printer layer center Z=0.075: {residuals:?}"
         );
     }
 

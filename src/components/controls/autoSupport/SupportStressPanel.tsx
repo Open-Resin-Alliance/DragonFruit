@@ -29,6 +29,8 @@ import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { isSupportEditInteractionActive } from '@/supports/interaction/gizmoInteractionLock';
 import {
   classifyToppleRisk,
+  clearModelFrameStress,
+  clearModelPrintability,
   clearModelToppleRisk,
   FLOATING_Z_THRESHOLD_MM,
   getFrameStressSnapshot,
@@ -263,6 +265,8 @@ function formatPrimaryIssueSubtitle(
       }
       return _(msg`Model floats above the build plate with no supports.`);
     }
+    case 'unbalancedPeelMoment':
+      return _(msg`Peel load first moments are not balanced by the placed contacts.`);
     case 'overloadedSupports': {
       const count = summary.overloadedCount;
       const peak = fmt.quantity(summary.peakUtilizationPct, 0, 'percent');
@@ -735,6 +739,10 @@ function SupportStressPanelImpl({
     const refs = captureStructuralRefs(snapshot);
     const pose = poseKey ?? null;
     setAnalysis({ running: true, phase: 'Preparing model', done: 0, total: 1, error: null });
+    // The previous report describes the pre-edit geometry. Never let it stay
+    // on screen as a current verdict while this run is pending or if it fails.
+    clearModelFrameStress(activeModelId);
+    clearModelPrintability(activeModelId);
     // Keep the async failure path out of a try/catch: the compiler skips a
     // component that owns one, which would drop the whole panel's memoisation.
     const outcome = await analyzeSupportState(
@@ -832,7 +840,7 @@ function SupportStressPanelImpl({
   }, [activeModelId, report, runAnalysis]);
 
   const handleReinforce = React.useCallback(() => {
-    if (!activeModelId || !report || report.overloadedMembers === 0) return;
+    if (!activeModelId || !report || report.memberEvaluation !== 'evaluated' || report.overloadedMembers === 0) return;
     const before = captureSupportEditSnapshot();
     const snap = getSnapshot();
     const mesh = getModelMesh(activeModelId);
@@ -898,6 +906,8 @@ function SupportStressPanelImpl({
       if (lastSolvedRefsRef.current && sameStructuralRefs(nextRefs, lastSolvedRefsRef.current)) {
         return;
       }
+      clearModelFrameStress(activeModelId);
+      clearModelPrintability(activeModelId);
       scheduleAnalysis();
     });
 
@@ -991,12 +1001,13 @@ function SupportStressPanelImpl({
   const coverageMeasured = Boolean(printability && hasScanned !== false);
   const showCoverageRow = Boolean(coverageMeasured || hasScanned === false);
   const showStabilityRow = Boolean(topple || isFloatingUnsupported);
-  const canReinforce = Boolean(report && report.overloadedMembers > 0);
+  const membersEvaluated = report?.memberEvaluation === 'evaluated';
+  const canReinforce = Boolean(report && membersEvaluated && report.overloadedMembers > 0);
   const overloadedTotal = summary.overloadedCount;
   const showHotspots = Boolean(
     report
     && report.hotspots.length > 0
-    && (report.overloadedMembers > 0 || report.overloadedTips > 0 || report.hotspots[0].utilizationPct > UTILIZATION_WARN_THRESHOLD_PCT),
+    && ((membersEvaluated && report.overloadedMembers > 0) || report.overloadedTips > 0 || report.hotspots[0].utilizationPct > UTILIZATION_WARN_THRESHOLD_PCT),
   );
   const modalTone = summary.level === 'critical'
     ? 'danger'
@@ -1328,9 +1339,15 @@ function SupportStressPanelImpl({
                         </div>
                         <div className="flex justify-between">
                           <span>{_(msg`Frame max`)}</span>
-                          <span style={{ color: utilizationColor(report.maxMemberUtilizationPct) }}>
-                            {fmt.quantity(report.maxMemberUtilizationPct, 0, 'percent')}
-                          </span>
+                          {membersEvaluated ? (
+                            <span style={{ color: utilizationColor(report.maxMemberUtilizationPct) }}>
+                              {fmt.quantity(report.maxMemberUtilizationPct, 0, 'percent')}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              {_(msg`Not evaluated`)}
+                            </span>
+                          )}
                         </div>
                         <div className="flex justify-between">
                           <span>{_(msg`Max deflection`)}</span>

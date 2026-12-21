@@ -45,7 +45,7 @@ import {
 import { computeLoadBudget, type PlacedContact } from './loadBudget';
 import type { LoadBudgetReport } from './types';
 import type { RepresentativeLayerProfile } from './tractionOptimization';
-import { computePeelLayerSamples, type LayerPeelPoint } from './supportGraphStress';
+import { computePeelLayerSamples, type FrameMemberEvaluation, type LayerPeelPoint } from './supportGraphStress';
 import {
     selectIslandsForPlacement,
     type IslandPlacementPolicySettings,
@@ -279,7 +279,15 @@ export interface PrintabilityInput {
     poseTotalDragMomentMm3?: number;
     toppleCoverageNeeded?: boolean;
     /** Frame solver result, when one exists for the same edit. */
-    frame?: { maxTipUtilizationPct: number; maxMemberUtilizationPct: number };
+    frame?: {
+        maxTipUtilizationPct: number;
+        maxMemberUtilizationPct: number;
+        /** Absent defaults to `evaluated` for callers with only numbers; reports
+         *  from the solver always carry it. */
+        memberEvaluation?: FrameMemberEvaluation;
+        /** False when the peel load's first moments are not balanced by contacts. */
+        peelMomentsBalanced?: boolean;
+    };
     /** Optional occluding mesh for the coverage test; omitted on the live path for speed. */
     mesh?: THREE.Mesh;
     /** The placement policy the run used: islands it suppresses are not scored. */
@@ -637,15 +645,17 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
     }
 
     const uncoveredFraction = totalFootprintAreaMm2 > 0 ? uncoveredAreaMm2 / totalFootprintAreaMm2 : 0;
+    const memberEvaluated = input.frame?.memberEvaluation === undefined
+        || input.frame.memberEvaluation === 'evaluated';
     const frameMaxUtilizationPct = Math.max(
         input.frame?.maxTipUtilizationPct ?? 0,
-        input.frame?.maxMemberUtilizationPct ?? 0,
+        memberEvaluated ? input.frame?.maxMemberUtilizationPct ?? 0 : 0,
     );
     // The per-island load budget is a report: a fully covered region whose own
     // row has no assigned capacity is not a coverage failure. Only a material
     // uncovered/warn region decides the verdict.
     const underSupported = uncoveredRegions > 0 || deficientRegions > 0;
-    const overloaded = frameMaxUtilizationPct > 100;
+    const overloaded = frameMaxUtilizationPct > 100 || input.frame?.peelMomentsBalanced === false;
     const structuralllyHollow = criticalRegions > 0
         || (uncoveredFraction >= CRITICAL_UNCOVERED_FRACTION
             && uncoveredAreaMm2 >= CRITICAL_UNCOVERED_AREA_MM2

@@ -15,7 +15,8 @@ import { buildCavityBridge } from '../../SupportTypes/Trunk/useTrunkPlacement';
 import { closeResidualSliceIslands, computeAutoSupportPlan, forestReportToText } from '../autoPlace';
 import { deduplicateCandidates, generateCandidates } from '../candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../settings';
-import { buildSupportTriangleSoup, mapResidualToDetectedIsland, withSliceVerificationReport } from '../sliceVerification';
+import { buildSupportTriangleSoup, mapResidualToDetectedIsland, verifyAndCloseSliceIslands, withSliceVerificationReport } from '../sliceVerification';
+import { installFakeWindow } from '../../../utils/__tests__/helpers/fakeWindow';
 import { optimizeContactsByTraction } from '../tractionOptimization';
 import type { CandidatePoint } from '../types';
 
@@ -268,24 +269,281 @@ test('closeResidualSliceIslands closes residual detached island while preserving
             + Object.keys(closed.plan.support.branches).length;
         assert.ok(totalPlaced >= 2, `expected at least 2 placed entities after closure, got ${totalPlaced}`);
 
+        assert.equal(closed.plan.analytics.forestReport?.staleAfterSliceClosure, true);
+        assert.equal(closed.plan.result.analytics?.forestReport?.staleAfterSliceClosure, true);
+
         const withVerify = withSliceVerificationReport(closed.plan, {
+            verified: true,
             passes: 2,
             residualCount: 1,
             closedCount: 1,
             unresolvedCount: 0,
         });
-        assert.deepEqual(withVerify.analytics.forestReport?.sliceVerification, {
+        const expectedSummary = {
+            verified: true,
             passes: 2,
             residualCount: 1,
             closedCount: 1,
             unresolvedCount: 0,
-        });
+        };
+        assert.deepEqual(withVerify.analytics.forestReport?.sliceVerification, expectedSummary);
+        assert.deepEqual(
+            withVerify.result.analytics?.forestReport?.sliceVerification,
+            expectedSummary,
+            'the committed result must carry the slice-verification summary',
+        );
         const reportText = forestReportToText(withVerify.analytics.forestReport!);
         assert.ok(
             reportText.includes('→ slice verify: 2 pass(es) · 1 residual closed · 0 remaining'),
             `expected slice verify line in report:\n${reportText}`,
         );
+        assert.ok(
+            reportText.includes('predate the slice-closure additions'),
+            `expected stale-analytics note in report:\n${reportText}`,
+        );
     } finally {
+        setSettings(prevSettings);
+    }
+});
+
+function installVerifyScanner(responses: Array<() => unknown>): {
+    verifyCalls: () => number;
+    restore: () => void;
+} {
+    let verifyCalls = 0;
+    let meshSeq = 0;
+    const restore = installFakeWindow({
+        __TAURI_INTERNALS__: {
+            invoke: async (cmd: string) => {
+                if (cmd === 'mesh_store_open_client') return 0;
+                if (cmd === 'mesh_store_put') return `mesh-${++meshSeq}`;
+                if (cmd === 'mesh_store_drop') return null;
+                if (cmd === 'verify_supports_slice_islands') {
+                    const respond = responses[verifyCalls] ?? responses[responses.length - 1];
+                    verifyCalls += 1;
+                    return respond();
+                }
+                throw new Error(`Unexpected command ${cmd}`);
+            },
+        },
+    });
+    return { verifyCalls: () => verifyCalls, restore };
+}
+
+test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining residuals on the committed result', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    const residualRaw = {
+        id: 'rv-persist',
+        source: 'voxel',
+        contact: { x: 0, y: 0, z: 10 },
+        baseZ: 10,
+        areaMm2: 0.03,
+        isDetached: true,
+    };
+    const scanner = installVerifyScanner([
+        () => [residualRaw],
+        () => [residualRaw],
+        () => [residualRaw],
+    ]);
+
+    try {
+        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        box.translate(0, 0, 12);
+        box.computeVertexNormals();
+        accelerateGeometry(box);
+        const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+
+        const baseIsland = mapResidualToDetectedIsland({
+            id: 'v-base',
+            source: 'voxel',
+            contact: { x: 2, y: 2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.05,
+            isDetached: true,
+        });
+        const basePlan = computeAutoSupportPlan(
+            [baseIsland],
+            'slice-verify-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(basePlan?.analytics.forestReport);
+
+        const outcome = await verifyAndCloseSliceIslands(
+            basePlan!,
+            'slice-verify-model',
+            mesh,
+            {
+                settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            },
+        );
+
+        assert.equal(outcome.verified, true);
+        assert.equal(scanner.verifyCalls(), 3, 'two repair passes plus a final read-only scan');
+        assert.equal(outcome.passes, 3);
+        assert.equal(outcome.residualCount, 1, 'the final scan still finds the residual');
+        assert.equal(outcome.unresolved.length, 1);
+        assert.ok(outcome.closedCount >= 1, 'closure added supports in the repair passes');
+
+        const committedSummary = outcome.plan.result.analytics?.forestReport?.sliceVerification;
+        assert.deepEqual(committedSummary, {
+            verified: true,
+            passes: 3,
+            residualCount: 1,
+            closedCount: outcome.closedCount,
+            unresolvedCount: 1,
+            layerHeightMm: 0.05,
+            pxMm: 0.05,
+        });
+        const metadataReportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
+        assert.ok(
+            metadataReportText.includes('lh 0.05mm / px 0.050mm'),
+            `expected verification sampling metadata in report:\n${metadataReportText}`,
+        );
+        assert.equal(outcome.plan.result.analytics?.forestReport?.staleAfterSliceClosure, true);
+
+        const reportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
+        assert.ok(reportText.includes('1 remaining'), `expected remaining residual in report:\n${reportText}`);
+        assert.ok(
+            reportText.includes('predate the slice-closure additions'),
+            `expected stale-analytics note in report:\n${reportText}`,
+        );
+    } finally {
+        scanner.restore();
+        setSettings(prevSettings);
+    }
+});
+
+test('verifyAndCloseSliceIslands marks a plan not verified when the desktop scanner is unavailable', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+    const restoreWindow = installFakeWindow({});
+
+    try {
+        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        box.translate(0, 0, 12);
+        box.computeVertexNormals();
+        accelerateGeometry(box);
+        const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+        const baseIsland = mapResidualToDetectedIsland({
+            id: 'v-base',
+            source: 'voxel',
+            contact: { x: 2, y: 2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.05,
+            isDetached: true,
+        });
+        const basePlan = computeAutoSupportPlan(
+            [baseIsland],
+            'slice-verify-unavailable-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(basePlan?.analytics.forestReport);
+
+        const outcome = await verifyAndCloseSliceIslands(
+            basePlan!,
+            'slice-verify-unavailable-model',
+            mesh,
+            { settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false } },
+        );
+
+        assert.equal(outcome.verified, false);
+        assert.equal(outcome.passes, 0);
+        assert.equal(outcome.plan.result.analytics?.forestReport?.sliceVerification?.verified, false);
+        assert.equal(outcome.plan.result.analytics?.forestReport?.sliceVerification?.passes, 0);
+        const reportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
+        assert.ok(reportText.includes('not verified'), `expected not verified in report:\n${reportText}`);
+    } finally {
+        restoreWindow();
+        setSettings(prevSettings);
+    }
+});
+
+test('verifyAndCloseSliceIslands reports not verified when the final read-only scan fails', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    const residualRaw = {
+        id: 'rv-persist',
+        source: 'voxel',
+        contact: { x: 0, y: 0, z: 10 },
+        baseZ: 10,
+        areaMm2: 0.03,
+        isDetached: true,
+    };
+    const scanner = installVerifyScanner([
+        () => [residualRaw],
+        () => [residualRaw],
+        () => {
+            throw new Error('native scanner unavailable');
+        },
+    ]);
+
+    try {
+        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        box.translate(0, 0, 12);
+        box.computeVertexNormals();
+        accelerateGeometry(box);
+        const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+
+        const baseIsland = mapResidualToDetectedIsland({
+            id: 'v-base',
+            source: 'voxel',
+            contact: { x: 2, y: 2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.05,
+            isDetached: true,
+        });
+        const basePlan = computeAutoSupportPlan(
+            [baseIsland],
+            'slice-verify-unverified-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(basePlan?.analytics.forestReport);
+
+        const outcome = await verifyAndCloseSliceIslands(
+            basePlan!,
+            'slice-verify-unverified-model',
+            mesh,
+            {
+                settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            },
+        );
+
+        assert.equal(outcome.verified, false);
+        assert.equal(scanner.verifyCalls(), 3);
+        const committedSummary = outcome.plan.result.analytics?.forestReport?.sliceVerification;
+        assert.equal(committedSummary?.verified, false);
+
+        const reportText = forestReportToText(outcome.plan.result.analytics!.forestReport!);
+        assert.ok(
+            reportText.includes('not verified'),
+            `expected unverified status in report:\n${reportText}`,
+        );
+    } finally {
+        scanner.restore();
         setSettings(prevSettings);
     }
 });

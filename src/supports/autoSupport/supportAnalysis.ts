@@ -194,6 +194,8 @@ export function runSupportAnalysis(
         frame: {
             maxTipUtilizationPct: frame.maxTipUtilizationPct,
             maxMemberUtilizationPct: frame.maxMemberUtilizationPct,
+            memberEvaluation: frame.memberEvaluation,
+            peelMomentsBalanced: frame.peelMomentsBalanced,
         },
     });
     onProgress?.({ phase: 'Printability', done: 1, total: 1 });

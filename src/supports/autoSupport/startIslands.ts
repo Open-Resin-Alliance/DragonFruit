@@ -186,6 +186,45 @@ const _startRayOrigin = new THREE.Vector3();
 const _startRayDir = new THREE.Vector3(0, 0, 1);
 const _startNormalMat = new THREE.Matrix3();
 
+/**
+ * True when a tip within the same-layer band actually lands on the birth
+ * face of the mesh at its XY rather than floating above it or touching a
+ * later shelf. The ray's first surface hit from below must match the tip Z;
+ * this keeps a +0.4 mm surface snap valid without letting a later-layer
+ * contact claim the earlier birth slice retroactively.
+ */
+function tipLandsOnStartBirthSurface(
+    island: DetectedIsland,
+    tip: { x: number; y: number; z: number },
+    mesh: THREE.Mesh | undefined,
+): boolean {
+    if (!mesh) return false;
+    if (Math.abs(tip.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm) return false;
+    _startRayOrigin.set(tip.x, tip.y, Math.min(island.baseZ, tip.z) - 0.5);
+    _startRaycaster.set(_startRayOrigin, _startRayDir);
+    _startRaycaster.near = 0;
+    _startRaycaster.far = 1.75;
+    const hits = _startRaycaster.intersectObject(mesh, false);
+    for (const hit of hits) {
+        if (hit.point.z < island.baseZ - 0.5) continue;
+        if (hit.point.z > island.baseZ + START_SUPPORT_CONSTANTS.sameLayerBandMm) break;
+        return Math.abs(hit.point.z - tip.z) <= 0.08;
+    }
+    return false;
+}
+
+/** Project verified same-slice snaps onto the birth Z for counting/coverage. */
+export function normalizeStartAssessmentTips(
+    island: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    mesh?: THREE.Mesh,
+): Array<{ x: number; y: number; z: number }> {
+    return tips.map((tip) =>
+        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, mesh)
+            ? { ...tip, z: island.baseZ }
+            : tip);
+}
+
 function measureConnectedVoxelChord(
     voxels: NonNullable<DetectedIsland['contactVoxels']>,
     originX: number,
@@ -533,11 +572,21 @@ export function assessStartSupport(
     const minContacts = options?.tipDiameterMm !== undefined
         ? resolveStartContactWidthPolicy(island, options.tipDiameterMm, mesh as THREE.Mesh | undefined).minContacts
         : recipe.minContacts;
-    const sameLayer = sameLayerStartTips(tips, island.baseZ);
-    const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, mesh as THREE.Mesh | undefined);
+    const typedMesh = mesh as THREE.Mesh | undefined;
+    const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
+    const sameLayer = normalizeStartAssessmentTips(island, sameLayerRaw, typedMesh);
+    const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, typedMesh);
     const voxels = island.contactVoxels;
+    const snappedTip = sameLayerRaw.find((tip) =>
+        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, typedMesh));
     const coverage = voxels && voxels.count > 0
-        ? computeRegionCoverage(island, sameLayer, recipe.coverageRadiusMm, mesh as never)
+        ? computeRegionCoverage(
+            island,
+            sameLayerRaw,
+            recipe.coverageRadiusMm,
+            typedMesh,
+            snappedTip ? { voxelZOffsetMm: snappedTip.z - island.baseZ } : undefined,
+        )
         : contacts > 0 ? 1 : 0;
     return {
         areaMm2,

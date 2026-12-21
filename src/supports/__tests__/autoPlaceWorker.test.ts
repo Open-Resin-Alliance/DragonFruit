@@ -9,12 +9,13 @@ import type { AutoSupportSettings } from '../autoSupport/settings';
 import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { clearHistory } from '../../history/historyStore';
-import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
+import { addRoot, getSnapshot, getSupportCollectionsSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { computeAutoSupportPlan, runAutoPlace } from '../autoSupport/autoPlace';
 import { AUTO_PLACE_STEP_COUNT } from '../autoSupport/autoPlaceProgress';
 import { collectSupportTips } from '../autoSupport/coverage';
 import { setModelMesh } from '../autoSupport/meshStore';
+import { deleteSupportBlockers, getSupportBlockedCount, setSupportBlockedTriangles } from '../autoSupport/supportBlockers';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
 import {
     clearRaftSettingsForModel,
@@ -34,7 +35,7 @@ import {
     registerMeshForAutoBrace,
 } from '../autoBracing/meshGeometryStore';
 import { SUPPORT_TYPES } from '../supportTypeRegistry';
-import type { SupportState } from '../types';
+import type { Roots, SupportState } from '../types';
 import {
     modelMeshKey,
     resetAutoPlaceWorkerCache,
@@ -173,13 +174,18 @@ function captureConsoleError(): { lines: string[]; restore: () => void } {
 
 /** Install a stub `Worker`; returns the stub and a restore function. */
 type WorkerStub = {
-    postMessage: (message: { requestId: number }) => void;
+    postMessage: (message: { requestId: number; payload?: AutoPlaceWorkerPayload; type?: string }, transfer?: Transferable[]) => void;
     terminate: () => void;
     onmessage: ((event: { data: unknown }) => void) | null;
     onerror: unknown;
 };
 
-function stubWorker(behaviour: { postMessage: (message: { requestId: number }) => void }): { stub: WorkerStub; restore: () => void } {
+function stubWorker(behaviour: {
+    postMessage: (
+        message: { requestId: number; payload?: AutoPlaceWorkerPayload; type?: string },
+        transfer?: Transferable[],
+    ) => void;
+}): { stub: WorkerStub; restore: () => void } {
     const globals = globalThis as { Worker?: unknown };
     const original = globals.Worker;
     const stub: WorkerStub = {
@@ -431,6 +437,49 @@ test('a worker error falls back and surfaces the worker stack', async () => {
     }
 });
 
+test('worker post transfers fresh mesh copies and leaves display buffers attached', async () => {
+    const { mesh, island } = rotatedUnderside();
+    const displayBuffer = (mesh.geometry.getAttribute('position').array as Float32Array).buffer;
+    let sentPayload: AutoPlaceWorkerPayload | undefined;
+    let sentTransfer: Transferable[] | undefined;
+    const { stub, restore: restoreWorker } = stubWorker({
+        postMessage: (message, transfer) => {
+            sentPayload = message.payload;
+            sentTransfer = transfer;
+            queueMicrotask(() => {
+                stub.onmessage?.({
+                    data: { type: 'error', requestId: message.requestId, error: 'stop after recording' },
+                });
+            });
+        },
+    });
+
+    try {
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const dispose = registerSupportHistoryHandlers();
+        initializeBVH();
+        setModelMesh(MODEL, mesh);
+
+        const result = await runAutoPlaceInWorker([island], MODEL, {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+        });
+        assert.ok(result.placed.trunk > 0, 'fallback placed supports after the worker stopped');
+        assert.ok(sentPayload?.mesh, 'the first run serialized the mesh');
+        assert.ok(sentTransfer?.includes(sentPayload.mesh.positions.buffer), 'fresh position buffer is transferred');
+        assert.ok(!sentTransfer?.includes(displayBuffer), 'display geometry buffer is never transferred');
+        assert.ok(displayBuffer.byteLength > 0, 'viewport geometry remains attached');
+
+        setModelMesh(MODEL, null);
+        dispose();
+    } finally {
+        restoreWorker();
+        resetAutoPlaceWorker();
+    }
+});
+
 test('the worker path commits what the in-process path commits', async () => {
     const { mesh, island } = rotatedUnderside();
 
@@ -449,6 +498,114 @@ test('the worker path commits what the in-process path commits', async () => {
 
     assert.deepEqual(viaClient.placed, direct.placed, 'same placement counts');
     assert.equal(shape(getSnapshot()), committedDirect, 'same committed state');
+});
+
+test('a plan whose base supports changed while the worker ran is discarded instead of committed', async () => {
+    const { mesh, island } = rotatedUnderside();
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const dispose = registerSupportHistoryHandlers();
+    initializeBVH();
+    const previousSettings = getSettings();
+    setSettings(createDefaultSettings());
+    setModelMesh(MODEL, mesh);
+
+    const override = { debugSkipAutoBracing: true, stabilizationEnabled: false };
+    const plan = computeAutoSupportPlan([island], MODEL, override, undefined, mesh);
+    assert.ok(plan, 'plan computed');
+    assert.ok(plan.result.changed, 'the plan would change the forest');
+
+    const pendingReply: { respond: (() => void) | null } = { respond: null };
+    const { stub, restore: restoreWorker } = stubWorker({
+        postMessage: (message: { requestId: number; type?: string }) => {
+            if (message.type !== 'run') return;
+            pendingReply.respond = () => {
+                stub.onmessage?.({
+                    data: { type: 'result', requestId: message.requestId, plan },
+                });
+            };
+        },
+    });
+
+    try {
+        const run = runAutoPlaceInWorker([island], MODEL, override);
+        assert.ok(pendingReply.respond, 'the request reached the worker stub');
+
+        // A newer edit lands while the worker plan is still in flight.
+        const newerRoot: Roots = {
+            id: 'newer-edit-root',
+            modelId: MODEL,
+            transform: { pos: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+            diameter: 3,
+            diskHeight: 0.6,
+            coneHeight: 1,
+        };
+        addRoot(newerRoot);
+        const editedCollections = getSupportCollectionsSnapshot();
+
+        pendingReply.respond();
+        const result = await run;
+
+        assert.equal(result.status, 'stale');
+        assert.equal(result.changed, false);
+        assert.ok(getSnapshot().roots[newerRoot.id], 'the intervening edit is preserved');
+        assert.equal(
+            getSupportCollectionsSnapshot(),
+            editedCollections,
+            'the stale plan did not replace the newer support state',
+        );
+    } finally {
+        restoreWorker();
+        resetAutoPlaceWorker();
+        setModelMesh(MODEL, null);
+        setSettings(previousSettings);
+        dispose();
+    }
+});
+
+test('worker payload carries painted blockers and the worker refuses blocked contacts', () => {
+    const { mesh, island } = rotatedUnderside();
+    const modelId = 'blocker-worker-model';
+    const override = { debugSkipAutoBracing: true, stabilizationEnabled: false };
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const dispose = registerSupportHistoryHandlers();
+    initializeBVH();
+    const previousSettings = getSettings();
+    setSettings(createDefaultSettings());
+    setModelMesh(modelId, mesh);
+
+    try {
+        setSupportBlockedTriangles(modelId, []);
+        const unblockedPayload = buildAutoPlaceWorkerPayload([island], modelId, override);
+        assert.equal(unblockedPayload.blockedTriangleIndices, undefined, 'no painted mask leaves the payload clean');
+
+        const geometry = mesh.geometry as THREE.BufferGeometry;
+        const triangleCount = geometry.index
+            ? Math.floor(geometry.index.count / 3)
+            : Math.floor((geometry.getAttribute('position') as THREE.BufferAttribute).count / 3);
+        const allTriangles = Array.from({ length: triangleCount }, (_, index) => index);
+        resetAutoPlaceWorker();
+        setSupportBlockedTriangles(modelId, allTriangles);
+        const blockedPayload = buildAutoPlaceWorkerPayload([island], modelId, override);
+        assert.ok(blockedPayload.mesh, 'fresh worker cache carries the mesh on the wire');
+        assert.equal(blockedPayload.blockedTriangleIndices?.length, triangleCount, 'the payload carries the mask');
+
+        // Clear the local store to prove the worker seed installs the mask from the payload.
+        deleteSupportBlockers(modelId);
+        const plan = runAutoPlaceRequest(structuredClone(blockedPayload));
+        assert.ok(plan, 'worker plan generated');
+        assert.equal(getSupportBlockedCount(modelId), triangleCount, 'the worker seeded the payload mask');
+        const placedTotal = Object.values(plan.result.placed).reduce((sum, count) => sum + count, 0);
+        assert.equal(placedTotal, 0, 'no support contact is placed on a fully blocked model');
+    } finally {
+        deleteSupportBlockers(modelId);
+        setModelMesh(modelId, null);
+        setSettings(previousSettings);
+        dispose();
+    }
 });
 
 test('the worker classifies an internal island from the cavity mesh payload', () => {

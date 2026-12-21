@@ -36,10 +36,11 @@ import type { SizingBand } from './settings';
 import { setModelMesh } from './meshStore';
 import type { AutoSupportSettings } from './settings';
 import type { AutoSupportPlan } from './types';
+import { setSupportBlockedTriangles } from './supportBlockers';
 
 /**
- * A scene mesh on the wire. Arrays are **copied**, never transferred: the main
- * thread keeps rendering from the same buffers.
+ * A scene mesh on the wire. Arrays are **copied from** the scene mesh; the fresh
+ * copies (never the renderer's buffers) can then be transferred to the worker.
  */
 export type SerializedModelMesh = {
     positions: Float32Array;
@@ -116,6 +117,8 @@ export type AutoPlaceWorkerPayload = {
     cavityPose?: SerializedMeshPose;
     /** Active sibling model meshes on the plate for cross-model brace clearance. */
     siblingMeshes?: AutoPlaceWorkerSiblingMesh[];
+    /** Painted support-blocker triangle indices for the target model. */
+    blockedTriangleIndices?: number[];
     /** Support-analysis inputs that the auto-place run itself does not use. */
     analysis?: {
         poseDragMomentMm3?: number;
@@ -383,6 +386,9 @@ export function seedAutoPlaceEnvironment(
     // user made: the main thread resolves every band the run can name and the
     // worker sizes with those numbers verbatim.
     setResolvedSizingBands(payload.sizingBands ?? null);
+    // A worker realm has its own support-blocker module state; reset it from
+    // the payload on every run so a mask (or its absence) is authoritative.
+    setSupportBlockedTriangles(payload.modelId, payload.blockedTriangleIndices ?? []);
 
     const cavityMesh = resolveModelMeshEntry(
         cachedCavityMeshes,

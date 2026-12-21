@@ -20,6 +20,7 @@ import {
     reinforceOverloadedFrameMembers,
     reinforcementDiameterCapMm,
     solveSupportFrameStress,
+    peelMomentResidual,
     type SupportFrameStressReport,
 } from '../autoSupport/supportGraphStress';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from '../autoSupport/greenMaterialCalibration';
@@ -320,6 +321,156 @@ test('3D beam frame solver reproduces exact analytical Euler-Bernoulli cantileve
     assert.ok(relStressErr < 0.005, `bending utilization matches FLc/I within 0.5% (got ${report.maxMemberUtilizationPct.toFixed(2)}% vs ${expectedUtilPct.toFixed(2)}%)`);
 });
 
+test('frame report marks members not evaluated above the node cap and on an iteration-limit exit while keeping tip capacity', () => {
+    const profile: RepresentativeLayerProfile = {
+        layers: [{ zMm: 10, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
+        peakAreaMm2: 20,
+        sampledPlaneCount: 1,
+    };
+    const chainGraph = {
+        nodes: [
+            { id: 'n0', pos: { x: 0, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 'n1', pos: { x: 0, y: 0, z: 5 }, kind: 'joint' as const, fixed: false },
+            {
+                id: 'n2',
+                pos: { x: 0, y: 0, z: 10 },
+                kind: 'tip' as const,
+                fixed: false,
+                entityId: 't1',
+                entityKind: 'trunk' as const,
+                tipContactDiameterMm: 0.28,
+            },
+        ],
+        members: [
+            { id: 'm0', entityId: 't1', entityKind: 'trunk' as const, nodeA: 0, nodeB: 1, lengthMm: 5, diameterMm: 1, angleFromVerticalDeg: 0 },
+            { id: 'm1', entityId: 't1', entityKind: 'trunk' as const, nodeA: 1, nodeB: 2, lengthMm: 5, diameterMm: 1, angleFromVerticalDeg: 0 },
+        ],
+        rootCount: 1,
+        tipCount: 1,
+        braceCount: 0,
+    };
+
+    const notConverged = solveSupportFrameStress(chainGraph, profile, { maxCgIterations: 1 });
+    assert.equal(notConverged.solverMode, 'frame3d');
+    assert.equal(notConverged.memberEvaluation, 'not-converged', 'iteration-limit exit is flagged, not reported as safe');
+    assert.equal(notConverged.maxMemberUtilizationPct, 0);
+    assert.equal(notConverged.overloadedMembers, 0);
+    assert.ok(notConverged.maxTipUtilizationPct > 0, 'tip capacity comes from the rigid-body split and stays valid');
+    assert.ok(
+        notConverged.memberSegments.every((segment) => segment.utilizationPct === 0),
+        'member segments are not given bogus numbers from an unconverged solve',
+    );
+
+    const converged = solveSupportFrameStress(chainGraph, profile);
+    assert.equal(converged.memberEvaluation, 'evaluated');
+    assert.ok(converged.maxMemberUtilizationPct > 0, 'a converged solve reports member utilization');
+
+    // 1 fixed root + 8001 free nodes exceeds the 8000-node frame-solve cap.
+    const nodeCount = 8002;
+    const nodes = Array.from({ length: nodeCount }, (_, index) => (
+        index === 0
+            ? { id: 'n-0', pos: { x: 0, y: 0, z: 0 }, kind: 'root' as const, fixed: true }
+            : index === nodeCount - 1
+                ? {
+                    id: `n-${index}`,
+                    pos: { x: 0, y: 0, z: 10 },
+                    kind: 'tip' as const,
+                    fixed: false,
+                    entityId: 't-big',
+                    entityKind: 'trunk' as const,
+                    tipContactDiameterMm: 0.28,
+                }
+                : { id: `n-${index}`, pos: { x: 0, y: 0, z: 0 }, kind: 'joint' as const, fixed: false }
+    ));
+    const members = Array.from({ length: nodeCount - 1 }, (_, index) => ({
+        id: `m-${index}`,
+        entityId: 't-big',
+        entityKind: 'trunk' as const,
+        nodeA: index,
+        nodeB: index + 1,
+        lengthMm: 1,
+        diameterMm: 1,
+        angleFromVerticalDeg: 0,
+    }));
+    const bigReport = solveSupportFrameStress(
+        { nodes, members, rootCount: 1, tipCount: 1, braceCount: 0 },
+        profile,
+    );
+    assert.equal(bigReport.solverMode, 'rigidBodyOnly');
+    assert.equal(bigReport.memberEvaluation, 'rigid-body-only');
+    assert.equal(bigReport.maxMemberUtilizationPct, 0);
+    assert.equal(bigReport.overloadedMembers, 0);
+    assert.ok(bigReport.maxTipUtilizationPct > 0, 'tip utilization is still evaluated in rigid-body mode');
+});
+
+test('peel moment residual flags an off-hull centre of pressure and closes for a centred load', () => {
+    const corners = [
+        { x: 0, y: 0, contactDiameterMm: 0.3 },
+        { x: 10, y: 0, contactDiameterMm: 0.3 },
+        { x: 10, y: 10, contactDiameterMm: 0.3 },
+        { x: 0, y: 10, contactDiameterMm: 0.3 },
+    ];
+    const offLoads = distributeRigidBodyPeelLoads(corners, 10, 12, 12);
+    const offResidual = peelMomentResidual(corners, offLoads, 10, 12, 12);
+    assert.ok(Math.abs(offResidual.residualForceN) < 1e-9, 'the split still sums to the applied force');
+    assert.ok(
+        offResidual.momentResidualNmm >= Math.hypot(20, 20) - 1e-6,
+        `a 10N load at (12,12) on a 10x10 square cannot close: residual ${offResidual.momentResidualNmm} N·mm`,
+    );
+
+    const centerLoads = distributeRigidBodyPeelLoads(corners, 10, 5, 5);
+    const centerResidual = peelMomentResidual(corners, centerLoads, 10, 5, 5);
+    assert.ok(centerResidual.momentResidualNmm < 1e-9, 'the symmetric centre load closes both moments');
+
+    const pointField = (x: number, y: number) => ({
+        minX: x - 0.5,
+        minY: y - 0.5,
+        cellMm: 1,
+        nx: 1,
+        ny: 1,
+        pressure: Float32Array.of(1),
+        peakPressureMm2: 1,
+        meanPressureMm2: 1,
+        integratedForceMm4: 1,
+        maskAreaMm2: 1,
+    });
+    const graph = {
+        nodes: corners.map((corner, index) => ({
+            id: `n-${index}`,
+            pos: { x: corner.x, y: corner.y, z: 9 },
+            kind: 'tip' as const,
+            fixed: false,
+            entityId: `t-${index}`,
+            entityKind: 'leaf' as const,
+            tipContactDiameterMm: 0.3,
+        })),
+        members: [],
+        rootCount: 0,
+        tipCount: 4,
+        braceCount: 0,
+    };
+    const profileFor = (x: number, y: number): RepresentativeLayerProfile => ({
+        layers: [{
+            zMm: 10,
+            areaMm2: 100,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: pointField(x, y),
+        }],
+        peakAreaMm2: 100,
+        sampledPlaneCount: 1,
+    });
+
+    const unbalanced = solveSupportFrameStress(graph, profileFor(12, 12));
+    assert.equal(unbalanced.peelMomentsBalanced, false);
+    assert.ok(unbalanced.maxPeelMomentResidualNmm > 1, `reports residual ${unbalanced.maxPeelMomentResidualNmm} N·mm`);
+    assert.equal(unbalanced.worstPeelMomentResidualZMm, 10);
+
+    const balanced = solveSupportFrameStress(graph, profileFor(5, 5));
+    assert.equal(balanced.peelMomentsBalanced, true);
+    assert.ok(balanced.maxPeelMomentResidualNmm < 1e-6);
+});
+
 test('3D beam frame solver quantifies bracing stiffness reduction under lateral peel load', () => {
     const makePair = (braced: boolean): SupportState => ({
         ...createEmptySupportCollections(),
@@ -603,6 +754,8 @@ test('reinforceOverloadedFrameMembers falls back to smaller clearance-safe step 
         layersEvaluated: 1, peakLayerZMm: 14, peakLayerPeelForceN: 1,
         maxTipUtilizationPct: 50, overloadedTips: 0,
         maxMemberUtilizationPct: 220, overloadedMembers: 1,
+        memberEvaluation: 'evaluated',
+        maxPeelMomentResidualNmm: 0, worstPeelMomentResidualZMm: 0, peelMomentsBalanced: true,
         maxTipDeflectionMm: 0.2, maxTipRockingMm: 0.08, solverMode: 'frame3d',
         hotspots: [], layerProfile: [],
         memberSegments: [

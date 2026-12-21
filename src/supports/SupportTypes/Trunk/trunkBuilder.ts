@@ -206,7 +206,7 @@ function buildTipProfile(
         contactDiameterMm: overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
         bodyDiameterMm: overrides?.tipBodyDiameterMm ?? settings.tip.bodyDiameterMm,
         lengthMm: overrides?.tipLengthMm ?? settings.tip.lengthMm,
-        penetrationMm: settings.tip.penetrationMm,
+        penetrationMm: overrides?.tipPenetrationMm ?? settings.tip.penetrationMm,
         diskThicknessMm: settings.tip.diskThicknessMm ?? 0.1,
         maxStandoffMm: settings.tip.maxStandoffMm ?? 1.5,
         standoffAngleThreshold: settings.tip.standoffAngleThreshold ?? (Math.PI / 4),
@@ -228,6 +228,7 @@ export interface TrunkBuildInput {
         tipContactDiameterMm?: number;
         tipBodyDiameterMm?: number;
         tipLengthMm?: number;
+        tipPenetrationMm?: number;
         tipDiskLengthOverrideMm?: number;
     };
     /** Small islands (voxel/minima <5mm² or z<15) bypass SDF — true straight, no central joint */

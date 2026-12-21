@@ -43,7 +43,7 @@ import {
 } from './scanCache';
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
 import { getSnapshot } from '@/supports/state';
-import { getSettings, getSettingsSnapshot, subscribeToSettings } from '@/supports/Settings/state';
+import { getSettingsSnapshot, subscribeToSettings } from '@/supports/Settings/state';
 import { selectIslandsForPlacement } from '@/supports/autoSupport/settings';
 import { extractSlenderProtrusionPaintTriangles } from '@/supports/autoSupport/slenderStabilizer';
 import { cellKey } from './spatialHashGrid2D';
@@ -822,6 +822,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     });
   }, [geom, transform]);
 
+  const autoSupportSettings = useSyncExternalStore(
+    subscribeToSettings,
+    () => getSettingsSnapshot().autoSupport,
+    () => getSettingsSnapshot().autoSupport,
+  );
+  const overhangSelfSupportAngleDeg = autoSupportSettings.overhangSelfSupportAngleDeg
+    ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
+
   // The scan result is world-space and produced under these settings, so the
   // key carries the pose and every input that changes the answer. The import
   // prefetch builds the same key, which is how its result is found here.
@@ -830,14 +838,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     sourcePath,
     geometryUuid: geom?.geometry.uuid,
     transform,
-    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
+    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft, overhangSelfSupportAngleDeg },
   });
   const physicsKey = islandScanPhysicsKey({
     modelId,
     sourcePath,
     geometryUuid: geom?.geometry.uuid,
     transform,
-    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
+    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft, overhangSelfSupportAngleDeg },
   });
 
 
@@ -972,8 +980,6 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
       let usedNative = false;
       let mappedOverhangs: DetectedIsland[] = [];
-      const overhangSelfSupportAngleDeg = getSettings().autoSupport?.overhangSelfSupportAngleDeg
-        ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
 
       // Primary Native Path: stage pre-TRS local soup + matrix/center so Rust welds
       // in pose-invariant local space before transforming.
@@ -1219,7 +1225,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
       }
     });
-  }, [geom, transform, modelId, sourcePath, cacheKey, commitCombinedResult, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft]);
+  }, [geom, transform, modelId, sourcePath, cacheKey, commitCombinedResult, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft, overhangSelfSupportAngleDeg]);
 
   // Pure Stage A minAreaMm2 filter over the unfiltered voxelIslands cache.
   const areaFilteredVoxelIslands = useMemo(
@@ -1451,12 +1457,6 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     }
     return merged;
   }, [voxelOnlyPucks, minimaOnlyPucks, intersectionPucks]);
-
-  const autoSupportSettings = useSyncExternalStore(
-    subscribeToSettings,
-    () => getSettingsSnapshot().autoSupport,
-    () => getSettingsSnapshot().autoSupport,
-  );
 
   // Stage-B-suppressed island IDs for non-destructive 0.40x alpha dimming in
   // the 3D overlay. Detached starts and effectively supported islands are never

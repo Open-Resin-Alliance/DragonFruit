@@ -54,3 +54,30 @@ const [trusted] = remapOverhangTriangleIds(
   { idsIndexGeometry: true },
 );
 assert.equal(trusted, reordered, 'a staged scan skips the map entirely');
+
+// Most centroids unmappable (reordered + wrong ids): never reuse the raw scan
+// ids, or the placement sampler would filter hits to unrelated faces.
+const unmappable: OverhangRegion = {
+  ...region,
+  triangleIds: [0, 1],
+  triangleCentroids: [[99, 99, 99], [98, 98, 98]],
+};
+const [dropped] = remapOverhangTriangleIds(
+  [unmappable],
+  geometry,
+  { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+);
+assert.deepEqual(dropped.triangleIds, [], 'unverified ids are dropped for the footprint fallback');
+
+// Partial resolution also cannot describe the whole region, so it falls back.
+const partiallyMappable: OverhangRegion = {
+  ...region,
+  triangleIds: [0, 1],
+  triangleCentroids: [[-1 / 6, -1 / 6, -0.5], [99, 99, 99]],
+};
+const [partial] = remapOverhangTriangleIds(
+  [partiallyMappable],
+  geometry,
+  { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+);
+assert.deepEqual(partial.triangleIds, [], 'a partial remap falls back instead of shading a subset');

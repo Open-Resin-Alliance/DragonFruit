@@ -588,7 +588,9 @@ function visitVoxelCoverage(
     radiusMm: number,
     mesh: THREE.Mesh | undefined,
     onVoxel: (vx: number, vy: number, vz: number | null, covered: boolean) => void,
+    options?: { voxelZOffsetMm?: number },
 ): void {
+    const zOffset = options?.voxelZOffsetMm ?? 0;
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return;
 
@@ -610,7 +612,7 @@ function visitVoxelCoverage(
         }
         for (let i = 0; i < voxels.count; i++) {
             const z = footprintZ(voxels, i);
-            if (z !== null && z > maxVoxelZ) maxVoxelZ = z;
+            if (z !== null && z + zOffset > maxVoxelZ) maxVoxelZ = z + zOffset;
         }
     }
     const checkMesh = Boolean(mesh && maxVoxelZ - minTipZ > 0.5);
@@ -696,6 +698,7 @@ function visitVoxelCoverage(
             vx = footprintX(voxels, i);
             vy = footprintY(voxels, i);
             vz = footprintZ(voxels, i);
+            if (vz !== null) vz += zOffset;
             voxelFloorCached = false;
             voxelFloorZ = -Infinity;
             hit = false;
@@ -722,6 +725,7 @@ export function computeRegionCoverage(
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
     mesh?: THREE.Mesh,
+    options?: { voxelZOffsetMm?: number },
 ): number {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return 0;
@@ -730,7 +734,7 @@ export function computeRegionCoverage(
     let covered = 0;
     visitVoxelCoverage(region, tips, radiusMm, mesh, (_vx, _vy, _vz, isCovered) => {
         if (isCovered) covered++;
-    });
+    }, options);
     return covered / voxels.count;
 }
 

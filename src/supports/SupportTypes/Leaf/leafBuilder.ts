@@ -18,6 +18,9 @@ export interface LeafBuildInput {
     hostDiameterMm: number;
     /** Auto-support tier tip contact — absent for manual placement. */
     tipContactDiameterMm?: number;
+    /** Auto-support band tip profile; absent for manual placement. */
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
     mesh?: THREE.Mesh;
     capAnchor?: LeafCapAnchor;
 }
@@ -76,14 +79,16 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
         tipContactDiameterMm: input.tipContactDiameterMm !== undefined ? tipContactDiameterMm : undefined,
         tipBodyDiameterMm: input.hostDiameterMm,
+        tipLengthMm: input.tipLengthMm,
+        tipPenetrationMm: input.tipPenetrationMm,
     }));
 
     const baseProfile: SupportTipProfile = {
         type: 'disk',
         contactDiameterMm: tipContactDiameterMm,
         bodyDiameterMm: hostDiameterMm,
-        lengthMm: settings.tip.lengthMm,
-        penetrationMm: settings.tip.penetrationMm,
+        lengthMm: input.tipLengthMm ?? settings.tip.lengthMm,
+        penetrationMm: input.tipPenetrationMm ?? settings.tip.penetrationMm,
         diskThicknessMm: 0.1,
         maxStandoffMm: 1.5,
         standoffAngleThreshold: Math.PI / 4,

@@ -67,6 +67,25 @@ test('islandScanPhysicsKey is invariant under XY translation and Z yaw, but sens
   assert.notEqual(k0, kScaled);
 });
 
+test('both cache keys change when the overhang self-support angle changes', () => {
+  const shallow = { ...baseSettings, overhangSelfSupportAngleDeg: 45 };
+  const steep = { ...baseSettings, overhangSelfSupportAngleDeg: 40 };
+  const keyArgs = { modelId: 'm-angle', geometryUuid: 'g-angle', transform: baseTransform };
+
+  assert.notEqual(
+    islandScanCacheKey({ ...keyArgs, settings: shallow }),
+    islandScanCacheKey({ ...keyArgs, settings: steep }),
+  );
+  assert.notEqual(
+    islandScanPhysicsKey({ ...keyArgs, settings: shallow }),
+    islandScanPhysicsKey({ ...keyArgs, settings: steep }),
+  );
+  assert.equal(
+    islandScanCacheKey({ ...keyArgs, settings: shallow }),
+    islandScanCacheKey({ ...keyArgs, settings: { ...shallow } }),
+  );
+});
+
 test('rigidTransformCachedIslandScan shifts and yaw-rotates mapped islands accurately', () => {
   const island: DetectedIsland = {
     id: 'o0',

@@ -264,6 +264,7 @@ import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 import { useSceneCollectionManager, getSceneSnapshotRegistryBytes, type LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
 import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
+import { OVERHANG_SELF_SUPPORT_ANGLE_DEG } from '@/volumeAnalysis/Islands/types';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
@@ -6761,6 +6762,8 @@ export default function Home() {
           layerHeightMm: slicing.layerHeightMm,
           ...ISLAND_SCAN_DEFAULTS,
           hasRaft: getRaftSettingsForModel(model.id).bottomMode !== 'off',
+          overhangSelfSupportAngleDeg: getSupportDisplaySettings().autoSupport?.overhangSelfSupportAngleDeg
+            ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
         },
       });
     };

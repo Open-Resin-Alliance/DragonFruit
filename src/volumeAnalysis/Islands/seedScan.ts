@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
-import { getSettings } from '@/supports/Settings/state';
+
 import {
   cancelIslandScanPending,
   islandScanCacheKey,
@@ -11,7 +11,7 @@ import {
   writeCachedIslandScan,
   type IslandScanSettings,
 } from './scanCache';
-import { OVERHANG_FOOTPRINT_PX_MM, OVERHANG_SELF_SUPPORT_ANGLE_DEG } from './types';
+import { OVERHANG_FOOTPRINT_PX_MM } from './types';
 import type { CombinedNativeScanResult } from './useIslands';
 
 /**
@@ -64,8 +64,7 @@ export async function prefetchIslandScanForImport(args: {
       supportBufferMm: args.settings.supportBufMm,
       connectivity: args.settings.connectivity,
       k: args.settings.minimaK,
-      overhangSelfSupportAngleDeg: getSettings().autoSupport?.overhangSelfSupportAngleDeg
-        ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
+      overhangSelfSupportAngleDeg: args.settings.overhangSelfSupportAngleDeg,
       overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
       hasRaft: args.settings.hasRaft,
     });

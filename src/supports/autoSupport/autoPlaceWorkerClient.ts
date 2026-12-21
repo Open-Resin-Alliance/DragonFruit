@@ -12,18 +12,20 @@
 
 import type { DetectedIsland, SubVolumeBranch } from '@/volumeAnalysis/Islands/types';
 import { getSettings } from '../Settings/state';
-import { getActiveMaterialProfile } from '@/features/profiles/profileStore';
-import { getSnapshot } from '../state';
+import { getActiveMaterialProfile, getActivePrinterProfile } from '@/features/profiles/profileStore';
+import { resolvePixelPitchMm } from '@/features/slicing/sliceAntiAliasing';
+import { getSnapshot, getSupportCollectionsSnapshot } from '../state';
 import { getRaftStateSnapshot } from '../Rafts/Crenelated/RaftState';
 import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStore';
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
-import { commitAutoPlacePlan, logAutoPlaceTimings, runAutoPlace } from './autoPlace';
-import { verifyAndCloseSliceIslands } from './sliceVerification';
+import { commitAutoPlacePlan, logAutoPlaceTimings, runAutoPlace, staleAutoPlaceResult } from './autoPlace';
+import { verifyAndCloseSliceIslands, withSliceVerificationReport } from './sliceVerification';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh } from './meshStore';
 import { resolvedSizingBandsForRun } from './parameterSizing';
+import { getSupportBlockedTriangles } from './supportBlockers';
 import type { AutoSupportSettings } from './settings';
 import type { AutoPlaceResult, AutoSupportPlan } from './types';
 import type { SupportAnalysisResult } from './supportAnalysis';
@@ -78,6 +80,27 @@ const clearWorkerSessionCaches = (): void => {
     confirmedGeometryKeys.clear();
     confirmedCavityMeshKeys.clear();
     confirmedIslandsKeys.clear();
+};
+
+/** Buffers created by serializeModelMesh for this request. The renderer's
+ *  own display buffers are untouched; transfer only these fresh copies. */
+const collectPayloadTransferBuffers = (payload: AutoPlaceWorkerPayload): Transferable[] => {
+    const buffers = new Set<ArrayBuffer>();
+    const addSerialized = (mesh: SerializedModelMesh | undefined): void => {
+        if (!mesh) return;
+        const candidates = [
+            mesh.positions.buffer,
+            mesh.normals?.buffer,
+            mesh.index?.buffer,
+        ];
+        for (const buffer of candidates) {
+            if (buffer instanceof ArrayBuffer) buffers.add(buffer);
+        }
+    };
+    addSerialized(payload.mesh);
+    addSerialized(payload.cavityMesh);
+    for (const sibling of payload.siblingMeshes ?? []) addSerialized(sibling.mesh);
+    return [...buffers];
 };
 
 const extractMeshPose = (mesh: THREE.Mesh): SerializedMeshPose => {
@@ -310,6 +333,7 @@ export function buildAutoPlaceWorkerPayload(
     const encodedPrimary = encodeMeshForWorker(modelId, primaryMesh);
     const encodedCavity = encodeCavityForWorker(modelId, primaryMesh, cavityGeometry);
 
+    const blockedTriangles = getSupportBlockedTriangles(modelId);
     const registeredAutoBraceMeshes = getRegisteredMeshesForAutoBrace();
     const siblingMeshes: AutoPlaceWorkerSiblingMesh[] = [];
     for (const sibModelId of collectActiveSiblingModelIds(baseState, modelId)) {
@@ -352,6 +376,7 @@ export function buildAutoPlaceWorkerPayload(
         ...(encodedCavity.cavityMeshKey !== undefined ? { cavityMeshKey: encodedCavity.cavityMeshKey } : {}),
         ...(subVolumeBranches !== undefined ? { subVolumeBranches } : {}),
         siblingMeshes,
+        ...(blockedTriangles.size > 0 ? { blockedTriangleIndices: [...blockedTriangles] } : {}),
     };
 }
 
@@ -383,7 +408,7 @@ const requestPlan = (
         // before the worker can report anything. Put the bar up now.
         onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
         try {
-            target.postMessage({ type: 'run', requestId, payload });
+            target.postMessage({ type: 'run', requestId, payload }, collectPayloadTransferBuffers(payload));
         } catch (err) {
             clearTimeout(startupTimer);
             pending.delete(requestId);
@@ -414,7 +439,7 @@ const requestAnalysis = (
         });
         onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
         try {
-            target.postMessage({ type: 'analyze', requestId, payload });
+            target.postMessage({ type: 'analyze', requestId, payload }, collectPayloadTransferBuffers(payload));
         } catch (err) {
             clearTimeout(startupTimer);
             pending.delete(requestId);
@@ -500,6 +525,9 @@ export async function runAutoPlaceInWorker(
     beforeOverride?: SupportState,
     subVolumeBranches?: SubVolumeBranch[],
 ): Promise<AutoPlaceResult> {
+    // The planning snapshot. If any support collection changes before the plan
+    // commits (an undo, an edit, a delete), the plan describes a stale forest.
+    const plannedCollections = getSupportCollectionsSnapshot();
     const target = ensureWorker();
     const cavityPose = cavityGeometry ? getModelMesh(modelId) : null;
     const cavityMesh = cavityGeometry && cavityPose
@@ -528,6 +556,10 @@ export async function runAutoPlaceInWorker(
             'Later runs this session go straight to in-process.',
             error,
         );
+        if (getSupportCollectionsSnapshot() !== plannedCollections) {
+            console.warn('[AutoSupport] Discarding the auto-support fallback: the support state changed while the worker ran.');
+            return staleAutoPlaceResult();
+        }
         return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa, subVolumeBranches);
     }
 
@@ -540,15 +572,33 @@ export async function runAutoPlaceInWorker(
         const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
         if (verifyMesh) {
             try {
+                const pitch = resolvePixelPitchMm(getActivePrinterProfile());
                 const verified = await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
                     layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
+                    // The scanner's grid is square; use the finer axis so an
+                    // anisotropic printer does not miss a narrow residual.
+                    pxMm: Math.max(0.02, Math.min(pitch.x, pitch.y)),
                     settingsOverride,
                 });
                 plan = verified.plan;
             } catch (error) {
+                // The planner's own numbers are still valid, but the slice cross-check
+                // did not run; say so instead of omitting the verification outcome.
+                plan = withSliceVerificationReport(plan, {
+                    verified: false,
+                    passes: 0,
+                    residualCount: 0,
+                    closedCount: 0,
+                    unresolvedCount: 0,
+                });
                 console.warn('[AutoSupport] Slice verification pass skipped (non-fatal):', error);
             }
         }
+    }
+
+    if (getSupportCollectionsSnapshot() !== plannedCollections) {
+        console.warn('[AutoSupport] Discarding the auto-support plan: the support state changed while it ran.');
+        return staleAutoPlaceResult();
     }
 
     return commitAutoPlacePlan(plan, beforeOverride);

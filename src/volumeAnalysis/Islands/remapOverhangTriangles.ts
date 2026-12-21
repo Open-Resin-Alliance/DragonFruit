@@ -132,7 +132,7 @@ export function remapOverhangTriangleIds(
   // bridge that outlasts the scan it describes.
   let resolvedTotal = 0;
   let centroidTotal = 0;
-  let keptRegions = 0;
+  let unresolvedRegions = 0;
   const remappedRegions = regions.map((region) => {
     const centroids = region.triangleCentroids;
     if (!centroids || centroids.length === 0 || centroids.length !== region.triangleIds.length) {
@@ -152,17 +152,23 @@ export function remapOverhangTriangleIds(
       }
     }
     resolvedTotal += resolved;
-    if (resolved < centroids.length * 0.5) {
-      keptRegions++;
-      return region;
+    if (resolved < centroids.length) {
+      unresolvedRegions++;
+      // The scan ids index a triangle order this geometry does not share. Do
+      // not keep guessed ids: placement would filter surface hits to unrelated
+      // faces. An empty list makes callers use the deliberate footprint
+      // fallback instead.
+      return { ...region, triangleIds: [] };
     }
     return { ...region, triangleIds: remapped };
   });
-  if (process.env.NODE_ENV !== 'production' && (resolvedTotal < centroidTotal || keptRegions > 0)) {
+  if (process.env.NODE_ENV !== 'production' && (resolvedTotal < centroidTotal || unresolvedRegions > 0)) {
     console.warn(
       `[IslandsPerf] overhang remap resolved ${resolvedTotal}/${centroidTotal} triangle(s) `
       + `on geometry ${geometry.uuid}`
-      + (keptRegions > 0 ? `; ${keptRegions} region(s) kept the scan ids so the overlay still renders` : ''),
+      + (unresolvedRegions > 0
+        ? `; ${unresolvedRegions} region(s) left triangle ids empty so placement falls back to the footprint`
+        : ''),
     );
   }
   return remappedRegions;

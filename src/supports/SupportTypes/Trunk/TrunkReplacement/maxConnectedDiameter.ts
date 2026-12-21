@@ -587,7 +587,11 @@ export function computeAndApplySupportDiameterProfile(
  * per-trunk profile only touches that trunk's own segments/knots, so order
  * does not change the result.
  */
-export function computeForestDiameterProfile(snapshot: SupportState, modelId?: string): SupportState {
+export function computeForestDiameterProfile(
+    snapshot: SupportState,
+    modelId?: string,
+    options?: { preserveManual?: boolean },
+): SupportState {
     const knotsByParentShaftId = collectKnotsByParentShaftId(snapshot);
     const context: DiameterProfileContext = {
         branchesByParentKnotId: collectBranchesByParentKnotId(snapshot),
@@ -601,6 +605,7 @@ export function computeForestDiameterProfile(snapshot: SupportState, modelId?: s
     for (const trunkId of Object.keys(snapshot.trunks)) {
         const trunk = snapshot.trunks[trunkId];
         if (modelId !== undefined && trunk?.modelId !== modelId) continue;
+        if (options?.preserveManual && !trunk?.generatedBy) continue;
 
         // A bare pillar carries no attachment load, so there is no stepwise
         // profile to write: re-deriving it from its own contact demand only

@@ -129,9 +129,14 @@ export function planStressActions(
     const includeConeMembers = options.includeConeMembers === true;
     const maxActions = Math.max(1, options.maxActions ?? 12);
     const actions: StressAction[] = [];
+    const membersEvaluated = report.memberEvaluation === 'evaluated';
     const hasOverload = report.overloadedTips > 0
-        || report.overloadedMembers > 0
-        || report.hotspots.some((h) => (h.kind === 'tip' ? h.utilizationPct > 100 : h.utilizationPct > memberTargetPct));
+        || (membersEvaluated && report.overloadedMembers > 0)
+        || report.hotspots.some((h) => (
+            h.kind === 'tip'
+                ? h.utilizationPct > 100
+                : membersEvaluated && h.utilizationPct > memberTargetPct
+        ));
 
     if (report.rockingPair && report.maxTipRockingMm > rockingLimitMm
         && (!rockingRequiresOverload || hasOverload)) {
@@ -148,6 +153,7 @@ export function planStressActions(
     }
 
     for (const hotspot of report.hotspots) {
+        if (!membersEvaluated && hotspot.kind === 'member') continue;
         if (hotspot.utilizationPct <= memberTargetPct) continue;
         if (!includeConeMembers && hotspot.kind === 'member' && hotspot.role === 'cone') continue;
         const action = actionForMember(hotspot, trunkBracePct);

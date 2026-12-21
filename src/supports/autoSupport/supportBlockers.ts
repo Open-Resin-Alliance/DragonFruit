@@ -232,6 +232,21 @@ const _contactDirection = new THREE.Vector3(0, 0, 1);
  * same underside the generator would attach to. Empty mask → false with no
  * raycast, so unpainted models pay nothing.
  */
+export function isSupportBlockedContactPoint(
+    modelId: string,
+    mesh: THREE.Mesh | undefined,
+    x: number,
+    y: number,
+    z: number,
+    knownFaceIndex?: number | null,
+): boolean {
+    if (getSupportBlockedCount(modelId) === 0) return false;
+    // A painted model with no mesh to resolve the face cannot prove the
+    // contact is outside the mask, so it is excluded rather than guessed.
+    if (!mesh) return true;
+    return isSupportBlockedContact(modelId, mesh, x, y, z, knownFaceIndex);
+}
+
 export function isSupportBlockedContact(
     modelId: string,
     mesh: THREE.Mesh,

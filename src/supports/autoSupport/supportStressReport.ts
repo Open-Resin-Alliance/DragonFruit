@@ -17,6 +17,7 @@ export type SupportStressPrimaryIssue =
     | 'unanalyzed'
     | 'notScanned'
     | 'floatingUnsupported'
+    | 'unbalancedPeelMoment'
     | 'overloadedSupports'
     | 'uncoveredOverhangs'
     | 'unsupportedIslands'
@@ -72,6 +73,18 @@ export function isElasticRockingSummary(summary: SupportStressSummary): boolean 
     return summary.level === 'ready';
 }
 
+/** One phrase for member utilization that never prints a skipped/failed solve as 0%. */
+export function describeMemberEvaluation(
+    frame: Pick<SupportFrameStressReport, 'memberEvaluation' | 'maxMemberUtilizationPct' | 'overloadedMembers'>,
+): string {
+    if (frame.memberEvaluation === 'evaluated') {
+        return `member max ${frame.maxMemberUtilizationPct.toFixed(0)}% (${frame.overloadedMembers} over)`;
+    }
+    return frame.memberEvaluation === 'rigid-body-only'
+        ? 'member max not evaluated (rigid-body-only: graph above frame-solve cap)'
+        : 'member max not evaluated (solver hit iteration limit)';
+}
+
 /**
  * Distill structural frame stress, live printability coverage, and pose topple
  * risk into one ordered overall verdict for both UI banners and text reports.
@@ -80,12 +93,22 @@ export const UTILIZATION_WARN_THRESHOLD_PCT = 85;
 
 export function summarizeSupportStress(input: SupportStressReportInput): SupportStressSummary {
     const { frame, printability, topple, floatingUnsupported, hasScan } = input;
+    const membersEvaluated = frame?.memberEvaluation === 'evaluated';
     const peakUtilizationPct = frame
-        ? Math.max(frame.maxTipUtilizationPct, frame.maxMemberUtilizationPct)
+        ? Math.max(frame.maxTipUtilizationPct, membersEvaluated ? frame.maxMemberUtilizationPct : 0)
         : 0;
     const overloadedCount = frame
-        ? frame.overloadedMembers + frame.overloadedTips
+        ? frame.overloadedTips + (membersEvaluated ? frame.overloadedMembers : 0)
         : 0;
+
+    if (frame && !frame.peelMomentsBalanced) {
+        return {
+            level: 'critical',
+            primaryIssue: 'unbalancedPeelMoment',
+            peakUtilizationPct,
+            overloadedCount,
+        };
+    }
 
     if (floatingUnsupported) {
         return {
@@ -278,6 +301,10 @@ function primaryIssueSentence(summary: SupportStressSummary, input: SupportStres
             return typeof modelMinZMm === 'number'
                 ? `Model floats ${modelMinZMm.toFixed(1)}mm above the build plate with no supports.`
                 : 'Model floats above the build plate with no supports.';
+        case 'unbalancedPeelMoment':
+            return frame
+                ? `Peel load does not close about the placed contacts: first-moment residual ${frame.maxPeelMomentResidualNmm.toFixed(1)}N·mm at Z${frame.worstPeelMomentResidualZMm.toFixed(1)}mm.`
+                : 'Peel load first moments do not balance.';
         case 'overloadedSupports':
             return `${summary.overloadedCount} overloaded support element(s); peak load reaches ${summary.peakUtilizationPct.toFixed(0)}%.`;
         case 'uncoveredOverhangs':
@@ -381,9 +408,14 @@ export function supportStressReportToText(input: SupportStressReportInput): stri
     if (frame) {
         lines.push(
             `  Support load: tip max ${frame.maxTipUtilizationPct.toFixed(0)}% (${frame.overloadedTips} over) · `
-            + `frame max ${frame.maxMemberUtilizationPct.toFixed(0)}% (${frame.overloadedMembers} over) · `
+            + `${describeMemberEvaluation(frame)} · `
             + `max leaf defl ${frame.maxTipDeflectionMm.toFixed(3)}mm`,
         );
+        if (!frame.peelMomentsBalanced) {
+            lines.push(
+                `  Peel moments: UNBALANCED — residual ${frame.maxPeelMomentResidualNmm.toFixed(2)}N·mm at Z${frame.worstPeelMomentResidualZMm.toFixed(1)}mm`,
+            );
+        }
     }
     if (topple) {
         lines.push(
@@ -467,9 +499,14 @@ export function supportStressReportToText(input: SupportStressReportInput): stri
         );
         lines.push(
             `  Utilization: tip max ${frame.maxTipUtilizationPct.toFixed(0)}% (${frame.overloadedTips} over) · `
-            + `member max ${frame.maxMemberUtilizationPct.toFixed(0)}% (${frame.overloadedMembers} over) · `
+            + `${describeMemberEvaluation(frame)} · `
             + `max leaf defl ${frame.maxTipDeflectionMm.toFixed(3)}mm`,
         );
+        if (!frame.peelMomentsBalanced) {
+            lines.push(
+                `  Peel moments: UNBALANCED — residual ${frame.maxPeelMomentResidualNmm.toFixed(2)}N·mm at Z${frame.worstPeelMomentResidualZMm.toFixed(1)}mm`,
+            );
+        }
         if (frame.hotspots.length > 0) {
             lines.push(`  Hotspots (${frame.hotspots.length}):`);
             for (const h of frame.hotspots) {

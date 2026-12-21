@@ -104,8 +104,15 @@ export function draftAddEntity(
 ): SupportState {
     const key = getSupportTypeDescriptor(typeId).location.key;
     const collection = writableCollection(draft, key);
-    if (!collection) return { ...draft, [key]: { ...draft[key], [entity.id]: { ...entity, typeId } } };
-    collection[entity.id] = { ...entity, typeId };
+    const stamped = {
+        ...entity,
+        typeId,
+        generatedBy: 'generatedBy' in entity && typeof entity.generatedBy === 'string'
+            ? entity.generatedBy
+            : 'autoSupport',
+    };
+    if (!collection) return { ...draft, [key]: { ...draft[key], [entity.id]: stamped } };
+    collection[entity.id] = stamped;
     bumpDraftVersion(draft);
     return draft;
 }

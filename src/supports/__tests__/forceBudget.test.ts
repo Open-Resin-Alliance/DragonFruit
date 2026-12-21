@@ -4,7 +4,7 @@ import * as THREE from 'three';
 
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { computeForceBudget, computeForceBudgetFromGraph, collectForceBudgetSurfaces } from '../autoSupport/forceBudget';
+import { computeCausalComponentDeficits, computeForceBudget, computeForceBudgetFromGraph, collectForceBudgetSurfaces } from '../autoSupport/forceBudget';
 import { computeLayerPeelForceAndCop, type SupportGraph } from '../autoSupport/supportGraphStress';
 import type { RepresentativeLayer, RepresentativeLayerProfile, StefanPressureField } from '../autoSupport/tractionOptimization';
 
@@ -175,6 +175,166 @@ test('graph adapter takes contact diameters and the tip entity narrowest member'
     const byEntity = new Map(report.rows.map((row) => [row.entityId, row]));
     assert.ok(Math.abs(byEntity.get('leaf-1')!.capacityN - 12 * Math.PI * 0.1 ** 2) < 1e-6);
     assert.ok(Math.abs(byEntity.get('leaf-2')!.capacityN - 12 * Math.PI * 0.14 ** 2) < 1e-6);
+});
+
+function twoPadField(): StefanPressureField {
+    const nx = 6;
+    const ny = 4;
+    const pressure = new Float32Array(nx * ny);
+    for (let row = 0; row < ny; row++) {
+        for (const column of [0, 1, 4, 5]) {
+            pressure[row * nx + column] = 1;
+        }
+    }
+    return {
+        minX: 0,
+        minY: 0,
+        cellMm: 1,
+        nx,
+        ny,
+        pressure,
+        peakPressureMm2: 1,
+        meanPressureMm2: 1,
+        integratedForceMm4: 16,
+        maskAreaMm2: 16,
+    };
+}
+
+function twoPadProfile(): RepresentativeLayerProfile {
+    return {
+        layers: [{
+            zMm: 10,
+            areaMm2: 16,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: twoPadField(),
+        }],
+        peakAreaMm2: 16,
+        sampledPlaneCount: 1,
+    };
+}
+
+function padIsland(id: string, minX: number, maxX: number): DetectedIsland {
+    const points: Array<{ x: number; y: number; z?: number }> = [];
+    for (let x = minX; x <= maxX + 1e-9; x += 0.5) {
+        for (let y = 0; y <= 4 + 1e-9; y += 0.5) {
+            points.push({ x, y, z: 10 });
+        }
+    }
+    return {
+        id,
+        source: 'overhang',
+        contact: new THREE.Vector3((minX + maxX) / 2, 2, 10),
+        baseZ: 10,
+        areaMm2: (maxX - minX) * 4,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(points),
+    };
+}
+
+function tipGraph(tips: Array<{ x: number; entityId: string }>): SupportGraph {
+    const nodes: SupportGraph['nodes'] = tips.map((tip, index) => ({
+        id: `n-${index}`,
+        pos: { x: tip.x, y: 2, z: 9 },
+        kind: 'tip',
+        fixed: false,
+        entityId: tip.entityId,
+        entityKind: 'leaf',
+        tipContactDiameterMm: 0.28,
+    }));
+    const members: SupportGraph['members'] = tips.map((tip, index) => ({
+        id: `m-${index}`,
+        entityId: tip.entityId,
+        entityKind: 'leaf',
+        nodeA: index,
+        nodeB: index,
+        lengthMm: 5,
+        diameterMm: 1,
+        angleFromVerticalDeg: 0,
+    }));
+    return { nodes, members, rootCount: 0, tipCount: tips.length, braceCount: 0 };
+}
+
+test('a disconnected pad cannot borrow load capacity from tips under another pad', () => {
+    const islands = [padIsland('pad-a', 0, 2), padIsland('pad-b', 4, 6)];
+    const profile = twoPadProfile();
+    const layerForceN = computeLayerPeelForceAndCop(profile.layers[0], 16).forceN;
+
+    const budget = computeForceBudget({
+        tips: [{ entityId: 'a', pos: { x: 1, y: 2, z: 9 }, contactDiameterMm: 0.28 }],
+        profile,
+        islands,
+        strengthMpa: 12,
+    });
+    assert.equal(budget.rows.length, 1);
+    assert.ok(Math.abs(budget.rows[0].demandN - layerForceN / 2) < 1e-6, 'tip under pad A carries only pad A');
+    assert.ok(Math.abs(budget.unattributedN - layerForceN / 2) < 1e-6, 'pad B demand is unattributed, not assigned to pad A');
+
+    const oneTip = computeCausalComponentDeficits(tipGraph([{ x: 1, entityId: 'leaf-a' }]), profile, islands, 0.1);
+    const twoTipsUnderA = computeCausalComponentDeficits(
+        tipGraph([{ x: 1, entityId: 'leaf-a' }, { x: 1.5, entityId: 'leaf-b' }]),
+        profile,
+        islands,
+        0.1,
+    );
+    const padBWithOne = oneTip.find((deficit) => deficit.copX > 3);
+    const padBWithTwo = twoTipsUnderA.find((deficit) => deficit.copX > 3);
+    const padAWithOne = oneTip.find((deficit) => deficit.copX < 3);
+    assert.ok(padAWithOne && padAWithOne.tipEntityIds.includes('leaf-a'), 'pad A collects its own tip');
+    assert.ok(padBWithOne && padBWithOne.capacityN === 0 && padBWithOne.tipEntityIds.length === 0,
+        'pad B has no capacity under pad A tips');
+    assert.ok(padBWithTwo && padBWithTwo.capacityN === 0, 'adding tips to A never gives B capacity');
+    assert.ok(
+        padBWithOne && padBWithTwo && Math.abs(padBWithTwo.deficitN - padBWithOne.deficitN) < 1e-9,
+        'adding tips to A never reduces B deficit',
+    );
+
+    const noTips = computeCausalComponentDeficits(tipGraph([]), profile, islands, 0.1);
+    assert.equal(noTips.length, 2, 'with no tips each disconnected pad is still a repair deficit');
+    assert.ok(noTips.every((deficit) => deficit.capacityN === 0 && deficit.deficitN > 0));
+});
+
+test('a connected layer still shares capacity across tips', () => {
+    const field = uniformField();
+    const connectedProfile: RepresentativeLayerProfile = {
+        layers: [{
+            zMm: 10,
+            areaMm2: 16,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: field,
+        }],
+        peakAreaMm2: 16,
+        sampledPlaneCount: 1,
+    };
+    const connectedIsland = flatIsland();
+    const layerForceN = computeLayerPeelForceAndCop(connectedProfile.layers[0], 16).forceN;
+    const budget = computeForceBudget({
+        tips: [{ entityId: 'a', pos: { x: 1, y: 2, z: 9 }, contactDiameterMm: 0.28 }],
+        profile: connectedProfile,
+        islands: [connectedIsland],
+        strengthMpa: 12,
+    });
+    assert.ok(Math.abs(budget.rows[0].demandN - layerForceN) < 1e-6, 'one connected component assigns the whole layer force');
+    assert.equal(budget.unattributedN, 0);
+
+    const one = computeCausalComponentDeficits(
+        tipGraph([{ x: 1, entityId: 'leaf-a' }]),
+        connectedProfile,
+        [connectedIsland],
+        0.1,
+    );
+    const two = computeCausalComponentDeficits(
+        tipGraph([{ x: 1, entityId: 'leaf-a' }, { x: 3, entityId: 'leaf-b' }]),
+        connectedProfile,
+        [connectedIsland],
+        0.1,
+    );
+    assert.equal(one.length, 1);
+    assert.equal(two.length, 1);
+    assert.ok(two[0].capacityN > one[0].capacityN, 'a second tip under the connected cross-section adds capacity');
+    assert.ok(two[0].deficitN < one[0].deficitN, 'and lowers the deficit');
 });
 
 test('report is deterministic and ordered worst-first', () => {

@@ -182,14 +182,42 @@ export function subscribeHoveredStressLayerZ(listener: () => void): () => void {
     };
 }
 
+const geometryViewIds = new WeakMap<object, number>();
+let nextGeometryViewId = 1;
+const geometryViewId = (view: ArrayBufferView): number => {
+    const existing = geometryViewIds.get(view);
+    if (existing !== undefined) return existing;
+    const id = nextGeometryViewId++;
+    geometryViewIds.set(view, id);
+    return id;
+};
+
+const geometryAttributeKey = (attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): string => {
+    if (!attribute) return '';
+    const version = 'version' in attribute ? attribute.version : -1;
+    const view = attribute.array;
+    return `${geometryViewId(view)}:${version}:${attribute.count}:${view.byteLength}`;
+};
+
+/** Geometry UUID alone is not identity: an in-place edit keeps the UUID. */
+const geometryContentKey = (mesh: THREE.Mesh): string => {
+    const geometry = mesh.geometry as THREE.BufferGeometry;
+    const position = geometry.getAttribute('position') as
+        | THREE.BufferAttribute
+        | THREE.InterleavedBufferAttribute
+        | undefined;
+    const index = geometry.getIndex();
+    return `${geometry.uuid}|${geometryAttributeKey(position)}|${geometryAttributeKey(index ?? undefined)}`;
+};
+
 const layerProfileCache = new WeakMap<
     THREE.Mesh,
     {
-        geometryUuid: string;
+        geometryKey: string;
         linearAndZSig: string;
         baseTx: number;
         baseTy: number;
-        cavityUuid: string;
+        cavityKey: string;
         cavityLinearAndZSig: string;
         layerHeightMm: number | undefined;
         hasGrowth: boolean;
@@ -250,15 +278,15 @@ export function getCachedRepresentativeLayers(
 ): RepresentativeLayerProfile {
     const includeGrowth = options?.includeGrowth ?? true;
     const pose = linearAndZSignature(mesh);
-    const geometryUuid = mesh.geometry?.uuid ?? '';
-    const cavityUuid = cavityMesh?.geometry?.uuid ?? '';
+    const geometryKey = geometryContentKey(mesh);
+    const cavityKey = cavityMesh ? geometryContentKey(cavityMesh) : '';
     const cavityLinearAndZSig = cavityMesh ? linearAndZSignature(cavityMesh).sig : '';
     const cached = layerProfileCache.get(mesh);
     if (
         cached
-        && cached.geometryUuid === geometryUuid
+        && cached.geometryKey === geometryKey
         && cached.linearAndZSig === pose.sig
-        && cached.cavityUuid === cavityUuid
+        && cached.cavityKey === cavityKey
         && cached.cavityLinearAndZSig === cavityLinearAndZSig
         && cached.layerHeightMm === layerHeightMm
         && (!includeGrowth || cached.hasGrowth)
@@ -272,11 +300,11 @@ export function getCachedRepresentativeLayers(
     }
     const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm, cavityMesh, includeGrowth });
     layerProfileCache.set(mesh, {
-        geometryUuid,
+        geometryKey,
         linearAndZSig: pose.sig,
         baseTx: pose.tx,
         baseTy: pose.ty,
-        cavityUuid,
+        cavityKey,
         cavityLinearAndZSig,
         layerHeightMm,
         hasGrowth: includeGrowth,

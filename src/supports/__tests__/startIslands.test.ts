@@ -87,6 +87,24 @@ import { createDefaultSettings } from '../Settings/types';
 import { getSettings, setSettings } from '../Settings/state';
 import { resetKickstandsInState, resetStore } from '../state';
 
+test('start assessment accepts a surface-snapped contact only on the actual birth face', () => {
+    const start = detachedIsland('snap-start', 0, 0, 1, 1, 10);
+    const tips = [{ x: -0.25, y: 0, z: 10.4 }, { x: 0.25, y: 0, z: 10.4 }];
+
+    const snappedMesh = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 1).translate(0, 0, 10.9));
+    snappedMesh.updateMatrixWorld(true);
+    const snapped = assessStartSupport(start, tips, snappedMesh);
+    assert.equal(snapped.contacts, 2, 'tips snapped onto the real birth face count');
+    assert.ok(snapped.coverage >= startRecipeForArea(start.areaMm2!).coverageTarget - 1e-9);
+    assert.equal(snapped.pancakeRisk, false);
+
+    const lowerMesh = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 1).translate(0, 0, 10.5));
+    lowerMesh.updateMatrixWorld(true);
+    const floating = assessStartSupport(start, tips, lowerMesh);
+    assert.equal(floating.contacts, 0, 'tips floating above the birth face do not count');
+    assert.equal(floating.pancakeRisk, true);
+});
+
 function detachedIsland(
     id: string,
     cx: number,

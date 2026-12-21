@@ -96,6 +96,33 @@ test('a candidate pair whose contacts cannot reach the survivor rolls back', () 
     assert.ok(result.refusals.noHost, `refusal tallied (${JSON.stringify(result.refusals)})`);
 });
 
+test('a victim with a hosted brace is kept so the brace never dangles', () => {
+    const s = snapshot(2);
+    s.braces = {
+        brB: {
+            id: 'brB',
+            modelId: 'm',
+            startKnotId: 'kB',
+            endKnotId: 'kB',
+            profile: { diameter: 0.6 },
+        } as never,
+    };
+    const result = mergeNearbyTrunkRoots(s, 'm', OPTIONS);
+    assert.equal(result.merged, 0, 'the merge is vetoed');
+    assert.equal(result.refusals.hostedDependency, 1, 'the veto is tallied');
+    assert.ok(result.draft.trunks.A && result.draft.trunks.B, 'both trunks remain');
+    assert.ok(result.draft.knots.kB, 'the brace host knot remains');
+    assert.ok(result.draft.braces.brB, 'the brace remains attached');
+    assert.ok(result.draft.leaves.lB, 'the victim member remains');
+});
+
+test('preserveManual protects hand-authored trunks from merging', () => {
+    const result = mergeNearbyTrunkRoots(snapshot(2), 'm', { ...OPTIONS, preserveManual: true });
+    assert.equal(result.merged, 0);
+    assert.equal(result.refusals.manualOwned, 1);
+    assert.ok(result.draft.trunks.A && result.draft.trunks.B, 'both untagged trunks remain');
+});
+
 test('mid-shaft proximity merges leaning trunks whose roots sit beyond ROOT_MERGE_RADIUS_MM', () => {
     const dist = ROOT_MERGE_RADIUS_MM + 1.5; // 4.5mm root spacing (> 3mm root merge radius)
     const s: SupportState = {

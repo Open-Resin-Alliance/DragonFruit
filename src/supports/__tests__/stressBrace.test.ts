@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
@@ -311,6 +312,16 @@ test('a trunk with no brace host gets a plate kickstand at a buttress angle', ()
 
     const again = buttressTrunkWithKickstand(result.draft, 'model-a', 'tA', 8);
     assert.equal(again.added, false, 'one buttress per trunk');
+});
+
+test('a stress buttress refuses an azimuth whose root-top span crosses a shelf', () => {
+    const shelf = new THREE.BoxGeometry(30, 30, 0.5).toNonIndexed();
+    shelf.translate(0, 0, 2.75);
+    const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const blocked = buttressTrunkWithKickstand(twoTrunks(), 'model-a', 'tA', 8, mesh);
+    assert.equal(blocked.added, false, 'the shelf crosses every root→first-joint span, so no buttress is accepted');
 });
 
 test('a capped-shaft strut can reach past the normal brace length', () => {

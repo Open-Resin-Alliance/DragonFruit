@@ -22,12 +22,13 @@ import {
   prepareReplaceSupports,
   handleReplaceSupportsOutcome,
   handleReplaceSupportsError,
+  autoPlaceNoopMessage,
 } from '@/components/controls/AutoSupportPanel';
 import { clearHistory, getUndoCount, undo } from '../../history/historyStore';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { commitAutoPlacePlan } from '../autoSupport/autoPlace';
-import { resetStore, getSnapshot, setSnapshot } from '../state';
-import type { SupportState } from '../types';
+import { resetStore, getSnapshot, getSupportCollectionsSnapshot, setSnapshot } from '../state';
+import type { SupportState, Trunk } from '../types';
 
 /**
  * The panel's settings dialog, mounted without a DOM.
@@ -629,6 +630,14 @@ test('MED-03[b] modelHasExistingSupports detects all support types per model', (
   assert.equal(modelHasExistingSupports(rootOnly, 'model-1'), true);
 });
 
+test('run outcome messages distinguish no-op and stale states', () => {
+  assert.equal(autoPlaceNoopMessage('placed', true), null, 'a changed run needs no notice');
+  const states = ['no-candidates', 'already-supported', 'all-deduplicated', 'disabled', 'stale'] as const;
+  const messages = states.map((status) => autoPlaceNoopMessage(status, false)?.message);
+  assert.ok(messages.every(Boolean), 'every unchanged status has a notice');
+  assert.equal(new Set(messages).size, states.length, 'each status reads differently');
+});
+
 test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and undo() restores pre-replace supports', () => {
   const disposeHandlers = registerSupportHistoryHandlers();
   try {
@@ -691,15 +700,12 @@ test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and und
     assert.equal(prep2.removedCount, 1);
     assert.equal(getUndoCount(), 0);
 
-    // simulate no islands / no changes
+    // simulate no islands / no changes: keep the existing forest instead of
+    // leaving the model stripped (no history entry needed)
     handleReplaceSupportsOutcome(prep2.replaceBefore, { changed: false } as any);
-    assert.equal(getUndoCount(), 1, 'Even when unchanged, stripping supports must push exactly 1 edit history entry');
-    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), false);
-
-    // Single undo() restores pre-replace state
-    undo();
-    assert.equal(getUndoCount(), 0);
-    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Old trunk must be restored on single undo after 0-islands/unchanged');
+    assert.equal(getUndoCount(), 0, 'an empty replacement does not record a destructive edit');
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), true);
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'pre-replace supports remain in place');
 
     // 3. Error case restores state cleanly
     clearHistory();
@@ -708,6 +714,54 @@ test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and und
     handleReplaceSupportsError(prep3.replaceBefore, new Error('placement failed'));
     assert.equal(getUndoCount(), 0, 'No history entry on error');
     assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Pre-replace supports restored on error');
+  } finally {
+    disposeHandlers();
+  }
+});
+
+test('Replace rollback preserves a newer edit made while the run was in flight', () => {
+  const disposeHandlers = registerSupportHistoryHandlers();
+  try {
+    clearHistory();
+    resetStore();
+
+    const preExisting: Trunk = {
+      id: 'pre-existing-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      rootId: 'root-x',
+      segments: [],
+    };
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [preExisting.id]: preExisting },
+    });
+
+    const prep = prepareReplaceSupports('model-1');
+    const postClearCollections = getSupportCollectionsSnapshot();
+
+    // A newer edit lands before the failed run's rollback.
+    const newerEdit: Trunk = {
+      id: 'newer-edit-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      rootId: 'root-y',
+      segments: [],
+    };
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [newerEdit.id]: newerEdit },
+    });
+
+    handleReplaceSupportsError(prep.replaceBefore, new Error('placement failed'), postClearCollections);
+
+    assert.ok(getSnapshot().trunks[newerEdit.id], 'the intervening edit is preserved');
+    assert.equal(
+      getSnapshot().trunks[preExisting.id],
+      undefined,
+      'the stale rollback did not overwrite the newer state',
+    );
+    assert.equal(getUndoCount(), 0, 'no history entry was pushed');
   } finally {
     disposeHandlers();
   }

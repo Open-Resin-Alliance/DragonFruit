@@ -507,6 +507,9 @@ export interface BranchBuildInput {
      *  auto-support tier, not the active trunk preset. */
     shaftDiameterMm?: number;
     tipContactDiameterMm?: number;
+    /** Auto-support band tip profile; absent for manual placement. */
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
     rootsDiameterMm?: number;
     /** Settings band to size from. Defaults to the live global settings, which is
      *  what a fresh placement wants. Rebuilding an existing branch passes that
@@ -542,6 +545,8 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
         shaftDiameterMm: input.shaftDiameterMm,
         tipContactDiameterMm: input.tipContactDiameterMm,
+        tipLengthMm: input.tipLengthMm,
+        tipPenetrationMm: input.tipPenetrationMm,
         rootsDiameterMm: input.rootsDiameterMm,
     }));
     const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
@@ -558,8 +563,8 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         type: 'disk',
         contactDiameterMm: input.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
         bodyDiameterMm: settings.tip.bodyDiameterMm,
-        lengthMm: settings.tip.lengthMm,
-        penetrationMm: settings.tip.penetrationMm,
+        lengthMm: input.tipLengthMm ?? settings.tip.lengthMm,
+        penetrationMm: input.tipPenetrationMm ?? settings.tip.penetrationMm,
         diskThicknessMm: 0.1,
         maxStandoffMm: 1.5,
         standoffAngleThreshold: Math.PI / 4,

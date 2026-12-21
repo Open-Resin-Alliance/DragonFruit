@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { putNativeSoup, dropNativeMeshes } from '@/utils/nativeMeshStore';
-import { loadTauriCore } from '@/utils/tauriMeshBridge';
+import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands } from './autoPlace';
 import type { AutoSupportSettings } from './settings';
@@ -30,10 +30,15 @@ export interface SliceVerificationOptions {
 
 export interface SliceVerificationOutcome {
     plan: AutoSupportPlan;
+    /** Number of scanner passes, including the final read-only scan. */
     passes: number;
+    /** Residual detached starts from the last scan (the final geometry when `verified`). */
     residualCount: number;
     closedCount: number;
+    /** Residual detached starts from the last scan, not placement leftovers. */
     unresolved: DetectedIsland[];
+    /** True when the reported residuals were measured on the final geometry. */
+    verified: boolean;
 }
 
 const LOG_PREFIX = '[AutoSupport]';
@@ -123,21 +128,77 @@ export function mapResidualToDetectedIsland(raw: NativeResidualVoxelIsland): Det
     };
 }
 
+function attachSliceVerification(
+    analytics: AutoSupportPlan['analytics'],
+    summary: NonNullable<ForestReport['sliceVerification']>,
+): AutoSupportPlan['analytics'] {
+    if (!analytics.forestReport) return analytics;
+    return {
+        ...analytics,
+        forestReport: {
+            ...analytics.forestReport,
+            sliceVerification: summary,
+        },
+    };
+}
+
+const UNVERIFIED_SUMMARY: NonNullable<ForestReport['sliceVerification']> = {
+    verified: false,
+    passes: 0,
+    residualCount: 0,
+    closedCount: 0,
+    unresolvedCount: 0,
+};
+
 export function withSliceVerificationReport(
     plan: AutoSupportPlan,
     summary: NonNullable<ForestReport['sliceVerification']>,
 ): AutoSupportPlan {
-    if (!plan.analytics.forestReport) return plan;
+    const resultAnalytics = plan.result.analytics
+        ? attachSliceVerification(plan.result.analytics, summary)
+        : undefined;
     return {
         ...plan,
-        analytics: {
-            ...plan.analytics,
-            forestReport: {
-                ...plan.analytics.forestReport,
-                sliceVerification: summary,
-            },
-        },
+        analytics: attachSliceVerification(plan.analytics, summary),
+        result: resultAnalytics
+            ? { ...plan.result, analytics: resultAnalytics }
+            : plan.result,
     };
+}
+
+async function scanSliceResiduals(
+    core: TauriCoreModule,
+    modelSoup: Float32Array,
+    support: SupportState,
+    modelId: string,
+    layerHeightMm: number,
+    pxMm: number,
+    supportBufferMm: number | undefined,
+): Promise<NativeResidualVoxelIsland[]> {
+    const supportSoup = buildSupportTriangleSoup(support, modelId);
+    let modelMeshId: string | null = null;
+    let supportMeshId: string | null = null;
+    try {
+        modelMeshId = await putNativeSoup(core, modelSoup);
+        if (supportSoup.length >= 9) {
+            supportMeshId = await putNativeSoup(core, supportSoup);
+        }
+        return await core.invoke<NativeResidualVoxelIsland[]>(
+            'verify_supports_slice_islands',
+            {
+                modelMeshId,
+                supportMeshId,
+                layerHeightMm,
+                pxMm,
+                supportBufferMm: supportBufferMm ?? null,
+            },
+        );
+    } finally {
+        const toDrop = [modelMeshId, supportMeshId].filter((id): id is string => id !== null);
+        if (toDrop.length > 0) {
+            await dropNativeMeshes(core, toDrop).catch(() => undefined);
+        }
+    }
 }
 
 /**
@@ -153,7 +214,14 @@ export async function verifyAndCloseSliceIslands(
 ): Promise<SliceVerificationOutcome> {
     const core = await loadTauriCore();
     if (!core || typeof core.invoke !== 'function') {
-        return { plan: initialPlan, passes: 0, residualCount: 0, closedCount: 0, unresolved: [] };
+        return {
+            plan: withSliceVerificationReport(initialPlan, UNVERIFIED_SUMMARY),
+            passes: 0,
+            residualCount: 0,
+            closedCount: 0,
+            unresolved: [],
+            verified: false,
+        };
     }
 
     const layerHeightMm = Math.max(0.01, options?.layerHeightMm ?? 0.05);
@@ -161,51 +229,44 @@ export async function verifyAndCloseSliceIslands(
     const maxPasses = Math.max(1, options?.maxPasses ?? 2);
     const modelSoup = buildWorldMeshTriangleSoup(mesh);
     if (modelSoup.length === 0) {
-        return { plan: initialPlan, passes: 0, residualCount: 0, closedCount: 0, unresolved: [] };
+        return {
+            plan: withSliceVerificationReport(initialPlan, UNVERIFIED_SUMMARY),
+            passes: 0,
+            residualCount: 0,
+            closedCount: 0,
+            unresolved: [],
+            verified: false,
+        };
     }
+    const supportBufferMm = options?.supportBufferMm;
 
     let plan = initialPlan;
     let passes = 0;
     let totalClosed = 0;
-    let lastResidualCount = 0;
-    let lastUnresolved: DetectedIsland[] = [];
+    let residualCount = 0;
+    let unresolved: DetectedIsland[] = [];
+    let verified = false;
 
     for (let pass = 0; pass < maxPasses; pass++) {
-        const supportSoup = buildSupportTriangleSoup(plan.support, modelId);
-        let modelMeshId: string | null = null;
-        let supportMeshId: string | null = null;
-        let residualsRaw: NativeResidualVoxelIsland[];
-
-        try {
-            modelMeshId = await putNativeSoup(core, modelSoup);
-            if (supportSoup.length >= 9) {
-                supportMeshId = await putNativeSoup(core, supportSoup);
-            }
-            residualsRaw = await core.invoke<NativeResidualVoxelIsland[]>(
-                'verify_supports_slice_islands',
-                {
-                    modelMeshId,
-                    supportMeshId,
-                    layerHeightMm,
-                    pxMm,
-                    supportBufferMm: options?.supportBufferMm ?? null,
-                },
-            );
-        } finally {
-            const toDrop = [modelMeshId, supportMeshId].filter((id): id is string => id !== null);
-            if (toDrop.length > 0) {
-                await dropNativeMeshes(core, toDrop).catch(() => undefined);
-            }
-        }
-
+        const residualsRaw = await scanSliceResiduals(
+            core,
+            modelSoup,
+            plan.support,
+            modelId,
+            layerHeightMm,
+            pxMm,
+            supportBufferMm,
+        );
         passes++;
-        lastResidualCount = residualsRaw.length;
+        residualCount = residualsRaw.length;
         if (residualsRaw.length === 0) {
-            lastUnresolved = [];
+            unresolved = [];
+            verified = true;
             break;
         }
 
         const residualIslands = residualsRaw.map(mapResidualToDetectedIsland);
+        unresolved = residualIslands;
         const closed = closeResidualSliceIslands(
             plan,
             residualIslands,
@@ -213,31 +274,70 @@ export async function verifyAndCloseSliceIslands(
             mesh,
             options?.settingsOverride,
         );
-        plan = closed.plan;
         totalClosed += closed.placed;
-        lastUnresolved = closed.unresolved;
         console.log(
             LOG_PREFIX,
             `Slice verify pass ${pass}: ${residualIslands.length} residual detached island(s) → `
             + `closed ${closed.placed} (${closed.unresolved.length} unresolved)`,
         );
-        if (closed.placed === 0) break;
+        if (closed.placed === 0) {
+            // The geometry did not change after this scan, so its residuals stand.
+            verified = true;
+            break;
+        }
+        plan = closed.plan;
+
+        // A repair changed the geometry, so the next pass re-measures it. On the
+        // last allowed pass, run one read-only scan instead of trusting placement.
+        if (pass === maxPasses - 1) {
+            try {
+                const finalRaw = await scanSliceResiduals(
+                    core,
+                    modelSoup,
+                    plan.support,
+                    modelId,
+                    layerHeightMm,
+                    pxMm,
+                    supportBufferMm,
+                );
+                passes++;
+                residualCount = finalRaw.length;
+                unresolved = finalRaw.map(mapResidualToDetectedIsland);
+                verified = true;
+            } catch (error) {
+                // The last scan's residuals are kept for context, but `verified`
+                // says they were not measured on the repaired geometry.
+                verified = false;
+                console.warn(
+                    LOG_PREFIX,
+                    'Final slice verification scan failed; remaining islands are not verified.',
+                    error,
+                );
+            }
+        }
     }
 
-    const finalPlan = passes > 0
-        ? withSliceVerificationReport(plan, {
+    const summary = passes > 0
+        ? {
+            verified,
             passes,
-            residualCount: lastResidualCount,
+            residualCount,
             closedCount: totalClosed,
-            unresolvedCount: lastUnresolved.length,
-        })
+            unresolvedCount: unresolved.length,
+            layerHeightMm,
+            pxMm,
+        }
+        : undefined;
+    const finalPlan = summary
+        ? withSliceVerificationReport(plan, summary)
         : plan;
 
     return {
         plan: finalPlan,
         passes,
-        residualCount: lastResidualCount,
+        residualCount,
         closedCount: totalClosed,
-        unresolved: lastUnresolved,
+        unresolved,
+        verified,
     };
 }

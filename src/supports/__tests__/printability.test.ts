@@ -170,6 +170,32 @@ test('frame overload alone reports overloaded, and with bare surface reads criti
         frame: { maxTipUtilizationPct: 120, maxMemberUtilizationPct: 40 },
     });
     assert.equal(bare.verdict, 'critical', 'no support and an overloaded frame is the worst pair');
+
+    const unevaluatedMembers = evaluatePrintability({
+        islands: [region],
+        snapshot: stateWithTip(0, 0, 10),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        frame: {
+            maxTipUtilizationPct: 40,
+            maxMemberUtilizationPct: 200,
+            memberEvaluation: 'not-converged',
+        },
+    });
+    assert.equal(unevaluatedMembers.verdict, 'ready', 'an unevaluated member max must not flip the verdict to overloaded');
+
+    const unbalancedMoment = evaluatePrintability({
+        islands: [region],
+        snapshot: stateWithTip(0, 0, 10),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        frame: {
+            maxTipUtilizationPct: 40,
+            maxMemberUtilizationPct: 40,
+            peelMomentsBalanced: false,
+        },
+    });
+    assert.equal(unbalancedMoment.verdict, 'overloaded', 'an unbalanced peel moment cannot read ready');
 });
 
 test('the profile contributes peak peel and area-jump context, not the verdict', () => {

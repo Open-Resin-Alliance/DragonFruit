@@ -133,6 +133,10 @@ export interface ForestScanMetrics {
     totalAreaMm2: number;
     /** Fraction of the island area covered by tips (0–100). */
     coveragePercent: number;
+    /** Configured region-coverage target (%), shown beside the measured percentage. */
+    coverageTargetPercent?: number;
+    /** Islands with some support that still fall short of their target. */
+    belowTargetIslands?: number;
     /** Islands still without a nearby support at the end of the run. */
     uncoveredIslands: number;
     /** Candidates collapsed onto a higher-priority neighbour before placement. */
@@ -163,11 +167,23 @@ export interface ForestReport {
     scan?: ForestScanMetrics;
     /** Post-placement `Model ∪ Supports` slice-verification closure summary. */
     sliceVerification?: {
+        /** True when `residualCount` was measured on the final committed geometry. */
+        verified: boolean;
         passes: number;
         residualCount: number;
         closedCount: number;
         unresolvedCount: number;
+        /** Layer height used for the verification slice, when run. */
+        layerHeightMm?: number;
+        /** XY pixel pitch used for the verification raster, when run. */
+        pxMm?: number;
     };
+    /**
+     * Set when slice-closure added supports after the planner had already
+     * computed its counts, coverage, stress and force budget: those fields
+     * describe the pre-closure draft.
+     */
+    staleAfterSliceClosure?: boolean;
     /** Leaves/branches whose host knot drifted, crossed, or lost its host segment. */
     orphans?: OrphanInfo[];
     /** What a deficit budget would add and cull, when the run computed one. */
@@ -600,7 +616,9 @@ export type AutoPlaceStatus =
     /** Every candidate position already carries a support. */
     | 'already-supported'
     /** Auto-support is switched off in the settings. */
-    | 'disabled';
+    | 'disabled'
+    /** The support state changed while the plan ran, so the plan was discarded. */
+    | 'stale';
 
 /** Result returned by the auto-place orchestrator. */
 export interface AutoPlaceResult {

@@ -18,6 +18,10 @@ function makeReport(overrides: Partial<SupportFrameStressReport> = {}): SupportF
         overloadedTips: 0,
         maxMemberUtilizationPct: 0,
         overloadedMembers: 0,
+        memberEvaluation: 'evaluated',
+        maxPeelMomentResidualNmm: 0,
+        worstPeelMomentResidualZMm: 0,
+        peelMomentsBalanced: true,
         maxTipDeflectionMm: 0,
         maxTipRockingMm: 0,
         solverMode: 'frame3d',
@@ -37,6 +41,18 @@ const ROCKING_PAIR: NonNullable<SupportFrameStressReport['rockingPair']> = {
     layerZMm: 20.2,
     differentialMm: 0.847,
 };
+
+test('unevaluated member stress never plans member actions', () => {
+    const report = makeReport({
+        memberEvaluation: 'not-converged',
+        maxMemberUtilizationPct: 240,
+        overloadedMembers: 2,
+        hotspots: [
+            { entityId: 'leaf-x', entityKind: 'leaf', kind: 'member', utilizationPct: 240, layerZMm: 20, pos: { x: 0, y: 0, z: 10 } },
+        ],
+    });
+    assert.deepEqual(planStressActions(report), []);
+});
 
 test('the pasted frame report plans a rocking brace then the two overloaded leaves', () => {
     const report = makeReport({

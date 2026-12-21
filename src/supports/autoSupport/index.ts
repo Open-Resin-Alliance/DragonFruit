@@ -1,6 +1,7 @@
 export type {
   CandidatePoint,
   AutoPlaceResult,
+  AutoPlaceStatus,
   AutoPlaceAnalytics,
   SizingDebugInfo,
   RejectReason,

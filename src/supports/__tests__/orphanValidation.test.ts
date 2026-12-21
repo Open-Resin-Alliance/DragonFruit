@@ -58,6 +58,23 @@ test('rehostLegacyKnots converts trunkId parent to segmentId', () => {
     assert.ok(typeof knot.t === 'number' && knot.t >= 0 && knot.t <= 1, 't computed');
 });
 
+test('preserveManual keeps a hand-authored host out of legacy knot rehosting', () => {
+    const draft = trunkWithShaft('t1', 0, 0, 0, 10);
+    (draft.knots as Record<string, unknown>)['k1'] = {
+        id: 'k1',
+        parentShaftId: 't1',
+        pos: { x: 0, y: 0, z: 5 },
+        diameter: 1.2,
+    } as unknown as SupportState['knots'][string];
+
+    const kept = rehostLegacyKnots(draft, 'm', { preserveManual: true });
+    assert.equal(kept.knots.k1.parentShaftId, 't1', 'manual host geometry stays untouched');
+
+    (draft.trunks.t1 as unknown as { generatedBy?: string }).generatedBy = 'autoSupport';
+    const rehosted = rehostLegacyKnots(draft, 'm', { preserveManual: true });
+    assert.equal(rehosted.knots.k1.parentShaftId, 'seg-t1', 'auto-generated host still rehosts');
+});
+
 test('fanLeafToHost creates knot with segmentId and t (not trunkId)', () => {
     const draft = trunkWithShaft('host', 0, 0, 0, 10);
     const pool = collectFanShaftPoints(draft);

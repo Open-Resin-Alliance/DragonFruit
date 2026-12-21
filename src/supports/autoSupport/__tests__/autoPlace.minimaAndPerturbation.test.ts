@@ -8,7 +8,7 @@ import { annotateAndCountSupports, buildIslandContactGrid } from '../../../volum
 import type { DetectedIsland, TipInfo } from '../../../volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCachePool';
-import { resetKickstandsInState, resetStore } from '../../state';
+import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../../state';
 import type { SupportState } from '../../types';
 import { computeAutoSupportPlan } from '../autoPlace';
 import { SIZING_BANDS } from '../settings';
@@ -460,6 +460,137 @@ test('O7.2b: steep 55-60deg downward tooth minima shifts up unobstructed flank v
         const grid = buildIslandContactGrid([toothIsland]);
         const [annotated] = annotateAndCountSupports([toothIsland], grid, tipInfos, 0, 10, 0.05);
         assert.equal(annotated.supported, true, 'annotateAndCountSupports must mark flank-perturbed tooth minima supported=true at layerHeightMm=0.05');
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        mesh.geometry.dispose();
+    }
+});
+
+test('O8: a perturbation retry onto a narrower face re-caps the contact cone diameter', () => {
+    resetStore();
+    resetKickstandsInState();
+    const modelId = 'o8-narrow-retry';
+
+    // Broad underside at z=20 for x in [0,4]. A 0.25 mm-wide rail/tooth runs
+    // from that face at x in [-0.65,0], z=20. Above z=15 and >=5 mm² so the
+    // small-island SDF bypass is not the path under test.
+    const slab = makeBoxNoUv(0, 4, -3, 3, 20, 23);
+    const tooth = makeBoxNoUv(-0.65, 0, -0.125, 0.125, 20, 20.2);
+    const merged = mergeGeometries([slab, tooth], false);
+    assert.ok(merged, 'O8 merged fixture');
+    (merged as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    setModelMesh(modelId, mesh);
+
+    // Pre-existing contact 0.3 mm higher and 0.19 mm to the side of the seed.
+    // `filterAlreadySupported` skips it (tip above seed + 0.25) but the tip
+    // conflict rejects the seed as already supported; its root sits far away
+    // so root spacing does not block the retried trunk.
+    const base = getSnapshot();
+    const preRoot: SupportState['roots'][string] = {
+        id: 'pre-root',
+        modelId,
+        transform: { pos: { x: 5, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+        diameter: 1.0,
+        diskHeight: 0.5,
+        coneHeight: 0.5,
+    };
+    const preTrunk: SupportState['trunks'][string] = {
+        id: 'pre-trunk',
+        modelId,
+        typeId: 'trunk',
+        rootId: preRoot.id,
+        segments: [{
+            id: 'pre-seg',
+            diameter: 0.4,
+            bottomJoint: { id: 'pre-bj', pos: { x: 5, y: 0, z: 0.5 }, diameter: 0.4 },
+            topJoint: { id: 'pre-tj', pos: { x: 0.22, y: 0, z: 17.8 }, diameter: 0.4 },
+        }],
+        contactCone: {
+            id: 'pre-cone',
+            pos: { x: 0.22, y: 0, z: 20.3 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 1.6,
+                bodyDiameterMm: 0.4,
+                lengthMm: 2.5,
+                penetrationMm: 0,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    };
+    setSnapshot({
+        ...base,
+        roots: { ...base.roots, [preRoot.id]: preRoot },
+        trunks: { ...base.trunks, [preTrunk.id]: preTrunk },
+    });
+
+    const island: DetectedIsland = {
+        id: 'm-narrow-retry',
+        source: 'minima',
+        class: 'minimaOnly',
+        isDetached: false,
+        startIsland: false,
+        contact: new THREE.Vector3(0.03, 0, 20),
+        baseZ: 20,
+        maxZ: 20,
+        areaMm2: 6,
+        prominenceMm: 1.5,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+    };
+
+    try {
+        const plan = computeAutoSupportPlan([island], modelId, {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            supportAllMinimaIslands: true,
+            suppressTrivialOverhangLedges: true,
+            sizeScale: 0.45,
+            modelScaleEnabled: false,
+        }, undefined, mesh);
+        assert.ok(plan, 'O8 plan should be created');
+
+        const cones: Array<{
+            pos: { x: number; y: number; z: number };
+            contactDiameterMm: number | undefined;
+        }> = [];
+        for (const trunk of Object.values(plan.support.trunks)) {
+            if (trunk.contactCone) {
+                cones.push({ pos: trunk.contactCone.pos, contactDiameterMm: trunk.contactCone.profile.contactDiameterMm });
+            }
+        }
+        for (const branch of Object.values(plan.support.branches)) {
+            if (branch.contactCone) {
+                cones.push({ pos: branch.contactCone.pos, contactDiameterMm: branch.contactCone.profile.contactDiameterMm });
+            }
+        }
+        for (const leaf of Object.values(plan.support.leaves)) {
+            cones.push({ pos: leaf.contactCone.pos, contactDiameterMm: leaf.contactCone.profile.contactDiameterMm });
+        }
+
+        const onTooth = cones.filter((cone) =>
+            cone.pos.x <= -0.3 && Math.abs(cone.pos.y) <= 0.2);
+        assert.ok(
+            onTooth.length >= 1,
+            `expected a retried contact on the narrow tooth, got ${JSON.stringify(cones.map((cone) => ({
+                x: cone.pos.x, y: cone.pos.y, z: cone.pos.z, d: cone.contactDiameterMm,
+            })))}`,
+        );
+        for (const cone of onTooth) {
+            assert.ok(
+                cone.contactDiameterMm !== undefined && cone.contactDiameterMm <= 0.226,
+                `retry cone must be capped to 0.9 x the 0.25 mm face (~0.225), got ${cone.contactDiameterMm}`,
+            );
+            assert.ok(
+                cone.contactDiameterMm < 0.279,
+                'retry cone must not keep the 0.28 mm band cap from the broad seed face',
+            );
+        }
     } finally {
         clearSDFCacheForMesh(mesh.uuid);
         mesh.geometry.dispose();

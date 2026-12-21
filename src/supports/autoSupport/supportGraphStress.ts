@@ -110,6 +110,15 @@ export interface StressTipPoint {
     loadN: number;
 }
 
+/**
+ * Whether member bending/buckling was actually evaluated for this report.
+ * `rigid-body-only`: the graph exceeded the full-frame node cap.
+ * `not-converged`: the frame solve hit its iteration limit before satisfying
+ * the residual tolerance; member stresses are not certified, while tip
+ * capacity still is (it comes from the rigid-body load split).
+ */
+export type FrameMemberEvaluation = 'evaluated' | 'rigid-body-only' | 'not-converged';
+
 export interface SupportFrameStressReport {
     nodeCount: number;
     rootCount: number;
@@ -121,8 +130,16 @@ export interface SupportFrameStressReport {
     peakLayerPeelForceN: number;
     maxTipUtilizationPct: number;
     overloadedTips: number;
+    /** Member stress max — meaningful only when `memberEvaluation === 'evaluated'`. */
     maxMemberUtilizationPct: number;
     overloadedMembers: number;
+    /** Whether the member columns above were evaluated (vs. skipped/failed). */
+    memberEvaluation: FrameMemberEvaluation;
+    /** Largest first-moment residual (N·mm) of the peel load allocation. */
+    maxPeelMomentResidualNmm: number;
+    worstPeelMomentResidualZMm: number;
+    /** False when no nonnegative tip/plate split closes peel force + moments. */
+    peelMomentsBalanced: boolean;
     maxTipDeflectionMm: number;
     /** Fitted rigid-body rotation range along the layer's drag direction,
      *  across all evaluated layers (mm). This is the part's rocking / layer
@@ -686,6 +703,52 @@ export function distributeRigidBodyPeelLoads(
     }
 
     return loads;
+}
+
+export interface RigidBodyPeelMomentResidual {
+    appliedForceN: number;
+    carriedForceN: number;
+    residualForceN: number;
+    /** Required Σ(y_i f_i) minus carried Σ(y_i f_i), for the applied force at the CoP (N·mm). */
+    momentResidualXNmm: number;
+    /** Required Σ(x_i f_i) minus carried Σ(x_i f_i), for the applied force at the CoP (N·mm). */
+    momentResidualYNmm: number;
+    momentResidualNmm: number;
+}
+
+/**
+ * First-moment closure of a vertical load split. `distributeRigidBodyPeelLoads`
+ * drops compressive reactions and renormalises the rest, which can leave a load
+ * that totals the applied force but cannot generate the required moment when
+ * the centre of pressure lies outside the nonnegative contact hull.
+ */
+export function peelMomentResidual(
+    contacts: ReadonlyArray<{ x: number; y: number }>,
+    loads: ArrayLike<number>,
+    appliedForceN: number,
+    copX: number,
+    copY: number,
+): RigidBodyPeelMomentResidual {
+    let carriedForceN = 0;
+    let carriedMx = 0;
+    let carriedMy = 0;
+    const count = Math.min(contacts.length, loads.length);
+    for (let i = 0; i < count; i++) {
+        const f = loads[i];
+        carriedForceN += f;
+        carriedMx += f * contacts[i].y;
+        carriedMy += f * contacts[i].x;
+    }
+    const momentResidualXNmm = appliedForceN * copY - carriedMx;
+    const momentResidualYNmm = appliedForceN * copX - carriedMy;
+    return {
+        appliedForceN,
+        carriedForceN,
+        residualForceN: appliedForceN - carriedForceN,
+        momentResidualXNmm,
+        momentResidualYNmm,
+        momentResidualNmm: Math.hypot(momentResidualXNmm, momentResidualYNmm),
+    };
 }
 
 export interface DragTip {
@@ -1549,6 +1612,8 @@ export function solveSupportFrameStress(
          *  keeps the effective cone member; no support action can change the
          *  printed cone section, so the tapered value is diagnostic. */
         taperedConeStress?: boolean;
+        /** Explicit conjugate-gradient iteration cap (diagnostics/tests). */
+        maxCgIterations?: number;
     },
 ): SupportFrameStressReport {
     const maxCriticalLayers = Math.max(1, options?.maxCriticalLayers ?? 3);
@@ -1776,12 +1841,12 @@ export function solveSupportFrameStress(
         }
     };
 
-    const solveCG = () => {
+    const solveCG = (): boolean => {
         u.fill(0);
         r.set(rhs);
         let rhsNormSq = 0;
         for (let i = 0; i < dofCount; i++) rhsNormSq += rhs[i] * rhs[i];
-        if (rhsNormSq <= 1e-20) return;
+        if (rhsNormSq <= 1e-20) return true;
 
         applyPrecond(r, zVec);
         pVec.set(zVec);
@@ -1791,7 +1856,9 @@ export function solveSupportFrameStress(
         // 350 iterations is plenty at the old 1200-node ceiling; a 4500-node
         // frame needs a deeper Krylov space to reach the same residual.
         const iterCap = freeNodeCount > 1200 ? 500 : 350;
-        const maxIter = Math.min(iterCap, Math.max(80, freeNodeCount * 4));
+        const maxIter = options?.maxCgIterations !== undefined
+            ? Math.max(1, Math.floor(options.maxCgIterations))
+            : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
         const tolSq = 1e-10 * rhsNormSq;
 
         for (let iter = 0; iter < maxIter; iter++) {
@@ -1806,7 +1873,7 @@ export function solveSupportFrameStress(
                 r[i] -= alpha * apVec[i];
                 rNormSq += r[i] * r[i];
             }
-            if (rNormSq <= tolSq) break;
+            if (rNormSq <= tolSq) return true;
 
             applyPrecond(r, zVec);
             let rzNew = 0;
@@ -1815,6 +1882,7 @@ export function solveSupportFrameStress(
             for (let i = 0; i < dofCount; i++) pVec[i] = zVec[i] + beta * pVec[i];
             rzOld = rzNew;
         }
+        return false;
     };
 
     const tipNodes: number[] = [];
@@ -1831,6 +1899,10 @@ export function solveSupportFrameStress(
     let peakLayerPeelForceN = 0;
     let maxTipUtilizationPct = 0;
     let maxMemberUtilizationPct = 0;
+    let solverConverged = true;
+    let maxPeelMomentResidualNmm = 0;
+    let worstPeelMomentResidualZMm = 0;
+    let peelMomentsBalanced = true;
     let maxTipDeflectionMm = 0;
     // Rocking: the range of the fitted rigid-body rotation along the layer's
     // coherent drag direction. `maxTipDeflectionMm` is an elastic sag (one thin
@@ -1889,16 +1961,23 @@ export function solveSupportFrameStress(
             const allContacts = [...rigidInput, ...plateInput];
             const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
             const tipForces = allForces.slice(0, rigidInput.length);
+            const plateForces = allForces.slice(rigidInput.length);
             // Plate adhesion is the same Stefan film: its capacity is the mean
             // layer pressure over the plate footprint. If the stiffness solve
             // gives the plate more than that, the excess is a real support
-            // load, not a free anchor.
+            // load, not a free anchor. Scale the plate share down to its cap
+            // and move exactly the excess to the tips, so vertical and lateral
+            // drag read the same allocation.
             if (plateAreaMm2 > 0) {
-                const plateLoadN = allForces.reduce((sum, force, index) => sum + (index >= rigidInput.length ? Math.max(0, force) : 0), 0);
+                const plateLoadN = plateForces.reduce((sum, force) => sum + Math.max(0, force), 0);
                 const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
                 const plateCapacityN = plateAreaMm2 * Math.max(meanPressureNPerMm2, TOPPLE_ADHESION_THRESHOLD_MPA);
                 if (plateLoadN > plateCapacityN + 1e-9) {
                     const excessN = plateLoadN - plateCapacityN;
+                    if (plateLoadN > 1e-12) {
+                        const plateScale = Math.max(0, plateCapacityN) / plateLoadN;
+                        for (let pi = 0; pi < plateForces.length; pi++) plateForces[pi] *= plateScale;
+                    }
                     const supportTotalN = tipForces.reduce((sum, force) => sum + Math.max(0, force), 0);
                     if (supportTotalN > 1e-12) {
                         for (let ti = 0; ti < tipForces.length; ti++) {
@@ -1910,13 +1989,44 @@ export function solveSupportFrameStress(
                     }
                 }
             }
+
+            // A force split that totals the peel force can still be unable to
+            // generate the required first moment (CoP outside the nonnegative
+            // contact hull). Report that residual separately and never call the
+            // layer balanced just because the forces sum.
+            const balanceContacts = plateInput.length > 0 ? allContacts : rigidInput;
+            let balanceForces: ArrayLike<number> = tipForces;
+            if (plateInput.length > 0) {
+                const combined = new Float64Array(tipForces.length + plateForces.length);
+                combined.set(tipForces, 0);
+                combined.set(plateForces, tipForces.length);
+                balanceForces = combined;
+            }
+            const momentResidual = peelMomentResidual(
+                balanceContacts,
+                balanceForces,
+                layer.peelForceN,
+                layer.copX,
+                layer.copY,
+            );
+            if (momentResidual.momentResidualNmm > maxPeelMomentResidualNmm) {
+                maxPeelMomentResidualNmm = momentResidual.momentResidualNmm;
+                worstPeelMomentResidualZMm = layer.zMm;
+            }
+            const balanceToleranceNmm = 1e-3
+                * Math.max(1, layer.peelForceN)
+                * Math.max(1, Math.hypot(layer.copX, layer.copY));
+            if (momentResidual.momentResidualNmm > balanceToleranceNmm) {
+                peelMomentsBalanced = false;
+            }
+
             const layerField = layer.repIndex >= 0 ? profile?.layers[layer.repIndex]?.stefanField : undefined;
             // Plate adhesion is the same Stefan film, so its contacts join the
             // same rigid body for lateral drag. A model on the plate is one
             // connected body; the field's component split only makes sense
             // without that plate anchor.
             const dragTips = plateInput.length > 0 ? allContacts : rigidInput;
-            const dragVertical = plateInput.length > 0 ? allForces : tipForces;
+            const dragVertical: ArrayLike<number> = plateInput.length > 0 ? balanceForces : tipForces;
             const componentLabels = layerField && plateInput.length === 0 ? maskComponentLabels(layerField, rigidInput) : null;
             const dragLoads = distributeRigidBodyDragLoads(
                 dragTips,
@@ -1972,7 +2082,8 @@ export function solveSupportFrameStress(
         }
 
         if (solverMode === 'frame3d') {
-            solveCG();
+            const layerConverged = solveCG();
+            if (!layerConverged) solverConverged = false;
 
             const layerTipDisplacements: NonNullable<SupportFrameStressReport['tipDisplacements']> = [];
             const rockingPoints: Array<{ pos: { x: number; y: number }; dx: number; dy: number; weight: number }> = [];
@@ -2040,6 +2151,9 @@ export function solveSupportFrameStress(
 
             // Recover element internal axial force + peak bending stress + Euler buckling ratio.
             for (const el of elements) {
+                // An unconverged solve does not certify member forces; the
+                // report marks memberEvaluation as `not-converged` instead.
+                if (!layerConverged) break;
                 const fA = freeMap[el.nodeA];
                 const fB = freeMap[el.nodeB];
                 if (fA >= 0) {
@@ -2248,6 +2362,12 @@ export function solveSupportFrameStress(
         ))
         .slice(0, 5);
 
+    const memberEvaluation: FrameMemberEvaluation = solverMode === 'rigidBodyOnly'
+        ? 'rigid-body-only'
+        : solverConverged
+            ? 'evaluated'
+            : 'not-converged';
+
     return {
         nodeCount: graph.nodes.length,
         rootCount: graph.rootCount,
@@ -2261,6 +2381,10 @@ export function solveSupportFrameStress(
         overloadedTips: overloadedTipIds.size,
         maxMemberUtilizationPct,
         overloadedMembers: overloadedMemberIds.size,
+        memberEvaluation,
+        maxPeelMomentResidualNmm,
+        worstPeelMomentResidualZMm,
+        peelMomentsBalanced,
         maxTipDeflectionMm,
         maxTipRockingMm,
         solverMode,
@@ -2367,6 +2491,18 @@ export function reinforceOverloadedFrameMembers(
     const peakUtilByLeafId = new Map<string, number>();
     const peakUtilByBraceId = new Map<string, number>();
     const threshold = Math.max(1, targetUtilPct);
+    if (report.memberEvaluation !== 'evaluated') {
+        return {
+            snapshot,
+            reinforcedTrunks: 0,
+            reinforcedBranches: 0,
+            reinforcedLeaves: 0,
+            reinforcedBraces: 0,
+            totalReinforced: 0,
+            skippedCount: 0,
+            changed: false,
+        };
+    }
 
     for (const seg of report.memberSegments) {
         if (seg.utilizationPct <= threshold) continue;

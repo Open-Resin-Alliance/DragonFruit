@@ -24,6 +24,10 @@ function makeFrame(overrides: Partial<SupportFrameStressReport> = {}): SupportFr
         overloadedTips: 0,
         maxMemberUtilizationPct: 55,
         overloadedMembers: 0,
+        memberEvaluation: 'evaluated',
+        maxPeelMomentResidualNmm: 0,
+        worstPeelMomentResidualZMm: 0,
+        peelMomentsBalanced: true,
         maxTipDeflectionMm: 0.04,
         maxTipRockingMm: 0.02,
         solverMode: 'frame3d',
@@ -93,6 +97,50 @@ function makeTopple(overrides: Partial<ToppleRiskReport> = {}): ToppleRiskReport
         ...overrides,
     };
 }
+
+test('unevaluated members never make a report read ready-safe or overloaded', () => {
+    const rigid = summarizeSupportStress({
+        frame: makeFrame({
+            memberEvaluation: 'rigid-body-only',
+            maxMemberUtilizationPct: 240,
+            overloadedMembers: 3,
+        }),
+        printability: makePrintability(),
+        topple: makeTopple(),
+    });
+    assert.equal(rigid.level, 'ready', 'unmeasured member capacity is not an overload');
+    assert.equal(rigid.overloadedCount, 0);
+    assert.equal(rigid.peakUtilizationPct, 48, 'only the valid tip utilization is reported');
+
+    const text = supportStressReportToText({
+        frame: makeFrame({ memberEvaluation: 'not-converged', maxMemberUtilizationPct: 240, overloadedMembers: 3 }),
+    });
+    assert.ok(text.includes('member max not evaluated (solver hit iteration limit)'), text);
+    assert.ok(!text.includes('member max 240%'), 'a failed solve must not print its numeric max as a result');
+});
+
+test('an unbalanced peel moment is a critical verdict that reports its residual', () => {
+    const frame = makeFrame({
+        peelMomentsBalanced: false,
+        maxPeelMomentResidualNmm: 28.3,
+        worstPeelMomentResidualZMm: 14.5,
+    });
+    const summary = summarizeSupportStress({
+        frame,
+        printability: makePrintability(),
+        topple: makeTopple(),
+    });
+    assert.equal(summary.level, 'critical');
+    assert.equal(summary.primaryIssue, 'unbalancedPeelMoment');
+
+    const text = supportStressReportToText({
+        frame,
+        printability: makePrintability(),
+        topple: makeTopple(),
+    });
+    assert.ok(text.includes('28.3N·mm'), `finding must state the residual:\n${text}`);
+    assert.ok(text.includes('Peel moments: UNBALANCED'), `report must carry the residual line:\n${text}`);
+});
 
 test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed consistently', () => {
     assert.deepEqual(summarizeSupportStress({}), {

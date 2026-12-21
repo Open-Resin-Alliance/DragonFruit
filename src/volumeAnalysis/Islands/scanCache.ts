@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { DetectedIsland, SubVolumeBranch } from './types';
+import { OVERHANG_SELF_SUPPORT_ANGLE_DEG, type DetectedIsland, type SubVolumeBranch } from './types';
 import type { CombinedNativeScanResult } from './useIslands';
 
 /**
@@ -15,6 +15,7 @@ export interface IslandScanSettings {
   minimaK: number;
   minAreaMm2: number;
   hasRaft: boolean;
+  overhangSelfSupportAngleDeg: number;
 }
 
 /**
@@ -28,6 +29,7 @@ export const ISLAND_SCAN_DEFAULTS = {
   connectivity: 8 as const,
   minimaK: 2,
   minAreaMm2: 0.02,
+  overhangSelfSupportAngleDeg: OVERHANG_SELF_SUPPORT_ANGLE_DEG,
 };
 
 /**
@@ -132,6 +134,7 @@ export function islandScanPhysicsKey(parts: {
     parts.geometryUuid,
     physicsTransformSignature(parts.transform),
     s.layerHeightMm, s.pxMm, s.supportBufMm, s.connectivity, s.minimaK, s.minAreaMm2, s.hasRaft ? 1 : 0,
+    s.overhangSelfSupportAngleDeg,
   ].join('|');
 }
 
@@ -398,6 +401,7 @@ export function islandScanCacheKey(parts: {
     parts.geometryUuid,
     transformSignature(parts.transform),
     s.layerHeightMm, s.pxMm, s.supportBufMm, s.connectivity, s.minimaK, s.minAreaMm2, s.hasRaft ? 1 : 0,
+    s.overhangSelfSupportAngleDeg,
   ].join('|');
 }
 

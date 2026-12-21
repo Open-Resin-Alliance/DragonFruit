@@ -1482,6 +1482,8 @@ export interface RehostLongLeavesOptions<TPoolSample extends FanShaftSampleLike 
     onEntityReplacedInLedger?: (oldEntityId: string, newKind: SupportTypeId, newEntityId: string) => void;
     minSpanToConsiderMm?: number;
     minSpanReductionMm?: number;
+    /** Never re-parent leaves without a tool provenance tag (hand-placed). */
+    preserveManual?: boolean;
 }
 
 function immutableScratchDraft(draft: SupportState): SupportState {
@@ -1506,7 +1508,7 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
     const preserveOwned = isOwnedDraft(draft);
 
     const candidateLeafIds = Object.values(draft.leaves ?? {})
-        .filter((leaf) => leaf.modelId === modelId)
+        .filter((leaf) => leaf.modelId === modelId && (!options.preserveManual || Boolean(leaf.generatedBy)))
         .map((leaf, idx) => ({
             id: leaf.id,
             x: leaf.contactCone?.pos?.x ?? 0,

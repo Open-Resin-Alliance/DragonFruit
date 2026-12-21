@@ -583,7 +583,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
 
         layersEvaluated++;
         const shareN = forceN / totalWeightSum;
-        const nearest = new TipPlanIndex(tips, active);
+        const { labels, count: componentCount } = labelStefanComponents(field);
 
         // Route interior floating core cells only to base-bearing / vertically-underneath
         // tips (pos.z <= birthZ + 3.0 or inside the layer's solid XY projection).
@@ -604,9 +604,42 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
                 coreActive.push(idx);
             }
         }
-        const coreNearest = coreActive.length > 0 && coreActive.length < active.length
-            ? new TipPlanIndex(tips, coreActive)
-            : nearest;
+        const coreActiveSet = new Set(coreActive);
+
+        // Disconnected cross-sections cannot share a tip: each tip serves only
+        // the 4-connected component it sits under, and a component with no tip
+        // under it leaves its cells unattributed (which becomes a deficit in
+        // `computeCausalComponentDeficits`). A single-component layer keeps
+        // the direct nearest-tip path, identical to the connected case.
+        let nearest: TipPlanIndex | null = null;
+        let coreNearest: TipPlanIndex | null = null;
+        let nearestByComponent: Map<number, TipPlanIndex> | null = null;
+        let coreNearestByComponent: Map<number, TipPlanIndex> | null = null;
+        if (componentCount <= 1) {
+            nearest = new TipPlanIndex(tips, active);
+            coreNearest = coreActive.length > 0 && coreActive.length < active.length
+                ? new TipPlanIndex(tips, coreActive)
+                : nearest;
+        } else {
+            const componentMarginMm = Math.max(1.5, 2.0 * field.cellMm);
+            const activeByComponent = new Map<number, number[]>();
+            for (const idx of active) {
+                const label = nearestComponentLabelAt(field, tips[idx].pos.x, tips[idx].pos.y, componentMarginMm);
+                if (label <= 0) continue;
+                const list = activeByComponent.get(label);
+                if (list) list.push(idx);
+                else activeByComponent.set(label, [idx]);
+            }
+            nearestByComponent = new Map();
+            coreNearestByComponent = new Map();
+            for (const [label, indexes] of activeByComponent) {
+                nearestByComponent.set(label, new TipPlanIndex(tips, indexes));
+                const coreIndexes = indexes.filter((idx) => coreActiveSet.has(idx));
+                if (coreIndexes.length > 0 && coreIndexes.length < indexes.length) {
+                    coreNearestByComponent.set(label, new TipPlanIndex(tips, coreIndexes));
+                }
+            }
+        }
 
         const layerDemandN = new Float64Array(tips.length);
         const layerDistanceMm = new Float64Array(tips.length);
@@ -628,7 +661,16 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
                     && field.pressure[cellIdx + 1] > 0
                     && field.pressure[cellIdx - field.nx] > 0
                     && field.pressure[cellIdx + field.nx] > 0;
-                const tipIndex = isInteriorCore ? coreNearest.nearest(x, y) : nearest.nearest(x, y);
+                let tipIndex = -1;
+                if (nearestByComponent) {
+                    const label = labels[cellIdx];
+                    const map = isInteriorCore
+                        ? (coreNearestByComponent?.get(label) ?? nearestByComponent.get(label))
+                        : nearestByComponent.get(label);
+                    if (map) tipIndex = map.nearest(x, y);
+                } else if (nearest) {
+                    tipIndex = (isInteriorCore && coreNearest ? coreNearest : nearest).nearest(x, y);
+                }
                 const demandN = pressure * shareN;
                 if (tipIndex < 0) {
                     cellAreaUnattributedN += demandN;
@@ -855,8 +897,6 @@ export function computeCausalComponentDeficits(
             memberDiameterMm: narrowestByEntity.get(node.entityId),
         });
     }
-    if (tips.length === 0) return [];
-
     const surfaces = downFacingSurfaces(islands);
     const layerOrder = layers
         .map((layer, layerIdx) => {
@@ -914,21 +954,22 @@ export function computeCausalComponentDeficits(
 
             const tipEntityIds: string[] = [];
             let capacityN = 0;
+            const filterByAncestry = layers.length > 1 || count > 1;
             for (const tip of tips) {
                 if (tip.pos.z > layer.zMm + 0.5) continue;
-                if (layers.length > 1 && !pointBelongsToAncestry(layers, ancestry, tip.pos)) continue;
+                if (filterByAncestry && !pointBelongsToAncestry(layers, ancestry, tip.pos)) continue;
                 if (tip.entityId) tipEntityIds.push(tip.entityId);
                 capacityN += tipCapacityN(tip, safeStrength) / VON_MISES_SHEAR_FACTOR;
             }
-            if (tipEntityIds.length === 0) continue;
 
             const targetCapacityN = demandN / FORCE_BUDGET_UTILIZATION_TARGET;
             const deficitN = Math.max(0, targetCapacityN - capacityN);
             if (!(deficitN > 1e-4)) continue;
 
             const ancestorSurfaces: DetectedIsland[] = [];
+            const filterSurfaces = layers.length > 1 || count > 1;
             for (const surface of surfaces) {
-                if (layers.length <= 1 || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm)) {
+                if (!filterSurfaces || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm)) {
                     ancestorSurfaces.push(surface.island);
                 }
             }

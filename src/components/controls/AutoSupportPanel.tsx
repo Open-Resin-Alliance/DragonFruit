@@ -5,6 +5,7 @@ import type * as THREE from 'three';
 import { createPortal } from 'react-dom';
 import { Pencil, Settings2, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
+import type { MessageDescriptor } from '@lingui/core';
 import { msg } from '@lingui/core/macro';
 import { Button, Card, CardHeader, IconButton } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
@@ -15,7 +16,7 @@ import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
 import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
-import type { SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
+import type { AutoPlaceStatus, SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
 import { withAvailableStructureStyle } from '@/supports/autoSupport/settings';
 import {
@@ -24,11 +25,9 @@ import {
   getAutoSupportPresetsSnapshot,
   subscribeToAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
-import { cloneSupportState, getSnapshot, removeSupportEntitiesForModel, setSnapshot } from '@/supports/state';
+import { cloneSupportState, getSnapshot, getSupportCollectionsSnapshot, removeSupportEntitiesForModel, setSnapshot, type SupportCollections } from '@/supports/state';
 import { SUPPORT_STATE_TYPES, type SupportCollectionKey } from '@/supports/supportTypeRegistry';
 import type { SupportState } from '@/supports/types';
-import { captureSupportEditSnapshot, flushSupportEditHistory, pushSupportEditHistory } from '@/supports/history/supportEditHistory';
-import { REPLACE_SUPPORTS_LABEL } from '@/supports/history/supportHistoryLabels';
 import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
 import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
@@ -103,20 +102,24 @@ export function handleReplaceSupportsOutcome(
   replaceBefore: SupportState | null,
   result?: { changed: boolean } | null,
 ): void {
-  if (!replaceBefore) return;
-  if (!result?.changed) {
-    pushSupportEditHistory(REPLACE_SUPPORTS_LABEL, { support: replaceBefore }, captureSupportEditSnapshot());
-    flushSupportEditHistory();
-  }
+  if (!replaceBefore || result?.changed) return;
+  // Replace placed nothing. Keep the supports that were already there instead
+  // of leaving the model stripped; the user can still clear them explicitly.
+  setSnapshot(replaceBefore);
+  console.warn('[AutoSupport] Replacement placed no supports; kept the previous supports.');
 }
 
 export function handleReplaceSupportsError(
   replaceBefore: SupportState | null,
   _error: unknown,
+  expectedCollections?: SupportCollections,
 ): void {
-  if (replaceBefore) {
-    setSnapshot(replaceBefore);
+  if (!replaceBefore) return;
+  if (expectedCollections && getSupportCollectionsSnapshot() !== expectedCollections) {
+    console.warn('[AutoSupport] Keeping newer support edits instead of restoring the pre-replace state.');
+    return;
   }
+  setSnapshot(replaceBefore);
 }
 
 export function computeAutoSupportIslandSummary(
@@ -161,15 +164,47 @@ interface AutoSupportPanelProps {
 
 type AutoPlaceArgs = Parameters<typeof runAutoPlaceInWorker>;
 
-/** Plans auto supports on the worker; null when it fails, with replace rollback on error. */
+const RUN_FAILED_HINT = msg`Support generation failed. Existing supports were kept. Check the log and try again.`;
+const RUN_STALE_HINT = msg`Supports changed while generation ran; the result was discarded. Try again.`;
+const RUN_NO_CANDIDATES_HINT = msg`No unsupported islands need supports.`;
+const RUN_ALREADY_SUPPORTED_HINT = msg`Every unsupported area is already supported.`;
+const RUN_DEDUP_HINT = msg`No distinct support positions remained to place.`;
+const RUN_DISABLED_HINT = msg`Automatic supports are disabled in the current settings.`;
+const RUN_NO_CHANGE_HINT = msg`No supports were added.`;
+const RUN_REPLACE_EMPTY_HINT = msg`Replacement found no supports to place; existing supports were kept.`;
+
+export function autoPlaceNoopMessage(status: AutoPlaceStatus, changed: boolean): MessageDescriptor | null {
+    if (changed) return null;
+    switch (status) {
+        case 'no-candidates':
+            return RUN_NO_CANDIDATES_HINT;
+        case 'already-supported':
+            return RUN_ALREADY_SUPPORTED_HINT;
+        case 'all-deduplicated':
+            return RUN_DEDUP_HINT;
+        case 'disabled':
+            return RUN_DISABLED_HINT;
+        case 'stale':
+            return RUN_STALE_HINT;
+        default:
+            return RUN_NO_CHANGE_HINT;
+    }
+}
+
+type PlannedAutoSupports =
+    | { result: Awaited<ReturnType<typeof runAutoPlaceInWorker>>; error?: undefined }
+    | { result: null; error: unknown };
+
+/** Plans auto supports on the worker; returns the error with replace rollback on failure. */
 async function planAutoSupports(
-  list: AutoPlaceArgs[0],
-  modelId: AutoPlaceArgs[1],
-  onProgress: AutoPlaceArgs[3],
-  cavity: AutoPlaceArgs[4],
-  replaceBefore: SupportState | null,
-  subVolumeBranches: AutoPlaceArgs[6],
-): Promise<Awaited<ReturnType<typeof runAutoPlaceInWorker>> | null> {
+    list: AutoPlaceArgs[0],
+    modelId: AutoPlaceArgs[1],
+    onProgress: AutoPlaceArgs[3],
+    cavity: AutoPlaceArgs[4],
+    replaceBefore: SupportState | null,
+    subVolumeBranches: AutoPlaceArgs[6],
+): Promise<PlannedAutoSupports> {
+  const plannedCollections = getSupportCollectionsSnapshot();
   try {
     const result = await runAutoPlaceInWorker(
       list,
@@ -180,12 +215,16 @@ async function planAutoSupports(
       replaceBefore ?? undefined,
       subVolumeBranches,
     );
+    if (result.status === 'stale') {
+      console.warn('[AutoSupport] Discarding the auto-support result: supports changed while it ran.');
+      return { result };
+    }
     handleReplaceSupportsOutcome(replaceBefore, result);
-    return result;
+    return { result };
   } catch (e) {
-    handleReplaceSupportsError(replaceBefore, e);
+    handleReplaceSupportsError(replaceBefore, e, plannedCollections);
     console.error('[AutoSupport] runAutoPlace failed:', e);
-    return null;
+    return { result: null, error: e };
   }
 }
 
@@ -203,6 +242,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const [sizingDebug, setSizingDebugState] = React.useState<SizingDebugInfo | null>(null);
   const [showForestReport, setShowForestReport] = React.useState(false);
   const [forestReport, setForestReportState] = React.useState<ForestReport | null>(null);
+  const [runFeedback, setRunFeedback] = React.useState<{
+    tone: 'error' | 'info';
+    message: MessageDescriptor;
+    detail?: string;
+  } | null>(null);
   // The active preset is the store's fact, not one derived from the settings: a
   // block that happens to equal a built-in's is not a preset the user picked, and
   // guessing it was would put a name on settings nobody tied to it.
@@ -253,9 +297,15 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
 
   const pendingRef = React.useRef(false);
+  const activeModelIdRef = React.useRef(activeModelId);
   const pendingReplaceBeforeRef = React.useRef<SupportState | null>(null);
   React.useEffect(() => {
+    activeModelIdRef.current = activeModelId;
     pendingReplaceBeforeRef.current = null;
+    setSizingDebugState(null);
+    setForestReportState(null);
+    setShowForestReport(false);
+    setRunFeedback(null);
   }, [activeModelId]);
   const islandsRef = React.useRef(islands);
   React.useLayoutEffect(() => {
@@ -268,7 +318,8 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     if (!activeModelId) return;
     const replaceBefore = pendingReplaceBeforeRef.current;
     pendingReplaceBeforeRef.current = null;
-    const result = await planAutoSupports(
+    setRunFeedback(null);
+    const planned = await planAutoSupports(
       list,
       activeModelId,
       setAutoSupportProgress,
@@ -276,10 +327,33 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       replaceBefore,
       islandsRef.current.subVolumeBranches,
     );
-    if (!result) return;
-    if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
+    if (activeModelIdRef.current === activeModelId) {
+      if (planned.error !== undefined) {
+        setRunFeedback({
+          tone: 'error',
+          message: RUN_FAILED_HINT,
+          detail: planned.error instanceof Error ? planned.error.message : String(planned.error),
+        });
+      } else if (planned.result && !planned.result.changed) {
+        const message = planned.result.status === 'stale'
+          ? RUN_STALE_HINT
+          : replaceBefore
+            ? RUN_REPLACE_EMPTY_HINT
+            : autoPlaceNoopMessage(planned.result.status, false) ?? RUN_NO_CHANGE_HINT;
+        setRunFeedback({ tone: 'info', message });
+      }
+    }
+    if (!planned.result) return;
+    const result = planned.result;
+    if (!result.changed) return;
+    const runModelId = activeModelId;
+    if (result.analytics?.sizingDebug && activeModelIdRef.current === runModelId) {
+      setSizingDebugState(result.analytics.sizingDebug);
+    }
     if (result.analytics?.forestReport) {
-      setForestReportState(result.analytics.forestReport);
+      if (activeModelIdRef.current === runModelId) {
+        setForestReportState(result.analytics.forestReport);
+      }
       const fr = result.analytics.forestReport;
       if (fr.frameStress && fr.printability) {
         setModelAnalysisReports(activeModelId, {
@@ -503,6 +577,26 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               onRun={() => { void handleRun(); }}
               runTitle={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
             />
+
+            {runFeedback && (
+              <div
+                role={runFeedback.tone === 'error' ? 'alert' : 'status'}
+                className="rounded-md border px-2 py-1.5 text-[10px] leading-snug"
+                style={runFeedback.tone === 'error'
+                  ? {
+                      borderColor: 'color-mix(in srgb, var(--danger), var(--border-subtle) 55%)',
+                      background: 'color-mix(in srgb, var(--danger), var(--surface-1) 90%)',
+                      color: 'var(--text-strong)',
+                    }
+                  : { ...AUTO_SUPPORT_SECTION_CARD, color: 'var(--text-muted)' }}
+                title={runFeedback.detail}
+              >
+                {_(runFeedback.message)}
+                {runFeedback.detail && (
+                  <span style={{ color: 'var(--text-muted)' }}>{` — ${runFeedback.detail.slice(0, 160)}`}</span>
+                )}
+              </div>
+            )}
 
             {/* The last run's diagnostics, behind Debug mode in the settings
                 dialog: the panel is where a run is started, so it is where its
