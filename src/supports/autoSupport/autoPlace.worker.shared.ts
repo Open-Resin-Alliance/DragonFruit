@@ -489,9 +489,16 @@ function hashString(value: string): string {
 function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | null {
     if (!payload.meshKey) return null;
     try {
-        const islandsPart = payload.islandsKey
-            ? `islandsKey:${payload.islandsKey}`
-            : `islands:${payload.islands ? hashString(JSON.stringify(payload.islands)) : 'none'}`;
+        let islandsForHash: readonly SerializedIsland[] | undefined = payload.islands;
+        if (!islandsForHash && payload.islandsKey) {
+            const cached = cachedIslands.get(payload.modelId);
+            if (cached && cached.islandsKey === payload.islandsKey) islandsForHash = cached.islands;
+        }
+        const islandsPart = islandsForHash
+            ? `islands:${hashString(JSON.stringify(islandsForHash))}`
+            : payload.islandsKey
+                ? `islandsKey:${payload.islandsKey}`
+                : 'islands:none';
         const materialPart = [
             payload.layerHeightMm ?? '',
             payload.tensileStrengthMpa ?? '',

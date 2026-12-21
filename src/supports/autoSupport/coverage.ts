@@ -8,7 +8,7 @@ import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../supportTypeRegistry
 import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
-import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -461,6 +461,12 @@ export function hasSolidSurfaceBridge(
     };
     _bridgeU.set(dx / L, dy / L, dz / L);
 
+    const sdfCache = hasWarmSDFCache(mesh) ? getOrCreateSDFCache(mesh) : null;
+    const canUseNativeUnsignedBound = Boolean(
+        sdfCache
+        && typeof sdfCache.nativeUnsignedDistanceLowerBound === 'function'
+        && sdfCache.hasNativeDistanceGrid(),
+    );
     const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
     const sagCap = Math.min(0.42, (L * L) / 22.4);
 
@@ -471,12 +477,23 @@ export function hasSolidSurfaceBridge(
         const pz = a.z + dz * t;
         const tauSag = 0.035 + 4 * t * (1 - t) * sagCap;
 
+        const unsignedLower = sdfCache && canUseNativeUnsignedBound
+            ? sdfCache.nativeUnsignedDistanceLowerBound(px, py, pz)
+            : -Infinity;
+        // Every check below looks within 1 mm of this sample; beyond that no
+        // surface can be hit, so the whole bridge fails at this sample.
+        if (unsignedLower > 1.001) {
+            return cacheAndReturn(false);
+        }
+        const trySurfaceChecks = !(unsignedLower > tauSag + 0.001);
+
         _bridgeWorldP.set(px, py, pz);
         _bridgeLocalP.copy(_bridgeWorldP).applyMatrix4(invMat);
 
         let samplePassed = false;
 
         // Check 1(a): continuous underside/arch surface proximity & orientation.
+        if (trySurfaceChecks) {
         _bridgeCpTarget.distance = Infinity;
         _bridgeCpTarget.faceIndex = -1;
         const cpHit = bvh.closestPointToPoint(_bridgeLocalP, _bridgeCpTarget, 0, tauSag * invScaleBound);
@@ -530,6 +547,7 @@ export function hasSolidSurfaceBridge(
                     curNear = hit.distance + stepEps;
                 }
             }
+        }
         }
 
         // Check 2: deep interior solid body via perturbed -Z and +Z ray parity.

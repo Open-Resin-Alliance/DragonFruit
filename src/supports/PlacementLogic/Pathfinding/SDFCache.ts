@@ -810,6 +810,33 @@ export class SDFCache {
         return this._signedDistanceAtLocalPoint(maxDistance);
     }
 
+    /**
+     * Cheap rigorous lower bound on unsigned distance to the mesh at a world
+     * point from the nearest native grid sample. Unsigned distance is
+     * 1-Lipschitz even on mixed-winding meshes where signed distance jumps
+     * across medial axes.
+     */
+    nativeUnsignedDistanceLowerBound(wx: number, wy: number, wz: number): number {
+        const grid = this._nativeGrid;
+        if (!grid) return -Infinity;
+        const cs = grid.cellSizeMm;
+        const inv = 1 / cs;
+        const qx = Math.round(wx * inv);
+        const qy = Math.round(wy * inv);
+        const qz = Math.round(wz * inv);
+        const ix = qx - grid.minQx;
+        const iy = qy - grid.minQy;
+        const iz = qz - grid.minQz;
+        if (ix < 0 || ix >= grid.nx || iy < 0 || iy >= grid.ny || iz < 0 || iz >= grid.nz) {
+            return -Infinity;
+        }
+        const value = grid.values[((iz * grid.ny + iy) * grid.nx) + ix];
+        const dx = wx - qx * cs;
+        const dy = wy - qy * cs;
+        const dz = wz - qz * cs;
+        return Math.abs(value) - Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
     private _readNativeGrid(qx: number, qy: number, qz: number): number | undefined {
         const grid = this._nativeGrid;
         if (!grid) return undefined;
