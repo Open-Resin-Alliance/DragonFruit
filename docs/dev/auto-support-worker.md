@@ -116,6 +116,40 @@ requires Tauri to produce a plan.
   verdict and roots-volume base check. Without either native input, or on a
   native cache miss, `findEscapeJoint` runs its existing JS loop. The native
   reply's probe and roots counts feed the normal router diagnostics.
+- **Branch cone construction.** When a leaf's or branch's final contact cone
+  can share the active pooled SDF's native precompute, `branchBuilder.ts` calls
+  `auto_support_branch_cone_raw` through
+  `src/supports/SupportTypes/Branch/nativeBranchCone.ts`. Rust resolves the
+  contact cap against triangle bounds, picks the face normal, and builds the
+  cone profile from the actual face width with the same caps as the JS builder.
+  Native refusals fall back to the JS path; both paths feed the normal
+  `contactConeInvariant` and diagnostics counts.
+- **Geometry warmup and speculative plans.** While a model is idle in Support
+  Studio, the client can seed the persistent worker with geometry analysis
+  caches (`warmAutoPlaceWorker`) and, after a scan is available, run the current
+  plan speculatively. The worker stores it under the normal plan cache key, so
+  a Generate click with unchanged model, settings and support state returns the
+  cached plan; any difference misses and recomputes normally. A failed warmup
+  retires the worker so confirmed mesh/island keys cannot leak into a later
+  run.
+- **Plan and verification caches.** The worker caches the last completed plan
+  by a hash of the model mesh, pose/cavity, app/support settings, material,
+  islands and base support state. Slice verification caches its verified
+  result per model mesh, pose/cavity, grid/profile settings and support
+  geometry hash. Cache entries are returned as clones so callers can mutate
+  the returned plan without changing the cache, and cache fields remain out of
+  deterministic geometry comparisons.
+- **Verification soup reuse.** Export-side support triangle soup imported by
+  `sliceVerification.ts` keeps a per-verification-run cache keyed by support
+  entity identity and JSON signature (including host/root dependencies). The
+  initial scan and the final read-only scan after closure reuse unchanged
+  triangle chunks instead of rebuilding every support geometry, while
+  `sliceVerification` returns the same transformed model and support soup
+  expected by the native verifier.
+- **Verification timing split.** `ForestReport.speed.verification` separates
+  soup extraction, upload, native scan, drop, and closure subphases (pool
+  collection, normal resolution, fan placement, placement and bridge work).
+  This is diagnostic only; it does not alter support decisions.
 - **Verification cache.** `auto_support_precompute` also warms the verification
   model cache for the active layer height/raster grid. Slice verification's
   native model entry (`mesh_minima.rs`) caches the welded model, BVH/normals and

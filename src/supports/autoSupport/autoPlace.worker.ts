@@ -7,6 +7,7 @@
 
 import {
     runAutoPlaceRequest,
+    runAutoPlaceWarmRequest,
     runSupportAnalysisRequest,
     type AutoPlaceWorkerRequest,
     type AutoPlaceWorkerResponse,
@@ -44,7 +45,7 @@ try {
 
 self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     const msg = event.data;
-    if (!msg || (msg.type !== 'run' && msg.type !== 'analyze')) return;
+    if (!msg || (msg.type !== 'run' && msg.type !== 'analyze' && msg.type !== 'warm')) return;
 
     // Ack before either body. Module evaluation happens before this handler
     // exists, so a worker whose import graph threw while loading never acks —
@@ -62,17 +63,22 @@ self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
 
     let out: AutoPlaceWorkerResponse;
     try {
-        out = msg.type === 'run'
-            ? {
-                type: 'result',
-                requestId: msg.requestId,
-                plan: runAutoPlaceRequest(msg.payload, reportProgress),
-            }
-            : {
-                type: 'analysis',
-                requestId: msg.requestId,
-                result: runSupportAnalysisRequest(msg.payload, reportProgress),
-            };
+        if (msg.type === 'warm') {
+            runAutoPlaceWarmRequest(msg.payload, msg.plan === true);
+            out = { type: 'warm-done', requestId: msg.requestId };
+        } else {
+            out = msg.type === 'run'
+                ? {
+                    type: 'result',
+                    requestId: msg.requestId,
+                    plan: runAutoPlaceRequest(msg.payload, reportProgress),
+                }
+                : {
+                    type: 'analysis',
+                    requestId: msg.requestId,
+                    result: runSupportAnalysisRequest(msg.payload, reportProgress),
+                };
+        }
     } catch (error) {
         // The stack matters more than the message here: the failure is usually
         // a module reaching for something the realm does not have, and only the

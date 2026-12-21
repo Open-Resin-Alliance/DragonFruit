@@ -20,6 +20,8 @@ import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry
 import type { SupportState } from '../types';
 import { cancelledAutoPlaceResult, commitAutoPlacePlan, computeAutoSupportPlan, logAutoPlaceTimings, staleAutoPlaceResult } from './autoPlace';
 import {
+    clearVerifiedPlanCache,
+    configureVerificationSettingsSnapshot,
     consumeSliceVerificationBreakdown,
     verifyAndCloseSliceIslands,
     withSliceVerificationReport,
@@ -30,6 +32,7 @@ import {
     autoSupportNativePrecomputeOptions,
     prepareNativeAutoSupportPrecompute,
 } from './nativePrecompute';
+import type { NativeAutoSupportPrecompute } from './nativePrecomputeTypes';
 import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
 import { resetNativeRunDiagnostics } from './nativeDiagnostics';
 import { setNativeSolverEnabled } from './nativeRpcClient';
@@ -64,7 +67,18 @@ import {
 
 let worker: Worker | null = null;
 let requestSeq = 1;
-type WorkerPendingResult = AutoSupportPlan | null | SupportAnalysisResult;
+configureVerificationSettingsSnapshot(() => {
+    const settings = getSettings();
+    return {
+        autoSupport: settings.autoSupport,
+        grid: settings.grid,
+        devToolsEnabled: settings.devToolsEnabled,
+        devTools: settings.devTools,
+        raft: getRaftStateSnapshot(),
+        sizingBands: resolvedSizingBandsForRun(),
+    };
+});
+type WorkerPendingResult = AutoSupportPlan | null | SupportAnalysisResult | void;
 const pending = new Map<number, {
     resolve: (result: WorkerPendingResult) => void;
     reject: (error: Error) => void;
@@ -283,6 +297,8 @@ const ensureWorker = (): Worker | null => {
                 entry.reject(error);
             } else if (response.type === 'analysis') {
                 entry.resolve(response.result);
+            } else if (response.type === 'warm-done') {
+                entry.resolve(undefined);
             } else {
                 entry.resolve(response.plan);
             }
@@ -310,6 +326,7 @@ const ensureWorker = (): Worker | null => {
 export function resetAutoPlaceWorker(): void {
     workerUnusable = false;
     clearWorkerSessionCaches();
+    clearVerifiedPlanCache();
     if (worker) dropWorker(worker);
 }
 
@@ -411,7 +428,7 @@ const collectActiveSiblingModelIds = (
 };
 
 export function buildAutoPlaceWorkerPayload(
-    islands: DetectedIsland[],
+    islands: readonly DetectedIsland[],
     modelId: string,
     settingsOverride?: Partial<AutoSupportSettings>,
     cavityGeometry?: THREE.BufferGeometry | null,
@@ -424,6 +441,7 @@ export function buildAutoPlaceWorkerPayload(
     const encodedPrimary = encodeMeshForWorker(modelId, primaryMesh);
     const encodedCavity = encodeCavityForWorker(modelId, primaryMesh, cavityGeometry);
 
+    const encodedIslands = encodeIslandsForWorker(modelId, islands);
     const blockedTriangles = getSupportBlockedTriangles(modelId);
     const registeredAutoBraceMeshes = getRegisteredMeshesForAutoBrace();
     const siblingMeshes: AutoPlaceWorkerSiblingMesh[] = [];
@@ -445,7 +463,8 @@ export function buildAutoPlaceWorkerPayload(
 
     return {
         modelId,
-        islands: islands.map(serializeIsland),
+        ...(encodedIslands.islands !== undefined ? { islands: encodedIslands.islands } : {}),
+        ...(encodedIslands.islandsKey ? { islandsKey: encodedIslands.islandsKey } : {}),
         settingsOverride,
         // The run's traction profile and its stress report are sampled at the
         // print profile's layer height; without it they fall back to the
@@ -509,6 +528,73 @@ const requestPlan = (
         }
     });
 };
+
+const requestWarm = (
+    target: Worker,
+    payload: AutoPlaceWorkerPayload,
+    plan = false,
+): Promise<void> => {
+    const requestId = requestSeq++;
+    return new Promise<void>((resolve, reject) => {
+        const startupTimer = setTimeout(() => {
+            pending.delete(requestId);
+            reject(new Error('auto-support worker did not answer warmup'));
+        }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS * 3);
+        pending.set(requestId, {
+            resolve: () => resolve(),
+            reject,
+            startupTimer,
+        });
+        try {
+            target.postMessage(
+                { type: 'warm', requestId, payload, ...(plan ? { plan: true } : {}) },
+                collectPayloadTransferBuffers(payload),
+            );
+        } catch (error) {
+            clearTimeout(startupTimer);
+            pending.delete(requestId);
+            reject(error instanceof Error ? error : new Error(String(error)));
+        }
+    });
+};
+
+/**
+ * Pre-populate the persistent worker's mesh and geometry-analysis caches
+ * (BVH, pose stability, topple profile, stabilization anchors, slender
+ * branches). No supports are placed and no state is committed.
+ */
+export async function warmAutoPlaceWorker(
+    modelId: string,
+    cavityGeometry?: THREE.BufferGeometry | null,
+    options?: {
+        islands?: readonly DetectedIsland[];
+        subVolumeBranches?: SubVolumeBranch[];
+        settingsOverride?: Partial<AutoSupportSettings>;
+        nativePrecompute?: NativeAutoSupportPrecompute | null;
+        speculativePlan?: boolean;
+    },
+): Promise<void> {
+    const target = ensureWorker();
+    if (!target) return;
+    try {
+        const payload = buildAutoPlaceWorkerPayload(
+            options?.islands ?? [],
+            modelId,
+            options?.settingsOverride,
+            cavityGeometry ?? undefined,
+            options?.subVolumeBranches,
+        );
+        if (options?.nativePrecompute) payload.nativePrecompute = options.nativePrecompute;
+        await requestWarm(target, payload, options?.speculativePlan === true);
+    } catch (error) {
+        // A failed warmup may have already advanced the client's confirmed
+        // mesh/island keys; retire the worker so the next Generate re-seeds it
+        // instead of sending a key-only payload to a half-initialised realm.
+        clearWorkerSessionCaches();
+        if (worker) dropWorker(worker);
+        console.warn('[AutoSupport] worker geometry warmup skipped:', error);
+    }
+}
 
 const requestAnalysis = (
     target: Worker,

@@ -30,7 +30,7 @@ import {
     unregisterMeshForAutoBrace,
 } from '../autoBracing/meshGeometryStore';
 import { runSupportAnalysis, type SupportAnalysisResult } from './supportAnalysis';
-import { computeAutoSupportPlan } from './autoPlace';
+import { computeAutoSupportPlan, warmAutoSupportPlannerForMesh } from './autoPlace';
 import { setResolvedSizingBands } from './parameterSizing';
 import type { SizingBand } from './settings';
 import { setModelMesh } from './meshStore';
@@ -141,13 +141,15 @@ export type AutoPlaceWorkerPayload = {
 
 export type AutoPlaceWorkerRequest =
     | { type: 'run'; requestId: number; payload: AutoPlaceWorkerPayload }
-    | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload };
+    | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload }
+    | { type: 'warm'; requestId: number; payload: AutoPlaceWorkerPayload; plan?: boolean };
 
 export type AutoPlaceWorkerResponse =
     | { type: 'started'; requestId: number }
     | { type: 'progress'; requestId: number; progress: AutoPlaceProgress }
     | { type: 'result'; requestId: number; plan: AutoSupportPlan | null }
     | { type: 'analysis'; requestId: number; result: SupportAnalysisResult }
+    | { type: 'warm-done'; requestId: number }
     | { type: 'error'; requestId: number; error: string; stack?: string };
 
 export function serializeIsland(island: DetectedIsland): SerializedIsland {
@@ -280,6 +282,7 @@ export function resetAutoPlaceWorkerCache(): void {
     cachedModelMeshes.clear();
     cachedCavityMeshes.clear();
     cachedIslands.clear();
+    lastPlans.clear();
 }
 
 function resolveWorkerIslands(
@@ -469,12 +472,91 @@ export function seedAutoPlaceEnvironment(
 }
 
 /** The worker's whole job: seed this thread, then plan. */
+function hashString(value: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < value.length; i++) {
+        const ch = value.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | null {
+    if (!payload.meshKey) return null;
+    try {
+        const islandsPart = payload.islandsKey
+            ? `islandsKey:${payload.islandsKey}`
+            : `islands:${payload.islands ? hashString(JSON.stringify(payload.islands)) : 'none'}`;
+        const materialPart = [
+            payload.layerHeightMm ?? '',
+            payload.tensileStrengthMpa ?? '',
+            JSON.stringify(payload.settingsOverride ?? null),
+            JSON.stringify(payload.sizingBands ?? null),
+            JSON.stringify(payload.appSettings),
+            JSON.stringify(payload.raftState ?? null),
+        ].join('|');
+        const statePart = hashString(JSON.stringify(payload.baseState));
+        const extraPart = [
+            payload.modelId,
+            payload.meshKey,
+            payload.meshGeometryKey ?? '',
+            payload.meshPose ? JSON.stringify(payload.meshPose) : '',
+            payload.cavityMeshKey ?? '',
+            payload.cavityGeometryKey ?? '',
+            payload.cavityPose ? JSON.stringify(payload.cavityPose) : '',
+            JSON.stringify(payload.siblingMeshes?.map((s) => ({ id: s.modelId, key: s.meshKey, hasMesh: Boolean(s.mesh) })) ?? []),
+            JSON.stringify(payload.blockedTriangleIndices ?? null),
+            JSON.stringify(payload.subVolumeBranches ?? null),
+            payload.nativePrecompute?.cacheKey ?? '',
+        ].join('|');
+        return hashString([extraPart, materialPart, islandsPart, statePart].join('||'));
+    } catch {
+        return null;
+    }
+}
+
+const lastPlans = new Map<string, AutoSupportPlan | null>();
+const MAX_CACHED_PLANS = 4;
+
+function clonePlanForReuse(plan: AutoSupportPlan | null): AutoSupportPlan | null {
+    if (!plan) return null;
+    const cloned = typeof structuredClone === 'function' ? structuredClone(plan) : plan;
+    if (cloned.analytics?.timings) {
+        cloned.analytics = {
+            ...cloned.analytics,
+            timings: {
+                ...cloned.analytics.timings,
+                totalMs: 0,
+                phases: [],
+                detail: [],
+                spikes: [],
+            },
+        };
+    }
+    return cloned;
+}
+
+export function clearAutoPlaceWorkerPlanCache(): void {
+    lastPlans.clear();
+}
+
 export function runAutoPlaceRequest(
     payload: AutoPlaceWorkerPayload,
     onProgress?: AutoPlaceProgressCallback,
 ): AutoSupportPlan | null {
     resetNativeRunDiagnostics();
     setNativeSolverEnabled(payload.nativeSolver === true);
+    const cacheKey = autoPlacePayloadCacheKey(payload);
+    if (cacheKey !== null && lastPlans.has(cacheKey)) {
+        const cached = lastPlans.get(cacheKey) ?? null;
+        lastPlans.delete(cacheKey);
+        lastPlans.set(cacheKey, cached);
+        return clonePlanForReuse(cached);
+    }
     // Seeding rebuilds the mesh and its BVH (hundreds of milliseconds on a
     // large model); the bar must already be on screen for that.
     onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
@@ -488,7 +570,7 @@ export function runAutoPlaceRequest(
             ? { subApexes: island.subApexes.map((p) => ({ x: p.x, y: p.y, z: p.z })) }
             : {}),
     }));
-    return computeAutoSupportPlan(
+    const plan = computeAutoSupportPlan(
         islands,
         payload.modelId,
         payload.settingsOverride,
@@ -500,8 +582,28 @@ export function runAutoPlaceRequest(
         payload.tensileStrengthMpa,
         payload.subVolumeBranches,
     );
+    if (cacheKey !== null) {
+        if (lastPlans.size >= MAX_CACHED_PLANS) {
+            const oldest = lastPlans.keys().next().value;
+            if (oldest !== undefined) lastPlans.delete(oldest);
+        }
+        lastPlans.set(cacheKey, plan);
+    }
+    return plan;
 }
 
+
+/** Seed the mesh and pre-populate its geometry analysis caches. */
+export function runAutoPlaceWarmRequest(payload: AutoPlaceWorkerPayload, plan = false): void {
+    const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload, { requireBvh: true });
+    if (!mesh) return;
+    warmAutoSupportPlannerForMesh(mesh, cavityMesh, payload.modelId, payload.layerHeightMm);
+    if (plan) {
+        // Speculative full plan on the warm cached mesh. Stored in `lastPlans`
+        // so the next matching Generate request returns it from the cache.
+        runAutoPlaceRequest(payload);
+    }
+}
 
 /** Seed this thread, then run the frame/printability/topple pass. */
 export function runSupportAnalysisRequest(

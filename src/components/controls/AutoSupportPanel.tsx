@@ -32,7 +32,7 @@ import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
 import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
 import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
-import { cancelAutoSupportRun as cancelWorkerAutoSupportRun } from '@/supports/autoSupport/autoPlaceWorkerClient';
+import { cancelAutoSupportRun as cancelWorkerAutoSupportRun, warmAutoPlaceWorker } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import {
   autoSupportNativePrecomputeOptions,
   prepareNativeAutoSupportPrecompute,
@@ -341,6 +341,10 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         mesh,
         autoSupportNativePrecomputeOptions(),
       );
+      // The worker owns its own JS caches (mesh BVH, pose stability, topple
+      // profile, stabilization anchors, slender branches). Warm them while
+      // the user is still setting up so Generate hits the same cached mesh.
+      void warmAutoPlaceWorker(activeModelId, getCavityGeometry?.(activeModelId) ?? null);
     };
     if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(warm, { timeout: 250 });
@@ -355,6 +359,57 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       window.clearTimeout(id);
     };
   }, [activeModelId, hasGeometry]);
+  // Once the island scan is available, speculatively warm the full plan in
+  // the persistent worker (using the same payload key Generate will build).
+  // The idle work turns the first click after a settled scan into a cache hit;
+  // if settings change before Generate, the geometry analysis caches still help.
+  React.useEffect(() => {
+    if (!activeModelId || !hasGeometry || !isTauriRuntime()) return;
+    if (islands.scanning || getAutoSupportBusy()) return;
+    const list = islands.structuralIslands ?? islands.filteredIslands;
+    if (list.length === 0 && (islands.subVolumeBranches?.length ?? 0) === 0) return;
+    let cancelled = false;
+    const warmPlan = () => {
+      if (cancelled || getAutoSupportBusy()) return;
+      const mesh = getModelMesh(activeModelId);
+      if (!mesh) return;
+      void prepareNativeAutoSupportPrecompute(
+        activeModelId,
+        mesh,
+        autoSupportNativePrecomputeOptions(),
+      ).then((precompute) => {
+        if (cancelled || getAutoSupportBusy()) return;
+        return warmAutoPlaceWorker(activeModelId, getCavityGeometry?.(activeModelId) ?? null, {
+          islands: list,
+          subVolumeBranches: islands.subVolumeBranches,
+          settingsOverride: withAvailableStructureStyle(getSettings().autoSupport),
+          nativePrecompute: precompute,
+          speculativePlan: true,
+        });
+      }).catch(() => undefined);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warmPlan, { timeout: 500 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback(id);
+      };
+    }
+    const id = window.setTimeout(warmPlan, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [
+    activeModelId,
+    hasGeometry,
+    islands.scanning,
+    islands.structuralIslands,
+    islands.filteredIslands,
+    islands.subVolumeBranches,
+    getCavityGeometry,
+  ]);
+
   const islandsRef = React.useRef(islands);
   React.useLayoutEffect(() => {
     islandsRef.current = islands;
