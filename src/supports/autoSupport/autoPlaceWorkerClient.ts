@@ -324,6 +324,7 @@ const ensureWorker = (): Worker | null => {
  * again. For tests, and for a caller that knows the cause is fixed.
  */
 export function resetAutoPlaceWorker(): void {
+    cancelQueuedSpeculativeWarm();
     workerUnusable = false;
     clearWorkerSessionCaches();
     clearVerifiedPlanCache();
@@ -559,6 +560,75 @@ const requestWarm = (
     });
 };
 
+type WarmAutoPlaceOptions = {
+    islands?: readonly DetectedIsland[];
+    subVolumeBranches?: SubVolumeBranch[];
+    settingsOverride?: Partial<AutoSupportSettings>;
+    nativePrecompute?: NativeAutoSupportPrecompute | null;
+    speculativePlan?: boolean;
+    baseStateOverride?: SupportState;
+};
+
+interface SpeculativeWarmRequest {
+    modelId: string;
+    cavityGeometry?: THREE.BufferGeometry | null;
+    options: WarmAutoPlaceOptions;
+    token: number;
+    resolve: (plan: AutoSupportPlan | null) => void;
+}
+
+let speculativeWarmToken = 0;
+let activeSpeculativeWarm: Promise<void> | null = null;
+let queuedSpeculativeWarm: SpeculativeWarmRequest | null = null;
+
+/** Real runs take priority; drop any queued speculative plan behind the active one. */
+function cancelQueuedSpeculativeWarm(): void {
+    speculativeWarmToken++;
+    const queued = queuedSpeculativeWarm;
+    queuedSpeculativeWarm = null;
+    queued?.resolve(null);
+}
+
+function scheduleSpeculativeWarm(
+    modelId: string,
+    cavityGeometry: THREE.BufferGeometry | null | undefined,
+    options: WarmAutoPlaceOptions,
+): Promise<AutoSupportPlan | null> {
+    return new Promise<AutoSupportPlan | null>((resolve) => {
+        speculativeWarmToken++;
+        const token = speculativeWarmToken;
+        if (activeSpeculativeWarm) {
+            const replaced = queuedSpeculativeWarm;
+            queuedSpeculativeWarm = { modelId, cavityGeometry, options, token, resolve };
+            replaced?.resolve(null);
+            return;
+        }
+        const start = (request: SpeculativeWarmRequest): void => {
+            const advance = (): void => {
+                const next = queuedSpeculativeWarm;
+                queuedSpeculativeWarm = null;
+                if (!next) return;
+                if (next.token === speculativeWarmToken) start(next);
+                else next.resolve(null);
+            };
+            activeSpeculativeWarm = performWarmAutoPlaceWorker(
+                request.modelId,
+                request.cavityGeometry,
+                request.options,
+            ).then((plan) => {
+                activeSpeculativeWarm = null;
+                request.resolve(request.token === speculativeWarmToken ? plan : null);
+                advance();
+            }, () => {
+                activeSpeculativeWarm = null;
+                request.resolve(null);
+                advance();
+            });
+        };
+        start({ modelId, cavityGeometry, options, token, resolve });
+    });
+}
+
 /**
  * Pre-populate the persistent worker's mesh and geometry-analysis caches
  * (BVH, pose stability, topple profile, stabilization anchors, slender
@@ -567,14 +637,18 @@ const requestWarm = (
 export async function warmAutoPlaceWorker(
     modelId: string,
     cavityGeometry?: THREE.BufferGeometry | null,
-    options?: {
-        islands?: readonly DetectedIsland[];
-        subVolumeBranches?: SubVolumeBranch[];
-        settingsOverride?: Partial<AutoSupportSettings>;
-        nativePrecompute?: NativeAutoSupportPrecompute | null;
-        speculativePlan?: boolean;
-        baseStateOverride?: SupportState;
-    },
+    options?: WarmAutoPlaceOptions,
+): Promise<AutoSupportPlan | null> {
+    if (options?.speculativePlan) {
+        return scheduleSpeculativeWarm(modelId, cavityGeometry, options);
+    }
+    return performWarmAutoPlaceWorker(modelId, cavityGeometry, options);
+}
+
+async function performWarmAutoPlaceWorker(
+    modelId: string,
+    cavityGeometry?: THREE.BufferGeometry | null,
+    options?: WarmAutoPlaceOptions,
 ): Promise<AutoSupportPlan | null> {
     const target = ensureWorker();
     if (!target) return null;
@@ -909,6 +983,7 @@ export async function runAutoPlaceInWorker(
     beforeOverride?: SupportState,
     subVolumeBranches?: SubVolumeBranch[],
 ): Promise<AutoPlaceResult> {
+    cancelQueuedSpeculativeWarm();
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
     const plannedCollections = getSupportCollectionsSnapshot();

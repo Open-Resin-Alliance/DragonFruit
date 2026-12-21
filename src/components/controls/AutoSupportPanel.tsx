@@ -405,7 +405,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         const startPreverify = () => {
           cancelPreverifyIdle = null;
           if (cancelled || getAutoSupportBusy()) return;
-          void preverifyAutoPlacePlan(plan, activeModelId, settingsOverride);
+          void preverifyAutoPlacePlan(plan, activeModelId, settingsOverride).catch(() => undefined);
         };
         if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
           const preverifyId = window.requestIdleCallback(startPreverify, { timeout: 1500 });
@@ -439,6 +439,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   }, [
     activeModelId,
     hasGeometry,
+    supportSettings,
     islands.scanning,
     islands.structuralIslands,
     islands.filteredIslands,

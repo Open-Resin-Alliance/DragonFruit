@@ -123,18 +123,24 @@ requires Tauri to produce a plan.
   contact cap against triangle bounds, picks the face normal, and builds the
   cone profile from the actual face width with the same caps as the JS builder.
   Native refusals fall back to the JS path; both paths feed the normal
-  `contactConeInvariant` and diagnostics counts.
+  `contactConeInvariant` and diagnostics counts. Successful results are memoized
+  in the worker realm by native cache key plus the full numeric request, so
+  repeated host attempts for one tip do not re-run the search or RPC.
 - **Geometry warmup and speculative plans.** While a model is idle in Support
   Studio, the client can seed the persistent worker with geometry analysis
   caches (`warmAutoPlaceWorker`) and, after a scan is available, run the current
   plan speculatively. The worker stores it under the normal plan cache key, so
   a Generate click with unchanged model, settings and support state returns the
-  cached plan; any difference misses and recomputes normally. After the warm
-  plan arrives and the UI is idle, the client can also pre-verify it through
-  the normal slice verifier, populating the verified-plan cache. A matching
-  Generate click awaits an in-flight preverification and then reuses the
-  verified result; a failed warmup retires the worker so confirmed mesh/island
-  keys cannot leak into a later run.
+  cached plan; any difference misses and recomputes normally. Warm requests are
+  coalesced to the latest settings, and a real run drops any queued speculative
+  plan behind the one already executing. For a model with existing supports,
+  the warm payload uses a pure post-removal state clone so it matches the
+  Replace path without touching the live store. After the warm plan arrives and
+  the UI is idle, the client can also pre-verify it through the normal slice
+  verifier, populating the verified-plan cache. A matching Generate click
+  awaits an in-flight preverification and then reuses the verified result; a
+  failed warmup retires the worker so confirmed mesh/island keys cannot leak
+  into a later run.
 - **Plan and verification caches.** The worker caches the last completed plan
   by a hash of the model mesh, pose/cavity, app/support settings, material,
   islands and base support state. Slice verification caches its verified
