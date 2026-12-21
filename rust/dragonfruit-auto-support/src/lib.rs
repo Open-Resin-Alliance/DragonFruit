@@ -14,6 +14,7 @@ use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub mod branch_cone;
 pub mod frame_solver;
 pub mod router_search;
 
@@ -124,44 +125,75 @@ pub fn build_column_clearance_map(
     let radius = (clearance_mm - snap).max(0.01);
     let r2 = radius * radius;
     let rc = (radius / cell).ceil() as i32;
-    let mut lowest = vec![f32::INFINITY; w * h];
-
-    for chunk in soup.chunks_exact(3) {
-        let vx = chunk[0];
-        let vy = chunk[1];
-        let vz = chunk[2];
-        if !vx.is_finite() || !vy.is_finite() || !vz.is_finite() {
-            continue;
-        }
-        let ix = ((vx - ox) / cell).floor() as i32;
-        let iy = ((vy - oy) / cell).floor() as i32;
-        let ny0 = (iy - rc).max(0) as usize;
-        let ny1 = (iy + rc).min(h as i32 - 1);
-        if ny1 < ny0 as i32 {
-            continue;
-        }
-        let nx0 = (ix - rc).max(0) as usize;
-        let nx1 = (ix + rc).min(w as i32 - 1);
-        if nx1 < nx0 as i32 {
-            continue;
-        }
-        for ny in ny0..=ny1 as usize {
-            let dy = oy + ny as f32 * cell - vy;
-            let dy2 = dy * dy;
-            for nx in nx0..=nx1 as usize {
-                let dx = ox + nx as f32 * cell - vx;
-                let lat2 = dx * dx + dy2;
-                if lat2 >= r2 {
-                    continue;
-                }
-                let candidate = vz - (r2 - lat2).sqrt();
-                let at = ny * w + nx;
-                if candidate < lowest[at] {
-                    lowest[at] = candidate;
+    let cells = w * h;
+    let stamp_vertex = |lowest: &mut [f32], chunk: &[f32]| {
+        for vertex in chunk.chunks_exact(3) {
+            let vx = vertex[0];
+            let vy = vertex[1];
+            let vz = vertex[2];
+            if !vx.is_finite() || !vy.is_finite() || !vz.is_finite() {
+                continue;
+            }
+            let ix = ((vx - ox) / cell).floor() as i32;
+            let iy = ((vy - oy) / cell).floor() as i32;
+            let ny0 = (iy - rc).max(0) as usize;
+            let ny1 = (iy + rc).min(h as i32 - 1);
+            if ny1 < ny0 as i32 {
+                continue;
+            }
+            let nx0 = (ix - rc).max(0) as usize;
+            let nx1 = (ix + rc).min(w as i32 - 1);
+            if nx1 < nx0 as i32 {
+                continue;
+            }
+            for ny in ny0..=ny1 as usize {
+                let dy = oy + ny as f32 * cell - vy;
+                let dy2 = dy * dy;
+                for nx in nx0..=nx1 as usize {
+                    let dx = ox + nx as f32 * cell - vx;
+                    let lat2 = dx * dx + dy2;
+                    if lat2 >= r2 {
+                        continue;
+                    }
+                    let candidate = vz - (r2 - lat2).sqrt();
+                    let at = ny * w + nx;
+                    if candidate < lowest[at] {
+                        lowest[at] = candidate;
+                    }
                 }
             }
         }
-    }
+    };
+    let lowest = if cells <= 2_000_000 && soup.len() > 30_000 {
+        let threads = rayon::current_num_threads().max(1);
+        let target_chunks = (threads * 4).max(1);
+        let vertices = soup.len() / 3;
+        let chunk_vertices = (vertices / target_chunks).max(2048);
+        let chunk_len = chunk_vertices * 3;
+        soup.par_chunks(chunk_len)
+            .fold(
+                || vec![f32::INFINITY; cells],
+                |mut local, chunk| {
+                    stamp_vertex(&mut local, chunk);
+                    local
+                },
+            )
+            .reduce(
+                || vec![f32::INFINITY; cells],
+                |mut acc, part| {
+                    for (dst, src) in acc.iter_mut().zip(part.iter()) {
+                        if *src < *dst {
+                            *dst = *src;
+                        }
+                    }
+                    acc
+                },
+            )
+    } else {
+        let mut lowest = vec![f32::INFINITY; cells];
+        stamp_vertex(&mut lowest, soup);
+        lowest
+    };
 
     Some(ColumnClearanceData {
         clearance_mm,
@@ -439,28 +471,29 @@ pub fn get_or_prepare(
             buffer_id,
         }
     });
+    let built_maps: Vec<ColumnClearanceData> = clearances
+        .par_iter()
+        .filter_map(|request| build_column_clearance_map(soup, request.clearance_mm, request.cell_mm))
+        .collect();
     let mut column_maps = Vec::new();
     let mut column_map_data = Vec::new();
-    for request in clearances {
-        if let Some(map) = build_column_clearance_map(soup, request.clearance_mm, request.cell_mm) {
-            let buffer_id = format!(
-                "column-map-{:.6}-{:.6}",
-                request.clearance_mm, request.cell_mm,
-            );
-            column_maps.push(ColumnMapMetadata {
-                clearance_mm: map.clearance_mm,
-                cell_mm: map.cell_mm,
-                origin_x: map.origin_x,
-                origin_y: map.origin_y,
-                width: map.width,
-                height: map.height,
-                radius_mm: map.radius_mm,
-                vertex_count: map.vertex_count,
-                build_ms: map.build_ms,
-                buffer_id,
-            });
-            column_map_data.push(map);
-        }
+    for map in built_maps {
+        let clearance_mm = map.clearance_mm;
+        let cell_mm = map.cell_mm;
+        let buffer_id = format!("column-map-{:.6}-{:.6}", clearance_mm, cell_mm);
+        column_maps.push(ColumnMapMetadata {
+            clearance_mm,
+            cell_mm,
+            origin_x: map.origin_x,
+            origin_y: map.origin_y,
+            width: map.width,
+            height: map.height,
+            radius_mm: map.radius_mm,
+            vertex_count: map.vertex_count,
+            build_ms: map.build_ms,
+            buffer_id,
+        });
+        column_map_data.push(map);
     }
     let metadata = PrecomputeMetadata {
         cache_key: cache_key.to_string(),

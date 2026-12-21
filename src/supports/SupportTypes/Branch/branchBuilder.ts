@@ -21,6 +21,7 @@ import {
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { isContactConeFrustumClearOnMesh } from '../../PlacementLogic/contactConeInvariant';
+import { findBranchConeNative } from './nativeBranchCone';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 
 const BRANCH_CONE_COLLISION_SAFETY_MM = 0.3;
@@ -266,6 +267,33 @@ function findBestBranchConePlacement(args: {
         }
         return result;
     };
+    const nativeResult = findBranchConeNative(
+        mesh,
+        tipPos,
+        tipNormal,
+        effectiveConeAxis,
+        tipProfile,
+        { edgeSafeguards, manual },
+    );
+    if (nativeResult) {
+        const profile: SupportTipProfile = { ...tipProfile, lengthMm: nativeResult.lengthMm };
+        const cone: ContactCone = {
+            id: 'preview-branch-cone',
+            pos: tipPos,
+            normal: nativeResult.normal,
+            surfaceNormal: tipNormal,
+            profile,
+            ...(nativeResult.diskLengthOverride !== undefined
+                ? { diskLengthOverride: nativeResult.diskLengthOverride }
+                : {}),
+        };
+        return storeAndReturn({
+            cone,
+            socketPos: nativeResult.socketPos,
+            rerouted: nativeResult.rerouted,
+            blocked: nativeResult.blocked,
+        });
+    }
     const nominalSocketTarget = buildNominalBranchSocketTarget(
         tipPos,
         tipNormal,

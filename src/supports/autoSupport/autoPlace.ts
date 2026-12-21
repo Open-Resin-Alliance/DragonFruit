@@ -61,13 +61,13 @@ import { getSupportBlockedCount, isSupportBlockedContactPoint } from './supportB
 import { describeMemberEvaluation } from './supportStressReport';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
+import { meshGeometryPoseKey } from './meshAnalysisKey';
 import { computeMinimaReinforcementPoints } from './minimaReinforcement';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import {
+    getCachedPoseStability,
     isSlenderPart,
-    measurePoseStability,
     needsToppleCoverage,
-    posedPositions,
     STEEP_FLAT_ANCHOR_MIN_AREA_MM2,
     steepFlatNeedsCoverage,
     plateContactsFromStability,
@@ -399,7 +399,12 @@ function freeKnotId(draft: SupportState, baseId: string): string {
  * the origin. Used for physics-informed sizing — replaces the bounding-box
  * volume, which wildly overestimates non-cubic models.
  */
+const meshVolumeCache = new WeakMap<THREE.Mesh, { key: string; volume: number }>();
+
 function computeMeshVolumeMm3(mesh: THREE.Mesh): number {
+    const key = meshGeometryPoseKey(mesh);
+    const cached = meshVolumeCache.get(mesh);
+    if (cached && cached.key === key) return cached.volume;
     const geo = mesh.geometry;
     const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!pos) return 0;
@@ -417,7 +422,9 @@ function computeMeshVolumeMm3(mesh: THREE.Mesh): number {
     } else {
         for (let i = 0; i < pos.count; i += 3) addTri(i, i + 1, i + 2);
     }
-    return Math.abs(vol) * Math.abs(mesh.matrixWorld.determinant());
+    const volume = Math.abs(vol) * Math.abs(mesh.matrixWorld.determinant());
+    meshVolumeCache.set(mesh, { key, volume });
+    return volume;
 }
 
 // ---------------------------------------------------------------------------
@@ -631,7 +638,36 @@ function bvhGeometryOf(mesh: THREE.Mesh): THREE.BufferGeometry {
         : mesh.geometry;
 }
 
+const surfaceNormalResolveCache = new WeakMap<THREE.Mesh, Map<string, ReturnType<typeof resolveSurfaceNormalUncached>>>();
+
 function resolveSurfaceNormal(
+    tipPos: CandidatePoint['tipPos'],
+    mesh: THREE.Mesh | undefined,
+    synthesisOptions?: PlacementNormalSynthesisOptions,
+    capOptions?: { extractCap?: boolean; leafRimSlackDeg?: number; anchorAtRadiusZero?: boolean },
+): ReturnType<typeof resolveSurfaceNormalUncached> {
+    if (!mesh) return resolveSurfaceNormalUncached(tipPos, mesh, synthesisOptions, capOptions);
+    const key = [
+        meshGeometryPoseKey(mesh),
+        tipPos.x, tipPos.y, tipPos.z,
+        synthesisOptions ? JSON.stringify(synthesisOptions) : '',
+        capOptions?.extractCap ? 1 : 0,
+        capOptions?.leafRimSlackDeg ?? '',
+        capOptions?.anchorAtRadiusZero ? 1 : 0,
+    ].join('|');
+    let bucket = surfaceNormalResolveCache.get(mesh);
+    const cached = bucket?.get(key);
+    if (cached) return cached;
+    const result = resolveSurfaceNormalUncached(tipPos, mesh, synthesisOptions, capOptions);
+    if (!bucket || bucket.size >= 4096) {
+        bucket = new Map();
+        surfaceNormalResolveCache.set(mesh, bucket);
+    }
+    bucket.set(key, result);
+    return result;
+}
+
+function resolveSurfaceNormalUncached(
     tipPos: CandidatePoint['tipPos'],
     mesh: THREE.Mesh | undefined,
     synthesisOptions?: PlacementNormalSynthesisOptions,
@@ -1036,6 +1072,9 @@ function entityHasBlockedContact(
 }
 
 const _leafRaycaster = new THREE.Raycaster();
+const _leafRayDir = new THREE.Vector3();
+const _leafRayOrigin = new THREE.Vector3();
+const LEAF_CONE_RAY_OFFSETS = [0, 0.25, -0.25] as const;
 
 /** Check whether a leaf cone from `knotPos` to `cone` intersects the model.
  *  A built cone (one carrying its profile) is checked as its exact frustum,
@@ -1066,7 +1105,7 @@ function contactConeCollides(
     const dz = cone.pos.z - knotPos.z;
     const totalDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (totalDist < 0.01) return false;
-    const dir = new THREE.Vector3(dx / totalDist, dy / totalDist, dz / totalDist);
+    const dir = _leafRayDir.set(dx / totalDist, dy / totalDist, dz / totalDist);
 
     // Cast two offset rays to account for cone thickness (~0.25mm).
     const n = cone.surfaceNormal ?? cone.normal;
@@ -1074,15 +1113,13 @@ function contactConeCollides(
     const perpY = dir.z * n.x - dir.x * n.z;
     const perpZ = dir.x * n.y - dir.y * n.x;
     const perpLen = Math.sqrt(perpX * perpX + perpY * perpY + perpZ * perpZ);
-    const offsets = perpLen > 0.001
-        ? [0, 0.25, -0.25]
-        : [0];
-
-    for (const off of offsets) {
+    const offsetCount = perpLen > 0.001 ? LEAF_CONE_RAY_OFFSETS.length : 1;
+    for (let oi = 0; oi < offsetCount; oi++) {
+        const off = LEAF_CONE_RAY_OFFSETS[oi];
         const sx = knotPos.x + (perpX / perpLen) * off;
         const sy = knotPos.y + (perpY / perpLen) * off;
         const sz = knotPos.z + (perpZ / perpLen) * off;
-        _leafRaycaster.set(new THREE.Vector3(sx, sy, sz), dir);
+        _leafRaycaster.set(_leafRayOrigin.set(sx, sy, sz), dir);
         const hits = _leafRaycaster.intersectObject(mesh, false);
         if (hits.length > 0 && hits[0].distance < totalDist - 0.5) return true;
     }
@@ -6067,6 +6104,69 @@ function computeCoverageAnalyticsSnapshot(
     };
 }
 
+const fanSiblingsCache = new WeakMap<SupportState, {
+    version: number;
+    modelId: string;
+    excludeMemberId: string | undefined;
+    map: Map<string, Array<{ z: number; ux: number; uy: number }>>;
+}>();
+
+function collectFanSiblingsByHost(
+    draft: SupportState,
+    modelId: string,
+    excludeMemberId: string | undefined,
+): Map<string, Array<{ z: number; ux: number; uy: number }>> {
+    if (isDraftCacheSafe(draft)) {
+        const version = draftVersion(draft);
+        const cached = fanSiblingsCache.get(draft);
+        if (cached && cached.version === version && cached.modelId === modelId && cached.excludeMemberId === excludeMemberId) {
+            return cached.map;
+        }
+    }
+    const siblingsByHost = new Map<string, Array<{ z: number; ux: number; uy: number }>>();
+    const knots = draft.knots ?? {};
+    const hostBySegmentId = new Map<string, string>();
+    for (const { hostId, entity } of collectHostEntities(draft)) {
+        if (entity.modelId !== modelId) continue;
+        hostBySegmentId.set(hostId, hostId);
+        for (const s of entity.segments ?? []) hostBySegmentId.set(s.id, hostId);
+    }
+    for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
+        if (stick.modelId !== modelId) continue;
+        hostBySegmentId.set(stickId, stickId);
+        for (const s of stick.segments ?? []) hostBySegmentId.set(s.id, stickId);
+    }
+    for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+        const coll = hostedMemberEntities(draft, collectionKey);
+        for (const [mId, member] of Object.entries(coll)) {
+            if (mId === excludeMemberId || member.modelId !== modelId) continue;
+            const knotId = memberKnotId(member, knotField);
+            const knot = knotId ? knots[knotId] : undefined;
+            const tip = member.contactCone?.pos;
+            if (!knot || !tip) continue;
+            const hId = hostBySegmentId.get(knot.parentShaftId);
+            if (!hId) continue;
+            const ox = tip.x - knot.pos.x;
+            const oy = tip.y - knot.pos.y;
+            const oLen = Math.hypot(ox, oy);
+            if (oLen < 1e-4) continue;
+            const list = siblingsByHost.get(hId);
+            const entry = { z: knot.pos.z, ux: ox / oLen, uy: oy / oLen };
+            if (list) list.push(entry);
+            else siblingsByHost.set(hId, [entry]);
+        }
+    }
+    if (isDraftCacheSafe(draft)) {
+        fanSiblingsCache.set(draft, {
+            version: draftVersion(draft),
+            modelId,
+            excludeMemberId,
+            map: siblingsByHost,
+        });
+    }
+    return siblingsByHost;
+}
+
 export function fanLeafToHost(
     target: { x: number; y: number; z: number },
     modelId: string,
@@ -6335,39 +6435,7 @@ export function fanLeafToHost(
     // close in Z AND aligned in azimuth with an already attached sibling leaf/branch.
     const crowdPenaltyByIndex = new Float64Array(candidates.length);
     if (hostOrder === 'steepest' && candidates.length > 1) {
-        const siblingsByHost = new Map<string, Array<{ z: number; ux: number; uy: number }>>();
-        const knots = draft.knots ?? {};
-        const hostBySegmentId = new Map<string, string>();
-        for (const { hostId, entity } of collectHostEntities(draft)) {
-            if (entity.modelId !== modelId) continue;
-            hostBySegmentId.set(hostId, hostId);
-            for (const s of entity.segments ?? []) hostBySegmentId.set(s.id, hostId);
-        }
-        for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
-            if (stick.modelId !== modelId) continue;
-            hostBySegmentId.set(stickId, stickId);
-            for (const s of stick.segments ?? []) hostBySegmentId.set(s.id, stickId);
-        }
-        for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
-            const coll = hostedMemberEntities(draft, collectionKey);
-            for (const [mId, member] of Object.entries(coll)) {
-                if (mId === excludeMemberId || member.modelId !== modelId) continue;
-                const knotId = memberKnotId(member, knotField);
-                const knot = knotId ? knots[knotId] : undefined;
-                const tip = member.contactCone?.pos;
-                if (!knot || !tip) continue;
-                const hId = hostBySegmentId.get(knot.parentShaftId);
-                if (!hId) continue;
-                const ox = tip.x - knot.pos.x;
-                const oy = tip.y - knot.pos.y;
-                const oLen = Math.hypot(ox, oy);
-                if (oLen < 1e-4) continue;
-                const list = siblingsByHost.get(hId);
-                const entry = { z: knot.pos.z, ux: ox / oLen, uy: oy / oLen };
-                if (list) list.push(entry);
-                else siblingsByHost.set(hId, [entry]);
-            }
-        }
+        const siblingsByHost = collectFanSiblingsByHost(draft, modelId, excludeMemberId);
         const cosSector = Math.cos((45 * Math.PI) / 180);
         for (let i = 0; i < candidates.length; i++) {
             const c = candidates[i];
@@ -7731,8 +7799,15 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         if (speed.verification) {
             const v = speed.verification;
             lines.push(
-                `  verification split: scans ${v.scans} · native scan ${v.scanMs.toFixed(0)}ms`
-                + ` · closure ${v.closures} · ${v.closeMs.toFixed(0)}ms`,
+                `  verification split: scans ${v.scans} · scan ${v.scanMs.toFixed(0)}ms`
+                + ` (soup ${(v.soupMs ?? 0).toFixed(0)} · upload ${(v.uploadMs ?? 0).toFixed(0)}`
+                + ` · native ${(v.nativeScanMs ?? 0).toFixed(0)} · drop ${(v.dropMs ?? 0).toFixed(0)})`
+                + ` · closure ${v.closures} · ${v.closeMs.toFixed(0)}ms`
+                + (v.closureFanMs !== undefined
+                    ? ` (normal ${(v.closureNormalMs ?? 0).toFixed(0)} · pool ${(v.closurePoolMs ?? 0).toFixed(0)}`
+                        + ` · fan ${v.closureFanMs.toFixed(0)} · place ${(v.closurePlaceMs ?? 0).toFixed(0)}`
+                        + ` · bridge ${(v.closureBridgeMs ?? 0).toFixed(0)})`
+                    : ''),
             );
         }
         if (phases) lines.push(`  phases: ${phases}`);
@@ -7746,7 +7821,9 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
                 ? ` (hits ${native.columnMapHits}, misses ${native.columnMapMisses ?? 0})`
                 : '')
             + ` · frame CG native ${native.frameNativeCalls} / JS fallback ${native.frameJsFallbacks}`
-            + ` (${native.frameNativeSolveMs.toFixed(1)}ms native)`,
+            + ` (${native.frameNativeSolveMs.toFixed(1)}ms native)`
+            + ` · branch cone native ${native.branchConeNativeCalls} / JS fallback ${native.branchConeJsFallbacks}`
+            + ` (${native.branchConeNativeSolveMs.toFixed(1)}ms native)`,
         );
         const meshes = speed.meshes;
         lines.push(
@@ -8786,6 +8863,59 @@ function resolveEffectiveGrid(
     };
 }
 
+/**
+ * Populate the worker's per-mesh analysis caches without placing anything:
+ * pose stability, topple profile, stabilization anchors and slender branches.
+ * The prompt's idle warmup calls this on the same cached mesh object a later
+ * run uses, so the first Generate does not pay those sweeps.
+ */
+export function warmAutoSupportPlannerForMesh(
+    mesh: THREE.Mesh,
+    cavityMesh: THREE.Mesh | undefined,
+    modelId: string,
+    layerHeightMm?: number,
+): void {
+    const effectiveLayerHeightMm = layerHeightMm !== undefined && Number.isFinite(layerHeightMm) && layerHeightMm > 0
+        ? layerHeightMm
+        : 0.05;
+    const hasRaft = getRaftSettingsForModel(modelId).bottomMode !== 'off';
+    const poseStability = getCachedPoseStability(mesh, hasRaft);
+    let toppleCoverageNeeded = needsToppleCoverage(poseStability);
+    if (poseStability.bearingEdges > 0 && poseStability.bearingAreaMm2 > 0) {
+        getCachedRepresentativeLayers(mesh, layerHeightMm, cavityMesh);
+    }
+    if (
+        poseStability.bearingEdges > 0
+        && poseStability.bearingAreaMm2 > 0
+        && poseStability.dragMomentMm3 > 1e-9
+        && poseStability.worstEdgePoint
+        && poseStability.worstEdgeNormal
+        && Math.hypot(poseStability.worstEdgeNormal.x, poseStability.worstEdgeNormal.y) > 1e-6
+    ) {
+        const profile = getCachedRepresentativeLayers(mesh, layerHeightMm, cavityMesh);
+        const localCentroid = geometryCentroidMm(mesh.geometry);
+        if (localCentroid) {
+            const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
+                .applyMatrix4(mesh.matrixWorld);
+            const topple = evaluateToppleRisk({
+                profile,
+                centroid: { x: worldCentroid.x, y: worldCentroid.y },
+                edge: { point: poseStability.worstEdgePoint, normal: poseStability.worstEdgeNormal },
+                bearingAreaMm2: poseStability.bearingAreaMm2,
+                contactDepthMm: poseStability.contactDepthMm,
+            });
+            toppleCoverageNeeded = toppleRiskNeedsCoverage(topple);
+        }
+    }
+    computeStabilizationAnchors(mesh, {
+        hasRaft,
+        toppleCoverageNeeded,
+        poseStability,
+        assumeDroppedToPlate: true,
+    });
+    detectSlenderSubVolumes(mesh, { layerHeightMm: effectiveLayerHeightMm });
+}
+
 export function computeAutoSupportPlan(
     islands: DetectedIsland[],
     modelId: string,
@@ -8981,16 +9111,7 @@ export function computeAutoSupportPlan(
     // cap on its own bottom, which is the cap whose centre wanders with the
     // tilt and flips the verdict on a fraction of a degree.
     const hasRaft = getRaftSettingsForModel(modelId).bottomMode !== 'off';
-    const poseStability = resolvedMesh
-        ? measurePoseStability(
-              posedPositions(resolvedMesh),
-              resolvedMesh.geometry.index?.array ?? null,
-              0,
-              0,
-              undefined,
-              hasRaft,
-          )
-        : null;
+    const poseStability = resolvedMesh ? getCachedPoseStability(resolvedMesh, hasRaft) : null;
     let toppleProfile: RepresentativeLayerProfile | undefined;
     let prePlacementTopple: ToppleRiskReport | undefined;
     if (
@@ -14549,13 +14670,26 @@ export function computeAutoSupportPlan(
  * verification on `Model ∪ Supports`. Mutates an owned draft of `plan.support`
  * while leaving `plan.before` intact so the whole run commits atomically.
  */
+export interface ClosureTimingBreakdown {
+    poolMs?: number;
+    normalMs?: number;
+    fanMs?: number;
+    placeMs?: number;
+    bridgeMs?: number;
+}
+
 export function closeResidualSliceIslands(
     plan: AutoSupportPlan,
     residualIslands: DetectedIsland[],
     modelId: string,
     mesh: THREE.Mesh,
     settingsOverride?: Partial<AutoSupportSettings>,
+    timing?: ClosureTimingBreakdown,
 ): { plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] } {
+    const addTiming = (key: keyof ClosureTimingBreakdown, startedAt: number) => {
+        if (!timing) return;
+        timing[key] = (timing[key] ?? 0) + (performance.now() - startedAt);
+    };
     if (residualIslands.length === 0) {
         return { plan, placed: 0, unresolved: [] };
     }
@@ -14588,7 +14722,9 @@ export function closeResidualSliceIslands(
     let placedHere = 0;
     const unresolved: DetectedIsland[] = [];
     const gridHostIds = new Set<string>();
+    const poolStartedAt = performance.now();
     let shaftPool = collectFanShaftPoints(draft);
+    addTiming('poolMs', poolStartedAt);
 
     const tryAttachPoint = (
         island: DetectedIsland,
@@ -14598,6 +14734,7 @@ export function closeResidualSliceIslands(
         suffix: string,
     ): boolean => {
         if (shaftPool.length > 0) {
+            const fanStartedAt = performance.now();
             const fan = fanLeafToHost(
                 tipPos,
                 modelId,
@@ -14617,6 +14754,7 @@ export function closeResidualSliceIslands(
                 autoSettings,
                 tipDiameterMm,
             );
+            addTiming('fanMs', fanStartedAt);
             if (fan.ok) {
                 draft = fan.draft;
                 placedCounts[fan.kind]++;
@@ -14635,6 +14773,7 @@ export function closeResidualSliceIslands(
             tipNormal,
             tipDiameterMm,
         };
+        const placeStartedAt = performance.now();
         const placedCandidate = placeOneCandidate(
             candidate,
             draft,
@@ -14648,18 +14787,23 @@ export function closeResidualSliceIslands(
             undefined,
             synthesisOpts,
         );
+        addTiming('placeMs', placeStartedAt);
         if (placedCandidate.kind !== 'reject') {
             draft = placedCandidate.draft;
             placedCounts[placedCandidate.kind]++;
             placedHere++;
+            const repoolStartedAt = performance.now();
             shaftPool = collectFanShaftPoints(draft);
+            addTiming('poolMs', repoolStartedAt);
             return true;
         }
 
+        const bridgeStartedAt = performance.now();
         const bridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh, {
             shaftDiameterMm: band.shaftDiameterMm,
             tipContactDiameterMm: tipDiameterMm,
         });
+        addTiming('bridgeMs', bridgeStartedAt);
         if (bridge && !entityHasBlockedContact(modelId, mesh, bridge.kind, bridge.entity)) {
             if (
                 bridge.kind === 'stick'
@@ -14684,7 +14828,9 @@ export function closeResidualSliceIslands(
 
     for (const island of residualIslands) {
         if (island.interior || island.grounded) continue;
+        const normalStartedAt = performance.now();
         const resolved = resolveSurfaceNormal(island.contact, mesh, synthesisOpts);
+        addTiming('normalMs', normalStartedAt);
         const keepDiscreteAnchor = resolved.hit
             && (
                 Math.hypot(resolved.point.x - island.contact.x, resolved.point.y - island.contact.y) > 0.22
@@ -14702,11 +14848,13 @@ export function closeResidualSliceIslands(
         let rescued = false;
         for (let i = 0; i < microOffsets.length; i++) {
             const [ox, oy] = microOffsets[i];
+            const probeStartedAt = performance.now();
             const probed = resolveSurfaceNormal(
                 { x: island.contact.x + ox, y: island.contact.y + oy, z: island.contact.z },
                 mesh,
                 synthesisOpts,
             );
+            addTiming('normalMs', probeStartedAt);
             if (!probed.hit) continue;
             if (Math.hypot(probed.point.x - island.contact.x, probed.point.y - island.contact.y) > 0.22) continue;
             if (Math.abs(probed.point.z - island.contact.z) > 0.08) continue;

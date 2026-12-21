@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { convexHull2d } from '@/supports/Rafts/Crenelated/geometry/convexHull2d';
 import { measurePoseStability, needsToppleCoverage, posedPositions, type PoseStability } from './poseStability';
+import { meshGeometryPoseKey } from './meshAnalysisKey';
 
 /**
  * Stabilization: a model that prints fine on its own can still fail because
@@ -64,7 +65,47 @@ export interface StabilizationAnchor {
  * Returns an empty array when the pose is stable — the common case, so a
  * flat-printed model changes nothing.
  */
+const stabilizationAnchorCache = new WeakMap<THREE.Mesh, Map<string, StabilizationAnchor[]>>();
+
+function stabilizationAnchorCacheKey(mesh: THREE.Mesh, options: {
+    hasRaft?: boolean;
+    toppleCoverageNeeded?: boolean;
+    plateZMm?: number;
+    assumeDroppedToPlate?: boolean;
+}): string {
+    return [
+        meshGeometryPoseKey(mesh),
+        options.hasRaft === true ? 1 : 0,
+        options.toppleCoverageNeeded === undefined ? 'u' : options.toppleCoverageNeeded ? 1 : 0,
+        options.plateZMm ?? 0,
+        options.assumeDroppedToPlate === true ? 1 : 0,
+    ].join('|');
+}
+
 export function computeStabilizationAnchors(
+    mesh: THREE.Mesh,
+    options: {
+        hasRaft?: boolean;
+        toppleCoverageNeeded?: boolean;
+        plateZMm?: number;
+        assumeDroppedToPlate?: boolean;
+        poseStability?: PoseStability | null;
+    } = {},
+): StabilizationAnchor[] {
+    const cacheKey = stabilizationAnchorCacheKey(mesh, options);
+    let bucket = stabilizationAnchorCache.get(mesh);
+    const cached = bucket?.get(cacheKey);
+    if (cached) return cached;
+    const computed = computeStabilizationAnchorsUncached(mesh, options);
+    if (!bucket) {
+        bucket = new Map();
+        stabilizationAnchorCache.set(mesh, bucket);
+    }
+    bucket.set(cacheKey, computed);
+    return computed;
+}
+
+function computeStabilizationAnchorsUncached(
     mesh: THREE.Mesh,
     options: {
         hasRaft?: boolean;

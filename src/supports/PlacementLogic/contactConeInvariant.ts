@@ -127,6 +127,16 @@ export function isConeFrustumClear(
             if (dGrid + g <= minClear) {
                 return false;
             }
+            const bounds = canUseTightBound ? sdf.nativeSignedDistanceBounds?.(px, py, pz) : null;
+            if (bounds) {
+                if (bounds[0] > minClear) {
+                    if (s >= windowLen) break;
+                    advanceMm = Math.max(TIP_WINDOW_SAMPLE_STEP_MM, bounds[0] - minClear);
+                    s = Math.min(windowLen, s + advanceMm);
+                    continue;
+                }
+                if (bounds[1] <= minClear) return false;
+            }
             const bound = canUseTightBound
                 ? Math.max(reqClear, g - dGrid) + 1e-4
                 : Infinity;

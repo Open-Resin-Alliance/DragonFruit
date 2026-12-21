@@ -249,23 +249,30 @@ impl Bvh {
         } else {
             max_distance * max_distance
         };
-        let mut best: Option<(f32, u32)> = None;
-        let mut stack = vec![self.root];
-        while let Some(index) = stack.pop() {
+        let box_distance2 = |index: u32| -> f32 {
             let node = &self.nodes[index as usize];
-            // Lower bound: squared distance from the query to the node's own box.
             let dx = (node.min[0] - q.x).max(0.0).max(q.x - node.max[0]);
             let dy = (node.min[1] - q.y).max(0.0).max(q.y - node.max[1]);
             let dz = (node.min[2] - q.z).max(0.0).max(q.z - node.max[2]);
-            let box_distance2 = dx * dx + dy * dy + dz * dz;
-            if box_distance2 > max_distance2 {
+            dx * dx + dy * dy + dz * dz
+        };
+        let root_distance2 = box_distance2(self.root);
+        if root_distance2 > max_distance2 {
+            return None;
+        }
+        let mut best: Option<(f32, u32)> = None;
+        let mut stack: smallvec::SmallVec<[(u32, f32); 32]> = smallvec::SmallVec::new();
+        stack.push((self.root, root_distance2));
+        while let Some((index, node_distance2)) = stack.pop() {
+            if node_distance2 > max_distance2 {
                 continue;
             }
             if let Some((best_distance2, _)) = best {
-                if box_distance2 >= best_distance2 {
+                if node_distance2 >= best_distance2 {
                     continue;
                 }
             }
+            let node = &self.nodes[index as usize];
             if node.is_leaf() {
                 let start = node.a as usize;
                 for &face in &self.faces[start..start + node.face_count()] {
@@ -278,8 +285,25 @@ impl Bvh {
                     }
                 }
             } else {
-                stack.push(node.a);
-                stack.push(node.b);
+                let da = box_distance2(node.a);
+                let db = box_distance2(node.b);
+                // Push the farther child first so the nearer subtree narrows
+                // the current best before the farther one is visited.
+                if da <= db {
+                    if db <= max_distance2 {
+                        stack.push((node.b, db));
+                    }
+                    if da <= max_distance2 {
+                        stack.push((node.a, da));
+                    }
+                } else {
+                    if da <= max_distance2 {
+                        stack.push((node.a, da));
+                    }
+                    if db <= max_distance2 {
+                        stack.push((node.b, db));
+                    }
+                }
             }
         }
         best

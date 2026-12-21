@@ -32,6 +32,7 @@
 import * as THREE from 'three';
 
 import { convexHull2d } from '@/supports/Rafts/Crenelated/geometry/convexHull2d';
+import { meshGeometryPoseKey } from './meshAnalysisKey';
 
 /** Plate-contact band (mm) the bearing hull is measured over — the same band
  *  `computeStabilizationAnchors` and `compute_stability_report` use. */
@@ -269,6 +270,37 @@ export function posedPositions(mesh: { geometry: { getAttribute(name: string): u
 export function isStaticallyUnstable(s: PoseStability): boolean {
     if (s.bearingEdges === 0) return true;
     return s.volumeMm3 > MIN_VOLUME_MM3 && s.centroidDepthMm <= 0;
+}
+
+const meshPoseStabilityCache = new WeakMap<THREE.Mesh, {
+    key: string;
+    hasRaft: boolean;
+    stability: PoseStability;
+}>();
+
+/**
+ * Cached `measurePoseStability(..., 0, 0, undefined, hasRaft)` for a mesh in
+ * its current world pose. The result depends only on geometry, pose and raft
+ * state; the worker keeps the mesh across runs, making this free after warmup.
+ */
+export function getCachedPoseStability(mesh: THREE.Mesh, hasRaft = false): PoseStability {
+    const key = meshGeometryPoseKey(mesh);
+    const cached = meshPoseStabilityCache.get(mesh);
+    if (cached && cached.key === key && cached.hasRaft === hasRaft) {
+        return cached.stability;
+    }
+    const geometry = mesh.geometry as THREE.BufferGeometry;
+    const indexAttr = geometry.getIndex();
+    const stability = measurePoseStability(
+        posedPositions(mesh),
+        (indexAttr ? (indexAttr.array as ArrayLike<number>) : null),
+        0,
+        0,
+        undefined,
+        hasRaft,
+    );
+    meshPoseStabilityCache.set(mesh, { key, hasRaft, stability });
+    return stability;
 }
 
 export function measurePoseStability(

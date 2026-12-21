@@ -810,6 +810,63 @@ export class SDFCache {
         return this._signedDistanceAtLocalPoint(maxDistance);
     }
 
+    /**
+     * Rigorous lower/upper bounds for the signed distance at a world point,
+     * derived from the eight nearest native grid samples and the 1-Lipschitz
+     * property of a distance field. Returns null outside the cached grid.
+     */
+    nativeSignedDistanceBounds(wx: number, wy: number, wz: number): [number, number] | null {
+        const grid = this._nativeGrid;
+        if (!grid) return null;
+        const cs = grid.cellSizeMm;
+        const gx = wx / cs;
+        const gy = wy / cs;
+        const gz = wz / cs;
+        const x0 = Math.floor(gx);
+        const y0 = Math.floor(gy);
+        const z0 = Math.floor(gz);
+        const ix0 = x0 - grid.minQx;
+        const iy0 = y0 - grid.minQy;
+        const iz0 = z0 - grid.minQz;
+        if (
+            ix0 < 0 || iy0 < 0 || iz0 < 0
+            || ix0 + 1 >= grid.nx || iy0 + 1 >= grid.ny || iz0 + 1 >= grid.nz
+        ) {
+            return null;
+        }
+        let lower = -Infinity;
+        let upper = Infinity;
+        const fx = (gx - x0) * cs;
+        const fy = (gy - y0) * cs;
+        const fz = (gz - z0) * cs;
+        const bx = cs - fx;
+        const by = cs - fy;
+        const bz = cs - fz;
+        const values = grid.values;
+        const nx = grid.nx;
+        const ny = grid.ny;
+        const rowStride = nx;
+        const zStride = nx * ny;
+        for (let dz = 0; dz < 2; dz++) {
+            const ddz = dz === 0 ? fz : bz;
+            const rowBase = (iz0 + dz) * zStride;
+            for (let dy = 0; dy < 2; dy++) {
+                const ddy = dy === 0 ? fy : by;
+                const row = rowBase + (iy0 + dy) * rowStride + ix0;
+                for (let dx = 0; dx < 2; dx++) {
+                    const value = values[row + dx];
+                    const ddx = dx === 0 ? fx : bx;
+                    const dist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                    const low = value - dist;
+                    const high = value + dist;
+                    if (low > lower) lower = low;
+                    if (high < upper) upper = high;
+                }
+            }
+        }
+        return lower <= upper ? [lower, upper] : null;
+    }
+
     private _readNativeGrid(qx: number, qy: number, qz: number): number | undefined {
         const grid = this._nativeGrid;
         if (!grid) return undefined;
