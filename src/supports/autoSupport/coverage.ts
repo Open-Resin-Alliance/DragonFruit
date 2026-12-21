@@ -162,6 +162,10 @@ const _coverageRaycaster = new THREE.Raycaster();
 const _rayOrigin = new THREE.Vector3();
 const _upDir = new THREE.Vector3(0, 0, 1);
 const _downDir = new THREE.Vector3(0, 0, -1);
+const _coverageLocalRay = new THREE.Ray();
+const _coverageRayStart = new THREE.Vector3();
+const _coverageRayEnd = new THREE.Vector3();
+const _coverageRayHit = new THREE.Vector3();
 
 type BridgeBvh = {
     closestPointToPoint: (
@@ -635,15 +639,44 @@ function visitVoxelCoverage(
     }
     const checkMesh = Boolean(mesh && maxVoxelZ - minTipZ > 0.5);
     const tipCeilingCache = checkMesh && flatRegion ? new Map<TipPos, number | null>() : null;
+    const raycastContext = checkMesh && mesh ? getBridgeMeshContext(mesh) : null;
+    const directRayBvh = raycastContext?.bvh
+        && typeof raycastContext.bvh.raycastFirst === 'function'
+        && raycastContext.geom === mesh?.geometry
+        ? raycastContext
+        : null;
+    const raycastVerticalZ = (x: number, y: number, z: number, dz: number, farWorld: number): number | null => {
+        if (directRayBvh && mesh) {
+            _coverageRayStart.set(x, y, z);
+            _coverageLocalRay.origin.copy(_coverageRayStart).applyMatrix4(directRayBvh.invMat);
+            _coverageRayEnd.set(x, y, z + dz * farWorld);
+            _coverageRayEnd.applyMatrix4(directRayBvh.invMat);
+            _coverageLocalRay.direction.subVectors(_coverageRayEnd, _coverageLocalRay.origin);
+            const farLocal = _coverageLocalRay.direction.length();
+            if (!(farLocal > 1e-12)) return null;
+            _coverageLocalRay.direction.multiplyScalar(1 / farLocal);
+            const hit = directRayBvh.bvh!.raycastFirst(_coverageLocalRay, THREE.DoubleSide, 0, farLocal);
+            if (!hit) return null;
+            return _coverageRayHit.copy(hit.point).applyMatrix4(mesh.matrixWorld).z;
+        }
+        if (!mesh) return null;
+        _rayOrigin.set(x, y, z);
+        _coverageRaycaster.near = 0;
+        _coverageRaycaster.far = farWorld;
+        _coverageRaycaster.set(_rayOrigin, dz > 0 ? _upDir : _downDir);
+        return _coverageRaycaster.intersectObject(mesh, false)[0]?.point.z ?? null;
+    };
 
     const getTipCeilingZ = (tip: TipPos): number | null => {
         if (!tipCeilingCache || !mesh) return null;
         if (tipCeilingCache.has(tip)) return tipCeilingCache.get(tip)!;
-        _rayOrigin.set(tip.x, tip.y, tip.z + 0.05);
-        _coverageRaycaster.near = 0;
-        _coverageRaycaster.far = Math.max(0.1, maxVoxelZ - tip.z + 0.05);
-        _coverageRaycaster.set(_rayOrigin, _upDir);
-        const ceilZ = _coverageRaycaster.intersectObject(mesh, false)[0]?.point.z ?? null;
+        const ceilZ = raycastVerticalZ(
+            tip.x,
+            tip.y,
+            tip.z + 0.05,
+            1,
+            Math.max(0.1, maxVoxelZ - tip.z + 0.05),
+        );
         tipCeilingCache.set(tip, ceilZ);
         return ceilZ;
     };
@@ -704,11 +737,13 @@ function visitVoxelCoverage(
                 }
                 if (checkMesh && mesh) {
                     if (!voxelFloorCached) {
-                        _rayOrigin.set(vx, vy, vz - 0.05);
-                        _coverageRaycaster.near = 0;
-                        _coverageRaycaster.far = Math.max(0.1, vz - minTipZ + 0.05);
-                        _coverageRaycaster.set(_rayOrigin, _downDir);
-                        voxelFloorZ = _coverageRaycaster.intersectObject(mesh, false)[0]?.point.z ?? -Infinity;
+                        voxelFloorZ = raycastVerticalZ(
+                            vx,
+                            vy,
+                            vz - 0.05,
+                            -1,
+                            Math.max(0.1, vz - minTipZ + 0.05),
+                        ) ?? -Infinity;
                         voxelFloorCached = true;
                     }
                     if (tip.z < voxelFloorZ + 0.05) return false;
