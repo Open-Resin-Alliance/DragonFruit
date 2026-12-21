@@ -1,0 +1,14 @@
+[package]
+name = "dragonfruit-auto-support"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "dragonfruit_auto_support"
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+dragonfruit-mesh-core = { path = "../dragonfruit-mesh-core" }
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }

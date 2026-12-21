@@ -417,9 +417,40 @@ function buildGroupPairs(
 
     const cardinalEdges: Edge[] = [];
     const diagonalFallbackEdges: Edge[] = [];
+    const useSpatial = group.length >= 64 && Number.isFinite(maxRun) && maxRun > 0;
+    const pairBuckets = useSpatial ? new Map<number, number[]>() : null;
+    const bucketKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+    if (pairBuckets) {
+        for (let i = 0; i < points.length; i++) {
+            const p = points[i];
+            const key = bucketKey(Math.floor(p.x / maxRun), Math.floor(p.y / maxRun));
+            const list = pairBuckets.get(key);
+            if (list) list.push(i);
+            else pairBuckets.set(key, [i]);
+        }
+    }
     for (let i = 0; i < group.length; i++) {
         const aPoint = points[i];
-        for (let j = i + 1; j < group.length; j++) {
+        let candidates: number[] | null = null;
+        if (pairBuckets) {
+            candidates = [];
+            const ix = Math.floor(aPoint.x / maxRun);
+            const iy = Math.floor(aPoint.y / maxRun);
+            for (let ox = -1; ox <= 1; ox++) {
+                for (let oy = -1; oy <= 1; oy++) {
+                    const bucket = pairBuckets.get(bucketKey(ix + ox, iy + oy));
+                    if (!bucket) continue;
+                    for (const j of bucket) {
+                        if (j > i) candidates.push(j);
+                    }
+                }
+            }
+            candidates.sort((a, b) => a - b);
+        }
+        const candidateCount = candidates ? candidates.length : group.length;
+        for (let jj = 0; jj < candidateCount; jj++) {
+            const j = candidates ? candidates[jj] : jj;
+            if (!candidates && j <= i) continue;
             const bPoint = points[j];
             const dx = bPoint.x - aPoint.x;
             const dy = bPoint.y - aPoint.y;
@@ -844,7 +875,8 @@ export function buildAutoBracedSnapshot(
         dryRunTierMemo.set(memoKey, false);
         return false;
     };
-    for (const modelTrunks of trunksByModel.values()) {
+    const modelTrunkPairsByModel = new Map<string, Edge[]>();
+    for (const [modelId, modelTrunks] of trunksByModel) {
         const pairs = buildGroupPairs(
             modelTrunks,
             settings.maxBraceLengthMm,
@@ -853,6 +885,7 @@ export function buildAutoBracedSnapshot(
             ladderFilter,
             dryRunPairHasValidTier,
         );
+        modelTrunkPairsByModel.set(modelId, pairs);
         for (const pair of pairs) {
             existingTrunkEdges.push({
                 a: pair.a.supportId,
@@ -1241,7 +1274,7 @@ export function buildAutoBracedSnapshot(
         let pairs = modelId ? pairsByModel.get(modelId) : undefined;
         if (!pairs) {
             const modelTrunks = trunkSamples.filter((s) => s.modelId === modelId);
-            pairs = buildGroupPairs(
+            pairs = (modelId ? modelTrunkPairsByModel.get(modelId) : undefined) ?? buildGroupPairs(
                 modelTrunks,
                 settings.maxBraceLengthMm,
                 activeGridSettings,

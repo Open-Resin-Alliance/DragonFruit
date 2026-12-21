@@ -3,6 +3,15 @@ import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { putNativeSoup, dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { ensureCachedWorldMesh, recordNativeMeshUsage, runWithCachedNativeMesh } from '@/utils/nativeMeshCache';
+import {
+    appendGeometryWorldTriangles,
+    buildWorldMeshTriangleSoup,
+    geometryTriangleCount,
+    triangleSoupBounds,
+    worldMeshKey,
+    type TriangleSoupBounds,
+} from '@/utils/modelTriangleSoup';
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands, forestReportSnapshotSummary } from './autoPlace';
 import type { AutoSupportSettings } from './settings';
@@ -46,24 +55,6 @@ export interface SliceVerificationGrid {
     approximate: boolean;
 }
 
-function triangleSoupBounds(soup: Float32Array): { minX: number; maxX: number; minY: number; maxY: number } {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i + 2 < soup.length; i += 9) {
-        for (let k = 0; k < 3; k++) {
-            const x = soup[i + k * 3];
-            const y = soup[i + k * 3 + 1];
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-        }
-    }
-    return { minX, maxX, minY, maxY };
-}
-
 /**
  * Resolve the verification crop grid. With active printer metadata the crop is
  * anchored to the production plate lattice (plate corner origin, resolution
@@ -72,7 +63,7 @@ function triangleSoupBounds(soup: Float32Array): { minX: number; maxX: number; m
  * marks the result approximate instead of claiming equivalence.
  */
 export function resolveSliceVerificationGrid(
-    soup: Float32Array,
+    soupOrBounds: Float32Array | TriangleSoupBounds,
     requestedPxMm?: number,
     rasterGrid?: SliceRasterGrid,
 ): SliceVerificationGrid {
@@ -84,7 +75,9 @@ export function resolveSliceVerificationGrid(
         || !(rasterGrid.sourceHeightPx > 1)) {
         return { pxMm: fallbackPx, approximate: true };
     }
-    const bounds = triangleSoupBounds(soup);
+    const bounds = soupOrBounds instanceof Float32Array
+        ? triangleSoupBounds(soupOrBounds)
+        : soupOrBounds;
     if (!Number.isFinite(bounds.minX) || !Number.isFinite(bounds.minY)) {
         return { pxMm: fallbackPx, approximate: true };
     }
@@ -126,67 +119,7 @@ export interface SliceVerificationOutcome {
 
 const LOG_PREFIX = '[AutoSupport]';
 
-function geometryTriangleCount(geometry: THREE.BufferGeometry): number {
-    const pos = geometry.getAttribute('position');
-    if (!pos || pos.count < 3) return 0;
-    const index = geometry.getIndex();
-    return index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-}
-
-function appendGeometryWorldTriangles(
-    geometry: THREE.BufferGeometry,
-    matrixWorld: THREE.Matrix4,
-    out: Float32Array,
-    startOffset: number,
-): number {
-    const pos = geometry.getAttribute('position');
-    if (!pos || pos.count < 3) return startOffset;
-    const index = geometry.getIndex();
-    const triCount = geometryTriangleCount(geometry);
-    const v = new THREE.Vector3();
-    let offset = startOffset;
-
-    for (let i = 0; i < triCount; i++) {
-        const i0 = index ? index.getX(i * 3) : i * 3;
-        const i1 = index ? index.getX(i * 3 + 1) : i * 3 + 1;
-        const i2 = index ? index.getX(i * 3 + 2) : i * 3 + 2;
-
-        v.fromBufferAttribute(pos, i0).applyMatrix4(matrixWorld);
-        const ax = v.x;
-        const ay = v.y;
-        const az = v.z;
-
-        v.fromBufferAttribute(pos, i1).applyMatrix4(matrixWorld);
-        const bx = v.x;
-        const by = v.y;
-        const bz = v.z;
-
-        v.fromBufferAttribute(pos, i2).applyMatrix4(matrixWorld);
-        out[offset++] = ax;
-        out[offset++] = ay;
-        out[offset++] = az;
-        out[offset++] = bx;
-        out[offset++] = by;
-        out[offset++] = bz;
-        out[offset++] = v.x;
-        out[offset++] = v.y;
-        out[offset++] = v.z;
-    }
-    return offset;
-}
-
-/**
- * Flatten one model's world-space triangles into a 9-float-per-triangle soup.
- * The final Float32Array is the only large allocation; no JS number[] staging
- * copy exists for million-triangle meshes.
- */
-export function buildWorldMeshTriangleSoup(mesh: THREE.Mesh): Float32Array {
-    mesh.updateMatrixWorld(true);
-    const geometry = mesh.geometry as THREE.BufferGeometry;
-    const out = new Float32Array(geometryTriangleCount(geometry) * 9);
-    appendGeometryWorldTriangles(geometry, mesh.matrixWorld, out, 0);
-    return out;
-}
+export { buildWorldMeshTriangleSoup } from '@/utils/modelTriangleSoup';
 
 /**
  * Flatten a model's authored/generated supports into a world-space triangle soup
@@ -283,7 +216,7 @@ export function withSliceVerificationReport(
 
 async function scanSliceResiduals(
     core: TauriCoreModule,
-    modelSoup: Float32Array,
+    modelMeshId: string,
     support: SupportState,
     modelId: string,
     layerHeightMm: number,
@@ -291,15 +224,14 @@ async function scanSliceResiduals(
     supportBufferMm: number | undefined,
 ): Promise<NativeResidualVoxelIsland[]> {
     const supportSoup = buildSupportTriangleSoup(support, modelId);
-    let modelMeshId: string | null = null;
     let supportMeshId: string | null = null;
     try {
-        modelMeshId = await putNativeSoup(core, modelSoup);
         if (supportSoup.length >= 9) {
             supportMeshId = await putNativeSoup(core, supportSoup);
+            recordNativeMeshUsage('verificationSupports', 'upload');
         }
         return await core.invoke<NativeResidualVoxelIsland[]>(
-            'verify_supports_slice_islands',
+            'verify_supports_slice_islands_reusable',
             {
                 modelMeshId,
                 supportMeshId,
@@ -312,9 +244,8 @@ async function scanSliceResiduals(
             },
         );
     } finally {
-        const toDrop = [modelMeshId, supportMeshId].filter((id): id is string => id !== null);
-        if (toDrop.length > 0) {
-            await dropNativeMeshes(core, toDrop).catch(() => undefined);
+        if (supportMeshId !== null) {
+            await dropNativeMeshes(core, [supportMeshId]).catch(() => undefined);
         }
     }
 }
@@ -344,8 +275,7 @@ export async function verifyAndCloseSliceIslands(
 
     const layerHeightMm = Math.max(0.01, options?.layerHeightMm ?? 0.05);
     const maxPasses = Math.max(1, options?.maxPasses ?? 2);
-    const modelSoup = buildWorldMeshTriangleSoup(mesh);
-    if (modelSoup.length === 0) {
+    if (geometryTriangleCount(mesh.geometry as THREE.BufferGeometry) === 0) {
         return {
             plan: withSliceVerificationReport(initialPlan, UNVERIFIED_SUMMARY),
             passes: 0,
@@ -356,7 +286,28 @@ export async function verifyAndCloseSliceIslands(
         };
     }
     const supportBufferMm = options?.supportBufferMm;
-    const verificationGrid = resolveSliceVerificationGrid(modelSoup, options?.pxMm, options?.rasterGrid);
+    // Uploading and measuring the model soup now yields bounds shared across
+    // every pass; the native store keeps it for cached scans and precompute.
+    const cachedModel = await ensureCachedWorldMesh(core, modelId, mesh, 'verification');
+    const modelKey = worldMeshKey(modelId, mesh);
+    const verificationGrid = resolveSliceVerificationGrid(cachedModel.bounds, options?.pxMm, options?.rasterGrid);
+    const scanResidualsOnCachedModel = (
+        support: SupportState,
+    ) => runWithCachedNativeMesh(
+        core,
+        modelKey,
+        () => buildWorldMeshTriangleSoup(mesh),
+        (modelMeshId) => scanSliceResiduals(
+            core,
+            modelMeshId,
+            support,
+            modelId,
+            layerHeightMm,
+            verificationGrid,
+            supportBufferMm,
+        ),
+        'verification',
+    );
 
     let plan = initialPlan;
     let passes = 0;
@@ -365,16 +316,9 @@ export async function verifyAndCloseSliceIslands(
     let unresolved: DetectedIsland[] = [];
     let verified = false;
 
+    {
     for (let pass = 0; pass < maxPasses; pass++) {
-        const residualsRaw = await scanSliceResiduals(
-            core,
-            modelSoup,
-            plan.support,
-            modelId,
-            layerHeightMm,
-            verificationGrid,
-            supportBufferMm,
-        );
+        const residualsRaw = await scanResidualsOnCachedModel(plan.support);
         passes++;
         residualCount = residualsRaw.length;
         if (residualsRaw.length === 0) {
@@ -409,15 +353,7 @@ export async function verifyAndCloseSliceIslands(
         // last allowed pass, run one read-only scan instead of trusting placement.
         if (pass === maxPasses - 1) {
             try {
-                const finalRaw = await scanSliceResiduals(
-                    core,
-                    modelSoup,
-                    plan.support,
-                    modelId,
-                    layerHeightMm,
-                    verificationGrid,
-                    supportBufferMm,
-                );
+                const finalRaw = await scanResidualsOnCachedModel(plan.support);
                 passes++;
                 residualCount = finalRaw.length;
                 unresolved = finalRaw.map(mapResidualToDetectedIsland);
@@ -433,6 +369,7 @@ export async function verifyAndCloseSliceIslands(
                 );
             }
         }
+    }
     }
 
     const summary = passes > 0

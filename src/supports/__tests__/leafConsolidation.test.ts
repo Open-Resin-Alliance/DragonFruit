@@ -1893,6 +1893,7 @@ test('4I2-4: Phase 4 post-cull re-closure recovers uncovered non-start islands h
             id: 'l-cross-b1',
             modelId: modelB,
             origin: 'minima',
+            generatedBy: 'autoSupport',
             parentKnotId: 'k-cross-b1',
             contactCone: {
                 id: 'c-cross-b1',

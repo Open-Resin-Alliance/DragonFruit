@@ -21,6 +21,21 @@ import type { SupportState } from '../types';
 import { cancelledAutoPlaceResult, commitAutoPlacePlan, computeAutoSupportPlan, logAutoPlaceTimings, staleAutoPlaceResult } from './autoPlace';
 import { verifyAndCloseSliceIslands, withSliceVerificationReport, type SliceRasterGrid } from './sliceVerification';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
+import {
+    autoSupportNativePrecomputeOptions,
+    prepareNativeAutoSupportPrecompute,
+} from './nativePrecompute';
+import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
+import { resetNativeRunDiagnostics } from './nativeDiagnostics';
+import { setNativeSolverEnabled } from './nativeRpcClient';
+import { handleWorkerNativeRpcRequest } from './nativeRpcMain';
+import { isTauriRuntime } from '@/utils/tauriRuntime';
+import {
+    attachSpeedDiagnostics,
+    beginSpeedRunContext,
+    buildSpeedDiagnostics,
+    type SpeedRunContext,
+} from './speedDiagnostics';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh } from './meshStore';
 import { resolvedSizingBandsForRun } from './parameterSizing';
@@ -231,30 +246,40 @@ const ensureWorker = (): Worker | null => {
     clearWorkerSessionCaches();
     try {
         const target = new Worker(new URL('./autoPlace.worker.ts', import.meta.url), { type: 'module' });
-        target.onmessage = (event: MessageEvent<AutoPlaceWorkerResponse>) => {
+        target.onmessage = (event: MessageEvent<AutoPlaceWorkerResponse | {
+            type: 'native-rpc';
+            command: string;
+            request: Uint8Array;
+            responseBuffer: SharedArrayBuffer;
+        }>) => {
             const msg = event.data;
-            const entry = msg ? pending.get(msg.requestId) : undefined;
+            if (msg && (msg as { type?: string }).type === 'native-rpc') {
+                void handleWorkerNativeRpcRequest(msg as Parameters<typeof handleWorkerNativeRpcRequest>[0]);
+                return;
+            }
+            const entry = msg ? pending.get((msg as AutoPlaceWorkerResponse).requestId) : undefined;
             if (!msg || !entry) return;
-            if (msg.type === 'started') {
+            const response = msg as AutoPlaceWorkerResponse;
+            if (response.type === 'started') {
                 clearTimeout(entry.startupTimer);
                 return;
             }
-            if (msg.type === 'progress') {
-                entry.onProgress?.(msg.progress);
+            if (response.type === 'progress') {
+                entry.onProgress?.(response.progress);
                 return;
             }
-            pending.delete(msg.requestId);
+            pending.delete(response.requestId);
             clearTimeout(entry.startupTimer);
-            if (msg.type === 'error') {
-                const error = new Error(msg.error);
+            if (response.type === 'error') {
+                const error = new Error(response.error);
                 // The worker's own stack, not this one: it names the module that
                 // failed inside the run.
-                if (msg.stack) error.stack = `${msg.error}\n  --- from the worker ---\n${msg.stack}`;
+                if (response.stack) error.stack = `${response.error}\n  --- from the worker ---\n${response.stack}`;
                 entry.reject(error);
-            } else if (msg.type === 'analysis') {
-                entry.resolve(msg.result);
+            } else if (response.type === 'analysis') {
+                entry.resolve(response.result);
             } else {
-                entry.resolve(msg.plan);
+                entry.resolve(response.plan);
             }
         };
         target.onerror = (event) => {
@@ -438,6 +463,7 @@ export function buildAutoPlaceWorkerPayload(
         ...(subVolumeBranches !== undefined ? { subVolumeBranches } : {}),
         siblingMeshes,
         ...(blockedTriangles.size > 0 ? { blockedTriangleIndices: [...blockedTriangles] } : {}),
+        nativeSolver: isTauriRuntime(),
     };
 }
 
@@ -541,6 +567,7 @@ export function buildSupportAnalysisPayload(
         ...(encoded.meshGeometryKey ? { meshGeometryKey: encoded.meshGeometryKey } : {}),
         ...(encoded.meshPose ? { meshPose: encoded.meshPose } : {}),
         analysis,
+        nativeSolver: isTauriRuntime(),
     };
 }
 
@@ -626,8 +653,23 @@ async function runInProcessWithVerification(
     subVolumeBranches: SubVolumeBranch[] | undefined,
     plannedCollections: ReturnType<typeof getSupportCollectionsSnapshot>,
     token: ActiveRunToken,
+    speedContext: SpeedRunContext = beginSpeedRunContext(),
 ): Promise<AutoPlaceResult> {
     if (token.cancelled) return cancelledAutoPlaceResult();
+    resetNativeRunDiagnostics();
+    setNativeSolverEnabled(false);
+    const nativeMesh = getModelMesh(modelId) ?? getModelSourceMesh(modelId);
+    if (nativeMesh && isTauriRuntime()) {
+        const nativePrecompute = await prepareNativeAutoSupportPrecompute(
+            modelId,
+            nativeMesh,
+            autoSupportNativePrecomputeOptions(),
+        );
+        if (token.cancelled) return cancelledAutoPlaceResult();
+        if (nativePrecompute) {
+            installNativePrecomputeOnMesh(nativeMesh, nativePrecompute);
+        }
+    }
     const material = getActiveMaterialProfile();
     const plan = computeAutoSupportPlan(
         islands,
@@ -641,13 +683,21 @@ async function runInProcessWithVerification(
         material?.tensileStrengthMpa,
         subVolumeBranches,
     );
+    const verifyStartedAt = performance.now();
     const verifiedPlan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
+    const verificationMs = performance.now() - verifyStartedAt;
     if (token.cancelled) return cancelledAutoPlaceResult();
     if (getSupportCollectionsSnapshot() !== plannedCollections) {
         console.warn('[AutoSupport] Discarding the auto-support fallback: the support state changed while it ran.');
         return staleAutoPlaceResult();
     }
-    return commitAutoPlacePlan(verifiedPlan, beforeOverride);
+    const planWithSpeed = verifiedPlan
+        ? attachSpeedDiagnostics(
+            verifiedPlan,
+            buildSpeedDiagnostics(verifiedPlan.analytics.timings, speedContext, verificationMs),
+        )
+        : verifiedPlan;
+    return commitAutoPlacePlan(planWithSpeed, beforeOverride);
 }
 
 /**
@@ -672,6 +722,7 @@ export async function runAutoPlaceInWorker(
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
     const plannedCollections = getSupportCollectionsSnapshot();
+    const speedContext = beginSpeedRunContext();
     const token: ActiveRunToken = { cancelled: false, listeners: new Set() };
     activeRunToken = token;
     try {
@@ -692,11 +743,20 @@ export async function runAutoPlaceInWorker(
             subVolumeBranches,
             plannedCollections,
             token,
+            speedContext,
         );
     }
 
     let plan: AutoSupportPlan | null;
     try {
+        const nativeMesh = getModelMesh(modelId) ?? getModelSourceMesh(modelId);
+        const nativePrecomputePromise = nativeMesh && isTauriRuntime()
+            ? prepareNativeAutoSupportPrecompute(
+                modelId,
+                nativeMesh,
+                autoSupportNativePrecomputeOptions(),
+            )
+            : null;
         const payload = buildAutoPlaceWorkerPayload(
             islands,
             modelId,
@@ -704,6 +764,10 @@ export async function runAutoPlaceInWorker(
             cavityGeometry,
             subVolumeBranches,
         );
+        if (nativePrecomputePromise) {
+            const nativePrecompute = await raceWithCancel(nativePrecomputePromise, token);
+            if (nativePrecompute) payload.nativePrecompute = nativePrecompute;
+        }
         plan = await raceWithCancel(requestPlan(target, payload, onProgress), token);
     } catch (error) {
         if (isCancellation(error, token)) return cancelledAutoPlaceResult();
@@ -726,6 +790,7 @@ export async function runAutoPlaceInWorker(
             subVolumeBranches,
             plannedCollections,
             token,
+            speedContext,
         );
     }
 
@@ -733,12 +798,20 @@ export async function runAutoPlaceInWorker(
     // timing breakdown is the whole point of having it: log it here, where the
     // log bridge can see it.
     logAutoPlaceTimings(plan?.analytics.timings);
+    const verifyStartedAt = performance.now();
     plan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
+    const verificationMs = performance.now() - verifyStartedAt;
     if (token.cancelled) return cancelledAutoPlaceResult();
 
     if (getSupportCollectionsSnapshot() !== plannedCollections) {
         console.warn('[AutoSupport] Discarding the auto-support plan: the support state changed while it ran.');
         return staleAutoPlaceResult();
+    }
+    if (plan) {
+        plan = attachSpeedDiagnostics(
+            plan,
+            buildSpeedDiagnostics(plan.analytics.timings, speedContext, verificationMs),
+        );
     }
 
     return commitAutoPlacePlan(plan, beforeOverride);

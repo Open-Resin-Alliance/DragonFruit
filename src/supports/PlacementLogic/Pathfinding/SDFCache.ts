@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { quantizeToCell } from '@/utils/math';
 import { ColumnClearanceMap } from './ColumnClearanceMap';
+import type { NativeSdfGridSnapshot } from '@/supports/autoSupport/nativePrecomputeTypes';
 
 // ---------- Types ----------
 
@@ -150,6 +151,8 @@ export class SDFCache {
     /** Opt-in exact fast path for vertical segments; see `enableColumnMap`. */
     private _columnMap: ColumnClearanceMap | null = null;
     private _columnMapClearance = 0;
+    /** Optional native-precomputed quantized signed distance grid for this pose. */
+    private _nativeGrid: NativeSdfGridSnapshot | null = null;
 
     /**
      * Column maps built earlier, most recently used first.
@@ -261,6 +264,11 @@ export class SDFCache {
 
     /** `boundedDistanceAt` for a cell already quantized by the caller. */
     private _boundedDistanceAtQuantized(qx: number, qy: number, qz: number, boundMm: number): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue > boundMm ? boundMm : nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         if (cached !== undefined) return cached;
         const dist = this._computeSignedDistanceAtQuantizedCell(qx, qy, qz, boundMm);
@@ -414,6 +422,20 @@ export class SDFCache {
         this.cellKeys.fill(-1);
         this.cellCount = 0;
         this.cache.clear();
+        this._nativeGrid = null;
+    }
+
+    /**
+     * Install a native grid of signed distances sampled at this cache's
+     * cell centers. Queries outside the grid still fall back to the BVH, so a
+     * bounded precompute changes speed, not answers.
+     */
+    installNativeDistanceGrid(grid: NativeSdfGridSnapshot): boolean {
+        if (Math.abs(grid.cellSizeMm - this.cellSize) > 1e-9) return false;
+        if (grid.nx <= 0 || grid.ny <= 0 || grid.nz <= 0) return false;
+        if (grid.values.length !== grid.nx * grid.ny * grid.nz) return false;
+        this._nativeGrid = grid;
+        return true;
     }
 
     /**
@@ -501,6 +523,11 @@ export class SDFCache {
         const qx = quantizeToCell(wx, cs);
         const qy = quantizeToCell(wy, cs);
         const qz = quantizeToCell(wz, cs);
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         // A value at or beyond the march's bound may be capped rather than
         // exact (see `boundedDistanceAt`), so it cannot answer an unbounded
@@ -513,6 +540,12 @@ export class SDFCache {
     }
 
     private _getOrCreateQuantizedDistance(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            if (maxDistance !== Infinity && nativeValue > maxDistance) return Infinity;
+            return nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         if (cached !== undefined && cached < MARCH_DISTANCE_BOUND_MM) return cached;
 
@@ -682,6 +715,11 @@ export class SDFCache {
         const qx = quantizeToCell(wx, cs);
         const qy = quantizeToCell(wy, cs);
         const qz = quantizeToCell(wz, cs);
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue > maxDistance ? Infinity : nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         if (cached !== undefined) return cached;
 
@@ -750,7 +788,28 @@ export class SDFCache {
         return this._signedDistanceAtLocalPoint(maxDistance);
     }
 
+    private _readNativeGrid(qx: number, qy: number, qz: number): number | undefined {
+        const grid = this._nativeGrid;
+        if (!grid) return undefined;
+        const ix = qx - grid.minQx;
+        const iy = qy - grid.minQy;
+        const iz = qz - grid.minQz;
+        if (
+            ix < 0 || ix >= grid.nx
+            || iy < 0 || iy >= grid.ny
+            || iz < 0 || iz >= grid.nz
+        ) {
+            return undefined;
+        }
+        return grid.values[(iz * grid.ny + iy) * grid.nx + ix];
+    }
+
     private _computeSignedDistanceAtQuantizedCell(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            if (maxDistance !== Infinity && nativeValue > maxDistance) return Infinity;
+            return nativeValue;
+        }
         const cs = this.cellSize;
         // Compute via BVH (local space)
         const cX = qx * cs;

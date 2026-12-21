@@ -9,6 +9,7 @@ mod hollow_source;
 mod organic_cut_source;
 mod mesh_store;
 mod mesh_store_ipc;
+mod auto_support_native;
 mod mesh_refine;
 mod network;
 mod ao_vertex;
@@ -489,6 +490,26 @@ static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
 pub(crate) fn take_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
     let bytes = mesh_store::global().take_soup(mesh_id)?;
     let soup = bytes_to_f32_vec(&bytes)?;
+    if soup.is_empty() || soup.len() % 9 != 0 {
+        return Err(format!(
+            "{what} needs a triangle soup (9 floats per triangle); got {} floats",
+            soup.len()
+        ));
+    }
+    Ok(soup)
+}
+
+/// Read a stored triangle soup without removing it from the mesh store so
+/// several native operations (cached scan, precompute, verification) can
+/// reuse one upload.
+pub(crate) fn peek_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
+    let entry = mesh_store::global()
+        .get_soup(mesh_id)
+        .map_err(|e| e.to_string())?;
+    let bytes = entry
+        .bytes()
+        .ok_or_else(|| format!("{what}: mesh {mesh_id} is not a triangle soup"))?;
+    let soup = bytes_to_f32_vec(bytes)?;
     if soup.is_empty() || soup.len() % 9 != 0 {
         return Err(format!(
             "{what} needs a triangle soup (9 floats per triangle); got {} floats",
@@ -4267,7 +4288,12 @@ fn main() {
             mesh_minima::scan_voxel_islands_from_path,
             mesh_minima::scan_islands_from_path,
             mesh_minima::scan_islands_staged,
+            mesh_minima::scan_islands_cached,
             mesh_minima::verify_supports_slice_islands,
+            mesh_minima::verify_supports_slice_islands_reusable,
+            auto_support_native::auto_support_precompute,
+            auto_support_native::auto_support_precompute_read,
+            auto_support_native::auto_support_frame_solve_raw,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs,

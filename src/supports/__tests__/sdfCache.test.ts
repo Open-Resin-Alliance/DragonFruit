@@ -228,6 +228,74 @@ test('tryUseColumnMap never builds one, enableColumnMap still does', () => {
     assert.equal(sdf.tryUseColumnMap(1.2, 0.2), true);
 });
 
+test('native precomputed grid answers cell queries and falls back outside its bounds', () => {
+    initializeBVH();
+    const geometry = new THREE.BoxGeometry(4, 4, 4);
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const ref = new SDFCache(mesh, { cellSize: 0.5 });
+    const sdf = new SDFCache(mesh, { cellSize: 0.5 });
+
+    const minQ = -4;
+    const maxQ = 4;
+    const nx = maxQ - minQ + 1;
+    const values = new Float32Array(nx * nx * nx);
+    for (let iz = 0; iz < nx; iz++) {
+        for (let iy = 0; iy < nx; iy++) {
+            for (let ix = 0; ix < nx; ix++) {
+                const qx = minQ + ix;
+                const qy = minQ + iy;
+                const qz = minQ + iz;
+                values[(iz * nx + iy) * nx + ix] = ref.distanceAt(qx * 0.5, qy * 0.5, qz * 0.5);
+            }
+        }
+    }
+    assert.equal(
+        sdf.installNativeDistanceGrid({
+            cellSizeMm: 0.5, minQx: minQ, minQy: minQ, minQz: minQ, nx, ny: nx, nz: nx, values,
+        }),
+        true,
+    );
+
+    const samples: Array<[number, number, number, number]> = [
+        [2.1, 0, 0, 0.1],
+        [0, 0, 0, -2],
+        [1.75, 1.2, 0.4, 0.15],
+        [-2.2, 0.4, 1.9, 0.2],
+    ];
+    for (const [x, y, z, bound] of samples) {
+        const expected = ref.distanceAt(x, y, z);
+        assert.ok(Math.abs(sdf.distanceAt(x, y, z) - expected) < 1e-5, `distanceAt ${x},${y},${z}`);
+        assert.ok(
+            Math.abs(sdf.boundedDistanceAt(x, y, z, bound) - ref.boundedDistanceAt(x, y, z, bound)) < 1e-5,
+            `boundedDistanceAt ${x},${y},${z}`,
+        );
+        assert.equal(
+            sdf.distanceAtWithin(x, y, z, 0.05),
+            ref.distanceAtWithin(x, y, z, 0.05),
+            `distanceAtWithin ${x},${y},${z}`,
+        );
+    }
+    // Outside the precomputed window falls back to the BVH.
+    assert.ok(Math.abs(sdf.distanceAt(12, 0, 0) - ref.distanceAt(12, 0, 0)) < 1e-5);
+    assert.equal(
+        sdf.installNativeDistanceGrid({
+            cellSizeMm: 0.2, minQx: 0, minQy: 0, minQz: 0, nx: 1, ny: 1, nz: 1, values: new Float32Array(1),
+        }),
+        false,
+        'a grid at a different cell size must be rejected',
+    );
+
+    // Moving the mesh must drop the world-space grid instead of returning the old pose's values.
+    mesh.position.set(0, 0, 20);
+    mesh.updateMatrixWorld(true);
+    assert.equal(ref.refreshMatrix(), true);
+    assert.equal(sdf.refreshMatrix(), true);
+    assert.ok(Math.abs(sdf.distanceAt(0, 0, 0) - ref.distanceAt(0, 0, 0)) < 1e-5);
+    assert.ok(sdf.distanceAt(0, 0, 0) > 11, 'moved mesh must be far above the old grid value');
+});
+
 test('new SDFCache lazily builds boundsTree when geometry lacks one', () => {
     const geometry = new THREE.SphereGeometry(2, 16, 16);
     assert.equal((geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree, undefined);

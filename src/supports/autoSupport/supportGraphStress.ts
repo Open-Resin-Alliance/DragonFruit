@@ -8,6 +8,13 @@ import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthe
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
 import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
 import { TOPPLE_ADHESION_THRESHOLD_MPA } from './toppleRisk';
+import {
+    canUseNativeFrameSolver,
+    createNativeFrameSystemKey,
+    solveFrameCgNative,
+    type NativeFrameSystemInput,
+} from './nativeRpcClient';
+import { noteNativeFrameSolve } from './nativeDiagnostics';
 /** Gravitational force per mm³ of cured resin: ρ_resin (1.15e-6 kg/mm³) × g (9.81 m/s²). */
 const CURED_RESIN_WEIGHT_N_PER_MM3 = RESIN_DENSITY_G_PER_MM3 * 1e-3 * 9.81;
 /** Poisson's ratio for green-state cured UV photopolymer resin. */
@@ -1754,6 +1761,21 @@ export function solveSupportFrameStress(
         elStiff[so + 5] = el.ei2;
     }
 
+    const nativeFrameKey = canUseNativeFrameSolver() && solverMode === 'frame3d' && freeNodeCount > 0
+        ? createNativeFrameSystemKey()
+        : null;
+    const nativeFrameSystem: NativeFrameSystemInput | null = nativeFrameKey
+        ? {
+            freeCount: freeNodeCount,
+            elementCount: nEl,
+            invDiag: invDiagBlocks,
+            freeA: elFreeA,
+            freeB: elFreeB,
+            rot: elRot,
+            stiff: elStiff,
+        }
+        : null;
+
     const applyK = (vec: Float64Array, out: Float64Array) => {
         out.fill(0);
         for (let e = 0; e < nEl; e++) {
@@ -1845,6 +1867,23 @@ export function solveSupportFrameStress(
     };
 
     const solveCG = (): boolean => {
+        // 350 iterations is plenty at the old 1200-node ceiling; a 4500-node
+        // frame needs a deeper Krylov space to reach the same residual.
+        const iterCap = freeNodeCount > 1200 ? 500 : 350;
+        const maxIter = options?.maxCgIterations !== undefined
+            ? Math.max(1, Math.floor(options.maxCgIterations))
+            : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
+
+        if (nativeFrameKey && nativeFrameSystem) {
+            const native = solveFrameCgNative(nativeFrameKey, nativeFrameSystem, rhs, maxIter);
+            if (native) {
+                noteNativeFrameSolve(true, native.solveMs);
+                u.set(native.u);
+                return native.converged;
+            }
+        }
+        noteNativeFrameSolve(false);
+
         u.fill(0);
         r.set(rhs);
         let rhsNormSq = 0;
@@ -1856,12 +1895,6 @@ export function solveSupportFrameStress(
         let rzOld = 0;
         for (let i = 0; i < dofCount; i++) rzOld += r[i] * zVec[i];
 
-        // 350 iterations is plenty at the old 1200-node ceiling; a 4500-node
-        // frame needs a deeper Krylov space to reach the same residual.
-        const iterCap = freeNodeCount > 1200 ? 500 : 350;
-        const maxIter = options?.maxCgIterations !== undefined
-            ? Math.max(1, Math.floor(options.maxCgIterations))
-            : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
         const tolSq = 1e-10 * rhsNormSq;
 
         for (let iter = 0; iter < maxIter; iter++) {

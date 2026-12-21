@@ -151,6 +151,57 @@ export interface ForestScanMetrics {
     rejected: number;
 }
 
+/** Native accelerator activity recorded outside deterministic plan data. */
+export interface NativeAccelerationTimings {
+    precomputeCacheHit?: boolean;
+    nativePrecomputeBuildMs?: number;
+    sdfGridPrecomputed?: boolean;
+    sdfGridInstalled: boolean;
+    columnMapsPrecomputed?: number;
+    columnMapsInstalled: number;
+    columnMapHits?: number;
+    columnMapMisses?: number;
+    nativeSolverEnabled: boolean;
+    frameNativeCalls: number;
+    frameJsFallbacks: number;
+    frameNativeSolveMs: number;
+}
+
+/** Wall-clock and accelerator diagnostics attached to a forest report. */
+export interface ForestReportSpeedDiagnostics {
+    /** Whole run wall time from Generate/request start through verification preparation. */
+    wallMs: number;
+    /** Worker/planner timing total; excludes post-plan slice verification. */
+    plannerTotalMs?: number;
+    /** Post-plan slice verification wall time when it ran on the desktop bridge. */
+    verificationMs?: number;
+    phasesMs: Partial<{
+        candidates: number;
+        dedup: number;
+        supportFilter: number;
+        placement: number;
+        consolidation: number;
+        gapFill: number;
+        analytics: number;
+        fanning: number;
+        surfaceCoverage: number;
+        resize: number;
+        report: number;
+        bracing: number;
+        verification: number;
+    }>;
+    native: NativeAccelerationTimings;
+    meshes: {
+        islandScanUploads: number;
+        islandScanReuses: number;
+        precomputeUploads: number;
+        precomputeReuses: number;
+        verificationUploads: number;
+        verificationReuses: number;
+        verificationSupportUploads: number;
+    };
+}
+
 /** Structured per-run summary of the placed forest. */
 export interface ForestReport {
     /** Model this report was assessed for; prevents cross-model reuse. */
@@ -169,6 +220,8 @@ export interface ForestReport {
     bareHosts: Array<{ id: string; z: number; shaftDiameterMm: number; sizingNote: string }>;
     /** Input-side island/overhang scan metrics (set by the orchestrator). */
     scan?: ForestScanMetrics;
+    /** Wall-clock and native-accelerator diagnostics; never part of geometry equality. */
+    speed?: ForestReportSpeedDiagnostics;
     /** Post-placement `Model ∪ Supports` slice-verification closure summary. */
     sliceVerification?: {
         /** True when `residualCount` was measured on the final committed geometry. */
@@ -534,11 +587,15 @@ export interface AutoPlaceTimings {
         rootsChecks: number;
         rootsSamples: number;
         baseCandidates: number;
+        columnMapHits: number;
+        columnMapMisses: number;
         jointOutcomes: Record<string, number>;
         foundProbeBuckets: number[];
         /** Worst *successful* search's probe count, against the search budget. */
         maxFoundProbes: number;
     };
+    /** Native accelerator counters from the worker/main run. */
+    native?: NativeAccelerationTimings;
 }
 
 /** Why a fan-leaf attempt was refused. */

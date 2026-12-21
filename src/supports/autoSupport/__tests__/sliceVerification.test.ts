@@ -320,7 +320,7 @@ function installVerifyScanner(responses: Array<() => unknown>): {
                 if (cmd === 'mesh_store_open_client') return 0;
                 if (cmd === 'mesh_store_put') return `mesh-${++meshSeq}`;
                 if (cmd === 'mesh_store_drop') return null;
-                if (cmd === 'verify_supports_slice_islands') {
+                if (cmd === 'verify_supports_slice_islands_reusable') {
                     const respond = responses[verifyCalls] ?? responses[responses.length - 1];
                     verifyCalls += 1;
                     return respond();

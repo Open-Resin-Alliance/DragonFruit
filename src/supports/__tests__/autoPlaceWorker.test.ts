@@ -11,7 +11,7 @@ import { createDefaultSettings } from '../Settings/types';
 import { clearHistory, getUndoCount } from '../../history/historyStore';
 import { addRoot, getSnapshot, getSupportCollectionsSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
-import { computeAutoSupportPlan, runAutoPlace } from '../autoSupport/autoPlace';
+import { computeAutoSupportPlan, forestReportToText, runAutoPlace } from '../autoSupport/autoPlace';
 import { AUTO_PLACE_STEP_COUNT } from '../autoSupport/autoPlaceProgress';
 import { collectSupportTips } from '../autoSupport/coverage';
 import { setModelMesh } from '../autoSupport/meshStore';
@@ -552,7 +552,7 @@ test('cancelling during final slice verification prevents a late commit', async 
                     if (cmd === 'mesh_store_open_client') return 0;
                     if (cmd === 'mesh_store_put') return `mesh-${Math.random()}`;
                     if (cmd === 'mesh_store_drop') return null;
-                    if (cmd === 'verify_supports_slice_islands') {
+                    if (cmd === 'verify_supports_slice_islands_reusable') {
                         resolveVerifyStarted?.();
                         return new Promise(() => undefined);
                     }
@@ -596,6 +596,17 @@ test('the worker path commits what the in-process path commits', async () => {
 
     assert.deepEqual(viaClient.placed, direct.placed, 'same placement counts');
     assert.equal(shape(getSnapshot()), committedDirect, 'same committed state');
+
+    const speed = viaClient.analytics?.forestReport?.speed;
+    assert.ok(speed, 'forest report carries separated speed diagnostics');
+    assert.ok(speed.wallMs >= 0, 'wall time is recorded');
+    assert.equal(typeof speed.phasesMs.placement, 'number', 'per-phase placement time is recorded');
+    assert.equal(speed.native.nativeSolverEnabled, false, 'Node has no native solver transport');
+    assert.ok(speed.native.frameJsFallbacks >= 0, 'JS fallback count is reported');
+    assert.ok(speed.meshes.precomputeUploads >= 0, 'mesh cache upload/reuse counters are reported');
+    const reportText = forestReportToText(viaClient.analytics!.forestReport!);
+    assert.ok(reportText.includes('SPEED (diagnostic; not part of support geometry)'));
+    assert.ok(reportText.includes('native: precompute'));
 });
 
 test('a plan whose base supports changed while the worker ran is discarded instead of committed', async () => {

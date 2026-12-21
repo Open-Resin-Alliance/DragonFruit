@@ -1864,6 +1864,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dragonfruit-auto-support"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "dragonfruit-mesh-core",
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "dragonfruit-desktop"
 version = "0.3.3"
 dependencies = [
@@ -1871,6 +1881,7 @@ dependencies = [
  "block2",
  "bytemuck",
  "dragonfruit-ao-gpu",
+ "dragonfruit-auto-support",
  "dragonfruit-islands",
  "dragonfruit-mesh-core",
  "dragonfruit-mesh-repair",

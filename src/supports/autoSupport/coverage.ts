@@ -712,6 +712,122 @@ function visitVoxelCoverage(
     }
 }
 
+interface CoverageCacheEntry {
+    radiusMm: number;
+    mesh: THREE.Mesh | undefined;
+    zOffsetMm: number;
+    tipCount: number;
+    tips: Float32Array;
+    coverage: number;
+    uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
+}
+
+const activeCoverageCaches: Array<WeakMap<object, CoverageCacheEntry[]>> = [];
+
+/** Scope memoized voxel coverage scans to one plan run. */
+export function withCoverageResultCache<T>(fn: () => T): T {
+    const cache = new WeakMap<object, CoverageCacheEntry[]>();
+    activeCoverageCaches.push(cache);
+    try {
+        return fn();
+    } finally {
+        activeCoverageCaches.pop();
+    }
+}
+
+function activeCoverageCache(): WeakMap<object, CoverageCacheEntry[]> | null {
+    return activeCoverageCaches.length > 0 ? activeCoverageCaches[activeCoverageCaches.length - 1] : null;
+}
+
+function findCoverageEntry(
+    list: CoverageCacheEntry[],
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    mesh: THREE.Mesh | undefined,
+    zOffsetMm: number,
+): CoverageCacheEntry | undefined {
+    for (const entry of list) {
+        if (entry.radiusMm !== radiusMm || entry.mesh !== mesh || entry.zOffsetMm !== zOffsetMm
+            || entry.tipCount !== tips.length) continue;
+        let same = true;
+        for (let i = 0; i < tips.length; i++) {
+            const tip = tips[i];
+            const o = i * 3;
+            if (entry.tips[o] !== tip.x || entry.tips[o + 1] !== tip.y || entry.tips[o + 2] !== tip.z) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return entry;
+    }
+    return undefined;
+}
+
+function snapshotCoverageTips(tips: ReadonlyArray<{ x: number; y: number; z: number }>): Float32Array {
+    const out = new Float32Array(tips.length * 3);
+    for (let i = 0; i < tips.length; i++) {
+        const tip = tips[i];
+        const o = i * 3;
+        out[o] = tip.x;
+        out[o + 1] = tip.y;
+        out[o + 2] = tip.z;
+    }
+    return out;
+}
+
+function coverageResultFor(
+    region: DetectedIsland,
+    tips: Array<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    mesh: THREE.Mesh | undefined,
+    options: { voxelZOffsetMm?: number } | undefined,
+    needUncoveredCells: boolean,
+): { coverage: number; uncoveredCells?: Array<{ x: number; y: number; z?: number }> } {
+    const zOffsetMm = options?.voxelZOffsetMm ?? 0;
+    const cache = activeCoverageCache();
+    const cacheKey = region.contactVoxels as object | undefined;
+    let list: CoverageCacheEntry[] | undefined;
+    let existing: CoverageCacheEntry | undefined;
+    if (cache && cacheKey) {
+        list = cache.get(cacheKey);
+        if (list) existing = findCoverageEntry(list, tips, radiusMm, mesh, zOffsetMm);
+    }
+    if (existing) {
+        if (!needUncoveredCells || existing.uncoveredCells) {
+            return { coverage: existing.coverage, uncoveredCells: existing.uncoveredCells };
+        }
+    }
+    const voxels = region.contactVoxels!;
+    let covered = 0;
+    const uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined = needUncoveredCells ? [] : undefined;
+    visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
+        if (isCovered) covered++;
+        else if (uncoveredCells) uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
+    }, options);
+    const coverage = covered / voxels.count;
+    if (cache && cacheKey) {
+        if (!list) {
+            list = [];
+            cache.set(cacheKey, list);
+        }
+        if (existing) {
+            existing.coverage = coverage;
+            if (uncoveredCells) existing.uncoveredCells = uncoveredCells;
+        } else {
+            list.push({
+                radiusMm,
+                mesh,
+                zOffsetMm,
+                tipCount: tips.length,
+                tips: snapshotCoverageTips(tips),
+                coverage,
+                ...(uncoveredCells ? { uncoveredCells } : {}),
+            });
+        }
+    }
+    return { coverage, uncoveredCells };
+}
+
 /**
  * Fraction of an overhang region's projected footprint covered by tips.
  * Each tip's disc grows with the voxel height above it (support influence
@@ -730,12 +846,7 @@ export function computeRegionCoverage(
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return 0;
     if (tips.length === 0) return 0;
-
-    let covered = 0;
-    visitVoxelCoverage(region, tips, radiusMm, mesh, (_vx, _vy, _vz, isCovered) => {
-        if (isCovered) covered++;
-    }, options);
-    return covered / voxels.count;
+    return coverageResultFor(region, tips, radiusMm, mesh, options, false).coverage;
 }
 
 /**
@@ -752,17 +863,8 @@ export function collectCoverageAndUncoveredCells(
     if (!voxels || voxels.count === 0) {
         return { coverage: 0, uncoveredCells: [] };
     }
-
-    let covered = 0;
-    const uncoveredCells: Array<{ x: number; y: number; z?: number }> = [];
-    visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
-        if (isCovered) covered++;
-        else uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
-    });
-    return {
-        coverage: covered / voxels.count,
-        uncoveredCells,
-    };
+    const result = coverageResultFor(region, tips, radiusMm, mesh, undefined, true);
+    return { coverage: result.coverage, uncoveredCells: result.uncoveredCells ?? [] };
 }
 
 function clusterUncoveredCells(
@@ -1030,6 +1132,7 @@ export function buildGapFillCandidates(
         )
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
+    const sharedSpanIndex = mesh ? new HoldingTipIndex(tips) : null;
     for (const region of overhangIslands) {
         if (region.source !== 'overhang' && !options.includeNonOverhang) continue;
         // Internal ceilings use the sparser interior grid; re-densifying them
@@ -1123,7 +1226,12 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanCell = longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh);
+        const spanCell = longestFreeSpanCell(
+            region,
+            sharedSpanIndex ?? new HoldingTipIndex(regionTips),
+            region.baseZ,
+            mesh,
+        );
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
             const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);

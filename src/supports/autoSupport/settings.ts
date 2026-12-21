@@ -576,12 +576,24 @@ function isPlainBandRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Clamp and sanitize a sizing band, enforcing the contact tip diameter floor. */
-export function normalizeSizingBand(
-    value: unknown,
-    fallback: SizingBand = SIZING_BANDS.structure,
-): SizingBand {
-    const candidate = isPlainBandRecord(value) ? value : {};
+interface NormalizedSizingBandCacheEntry {
+    raw: readonly unknown[];
+    fallback: readonly number[];
+    band: SizingBand;
+}
+
+const normalizedSizingBandCache = new WeakMap<object, NormalizedSizingBandCacheEntry>();
+const SIZING_BAND_KEYS = [
+    'shaftDiameterMm',
+    'tipContactDiameterMm',
+    'tipLengthMm',
+    'tipPenetrationMm',
+    'rootDiameterMm',
+    'rootDiskHeightMm',
+    'rootConeHeightMm',
+] as const;
+
+function buildNormalizedSizingBand(candidate: Record<string, unknown>, fallback: SizingBand): SizingBand {
     const band: SizingBand = {
         shaftDiameterMm: clampNumeric(candidate.shaftDiameterMm, { ...SIZING_BAND_CONSTRAINTS.shaftDiameterMm, defaultValue: fallback.shaftDiameterMm }),
         tipContactDiameterMm: clampNumeric(candidate.tipContactDiameterMm, { ...SIZING_BAND_CONSTRAINTS.tipContactDiameterMm, defaultValue: fallback.tipContactDiameterMm }),
@@ -594,6 +606,36 @@ export function normalizeSizingBand(
     if (band.tipContactDiameterMm < MIN_CONTACT_TIP_DIAMETER_MM) {
         band.tipContactDiameterMm = MIN_CONTACT_TIP_DIAMETER_MM;
     }
+    return band;
+}
+
+/** Clamp and sanitize a sizing band, enforcing the contact tip diameter floor. */
+export function normalizeSizingBand(
+    value: unknown,
+    fallback: SizingBand = SIZING_BANDS.structure,
+): SizingBand {
+    if (!isPlainBandRecord(value)) {
+        return buildNormalizedSizingBand({}, fallback);
+    }
+    const candidate = value as Record<string, unknown>;
+    const cached = normalizedSizingBandCache.get(value);
+    if (cached) {
+        let same = true;
+        for (let i = 0; i < SIZING_BAND_KEYS.length; i++) {
+            const key = SIZING_BAND_KEYS[i];
+            if (candidate[key] !== cached.raw[i] || fallback[key] !== cached.fallback[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return cached.band;
+    }
+    const band = buildNormalizedSizingBand(candidate, fallback);
+    normalizedSizingBandCache.set(value, {
+        raw: SIZING_BAND_KEYS.map((key) => candidate[key]),
+        fallback: SIZING_BAND_KEYS.map((key) => fallback[key]),
+        band,
+    });
     return band;
 }
 

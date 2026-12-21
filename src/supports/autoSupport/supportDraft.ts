@@ -19,6 +19,18 @@ import type { Knot, Roots, SupportState } from '../types';
 
 const OWNED_DRAFT = Symbol('dragonfruitOwnedSupportDraft');
 const DRAFT_VERSION = Symbol('dragonfruitSupportDraftVersion');
+const READ_ONLY_DRAFT_VIEW = new WeakSet<SupportState>();
+
+/** A shallow snapshot that is never mutated, so derived indexes can cache on
+ *  its object identity even though it carries no draft version. */
+export function markReadOnlyDraftView<T extends SupportState>(view: T): T {
+    READ_ONLY_DRAFT_VIEW.add(view);
+    return view;
+}
+
+export function isDraftCacheSafe(state: SupportState): boolean {
+    return isOwnedDraft(state) || READ_ONLY_DRAFT_VIEW.has(state);
+}
 
 /** Collections this draft may mutate directly; they are its own copies. */
 type OwnedCollections = Set<string>;
@@ -53,9 +65,14 @@ export function draftVersion(state: SupportState): number {
 }
 
 export function bumpDraftVersion(state: SupportState): void {
-    const current = draftVersion(state);
+    const record = state as SupportState & { [DRAFT_VERSION]?: number };
+    const current = record[DRAFT_VERSION];
+    if (typeof current === 'number') {
+        record[DRAFT_VERSION] = current + 1;
+        return;
+    }
     Object.defineProperty(state, DRAFT_VERSION, {
-        value: current + 1,
+        value: 1,
         enumerable: false,
         configurable: true,
         writable: true,

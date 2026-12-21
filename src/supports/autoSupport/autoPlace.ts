@@ -75,7 +75,7 @@ import {
 import { getRaftSettingsForModel } from '../Rafts/Crenelated/RaftState';
 import { perfEndFrame, perfMark, perfMeasure, type PerfFrame } from '../PlacementLogic/Pathfinding/pathfindingPerf';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
-import { getRouterStats, resetRouterStats } from '../PlacementLogicV3/SmartPlacementV3';
+import { COLUMN_MAP_CELL_MM, columnClearanceMm, getRouterStats, resetRouterStats } from '../PlacementLogicV3/SmartPlacementV3';
 import {
     MAX_GAP_FILL_PASSES,
     buildGapFillCandidates,
@@ -85,6 +85,7 @@ import {
     hasSolidSurfaceBridge,
     TIP_COVERAGE_RADIUS_MM,
     withSolidSurfaceBridgeCache,
+    withCoverageResultCache,
     REGION_COVERAGE_TARGET,
 } from './coverage';
 import { sizeParameters, smallIslandTipDiameterMm, presetForArea, modelSizingFactors, RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
@@ -138,7 +139,8 @@ import {
 } from '../PlacementLogic/ConeAxisPolicy';
 import { DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG } from '../Settings/defaults';
 import { cloneSupportState, getSnapshot, setSnapshot } from '../state';
-import { createOwnedDraft, draftAddEntity, draftAddPrimitive, draftCommitSupport, draftRemoveEntity, draftRemovePrimitive, draftVersion, bumpDraftVersion, sealOwnedDraft } from './supportDraft';
+import { getNativeRunDiagnostics } from './nativeDiagnostics';
+import { createOwnedDraft, draftAddEntity, draftAddPrimitive, draftCommitSupport, draftRemoveEntity, draftRemovePrimitive, draftVersion, bumpDraftVersion, isDraftCacheSafe, sealOwnedDraft } from './supportDraft';
 import type { DetectedIsland, SubVolumeBranch } from '../../volumeAnalysis/Islands/types';
 import { detectSlenderSubVolumes } from './slenderSubVolume';
 import {
@@ -1087,6 +1089,43 @@ function branchCollidesWithSDF(
 // Attachment capacity
 // ---------------------------------------------------------------------------
 
+interface DraftAttachmentCountCache {
+    version: number;
+    countByShaftId: Map<string, number>;
+}
+
+const draftAttachmentCountCache = new WeakMap<SupportState, DraftAttachmentCountCache>();
+
+function buildAttachmentCountsByShaft(draft: SupportState): Map<string, number> {
+    const membersByKnot = new Map<string, number>();
+    for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+        for (const member of Object.values(hostedMemberEntities(draft, collectionKey))) {
+            const knotId = memberKnotId(member, knotField);
+            if (knotId && draft.knots[knotId]) {
+                membersByKnot.set(knotId, (membersByKnot.get(knotId) ?? 0) + 1);
+            }
+        }
+    }
+    const countByShaftId = new Map<string, number>();
+    for (const [knotId, count] of membersByKnot) {
+        const shaftId = draft.knots[knotId]?.parentShaftId;
+        if (!shaftId) continue;
+        countByShaftId.set(shaftId, (countByShaftId.get(shaftId) ?? 0) + count);
+    }
+    return countByShaftId;
+}
+
+function attachmentCountsFor(draft: SupportState): Map<string, number> | null {
+    if (!isDraftCacheSafe(draft)) return null;
+    const version = draftVersion(draft);
+    let cached = draftAttachmentCountCache.get(draft);
+    if (!cached || cached.version !== version) {
+        cached = { version, countByShaftId: buildAttachmentCountsByShaft(draft) };
+        draftAttachmentCountCache.set(draft, cached);
+    }
+    return cached.countByShaftId;
+}
+
 /**
  * Count how many hosted members (branches + leaves) ride the host's shaft.
  * Counts actual members rather than knots so shared knots are weighted accurately
@@ -1103,6 +1142,13 @@ export function countAttachmentsOnHost(
     const segmentIds = new Set((host.segments ?? []).map((s) => s.id));
     // Also match legacy knots that reference the entity id directly.
     segmentIds.add(hostId);
+
+    const cachedCounts = attachmentCountsFor(draft);
+    if (cachedCounts) {
+        let count = 0;
+        for (const shaftId of segmentIds) count += cachedCounts.get(shaftId) ?? 0;
+        return count;
+    }
 
     const hostKnotIds = new Set<string>();
     for (const knot of Object.values(draft.knots)) {
@@ -7631,6 +7677,55 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         }
         lines.push('');
     }
+    if (report.speed) {
+        const speed = report.speed;
+        const phaseLabels: Array<[keyof typeof speed.phasesMs, string]> = [
+            ['candidates', 'candidates'],
+            ['dedup', 'dedup'],
+            ['supportFilter', 'support-filter'],
+            ['placement', 'placement'],
+            ['consolidation', 'consolidation'],
+            ['gapFill', 'gap-fill'],
+            ['analytics', 'analytics'],
+            ['fanning', 'fanning'],
+            ['surfaceCoverage', 'surface-coverage'],
+            ['resize', 'resize'],
+            ['report', 'report'],
+            ['bracing', 'bracing'],
+            ['verification', 'verification'],
+        ];
+        const phases = phaseLabels
+            .filter(([key]) => speed.phasesMs[key] !== undefined)
+            .map(([key, label]) => `${label} ${(speed.phasesMs[key] ?? 0).toFixed(0)}ms`)
+            .join(' · ');
+        lines.push('SPEED (diagnostic; not part of support geometry)');
+        lines.push(
+            `  wall ${speed.wallMs.toFixed(0)}ms`
+            + (speed.plannerTotalMs !== undefined ? ` · planner ${speed.plannerTotalMs.toFixed(0)}ms` : '')
+            + (speed.verificationMs !== undefined ? ` · verification ${speed.verificationMs.toFixed(0)}ms` : ''),
+        );
+        if (phases) lines.push(`  phases: ${phases}`);
+        const native = speed.native;
+        lines.push(
+            `  native: precompute ${native.precomputeCacheHit === true ? 'cache hit' : native.precomputeCacheHit === false ? 'built' : 'not used'}`
+            + (native.nativePrecomputeBuildMs !== undefined ? ` (${native.nativePrecomputeBuildMs.toFixed(0)}ms)` : '')
+            + ` · SDF grid ${native.sdfGridInstalled ? 'installed' : native.sdfGridPrecomputed ? 'available' : 'fallback'}`
+            + ` · column maps ${native.columnMapsInstalled}/${native.columnMapsPrecomputed ?? native.columnMapsInstalled}`
+            + (native.columnMapHits !== undefined
+                ? ` (hits ${native.columnMapHits}, misses ${native.columnMapMisses ?? 0})`
+                : '')
+            + ` · frame CG native ${native.frameNativeCalls} / JS fallback ${native.frameJsFallbacks}`
+            + ` (${native.frameNativeSolveMs.toFixed(1)}ms native)`,
+        );
+        const meshes = speed.meshes;
+        lines.push(
+            `  meshes: scan(session) upload/reuse ${meshes.islandScanUploads}/${meshes.islandScanReuses}`
+            + ` · precompute upload/reuse ${meshes.precomputeUploads}/${meshes.precomputeReuses}`
+            + ` · verify model upload/reuse ${meshes.verificationUploads}/${meshes.verificationReuses}`
+            + ` · verify support uploads ${meshes.verificationSupportUploads}`,
+        );
+        lines.push('');
+    }
     lines.push(`${report.hostCount} ${hostLabel.toLowerCase()} · ${report.leafCount} leaves · ${report.branchCount} branches · ` +
         `${report.bareHosts.length} bare ${hostLabel.toLowerCase()}`);
     if (report.trees.length > 0) {
@@ -8709,7 +8804,7 @@ export function computeAutoSupportPlan(
             : null;
     const preserveGridColumns = latticeScaffoldMode !== null;
     let latticeBraceMaxZ: number | undefined;
-    return withScopedGridSettings(effectiveGrid, () => {
+    return withCoverageResultCache(() => withScopedGridSettings(effectiveGrid, () => {
     const synthesisOpts = buildPlacementNormalSynthesisOptions(
         effective.mode,
         activeSizingBand(autoSettings).tipContactDiameterMm,
@@ -9461,6 +9556,18 @@ export function computeAutoSupportPlan(
     timingEnd('support-filter');
     reportPhase('Filtering supports', 1, 1);
     reportPhase('Placing supports', 0, candidates.length);
+    if (resolvedMesh && candidates.length > 0) {
+        try {
+            const routerSdf = getOrCreateSDFCache(resolvedMesh);
+            routerSdf.refreshMatrix();
+            routerSdf.enableColumnMap(
+                columnClearanceMm(getSettings().shaft.diameterMm),
+                COLUMN_MAP_CELL_MM,
+            );
+        } catch (e) {
+            console.warn(LOG_PREFIX, `Column clearance map prebuild skipped: ${e instanceof Error ? e.message : String(e)}`);
+        }
+    }
     timingStart('placement');
 
     const placeOne = (candidate: CandidatePoint, deferTrunkError = false): string => {
@@ -14318,6 +14425,11 @@ export function computeAutoSupportPlan(
         }
         const router = getRouterStats();
         if (router.placements > 0) timings.router = router;
+        timings.native = {
+            ...getNativeRunDiagnostics(),
+            columnMapHits: router.columnMapHits,
+            columnMapMisses: router.columnMapMisses,
+        };
         analytics.timings = timings;
     }
     logAutoPlaceTimings(timings);
@@ -14380,7 +14492,7 @@ export function computeAutoSupportPlan(
         analytics,
         result,
     };
-    });
+    }));
     });
 }
 

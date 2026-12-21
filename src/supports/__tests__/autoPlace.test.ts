@@ -2419,6 +2419,7 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
             modelId,
             rootId: `r-${id}`,
             origin: 'island',
+            generatedBy: 'autoSupport',
             segments: [{
                 id: `seg-${id}`,
                 diameter: 1.2,
@@ -2446,6 +2447,7 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
         id: 'l-cross',
         modelId,
         origin: 'island',
+        generatedBy: 'autoSupport',
         parentKnotId: 'k-cross',
         contactCone: {
             id: 'c-cross',
@@ -2461,6 +2463,7 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
         id: 'l-drift2',
         modelId,
         origin: 'overhang',
+        generatedBy: 'autoSupport',
         parentKnotId: 'k-drift2',
         contactCone: {
             id: 'c-drift2',
@@ -2475,6 +2478,7 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
         id: 'l-drift3',
         modelId,
         origin: 'overhang',
+        generatedBy: 'autoSupport',
         parentKnotId: 'k-drift3',
         contactCone: {
             id: 'c-drift3',

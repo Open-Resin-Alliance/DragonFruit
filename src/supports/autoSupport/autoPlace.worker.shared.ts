@@ -37,6 +37,10 @@ import { setModelMesh } from './meshStore';
 import type { AutoSupportSettings } from './settings';
 import type { AutoSupportPlan } from './types';
 import { setSupportBlockedTriangles } from './supportBlockers';
+import type { NativeAutoSupportPrecompute } from './nativePrecomputeTypes';
+import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
+import { setNativeSolverEnabled } from './nativeRpcClient';
+import { resetNativeRunDiagnostics } from './nativeDiagnostics';
 
 /**
  * A scene mesh on the wire. Arrays are **copied from** the scene mesh; the fresh
@@ -119,6 +123,14 @@ export type AutoPlaceWorkerPayload = {
     siblingMeshes?: AutoPlaceWorkerSiblingMesh[];
     /** Painted support-blocker triangle indices for the target model. */
     blockedTriangleIndices?: number[];
+    /**
+     * Native-precomputed SDF grid and column-clearance maps for the primary
+     * mesh at this pose. Absent outside Tauri or when the native build skipped
+     * the model; the worker then uses its JS geometry path unchanged.
+     */
+    nativePrecompute?: NativeAutoSupportPrecompute;
+    /** True when the worker may call the sync main-thread native RPC bridge. */
+    nativeSolver?: boolean;
     /** Support-analysis inputs that the auto-place run itself does not use. */
     analysis?: {
         poseDragMomentMm3?: number;
@@ -419,6 +431,9 @@ export function seedAutoPlaceEnvironment(
         if (requireBvh) {
             registerMeshForAutoBrace(payload.modelId, mesh.geometry as THREE.BufferGeometry, mesh.matrixWorld);
             activeMeshModelIds.add(payload.modelId);
+            if (payload.nativePrecompute) {
+                installNativePrecomputeOnMesh(mesh, payload.nativePrecompute);
+            }
         }
     } else {
         setModelMesh(payload.modelId, null);
@@ -458,6 +473,8 @@ export function runAutoPlaceRequest(
     payload: AutoPlaceWorkerPayload,
     onProgress?: AutoPlaceProgressCallback,
 ): AutoSupportPlan | null {
+    resetNativeRunDiagnostics();
+    setNativeSolverEnabled(payload.nativeSolver === true);
     // Seeding rebuilds the mesh and its BVH (hundreds of milliseconds on a
     // large model); the bar must already be on screen for that.
     onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
@@ -491,6 +508,8 @@ export function runSupportAnalysisRequest(
     payload: AutoPlaceWorkerPayload,
     onProgress?: (progress: AutoPlaceProgress) => void,
 ): SupportAnalysisResult {
+    resetNativeRunDiagnostics();
+    setNativeSolverEnabled(payload.nativeSolver === true);
     onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
     const { mesh } = seedAutoPlaceEnvironment(payload, { requireBvh: false });
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });

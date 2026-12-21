@@ -12,6 +12,35 @@ import {
     type AutoPlaceWorkerResponse,
 } from './autoPlace.worker.shared';
 import type { AutoPlaceProgress } from './autoPlaceProgress';
+import { setNativeRpcTransport } from './nativeRpcClient';
+
+let nativeRpcSeq = 0;
+try {
+    if (typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined' && typeof Atomics.wait === 'function') {
+        setNativeRpcTransport((command, request, responseBytes) => {
+            try {
+                const responseBuffer = new SharedArrayBuffer(8 + responseBytes);
+                const header = new Int32Array(responseBuffer, 0, 2);
+                self.postMessage({
+                    type: 'native-rpc',
+                    id: ++nativeRpcSeq,
+                    command,
+                    request,
+                    responseBuffer,
+                });
+                const waited = Atomics.wait(header, 0, 0, 15_000);
+                if (waited !== 'ok' || Atomics.load(header, 0) !== 0) return null;
+                const length = Atomics.load(header, 1);
+                if (length <= 0 || length > responseBytes) return null;
+                return new Uint8Array(responseBuffer, 8, length).slice();
+            } catch {
+                return null;
+            }
+        });
+    }
+} catch {
+    // No SharedArrayBuffer/Atomics in this realm; the JS solver stays active.
+}
 
 self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     const msg = event.data;

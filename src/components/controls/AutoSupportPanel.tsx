@@ -33,6 +33,12 @@ import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnosti
 import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
 import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
 import { cancelAutoSupportRun as cancelWorkerAutoSupportRun } from '@/supports/autoSupport/autoPlaceWorkerClient';
+import {
+  autoSupportNativePrecomputeOptions,
+  prepareNativeAutoSupportPrecompute,
+} from '@/supports/autoSupport/nativePrecompute';
+import { getModelMesh } from '@/supports/autoSupport/meshStore';
+import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { selectAutoSupportPreset, useAutoSupportDialogChanges } from './autoSupport/AutoSupportPresets';
 import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupportPanelTabs';
 /** Set to true while auto-support is busy (scanning or placing).
@@ -320,6 +326,35 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     setShowForestReport(false);
     setRunFeedback(null);
   }, [activeModelId]);
+
+  // Warm the native geometry precompute while the user is still setting up
+  // the run. Generate then finds the SDF grid/column maps already cached.
+  React.useEffect(() => {
+    if (!activeModelId || !hasGeometry || !isTauriRuntime()) return;
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled) return;
+      const mesh = getModelMesh(activeModelId);
+      if (!mesh) return;
+      void prepareNativeAutoSupportPrecompute(
+        activeModelId,
+        mesh,
+        autoSupportNativePrecomputeOptions(),
+      );
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 250 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback(id);
+      };
+    }
+    const id = window.setTimeout(warm, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [activeModelId, hasGeometry]);
   const islandsRef = React.useRef(islands);
   React.useLayoutEffect(() => {
     islandsRef.current = islands;

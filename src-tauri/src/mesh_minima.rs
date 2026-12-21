@@ -1378,18 +1378,9 @@ pub async fn scan_islands_staged(
 ) -> Result<CombinedIslandScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let soup = crate::take_stored_soup(&mesh_id, "Staged island scan")?;
-        let corners = soup.len() / 3;
-        let mesh = build_staged_mesh(&soup, matrix, center);
-        log::info!(
-            "[islands-staged] soup: {} corners welded to {} vertices ({} triangles)",
-            corners,
-            mesh.vertex_count(),
-            mesh.triangle_count(),
-        );
-        scan_islands_from_mesh(
+        run_island_scan_staged(
             app,
-            mesh,
-            None,
+            soup,
             layer_height_mm,
             px_mm,
             support_buffer_mm,
@@ -1398,11 +1389,89 @@ pub async fn scan_islands_staged(
             overhang_self_support_angle_deg,
             overhang_px_mm,
             has_raft,
-            true,
+            matrix,
+            center,
         )
     })
     .await
     .map_err(|e| format!("Staged island scan panicked: {e}"))?
+}
+
+/// As `scan_islands_staged`, but reads the soup in place so a model upload can
+/// back repeated scans (angle/layer changes) and other native operations.
+#[tauri::command]
+pub async fn scan_islands_cached(
+    app: crate::DragonFruitAppHandle,
+    mesh_id: String,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    connectivity: u8,
+    k: Option<usize>,
+    overhang_self_support_angle_deg: Option<f32>,
+    overhang_px_mm: Option<f32>,
+    has_raft: Option<bool>,
+    matrix: Option<[f32; 16]>,
+    center: Option<[f32; 3]>,
+) -> Result<CombinedIslandScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let soup = crate::peek_stored_soup(&mesh_id, "Island scan")?;
+        run_island_scan_staged(
+            app,
+            soup,
+            layer_height_mm,
+            px_mm,
+            support_buffer_mm,
+            connectivity,
+            k,
+            overhang_self_support_angle_deg,
+            overhang_px_mm,
+            has_raft,
+            matrix,
+            center,
+        )
+    })
+    .await
+    .map_err(|e| format!("Cached island scan panicked: {e}"))?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_island_scan_staged(
+    app: crate::DragonFruitAppHandle,
+    soup: Vec<f32>,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    connectivity: u8,
+    k: Option<usize>,
+    overhang_self_support_angle_deg: Option<f32>,
+    overhang_px_mm: Option<f32>,
+    has_raft: Option<bool>,
+    matrix: Option<[f32; 16]>,
+    center: Option<[f32; 3]>,
+) -> Result<CombinedIslandScanResult, String> {
+    let corners = soup.len() / 3;
+    let mesh = build_staged_mesh(&soup, matrix, center);
+    log::info!(
+        "[islands-staged] soup: {} corners welded to {} vertices ({} triangles)",
+        corners,
+        mesh.vertex_count(),
+        mesh.triangle_count(),
+    );
+    scan_islands_from_mesh(
+        app,
+        mesh,
+        None,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        connectivity,
+        k,
+        overhang_self_support_angle_deg,
+        overhang_px_mm,
+        has_raft,
+        true,
+    )
 }
 
 
@@ -1758,6 +1827,56 @@ pub async fn verify_supports_slice_islands(
         Some(id) => crate::take_stored_soup(id, "Slice verification supports")?,
         None => Vec::new(),
     };
+    run_verify_supports_slice_islands(
+        model_soup,
+        support_soup,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    )
+    .await
+}
+
+/// As `verify_supports_slice_islands`, but keeps the model soup in the store
+/// for subsequent verification passes while consuming only the support soup.
+#[tauri::command]
+pub async fn verify_supports_slice_islands_reusable(
+    model_mesh_id: String,
+    support_mesh_id: Option<String>,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: Option<f64>,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<Vec<VoxelIsland>, String> {
+    let model_soup = crate::peek_stored_soup(&model_mesh_id, "Slice verification model")?;
+    let support_soup = match support_mesh_id.as_deref() {
+        Some(id) => crate::take_stored_soup(id, "Slice verification supports")?,
+        None => Vec::new(),
+    };
+    run_verify_supports_slice_islands(
+        model_soup,
+        support_soup,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    )
+    .await
+}
+
+async fn run_verify_supports_slice_islands(
+    model_soup: Vec<f32>,
+    support_soup: Vec<f32>,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: Option<f64>,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<Vec<VoxelIsland>, String> {
     let buf = support_buffer_mm.unwrap_or_else(|| (px_mm * 1.5).clamp(0.05, 0.15));
 
     tauri::async_runtime::spawn_blocking(move || {

@@ -14,7 +14,7 @@ import {
     type ShaftHostedMemberTypeId,
     type SupportTypeId,
 } from '../supportTypeRegistry';
-import { createOwnedDraft, draftRemoveEntity, draftRemovePrimitive, draftVersion, isOwnedDraft } from './supportDraft';
+import { createOwnedDraft, draftRemoveEntity, draftRemovePrimitive, draftVersion, isDraftCacheSafe, isOwnedDraft, markReadOnlyDraftView } from './supportDraft';
 import { maxStableAngleForSpanDeg } from './treeSynthesis';
 
 export interface FanShaftSampleLike {
@@ -59,6 +59,83 @@ const MAX_SHARED_KNOT_HOSTED_MEMBERS = 4;
 const KNOT_SNAP_SPAN_SLACK_MM = 0.35;
 const KNOT_AZIMUTH_MIN_SEP_COS = Math.cos((35 * Math.PI) / 180);
 const TAPER_PATH_CELL_MM = 8;
+
+type DraftKnot = SupportState['knots'][string];
+interface HostedKnotMember {
+    memberId: string;
+    dirX: number;
+    dirY: number;
+}
+
+interface DraftKnotLookup {
+    version: number;
+    knotsByShaftId: Map<string, DraftKnot[]>;
+    hostedByModel: Map<string, Map<string, HostedKnotMember[]>>;
+}
+
+const draftKnotLookupCache = new WeakMap<SupportState, DraftKnotLookup>();
+
+function draftKnotLookupFor(
+    draft: SupportState,
+    modelId: string,
+): { hostedByKnotId: Map<string, HostedKnotMember[]>; knotsByShaftId: Map<string, DraftKnot[]> } {
+    const cacheable = isDraftCacheSafe(draft);
+    const version = draftVersion(draft);
+    let lookup = cacheable ? draftKnotLookupCache.get(draft) : undefined;
+    if (!lookup || lookup.version !== version) {
+        const knots = draft.knots ?? {};
+        const knotsByShaftId = new Map<string, DraftKnot[]>();
+        for (const knot of Object.values(knots)) {
+            const list = knotsByShaftId.get(knot.parentShaftId);
+            if (list) list.push(knot);
+            else knotsByShaftId.set(knot.parentShaftId, [knot]);
+        }
+        for (const list of knotsByShaftId.values()) {
+            list.sort(
+                (a, b) =>
+                    (a.t ?? 0) - (b.t ?? 0)
+                    || a.pos.z - b.pos.z
+                    || a.pos.x - b.pos.x
+                    || a.pos.y - b.pos.y,
+            );
+        }
+        lookup = { version, knotsByShaftId, hostedByModel: new Map() };
+        if (cacheable) draftKnotLookupCache.set(draft, lookup);
+    }
+    let hostedByKnotId = lookup.hostedByModel.get(modelId);
+    if (!hostedByKnotId) {
+        hostedByKnotId = new Map<string, HostedKnotMember[]>();
+        const knots = draft.knots ?? {};
+        for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+            const coll = draft[collectionKey] as unknown as Record<string, Record<string, unknown>> | undefined;
+            if (!coll) continue;
+            for (const [mId, member] of Object.entries(coll)) {
+                if (member.modelId !== modelId) continue;
+                const kid = memberKnotIdFromRecord(member, knotField);
+                if (!kid) continue;
+                const knot = knots[kid];
+                const tip = (member.contactCone as { pos?: Vec3 } | undefined)?.pos;
+                let dirX = 0;
+                let dirY = 0;
+                if (knot && tip) {
+                    const vx = tip.x - knot.pos.x;
+                    const vy = tip.y - knot.pos.y;
+                    const vLen = Math.hypot(vx, vy);
+                    if (vLen > 1e-4) {
+                        dirX = vx / vLen;
+                        dirY = vy / vLen;
+                    }
+                }
+                const entry: HostedKnotMember = { memberId: mId, dirX, dirY };
+                const list = hostedByKnotId.get(kid);
+                if (list) list.push(entry);
+                else hostedByKnotId.set(kid, [entry]);
+            }
+        }
+        lookup.hostedByModel.set(modelId, hostedByKnotId);
+    }
+    return { hostedByKnotId, knotsByShaftId: lookup.knotsByShaftId };
+}
 
 /**
  * Returns true if any hosted member, brace, or kickstand in `draft` still references `knotId`.
@@ -375,11 +452,15 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
         excludeMemberId,
     } = params;
 
+    type HostEntity = NonNullable<ReturnType<typeof hostEntityInDraft>>;
     type SegmentGroup = {
         key: string;
         hostTypeId: SupportTypeId;
         hostId: string;
         segmentId: string;
+        entity: HostEntity;
+        segment: Segment;
+        segmentIndex: number;
         minT: number;
         maxT: number;
         sampleCount: number;
@@ -394,93 +475,83 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
 
     let cachedHostId: string | null = null;
     let cachedHostTypeId: SupportTypeId | null = null;
+    let cachedHostEntity: HostEntity | undefined;
     let cachedHostValid = false;
+    let cachedSegmentId: string | null = null;
+    let cachedSegment: Segment | undefined;
+    let cachedSegmentIndex = -1;
+    let lastGroup: SegmentGroup | undefined;
+    let lastHostTypeId: SupportTypeId | null = null;
+    let lastHostId: string | null = null;
+    let lastSegmentId: string | null = null;
 
     for (const sp of shaftPoints) {
         if (sp.hostId !== cachedHostId || sp.hostTypeId !== cachedHostTypeId) {
             cachedHostId = sp.hostId;
             cachedHostTypeId = sp.hostTypeId;
             const excluded = excludedCandidateHostIds?.has(sp.hostId) ?? false;
-            const hostEntity = excluded ? undefined : hostEntityInDraft(draft, sp.hostTypeId, sp.hostId);
-            cachedHostValid = Boolean(hostEntity && hostEntity.modelId === modelId);
+            cachedHostEntity = excluded ? undefined : hostEntityInDraft(draft, sp.hostTypeId, sp.hostId);
+            cachedHostValid = Boolean(cachedHostEntity && cachedHostEntity.modelId === modelId);
+            cachedSegmentId = null;
+            cachedSegment = undefined;
+            cachedSegmentIndex = -1;
         }
-        if (!cachedHostValid) continue;
+        if (!cachedHostValid || !cachedHostEntity) continue;
         if (!sp.segmentId) {
             discreteOnly.push(sp);
             continue;
         }
-        const key = `${sp.hostTypeId}:${sp.hostId}:${sp.segmentId}`;
+        if (sp.segmentId !== cachedSegmentId) {
+            cachedSegmentId = sp.segmentId;
+            cachedSegmentIndex = (cachedHostEntity.segments ?? []).findIndex((s) => s.id === sp.segmentId);
+            cachedSegment = cachedSegmentIndex >= 0 ? cachedHostEntity.segments[cachedSegmentIndex] : undefined;
+        }
+        if (!cachedSegment) continue;
         const tVal = typeof sp.t === 'number' ? sp.t : 0;
-        const existing = segGroupByKey.get(key);
-        if (existing) {
-            existing.sampleCount++;
-            existing.samples.push(sp);
-            if (typeof sp.t === 'number') {
-                if (tVal < existing.minT) existing.minT = tVal;
-                if (tVal > existing.maxT) existing.maxT = tVal;
+        let group = lastGroup
+            && lastHostTypeId === sp.hostTypeId
+            && lastHostId === sp.hostId
+            && lastSegmentId === sp.segmentId
+            ? lastGroup
+            : undefined;
+        if (!group) {
+            const key = `${sp.hostTypeId}:${sp.hostId}:${sp.segmentId}`;
+            group = segGroupByKey.get(key);
+            if (!group) {
+                const created: SegmentGroup = {
+                    key,
+                    hostTypeId: sp.hostTypeId,
+                    hostId: sp.hostId,
+                    segmentId: sp.segmentId,
+                    entity: cachedHostEntity,
+                    segment: cachedSegment,
+                    segmentIndex: cachedSegmentIndex,
+                    minT: typeof sp.t === 'number' ? tVal : 0,
+                    maxT: typeof sp.t === 'number' ? tVal : 1,
+                    sampleCount: 0,
+                    singleSample: sp,
+                    samples: [],
+                    diameter: sp.diameter,
+                };
+                segGroupByKey.set(key, created);
+                segGroups.push(created);
+                group = created;
             }
-        } else {
-            const created: SegmentGroup = {
-                key,
-                hostTypeId: sp.hostTypeId,
-                hostId: sp.hostId,
-                segmentId: sp.segmentId,
-                minT: typeof sp.t === 'number' ? tVal : 0,
-                maxT: typeof sp.t === 'number' ? tVal : 1,
-                sampleCount: 1,
-                singleSample: sp,
-                samples: [sp],
-                diameter: sp.diameter,
-            };
-            segGroupByKey.set(key, created);
-            segGroups.push(created);
+            lastGroup = group;
+            lastHostTypeId = sp.hostTypeId;
+            lastHostId = sp.hostId;
+            lastSegmentId = sp.segmentId;
+        }
+        group.sampleCount++;
+        group.samples.push(sp);
+        if (typeof sp.t === 'number') {
+            if (tVal < group.minT) group.minT = tVal;
+            if (tVal > group.maxT) group.maxT = tVal;
         }
     }
 
-    // Index hosted members per knot once so shared-knot checks stay O(1) per knot.
-    const hostedByKnotId = new Map<string, Array<{ dirX: number; dirY: number }>>();
     const knots = draft.knots ?? {};
-    for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
-        const coll = draft[collectionKey] as unknown as Record<string, Record<string, unknown>> | undefined;
-        if (!coll) continue;
-        for (const [mId, member] of Object.entries(coll)) {
-            if (mId === excludeMemberId || member.modelId !== modelId) continue;
-            const kid = memberKnotIdFromRecord(member, knotField);
-            if (!kid) continue;
-            const knot = knots[kid];
-            const tip = (member.contactCone as { pos?: Vec3 } | undefined)?.pos;
-            let dirX = 0;
-            let dirY = 0;
-            if (knot && tip) {
-                const vx = tip.x - knot.pos.x;
-                const vy = tip.y - knot.pos.y;
-                const vLen = Math.hypot(vx, vy);
-                if (vLen > 1e-4) {
-                    dirX = vx / vLen;
-                    dirY = vy / vLen;
-                }
-            }
-            const list = hostedByKnotId.get(kid);
-            if (list) list.push({ dirX, dirY });
-            else hostedByKnotId.set(kid, [{ dirX, dirY }]);
-        }
-    }
-
-    const knotsByShaftId = new Map<string, Array<(typeof knots)[string]>>();
-    for (const knot of Object.values(knots)) {
-        const list = knotsByShaftId.get(knot.parentShaftId);
-        if (list) list.push(knot);
-        else knotsByShaftId.set(knot.parentShaftId, [knot]);
-    }
-    for (const list of knotsByShaftId.values()) {
-        list.sort(
-            (a, b) =>
-                (a.t ?? 0) - (b.t ?? 0)
-                || a.pos.z - b.pos.z
-                || a.pos.x - b.pos.x
-                || a.pos.y - b.pos.y,
-        );
-    }
+    const { hostedByKnotId, knotsByShaftId } = draftKnotLookupFor(draft, modelId);
 
     const candidates: Array<ContinuousOrKnottedCandidate<T>> = [];
     const rescue: Array<ContinuousOrKnottedCandidate<T>> = [];
@@ -494,7 +565,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
     };
 
     const trySnapToExistingKnot = (
-        segmentKnots: ReadonlyArray<(typeof knots)[string]>,
+        segmentKnots: ReadonlyArray<DraftKnot>,
         limitMm: number,
         maxSpanMm: number,
         minT: number,
@@ -502,19 +573,26 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
         spanStart: Vec3,
         spanEnd: Vec3,
         continuousSpanMm: number | null,
-    ): { knot: (typeof knots)[string]; dist2: number; angleDeg: number } | null => {
+    ): { knot: DraftKnot; dist2: number; angleDeg: number } | null => {
         if (segmentKnots.length === 0) return null;
         const segDx = spanEnd.x - spanStart.x;
         const segDy = spanEnd.y - spanStart.y;
         const segDz = spanEnd.z - spanStart.z;
         const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz;
-        let best: { knot: (typeof knots)[string]; dist2: number; angleDeg: number } | null = null;
+        let best: { knot: DraftKnot; dist2: number; angleDeg: number } | null = null;
         const maxSpanSq = Number.isFinite(maxSpanMm) ? maxSpanMm * maxSpanMm : Infinity;
         const limitSq = limitMm * limitMm;
 
         for (const knot of segmentKnots) {
             const sibs = hostedByKnotId.get(knot.id) ?? [];
-            if (sibs.length >= MAX_SHARED_KNOT_HOSTED_MEMBERS) continue;
+            let sibCount = sibs.length;
+            if (excludeMemberId) {
+                sibCount = 0;
+                for (const sib of sibs) {
+                    if (sib.memberId !== excludeMemberId) sibCount++;
+                }
+            }
+            if (sibCount >= MAX_SHARED_KNOT_HOSTED_MEMBERS) continue;
 
             const kT = typeof knot.t === 'number'
                 ? knot.t
@@ -544,11 +622,12 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                 : maxStableAngleForSpanDeg(estLen, maxAngleDeg, shaftDiaMm);
             if (angleDeg > effCap + 1e-4) continue;
 
-            if (lateralMm > 1e-4 && sibs.length > 0) {
+            if (lateralMm > 1e-4 && sibCount > 0) {
                 const ux = (target.x - knot.pos.x) / lateralMm;
                 const uy = (target.y - knot.pos.y) / lateralMm;
                 let tooCloseAzimuth = false;
                 for (const sib of sibs) {
+                    if (sib.memberId === excludeMemberId) continue;
                     if (Math.hypot(sib.dirX, sib.dirY) < 1e-4) continue;
                     if (ux * sib.dirX + uy * sib.dirY > KNOT_AZIMUTH_MIN_SEP_COS) {
                         tooCloseAzimuth = true;
@@ -566,11 +645,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
     };
 
     for (const group of segGroups) {
-        const entity = hostEntityInDraft(draft, group.hostTypeId, group.hostId);
-        if (!entity) continue;
-        const segIdx = (entity.segments ?? []).findIndex((s) => s.id === group.segmentId);
-        const seg = segIdx >= 0 ? entity.segments[segIdx] : undefined;
-        if (!seg) continue;
+        const { entity, segment: seg, segmentIndex: segIdx } = group;
 
         const isGrid = gridHostIds.has(group.hostId);
         const limit = isGrid ? gridHostFanRadiusMm : fanRadiusMm;
@@ -826,7 +901,7 @@ type TaperPathRecord =
 
 interface TaperPathIndex {
     records: TaperPathRecord[];
-    buckets: Map<string, number[]>;
+    buckets: Map<number, number[]>;
 }
 
 const taperPathIndexCache = new WeakMap<SupportState, { version: number; index: TaperPathIndex }>();
@@ -837,8 +912,12 @@ export function getTaperPathIndexBuildCount(): number {
     return taperPathIndexBuildCount;
 }
 
-function taperCellKey(ix: number, iy: number, iz: number): string {
-    return `${ix},${iy},${iz}`;
+const TAPER_CELL_BIAS = 1 << 16;
+const TAPER_CELL_RANGE = 1 << 17;
+
+function taperCellKey(ix: number, iy: number, iz: number): number {
+    return ((ix + TAPER_CELL_BIAS) * TAPER_CELL_RANGE + (iy + TAPER_CELL_BIAS)) * TAPER_CELL_RANGE
+        + (iz + TAPER_CELL_BIAS);
 }
 
 function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
@@ -1088,7 +1167,7 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
         pushTaperedSegments(ksId, segs);
     }
 
-    const buckets = new Map<string, number[]>();
+    const buckets = new Map<number, number[]>();
     for (let i = 0; i < records.length; i++) {
         const r = records[i];
         const x0 = Math.floor(r.minX / TAPER_PATH_CELL_MM);
@@ -1490,7 +1569,7 @@ function immutableScratchDraft(draft: SupportState): SupportState {
     if (!isOwnedDraft(draft)) return draft;
     // Strip OWNED_DRAFT symbol via plain shallow clone so speculative scratch
     // removals/adds never mutate the caller's live OwnedDraft on failure.
-    return { ...draft } as SupportState;
+    return markReadOnlyDraftView({ ...draft } as SupportState);
 }
 
 /**
@@ -1542,6 +1621,13 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         const oldKnot = oldKnotId ? nextDraft.knots[oldKnotId] : undefined;
         if (!tipPos || !oldKnot) continue;
 
+        const oldSpanMm = Math.hypot(
+            tipPos.x - oldKnot.pos.x,
+            tipPos.y - oldKnot.pos.y,
+            tipPos.z - oldKnot.pos.z,
+        );
+        if (oldSpanMm <= minSpanToConsiderMm) continue;
+
         // Never move an anchor leaf whose id or cone host key is referenced by downstream knots.
         const coneHostKey = `${leaf.id}_cone`;
         let hasDependents = false;
@@ -1552,13 +1638,6 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
             }
         }
         if (hasDependents) continue;
-
-        const oldSpanMm = Math.hypot(
-            tipPos.x - oldKnot.pos.x,
-            tipPos.y - oldKnot.pos.y,
-            tipPos.z - oldKnot.pos.z,
-        );
-        if (oldSpanMm <= minSpanToConsiderMm) continue;
 
         // Reuse the stable non-owned parent draft & its cached TaperPathIndex across
         // read-only candidate scans (callers exclude `oldLeafId` via `excludeMemberId`

@@ -5,6 +5,8 @@ import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { remapOverhangTriangleIds } from './remapOverhangTriangles';
 import { dropNativeMeshes, putNativeSoup } from '@/utils/nativeMeshStore';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
+import { peekCachedNativeMeshId, runWithCachedNativeMesh } from '@/utils/nativeMeshCache';
+import { localMeshKey } from '@/utils/modelTriangleSoup';
 import { detectVoxelIslands, type VoxelDetectParams } from './detect';
 import { contactEndpointsFor, SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
 import {
@@ -963,18 +965,40 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         && geom !== null
         && loadedGeomRef.current?.uuid === geom.geometry.uuid;
       let local: {
-        positions: Float32Array;
+        meshId?: string;
+        positions?: Float32Array;
         matrix: number[];
         center: [number, number, number];
       } | null = null;
       if (isTauri && !backgroundFromFile) {
         const prepStart = performance.now();
-        const localAttempt = attempt(() => prepareLocalGeom());
-        if (localAttempt.ok) {
-          local = localAttempt.value;
+        const localKey = geom && modelId ? localMeshKey(String(modelId), geom.geometry) : null;
+        const cachedMeshId = localKey ? peekCachedNativeMeshId(localKey) : undefined;
+        if (cachedMeshId && geom) {
+          if (!geom.geometry.boundingBox) {
+            geom.geometry.computeBoundingBox();
+          }
+          const bb = geom.geometry.boundingBox!;
+          const center = bb.getCenter(new THREE.Vector3());
+          const matrix = new THREE.Matrix4().compose(
+            transform.position.clone(),
+            quaternionFromGlobalEuler(transform.rotation),
+            transform.scale.clone(),
+          );
+          local = {
+            meshId: cachedMeshId,
+            matrix: Array.from(matrix.elements),
+            center: [center.x, center.y, center.z],
+          };
           mark('prep', prepStart);
         } else {
-          console.warn('[Islands] local mesh prep failed', localAttempt.error);
+          const localAttempt = attempt(() => prepareLocalGeom());
+          if (localAttempt.ok) {
+            local = localAttempt.value;
+            mark('prep', prepStart);
+          } else {
+            console.warn('[Islands] local mesh prep failed', localAttempt.error);
+          }
         }
       }
 
@@ -1000,35 +1024,43 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             if (scanEpochRef.current !== epoch) return;
             if (!background) setScanProgress({ done: 0, total: 100 });
 
-            const positions = localSoup.positions;
             const matrix = localSoup.matrix;
             const center = localSoup.center;
             const stageStart = performance.now();
-            const meshId = await putNativeSoup(tauri, positions);
-            mark('stage', stageStart);
-            // A superseded scan never reaches the command; the store entry would
-            // otherwise sit there until its budget reclaims it.
-            if (scanEpochRef.current !== epoch) {
-              await dropNativeMeshes(tauri, [meshId]).catch(() => undefined);
-              return;
-            }
-
-            const scanStart = performance.now();
-            const combined = await invoke<CombinedNativeScanResult>('scan_islands_staged', {
-              meshId,
-              layerHeightMm,
-              pxMm,
-              supportBufferMm: supportBufMm,
-              connectivity,
-              k: minimaK,
-              overhangSelfSupportAngleDeg,
-              overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
-              hasRaft,
-              matrix,
-              center,
-            });
-            mark('scan', scanStart);
-            if (scanEpochRef.current !== epoch) return;
+            const localKey = geom && modelId ? localMeshKey(String(modelId), geom.geometry) : null;
+            const combined = await runWithCachedNativeMesh(
+              tauri,
+              localKey ?? `local:${String(modelId ?? '')}:${geom?.geometry.uuid ?? 'unknown'}`,
+              () => {
+                if (localSoup.positions) return localSoup.positions;
+                const rebuilt = prepareLocalGeom();
+                if (!rebuilt) throw new Error('local mesh soup is unavailable');
+                localSoup.positions = rebuilt.positions;
+                return rebuilt.positions;
+              },
+              async (meshId) => {
+                if (scanEpochRef.current !== epoch) return null;
+                mark('stage', performance.now() - stageStart);
+                const scanStart = performance.now();
+                const result = await invoke<CombinedNativeScanResult>('scan_islands_cached', {
+                  meshId,
+                  layerHeightMm,
+                  pxMm,
+                  supportBufferMm: supportBufMm,
+                  connectivity,
+                  k: minimaK,
+                  overhangSelfSupportAngleDeg,
+                  overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
+                  hasRaft,
+                  matrix,
+                  center,
+                });
+                mark('scan', performance.now() - scanStart);
+                return result;
+              },
+              'islandScan',
+            );
+            if (!combined || scanEpochRef.current !== epoch) return;
 
             perf.path = 'native';
             const commitStart = performance.now();

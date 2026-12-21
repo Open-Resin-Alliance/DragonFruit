@@ -89,6 +89,10 @@ export interface RouterStats {
     rootsSamples: number;
     /** Base positions the ring search tried. */
     baseCandidates: number;
+    /** Placements whose column query found a prebuilt/installed clearance map. */
+    columnMapHits: number;
+    /** Placements that had to route without an active column-clearance map. */
+    columnMapMisses: number;
     /**
      * How the joint searches ended: `found`, `never-cleared` (no column inside
      * the envelope) or `probe-budget` (the walk ran out of probes first). Which
@@ -122,6 +126,8 @@ const routerStats: RouterStats = {
     rootsChecks: 0,
     rootsSamples: 0,
     baseCandidates: 0,
+    columnMapHits: 0,
+    columnMapMisses: 0,
     jointOutcomes: {},
     foundProbeBuckets: [0, 0, 0, 0, 0],
     maxFoundProbes: 0,
@@ -165,7 +171,7 @@ const COLLISION_AVOIDANCE_MM = 0.48;
  * One function for both the ask and the prewarm below, so a prewarmed map cannot
  * miss the clearance the hover then asks for and rebuild anyway.
  */
-function columnClearanceMm(shaftDiameterMm: number): number {
+export function columnClearanceMm(shaftDiameterMm: number): number {
     return shaftDiameterMm / 2 + COLLISION_AVOIDANCE_MM;
 }
 
@@ -655,6 +661,8 @@ export function calculateSmartPlacementV3(
     // A missing map is requested from the worker and the next hover finds it.
     perfMark('placement:columnMap');
     const columnMapReady = sdf.tryUseColumnMap(clearanceMm, COLUMN_MAP_CELL_MM);
+    if (columnMapReady) routerStats.columnMapHits++;
+    else routerStats.columnMapMisses++;
     perfMeasure('placement:columnMap', 'placement:columnMap');
     if (!columnMapReady && typeof Worker !== 'undefined') {
         void requestColumnClearanceMap(input.mesh, clearanceMm, COLUMN_MAP_CELL_MM).catch(() => {
