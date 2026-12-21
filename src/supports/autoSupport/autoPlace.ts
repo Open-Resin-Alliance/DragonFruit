@@ -600,6 +600,21 @@ const _surfaceCapDescriptor: SphericalCapDescriptor = {
 const LEAF_CAP_DOWNWARD_NZ_LIMIT = Math.sin(THREE.MathUtils.degToRad(5));
 const DOUBLE_RAY_MISS_CLOSEST_MM = 0.75;
 
+// Scratch objects for resolveSurfaceNormal. It runs thousands of times per
+// plan; a fresh Raycaster plus two Vector3s per probe ring drove noticeable GC.
+const _resolveRaycaster = new THREE.Raycaster();
+const _resolveRayOrigin = new THREE.Vector3();
+const _resolveRayDirection = new THREE.Vector3();
+const _resolveInvMat = new THREE.Matrix4();
+const _resolveTipWorld = new THREE.Vector3();
+const _resolveLocalTip = new THREE.Vector3();
+const _resolveWorldPt = new THREE.Vector3();
+const _resolveWA = new THREE.Vector3();
+const _resolveWB = new THREE.Vector3();
+const _resolveWC = new THREE.Vector3();
+const _resolveTriN = new THREE.Vector3();
+const _resolveCpTarget = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+
 type ResolveSurfaceBvh = {
     closestPointToPoint?: (
         point: THREE.Vector3,
@@ -627,7 +642,6 @@ function resolveSurfaceNormal(
     }
 
     const anchorAtRadiusZero = capOptions?.anchorAtRadiusZero === true;
-    const raycaster = new THREE.Raycaster();
     // A contact never sits BELOW its own candidate: a hit further down than
     // this came through a hole or gap, not from the surface being supported.
     const SAME_SIDE_TOLERANCE_MM = 0.5;
@@ -650,18 +664,17 @@ function resolveSurfaceNormal(
                 const steps = radiusMm === 0 ? 1 : 8;
                 for (let i = 0; i < steps; i++) {
                     const angle = (i / steps) * Math.PI * 2;
-                    raycaster.set(
-                        new THREE.Vector3(
-                            tipPos.x + Math.cos(angle) * radiusMm,
-                            tipPos.y + Math.sin(angle) * radiusMm,
-                            seedZ,
-                        ),
-                        new THREE.Vector3(0, 0, directionZ),
+                    _resolveRayOrigin.set(
+                        tipPos.x + Math.cos(angle) * radiusMm,
+                        tipPos.y + Math.sin(angle) * radiusMm,
+                        seedZ,
                     );
+                    _resolveRayDirection.set(0, 0, directionZ);
+                    _resolveRaycaster.set(_resolveRayOrigin, _resolveRayDirection);
                     let bestHit: THREE.Intersection | null = null;
                     let bestDz = Infinity;
                     let bestNz = directionZ === 1 ? Infinity : -Infinity;
-                    for (const h of raycaster.intersectObject(mesh, false)) {
+                    for (const h of _resolveRaycaster.intersectObject(mesh, false)) {
                         if (!accept(h.point.z)) continue;
                         const nz = calculateRawWorldNormal(h).z;
                         if (directionZ === 1 ? nz > 0.05 : nz < -0.05) continue;
@@ -734,10 +747,18 @@ function resolveSurfaceNormal(
             const bvh = (geom as THREE.BufferGeometry & { boundsTree?: ResolveSurfaceBvh })?.boundsTree;
             const det = mesh.matrixWorld.determinant();
             if (bvh && typeof bvh.closestPointToPoint === 'function' && Number.isFinite(det) && Math.abs(det) >= 1e-18) {
-                const tipWorld = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z);
-                const localTip = tipWorld.clone().applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
-                const cpHit = bvh.closestPointToPoint(localTip, { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 });
-                if (cpHit && cpHit.point.clone().applyMatrix4(mesh.matrixWorld).distanceTo(tipWorld) <= 0.035) {
+                _resolveTipWorld.set(tipPos.x, tipPos.y, tipPos.z);
+                _resolveInvMat.copy(mesh.matrixWorld).invert();
+                _resolveLocalTip.copy(_resolveTipWorld).applyMatrix4(_resolveInvMat);
+                _resolveCpTarget.point.set(0, 0, 0);
+                _resolveCpTarget.distance = Infinity;
+                _resolveCpTarget.faceIndex = -1;
+                const cpHit = bvh.closestPointToPoint(_resolveLocalTip, _resolveCpTarget);
+                if (
+                    cpHit
+                    && _resolveWorldPt.copy(cpHit.point).applyMatrix4(mesh.matrixWorld)
+                        .distanceTo(_resolveTipWorld) <= 0.035
+                ) {
                     anchorZ = tipPos.z;
                 }
             }
@@ -796,15 +817,18 @@ function resolveSurfaceNormal(
         const posAttr = cpGeom.getAttribute('position');
         const idxAttr = cpGeom.getIndex();
         if (posAttr && posAttr.count > 0) {
-            const invMat = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
-            const e = invMat.elements;
+            _resolveInvMat.copy(mesh.matrixWorld).invert();
+            const e = _resolveInvMat.elements;
             const invScaleBound = Math.hypot(e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
             if (Number.isFinite(invScaleBound) && invScaleBound > 0) {
-                const tipWorld = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z);
-                const localTip = tipWorld.clone().applyMatrix4(invMat);
+                _resolveTipWorld.set(tipPos.x, tipPos.y, tipPos.z);
+                _resolveLocalTip.copy(_resolveTipWorld).applyMatrix4(_resolveInvMat);
+                _resolveCpTarget.point.set(0, 0, 0);
+                _resolveCpTarget.distance = Infinity;
+                _resolveCpTarget.faceIndex = -1;
                 const cpHit = cpBvh.closestPointToPoint(
-                    localTip,
-                    { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+                    _resolveLocalTip,
+                    _resolveCpTarget,
                     0,
                     DOUBLE_RAY_MISS_CLOSEST_MM * invScaleBound,
                 );
@@ -814,22 +838,22 @@ function resolveSurfaceNormal(
                     const i1 = idxAttr ? idxAttr.getX(fi * 3 + 1) : fi * 3 + 1;
                     const i2 = idxAttr ? idxAttr.getX(fi * 3 + 2) : fi * 3 + 2;
                     if (i2 < posAttr.count) {
-                        const wA = new THREE.Vector3().fromBufferAttribute(posAttr, i0).applyMatrix4(mesh.matrixWorld);
-                        const wB = new THREE.Vector3().fromBufferAttribute(posAttr, i1).applyMatrix4(mesh.matrixWorld);
-                        const wC = new THREE.Vector3().fromBufferAttribute(posAttr, i2).applyMatrix4(mesh.matrixWorld);
-                        const triN = new THREE.Vector3().crossVectors(wB.sub(wA), wC.sub(wA));
-                        const lenSq = triN.lengthSq();
+                        _resolveWA.fromBufferAttribute(posAttr, i0).applyMatrix4(mesh.matrixWorld);
+                        _resolveWB.fromBufferAttribute(posAttr, i1).applyMatrix4(mesh.matrixWorld);
+                        _resolveWC.fromBufferAttribute(posAttr, i2).applyMatrix4(mesh.matrixWorld);
+                        _resolveTriN.crossVectors(_resolveWB.sub(_resolveWA), _resolveWC.sub(_resolveWA));
+                        const lenSq = _resolveTriN.lengthSq();
                         if (Number.isFinite(lenSq) && lenSq > 1e-24) {
-                            triN.multiplyScalar((det < 0 ? -1 : 1) / Math.sqrt(lenSq));
-                            const worldPt = cpHit.point.clone().applyMatrix4(mesh.matrixWorld);
-                            const worldDist = worldPt.distanceTo(tipWorld);
-                            if (worldDist <= DOUBLE_RAY_MISS_CLOSEST_MM && triN.z <= LEAF_CAP_DOWNWARD_NZ_LIMIT) {
-                                const raw = { x: triN.x, y: triN.y, z: triN.z };
-                                const { normal, synthesisRegime, capAnchor } = resolveAtHit(worldPt, raw);
+                            _resolveTriN.multiplyScalar((det < 0 ? -1 : 1) / Math.sqrt(lenSq));
+                            _resolveWorldPt.copy(cpHit.point).applyMatrix4(mesh.matrixWorld);
+                            const worldDist = _resolveWorldPt.distanceTo(_resolveTipWorld);
+                            if (worldDist <= DOUBLE_RAY_MISS_CLOSEST_MM && _resolveTriN.z <= LEAF_CAP_DOWNWARD_NZ_LIMIT) {
+                                const raw = { x: _resolveTriN.x, y: _resolveTriN.y, z: _resolveTriN.z };
+                                const { normal, synthesisRegime, capAnchor } = resolveAtHit(_resolveWorldPt, raw);
                                 return {
                                     point: anchorAtRadiusZero && worldDist <= 0.035
                                         ? { x: tipPos.x, y: tipPos.y, z: tipPos.z }
-                                        : { x: worldPt.x, y: worldPt.y, z: worldPt.z },
+                                        : { x: _resolveWorldPt.x, y: _resolveWorldPt.y, z: _resolveWorldPt.z },
                                     normal,
                                     rawNormal: raw,
                                     synthesisRegime,
@@ -10717,6 +10741,7 @@ export function computeAutoSupportPlan(
     // iterating until the coverage target is met or nothing more places.
     let gapFilledTrunks = 0;
     const spikeTwigExclude = spikeTwigEntityIds.size > 0 ? { excludeEntityIds: spikeTwigEntityIds } : undefined;
+    perfMark('gap-fill:convergence');
     for (let pass = 0; pass < MAX_GAP_FILL_PASSES; pass++) {
         const tips = collectSupportTips(draft, modelId, spikeTwigExclude);
         const gapCandidates = buildGapFillCandidates(overhangIslands, autoSettings, tips, effectiveLayerHeightMm, resolvedMesh, {
@@ -10733,6 +10758,7 @@ export function computeAutoSupportPlan(
         gapFilledTrunks += placedThisPass;
         if (placedThisPass === 0) break;
     }
+    perfMeasure('gap-fill:convergence', 'gap-fill:convergence');
     if (gapFilledTrunks > 0) {
         console.log(LOG_PREFIX, `Coverage convergence: ${gapFilledTrunks} gap-fill trunks placed`);
     }
@@ -10761,6 +10787,7 @@ export function computeAutoSupportPlan(
                 || isPolicyProtectedIsland(island, placementPolicy)))
         : [];
     let closureContactsAdded = 0;
+    perfMark('gap-fill:closure');
     if (closureIslands.length > 0) {
         for (let pass = 0; pass < START_SUPPORT_CONSTANTS.maxPasses; pass++) {
             let tips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
@@ -10990,10 +11017,12 @@ export function computeAutoSupportPlan(
             if (placedThisPass === 0) break;
         }
     }
+    perfMeasure('gap-fill:closure', 'gap-fill:closure');
     if (closureContactsAdded > 0) {
         console.log(LOG_PREFIX, `Island coverage closure: ${closureContactsAdded} contact(s) placed`);
     }
 
+    perfMark('gap-fill:force-budget');
     // ── Force budget: add contacts where a placed support carries more peel
     // than its contact can hold ─────────────────────────────────────
     // Coverage says every patch is *reached*; it cannot say the support
@@ -11279,6 +11308,8 @@ export function computeAutoSupportPlan(
                 : ''));
     }
 
+    perfMeasure('gap-fill:force-budget', 'gap-fill:force-budget');
+    perfMark('gap-fill:retry');
     // ── Trunk-error retry ────────────────────────────────────────────
     // A candidate whose trunk cannot be built used to be dropped whenever it did
     // not come through the trunk-anchor pass (gap-fill, near-plate, clustered
@@ -11499,11 +11530,12 @@ export function computeAutoSupportPlan(
                 // A rescue is best-effort; the original rejection stands.
             }
         }
-        if (trunkErrorRetriesAttempted > 0) {
-            diagnostics.trunkErrorRetries = {
-                attempted: trunkErrorRetriesAttempted,
-                rescued: trunkErrorRetriesRescued,
-            };
+    perfMeasure('gap-fill:retry', 'gap-fill:retry');
+    if (trunkErrorRetriesAttempted > 0) {
+        diagnostics.trunkErrorRetries = {
+            attempted: trunkErrorRetriesAttempted,
+            rescued: trunkErrorRetriesRescued,
+        };
             console.log(LOG_PREFIX,
                 `Trunk-error retry: ${trunkErrorRetriesRescued}/${trunkErrorRetriesAttempted} rescued as fan/dogleg links`);
         }
@@ -11524,6 +11556,7 @@ export function computeAutoSupportPlan(
     // cosmetic — the eye-socket pillar that reads as a random support. Starts
     // and hosted trunks are excluded inside. Run before the coverage read so
     // the report cannot claim the culled island is still covered.
+    perfMark('analytics:cull');
     try {
         const preCullTrunkIds = Object.keys(draft.trunks);
         const cull = cullLoadSurplusStandaloneOverhangs(
@@ -11568,6 +11601,8 @@ export function computeAutoSupportPlan(
     } catch (e) {
         console.warn(LOG_PREFIX,
             `Load-aware cull failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+        perfMeasure('analytics:cull', 'analytics:cull');
     }
 
     const recomputeCoverageAnalytics = (currentDraft: SupportState) =>
@@ -11580,7 +11615,9 @@ export function computeAutoSupportPlan(
             placementPolicy,
             coverageTargetFraction,
         );
+    perfMark('analytics:coverage');
     const coverageSnapshot = recomputeCoverageAnalytics(draft);
+    perfMeasure('analytics:coverage', 'analytics:coverage');
     const { supportedIds, targetMetIds, totalArea } = coverageSnapshot;
     let { coveredArea } = coverageSnapshot;
 
@@ -12247,6 +12284,7 @@ export function computeAutoSupportPlan(
         },
     });
 
+    perfMark('resize:rehost');
     if (changed) {
         try {
             // Stage (2): Rehost legacy entity-keyed knots, then re-parent long leaves onto closer clear hosts before resizing.
@@ -12266,6 +12304,8 @@ export function computeAutoSupportPlan(
         }
     }
 
+    perfMeasure('resize:rehost', 'resize:rehost');
+    perfMark('resize:slender');
     if (activeSubVolumeBranches.length > 0 && resolvedMesh) {
         try {
             draft = placeSlenderStabilizerRungs({
@@ -12293,6 +12333,7 @@ export function computeAutoSupportPlan(
         }
     }
 
+    perfMeasure('resize:slender', 'resize:slender');
     changed = Object.values(placed).some((count) => count > 0);
     if (!changed && deferredEmptyReason !== null) {
         return noopPlan(makeResult(emptyPlacedCounts(), rejectedCount, false, deferredEmptyReason));

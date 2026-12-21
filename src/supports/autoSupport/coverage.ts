@@ -643,6 +643,7 @@ function visitVoxelCoverage(
         let voxelFloorCached = false;
         let voxelFloorZ = -Infinity;
         let hit = false;
+        const voxelProbePoint: TipPos = { x: 0, y: 0, z: 0 };
         const bridgeThresholdSq = region.source === 'overhang' && (region.areaMm2 ?? 0) > 2.0
             ? 0.35 * 0.35
             : 0.25 * 0.25;
@@ -659,11 +660,17 @@ function visitVoxelCoverage(
                 // A z_base support > 0.25 mm above a lower spike must not claim
                 // coverage across empty air, nor may sibling tips cover across air saddles.
                 if (tip.z - vZ > 0.25) {
-                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
+                    voxelProbePoint.x = vx;
+                    voxelProbePoint.y = vy;
+                    voxelProbePoint.z = vZ;
+                    if (!hasSolidSurfaceBridge(mesh, voxelProbePoint, tip)) {
                         return false;
                     }
                 } else if (xySq > bridgeThresholdSq) {
-                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
+                    voxelProbePoint.x = vx;
+                    voxelProbePoint.y = vy;
+                    voxelProbePoint.z = vZ;
+                    if (!hasSolidSurfaceBridge(mesh, voxelProbePoint, tip)) {
                         return false;
                     }
                 }

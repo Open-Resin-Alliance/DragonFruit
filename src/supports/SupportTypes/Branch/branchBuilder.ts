@@ -292,6 +292,10 @@ function findBestBranchConePlacement(args: {
     const desiredDirection = normalizeVectorOrFallback(desiredVector, surfaceNormal);
     const nominalLengthMm = tipProfile.lengthMm;
 
+    const branchTangentComponent = new THREE.Vector3();
+    const branchAxis = new THREE.Vector3();
+    const branchCandidateSocket = new THREE.Vector3();
+    const branchScoreSocket = new THREE.Vector3();
     const tangentForward = desiredDirection.clone().sub(
         surfaceNormal.clone().multiplyScalar(desiredDirection.dot(surfaceNormal)),
     );
@@ -338,7 +342,7 @@ function findBestBranchConePlacement(args: {
             cone: directCone,
             socketPos: directSocketPos,
             score: scoreBranchConeCandidate({
-                socketPos: new THREE.Vector3(directSocketPos.x, directSocketPos.y, directSocketPos.z),
+                socketPos: branchScoreSocket.set(directSocketPos.x, directSocketPos.y, directSocketPos.z),
                 desiredSocket,
                 cone: directCone,
                 surfaceNormal,
@@ -369,20 +373,29 @@ function findBestBranchConePlacement(args: {
 
         for (const azimuthDeg of azimuths) {
             const azimuthRad = THREE.MathUtils.degToRad(azimuthDeg);
-            const tangentComponent = tangentForward.clone().multiplyScalar(Math.cos(azimuthRad) * sinPolar)
-                .add(tangentRight.clone().multiplyScalar(Math.sin(azimuthRad) * sinPolar));
-            const axis = surfaceNormal.clone().multiplyScalar(cosPolar).add(tangentComponent);
-            if (axis.lengthSq() < 0.000001) {
+            const sinAzimuth = Math.sin(azimuthRad) * sinPolar;
+            const cosAzimuth = Math.cos(azimuthRad) * sinPolar;
+            branchTangentComponent.set(
+                tangentForward.x * cosAzimuth + tangentRight.x * sinAzimuth,
+                tangentForward.y * cosAzimuth + tangentRight.y * sinAzimuth,
+                tangentForward.z * cosAzimuth + tangentRight.z * sinAzimuth,
+            );
+            branchAxis.set(
+                surfaceNormal.x * cosPolar + branchTangentComponent.x,
+                surfaceNormal.y * cosPolar + branchTangentComponent.y,
+                surfaceNormal.z * cosPolar + branchTangentComponent.z,
+            );
+            if (branchAxis.lengthSq() < 0.000001) {
                 continue;
             }
-            axis.normalize();
+            branchAxis.normalize();
 
-            if (axis.dot(surfaceNormal) < 0.12) {
+            if (branchAxis.dot(surfaceNormal) < 0.12) {
                 continue;
             }
 
-            const preSurfacePenalty = (1 - Math.max(-1, Math.min(1, axis.dot(surfaceNormal)))) * 6.75;
-            const preDesiredPenalty = (1 - Math.max(-1, Math.min(1, axis.dot(desiredDirection)))) * 0.35;
+            const preSurfacePenalty = (1 - Math.max(-1, Math.min(1, branchAxis.dot(surfaceNormal)))) * 6.75;
+            const preDesiredPenalty = (1 - Math.max(-1, Math.min(1, branchAxis.dot(desiredDirection)))) * 0.35;
 
             for (const stretch of BRANCH_SOCKET_STRETCH_FACTORS) {
                 const candidateLength = Math.max(nominalLengthMm, nominalLengthMm * stretch);
@@ -397,7 +410,8 @@ function findBestBranchConePlacement(args: {
                 ) {
                     break;
                 }
-                const candidateSocket = coneStart.clone().add(axis.clone().multiplyScalar(candidateLength));
+                branchCandidateSocket.copy(coneStart).addScaledVector(branchAxis, candidateLength);
+                const candidateSocket = branchCandidateSocket;
                 const lean = coneLeanFromVerticalDeg(tipPos, candidateSocket);
                 const candidateScore = preSurfacePenalty
                     + preDesiredPenalty
@@ -406,7 +420,7 @@ function findBestBranchConePlacement(args: {
                     + preExtraLengthMm * preExtraLengthMm * 1.6;
 
                 const candidateExceedsPreferredLean = lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
-                    || (!manual && isRenderedConeSideWall({ x: axis.x, y: axis.y, z: axis.z }));
+                    || (!manual && isRenderedConeSideWall({ x: branchAxis.x, y: branchAxis.y, z: branchAxis.z }));
                 if (
                     best.preferred !== null
                     && (candidateExceedsPreferredLean || candidateScore >= best.preferred.score - 1e-9)
@@ -437,7 +451,7 @@ function findBestBranchConePlacement(args: {
                 }
 
                 const score = scoreBranchConeCandidate({
-                    socketPos: candidateSocket,
+                    socketPos: branchCandidateSocket,
                     desiredSocket,
                     cone: candidateCone,
                     surfaceNormal,
