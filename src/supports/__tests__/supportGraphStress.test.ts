@@ -9,7 +9,7 @@ import type { SupportState } from '../types';
 import { createDefaultSettings } from '../Settings/types';
 import { getSettings, setSettings } from '../Settings/state';
 import { resetKickstandsInState, resetStore } from '../state';
-import { computeAutoSupportPlan, forestReportToText } from '../autoSupport/autoPlace';
+import { computeAutoSupportPlan, forestReportToText, selectMomentRepairTarget } from '../autoSupport/autoPlace';
 import {
     buildSupportGraph,
     rigidBodyRockingMm,
@@ -465,6 +465,19 @@ test('peel moment residual flags an off-hull centre of pressure and closes for a
     assert.equal(unbalanced.peelMomentsBalanced, false);
     assert.ok(unbalanced.maxPeelMomentResidualNmm > 1, `reports residual ${unbalanced.maxPeelMomentResidualNmm} N·mm`);
     assert.equal(unbalanced.worstPeelMomentResidualZMm, 10);
+    assert.ok((unbalanced.worstPeelMomentResidualXNmm ?? 0) > 1, 'residual X first-moment direction is reported');
+    assert.ok((unbalanced.worstPeelMomentResidualYNmm ?? 0) > 1, 'residual Y first-moment direction is reported');
+    const repairTarget = selectMomentRepairTarget(
+        unbalanced.tipPoints,
+        unbalanced.worstPeelMomentResidualXNmm ?? 0,
+        unbalanced.worstPeelMomentResidualYNmm ?? 0,
+        unbalanced.worstPeelMomentResidualZMm,
+    );
+    assert.ok(repairTarget, 'an off-hull residual selects a deficient-side target');
+    assert.equal(repairTarget.entityId, 't-2', 'the corner furthest toward the pressure centre is chosen');
+    assert.equal(repairTarget.pos.x, 10);
+    assert.equal(repairTarget.pos.y, 10);
+    assert.equal(selectMomentRepairTarget(unbalanced.tipPoints, 0, 0, 10), null, 'balanced load needs no target');
 
     const balanced = solveSupportFrameStress(graph, profileFor(5, 5));
     assert.equal(balanced.peelMomentsBalanced, true);

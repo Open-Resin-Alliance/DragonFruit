@@ -359,6 +359,46 @@ function canAnchorCoverMember(
 }
 
 /**
+ * Order only within an equal-priority group: a blocked contact that could
+ * host more remaining contacts as a trunk goes first, so it can prevent later
+ * parallel flagpoles/bridges. Protected starts stay ahead; deterministic
+ * coordinates break every tie.
+ */
+export function rankOccludedByCarryingPotential(
+    queue: ReadonlyArray<CandidatePoint>,
+    options: {
+        maxReachMm: number;
+        maxAttachments: number;
+        baseMaxAngleDeg: number;
+        shaftDiameterMm: number;
+    },
+): CandidatePoint[] {
+    const maxReachSq = options.maxReachMm * options.maxReachMm;
+    const potential = new Map<string, number>();
+    for (const anchor of queue) {
+        let carried = 0;
+        for (const member of queue) {
+            if (member === anchor) continue;
+            if (canAnchorCoverMember(
+                anchor,
+                member,
+                maxReachSq,
+                options.baseMaxAngleDeg,
+                options.shaftDiameterMm,
+            )) {
+                carried++;
+            }
+        }
+        potential.set(anchor.id, Math.min(options.maxAttachments, carried));
+    }
+    return [...queue].sort((a, b) =>
+        b.priority - a.priority
+        || Number(Boolean(b.isStart)) - Number(Boolean(a.isStart))
+        || (potential.get(b.id) ?? 0) - (potential.get(a.id) ?? 0)
+        || deterministicCompare(a, b));
+}
+
+/**
  * Phase 2: Cluster-First Tree Synthesis.
  *
  * Partitions candidates into near-plate/interior points vs. elevated contacts,
@@ -767,9 +807,14 @@ export function synthesizeTreeClusters(
     ].sort(deterministicCompare);
     clusteredMembers.sort((a, b) => deterministicCompare(a.candidate, b.candidate));
     upperClusters.sort((a, b) => deterministicCompare(a.anchor, b.anchor));
-    occludedQueue.sort(deterministicCompare);
+    const rankedOccludedQueue = rankOccludedByCarryingPotential(occludedQueue, {
+        maxReachMm,
+        maxAttachments,
+        baseMaxAngleDeg,
+        shaftDiameterMm: shaftDiaMm,
+    });
 
-    return { nearPlate, trunkAnchors, clusteredMembers, upperClusters, occludedQueue };
+    return { nearPlate, trunkAnchors, clusteredMembers, upperClusters, occludedQueue: rankedOccludedQueue };
 }
 
 export interface SilhouetteEscapeRoute {

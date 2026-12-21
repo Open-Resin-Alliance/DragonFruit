@@ -138,6 +138,9 @@ export interface SupportFrameStressReport {
     /** Largest first-moment residual (N·mm) of the peel load allocation. */
     maxPeelMomentResidualNmm: number;
     worstPeelMomentResidualZMm: number;
+    /** Residual vector at the worst layer: required minus carried first moment (N·mm). */
+    worstPeelMomentResidualXNmm?: number;
+    worstPeelMomentResidualYNmm?: number;
     /** False when no nonnegative tip/plate split closes peel force + moments. */
     peelMomentsBalanced: boolean;
     maxTipDeflectionMm: number;
@@ -1902,6 +1905,8 @@ export function solveSupportFrameStress(
     let solverConverged = true;
     let maxPeelMomentResidualNmm = 0;
     let worstPeelMomentResidualZMm = 0;
+    let worstPeelMomentResidualXNmm = 0;
+    let worstPeelMomentResidualYNmm = 0;
     let peelMomentsBalanced = true;
     let maxTipDeflectionMm = 0;
     // Rocking: the range of the fitted rigid-body rotation along the layer's
@@ -2012,6 +2017,8 @@ export function solveSupportFrameStress(
             if (momentResidual.momentResidualNmm > maxPeelMomentResidualNmm) {
                 maxPeelMomentResidualNmm = momentResidual.momentResidualNmm;
                 worstPeelMomentResidualZMm = layer.zMm;
+                worstPeelMomentResidualXNmm = momentResidual.momentResidualXNmm;
+                worstPeelMomentResidualYNmm = momentResidual.momentResidualYNmm;
             }
             const balanceToleranceNmm = 1e-3
                 * Math.max(1, layer.peelForceN)
@@ -2384,6 +2391,8 @@ export function solveSupportFrameStress(
         memberEvaluation,
         maxPeelMomentResidualNmm,
         worstPeelMomentResidualZMm,
+        worstPeelMomentResidualXNmm,
+        worstPeelMomentResidualYNmm,
         peelMomentsBalanced,
         maxTipDeflectionMm,
         maxTipRockingMm,

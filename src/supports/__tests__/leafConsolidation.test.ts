@@ -1457,6 +1457,7 @@ test('4I2-4: Phase 4 cross repair rescues occluded crossing contact via Rung 2 d
             id: 'l-cross-r2',
             modelId: modelId2,
             origin: 'minima',
+            generatedBy: 'autoSupport',
             parentKnotId: 'k-cross-r2',
             contactCone: {
                 id: 'c-cross-r2',
@@ -1553,6 +1554,7 @@ test('4I2-4: Phase 4 cross repair rescues occluded crossing contact via Rung 2 d
             id: 'l-cross-r3',
             modelId: modelId3,
             origin: 'minima',
+            generatedBy: 'autoSupport',
             parentKnotId: 'k-cross-r3',
             contactCone: {
                 id: 'c-cross-r3',
@@ -1796,6 +1798,7 @@ test('4I2-4: Phase 4 post-cull re-closure recovers uncovered non-start islands h
             id: 'l-cross-unrec',
             modelId: modelA,
             origin: 'minima',
+            generatedBy: 'autoSupport',
             parentKnotId: 'k-cross-unrec',
             contactCone: {
                 id: 'c-cross-unrec',
@@ -1934,6 +1937,7 @@ test('4I2-4: Phase 4 post-cull re-closure recovers uncovered non-start islands h
             id: 'l-shallow-oh',
             modelId: modelB,
             origin: 'overhang',
+            generatedBy: 'autoSupport',
             parentKnotId: 'k-shallow-oh',
             contactCone: {
                 id: 'c-shallow-oh',

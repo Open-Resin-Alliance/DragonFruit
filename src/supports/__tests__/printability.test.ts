@@ -258,6 +258,10 @@ test('islands the placement policy suppresses are not scored', () => {
     });
     assert.equal(excluded.regions.length, 0);
     assert.equal(excluded.verdict, 'ready');
+    assert.equal(excluded.excludedIslands, 1, 'explicit exclusions are reported beside the passed checks');
+    assert.equal(excluded.policyExcludedIslands, 0);
+    assert.equal(skipped.policyExcludedIslands, 1, 'policy exclusions are counted separately');
+    assert.equal(excluded.unscoredIslands, 0);
 });
 
 test('the model overlay is the Stefan adhesion only', () => {

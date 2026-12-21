@@ -264,6 +264,12 @@ export interface PrintabilityReport {
     peelOverlay?: PeelOverlay;
     /** Discrete unsupported-island breakdown derived from the evaluated scan list. */
     islandBreakdown?: UnsupportedIslandBreakdown;
+    /** Islands excluded by placement policy before scoring. */
+    policyExcludedIslands: number;
+    /** Islands intentionally excluded from the checks by the run. */
+    excludedIslands: number;
+    /** Islands not scored for structural reasons (covered duplicates, grounded, no voxels). */
+    unscoredIslands: number;
 }
 
 export interface PrintabilityInput {
@@ -554,6 +560,8 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
     const islands = excluded
         ? policySelected.filter((island) => !excluded.has(island.id))
         : policySelected;
+    const policyExcludedIslands = Math.max(0, input.islands.length - policySelected.length);
+    const excludedIslands = Math.max(0, policySelected.length - islands.length);
     const { tips, contacts } = collectHoldingTips(snapshot, modelId);
     const tipIndex = new HoldingTipIndex(tips.map((t) => t.tip));
     const coverageTips = tips.map((t) => t.tip);
@@ -692,6 +700,9 @@ export function evaluatePrintability(input: PrintabilityInput): PrintabilityRepo
         frameMaxUtilizationPct,
         peelOverlay: buildPeelOverlay(input.profile),
         islandBreakdown: summarizeUnsupportedIslands(islands),
+        policyExcludedIslands,
+        excludedIslands,
+        unscoredIslands: Math.max(0, input.islands.length - policyExcludedIslands - excludedIslands - regions.length),
     };
 }
 

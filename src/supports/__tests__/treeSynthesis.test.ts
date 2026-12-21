@@ -34,6 +34,7 @@ import {
     maxEulerBucklingSpanMm,
     maxStableAngleForSpanDeg,
     minStableRiseForLateralMm,
+    rankOccludedByCarryingPotential,
     synthesizeTreeClusters,
 } from '../autoSupport/treeSynthesis';
 import type { CandidatePoint } from '../autoSupport/types';
@@ -42,6 +43,24 @@ import { createDefaultSettings } from '../Settings/types';
 import { resetKickstandsInState, resetStore } from '../state';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
+
+test('occluded rescue order prefers a trunk position that can carry more remaining contacts', () => {
+    const isolated = makeCandidate('isolated', 0, 0, 12);
+    const hub = makeCandidate('hub', 20, 0, 12);
+    const neighbour = makeCandidate('neighbour', 22, 0, 14);
+    const secondNeighbour = makeCandidate('second-neighbour', 19, 1.5, 13.5);
+    const start = makeCandidate('start', 50, 0, 10, { isStart: true, priority: hub.priority });
+    const queue = [isolated, hub, neighbour, secondNeighbour, start];
+    const ranked = rankOccludedByCarryingPotential(queue, {
+        maxReachMm: 8,
+        maxAttachments: 3,
+        baseMaxAngleDeg: 45,
+        shaftDiameterMm: 1,
+    });
+    assert.equal(ranked[0].id, 'start', 'protected starts are never demoted');
+    assert.equal(ranked[1].id, 'hub', 'the carrying hub follows the protected start');
+    assert.equal(ranked[ranked.length - 1].id, 'isolated', 'an isolated contact has no carrying advantage');
+});
 
 function makeCandidate(
     id: string,

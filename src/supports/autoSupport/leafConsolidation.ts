@@ -1632,6 +1632,8 @@ export interface CrossRepairContact {
 
 export interface ResolveCrossOrphansOptions<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike> {
     modelId: string;
+    /** Leave crossing members without a tool provenance tag untouched. */
+    preserveManual?: boolean;
     collectCrossPool: (draft: SupportState, pos: { x: number; y: number }) => TPoolSample[];
     tryRehostNearest: (
         draftWithoutOld: SupportState,
@@ -1657,6 +1659,7 @@ function liveHostedMemberById(
         id: string;
         modelId?: string;
         origin?: SupportOrigin;
+        generatedBy?: string;
         segments?: Segment[];
         contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; capAnchor?: { baseNormal: Vec3 }; profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number } };
     };
@@ -1822,6 +1825,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
     for (const o of orderedCrossOrphans) {
         const live = liveHostedMemberById(draft, o.id);
         if (!live || live.member.modelId !== options.modelId || !live.member.contactCone?.pos) continue;
+        if (options.preserveManual && !live.member.generatedBy) continue;
 
         const ownKnotId = o.knotId ?? memberKnotIdFromRecord(live.member as unknown as Record<string, unknown>, live.knotField);
         const ownCone = live.member.contactCone;
