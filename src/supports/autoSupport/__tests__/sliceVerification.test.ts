@@ -332,6 +332,54 @@ function installVerifyScanner(responses: Array<() => unknown>): {
     return { verifyCalls: () => verifyCalls, restore };
 }
 
+test('verifyAndCloseSliceIslands reuses a cached verified plan without re-running the scanner', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+    const scanner = installVerifyScanner([() => []]);
+    try {
+        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        box.translate(0, 0, 12);
+        box.computeVertexNormals();
+        accelerateGeometry(box);
+        const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+        const island = mapResidualToDetectedIsland({
+            id: 'v-cache-base',
+            source: 'voxel',
+            contact: { x: 2, y: 2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.05,
+            isDetached: true,
+        });
+        const plan = computeAutoSupportPlan(
+            [island],
+            'slice-verify-cache-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        const options = {
+            settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false },
+        };
+        const first = await verifyAndCloseSliceIslands(plan, 'slice-verify-cache-model', mesh, options);
+        assert.equal(first.verified, true);
+        assert.equal(scanner.verifyCalls(), 1);
+        const second = await verifyAndCloseSliceIslands(plan, 'slice-verify-cache-model', mesh, options);
+        assert.equal(second.verified, true);
+        assert.equal(scanner.verifyCalls(), 1, 'second verification must hit the verified-plan cache');
+        assert.notEqual(second, first);
+        assert.notEqual(second.plan.support, first.plan.support, 'cache hit returns an owned clone');
+    } finally {
+        scanner.restore();
+        setSettings(prevSettings);
+    }
+});
+
 test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining residuals on the committed result', async () => {
     const prevSettings = getSettings();
     setSettings(createDefaultSettings());
