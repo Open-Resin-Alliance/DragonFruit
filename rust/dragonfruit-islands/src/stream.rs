@@ -20,6 +20,104 @@ const EPS: f64 = 1e-6;
  */
 const RASTERIZE_CHUNK_LAYERS: usize = 64;
 
+/// Pre-index parsed triangles into Z-buckets using the streaming scan's
+/// tolerance-expanded span rule.
+fn scan_z_buckets(
+    triangles: &[Triangle],
+    bbox_min_z: f64,
+    bbox_max_z: f64,
+    num_layers: usize,
+) -> Vec<Vec<u32>> {
+    // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
+    // Each triangle goes into every bucket whose Z-band its span overlaps, so a
+    // layer only slices triangles whose Z-span can intersect its slice plane
+    // instead of iterating all triangles (O(L × T) → O(L × T/L)).
+    //
+    // The span is expanded by Z_TOL (layer offset 1e-6 + slice epsilon 1e-5 +
+    // 10*EPS) so bucket membership is a strict superset of the triangles that
+    // can contribute segments at a layer's slice plane — the per-layer slice
+    // stays bit-identical to the un-bucketed path (same slice z formula, EPS,
+    // loop stitching, and mask semantics; extra triangles are filtered by the
+    // same above/below checks inside the slicer).
+    const Z_TOL: f64 = 3.0e-5;
+    let z_range = bbox_max_z - bbox_min_z;
+    let num_z_buckets = num_layers.max(1);
+    let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
+    for (ti, tri) in triangles.iter().enumerate() {
+        let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
+        let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
+        if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
+            continue; // triangle entirely outside model Z range
+        }
+        let b_start = if z_range > EPS {
+            (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                .floor()
+                .max(0.0) as usize
+        } else {
+            0
+        };
+        let b_end = if z_range > EPS {
+            (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                .ceil()
+                .min(num_z_buckets as f64 - 1.0) as usize
+        } else {
+            num_z_buckets - 1
+        };
+        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+            bucket.push(ti as u32);
+        }
+    }
+    z_buckets
+}
+
+fn rasterize_z_bucket_layer<'a>(
+    triangles: &'a [Triangle],
+    z_buckets: &[Vec<u32>],
+    l: usize,
+    bbox_min_z: f64,
+    job: &IslandScanJob,
+    bucket_tris: &mut Vec<&'a Triangle>,
+) -> RleMask {
+    // Match TS: z = zOffset + (idx + 1) * layerHeight + 1e-6
+    let z = bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6;
+    bucket_tris.clear();
+    bucket_tris.extend(z_buckets[l].iter().map(|&ti| &triangles[ti as usize]));
+    rasterize_triangles_for_island_scan(
+        bucket_tris,
+        z,
+        job.grid.width,
+        job.grid.height,
+        job.grid.origin_x,
+        job.grid.origin_z,
+        job.px_mm,
+    )
+}
+
+/// Rasterize every layer of a scan job. Exposed for callers that cache the
+/// model-side masks and merge a small support soup on later passes.
+pub fn rasterize_island_scan_masks(
+    job: &IslandScanJob,
+    triangles: &[Triangle],
+    bbox_min_z: f64,
+    bbox_max_z: f64,
+) -> Vec<RleMask> {
+    let num_layers = job.num_layers as usize;
+    let z_buckets = scan_z_buckets(triangles, bbox_min_z, bbox_max_z, num_layers);
+    (0..num_layers)
+        .into_par_iter()
+        .map_init(Vec::new, |bucket_tris, l| {
+            rasterize_z_bucket_layer(
+                triangles,
+                &z_buckets,
+                l,
+                bbox_min_z,
+                job,
+                bucket_tris,
+            )
+        })
+        .collect()
+}
+
 /// Run the island scan using a streaming pipeline.
 ///
 /// Slicing and rasterization are performed sequentially, keeping only the
@@ -60,45 +158,7 @@ pub fn run_island_scan_streaming(
     )
     .with_plate_z(job.plate_z);
 
-    // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
-    // Each triangle goes into every bucket whose Z-band its span overlaps, so a
-    // layer only slices triangles whose Z-span can intersect its slice plane
-    // instead of iterating all triangles (O(L × T) → O(L × T/L)).
-    //
-    // The span is expanded by Z_TOL (layer offset 1e-6 + slice epsilon 1e-5 +
-    // 10*EPS) so bucket membership is a strict superset of the triangles that
-    // can contribute segments at a layer's slice plane — the per-layer slice
-    // stays bit-identical to the un-bucketed path (same slice z formula, EPS,
-    // loop stitching, and mask semantics; extra triangles are filtered by the
-    // same above/below checks inside the slicer).
-    const Z_TOL: f64 = 3.0e-5;
-    let z_range = bbox_max_z - bbox_min_z;
-    let num_z_buckets = num_layers.max(1);
-    let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
-    for (ti, tri) in triangles.iter().enumerate() {
-        let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
-        let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
-        if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
-            continue; // triangle entirely outside model Z range
-        }
-        let b_start = if z_range > EPS {
-            (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .floor()
-                .max(0.0) as usize
-        } else {
-            0
-        };
-        let b_end = if z_range > EPS {
-            (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .ceil()
-                .min(num_z_buckets as f64 - 1.0) as usize
-        } else {
-            num_z_buckets - 1
-        };
-        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
-            bucket.push(ti as u32);
-        }
-    }
+    let z_buckets = scan_z_buckets(triangles, bbox_min_z, bbox_max_z, num_layers);
 
     let mut prev_mask: Option<RleMask> = None;
     let mut prev_island_labels: Option<RleLabels> = None;
@@ -114,20 +174,14 @@ pub fn run_island_scan_streaming(
         let masks: Vec<RleMask> = (chunk_start..chunk_end)
             .into_par_iter()
             .map(|l| {
-                // Match TS: z = zOffset + (idx + 1) * layerHeight + 1e-6
-                let z = bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6;
-                let bucket_tris: Vec<&Triangle> = z_buckets[l]
-                    .iter()
-                    .map(|&ti| &triangles[ti as usize])
-                    .collect();
-                rasterize_triangles_for_island_scan(
-                    &bucket_tris,
-                    z,
-                    job.grid.width,
-                    job.grid.height,
-                    job.grid.origin_x,
-                    job.grid.origin_z,
-                    job.px_mm,
+                let mut bucket_tris = Vec::new();
+                rasterize_z_bucket_layer(
+                    triangles,
+                    &z_buckets,
+                    l,
+                    bbox_min_z,
+                    job,
+                    &mut bucket_tris,
                 )
             })
             .collect();

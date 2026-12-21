@@ -6,7 +6,7 @@
 //! signed-distance grid that matches the JS SDF cell quantization.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bytemuck::cast_slice;
 use dragonfruit_mesh_core::bvh::{closest_point_on_triangle, Bvh};
@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub mod frame_solver;
+pub mod router_search;
 
 pub const DEFAULT_SDF_CELL_MM: f32 = 0.5;
 
@@ -195,6 +196,27 @@ impl SdfGridData {
     }
 }
 
+fn effective_cell_size(cell_size_mm: f32) -> f32 {
+    if cell_size_mm.is_finite() && cell_size_mm > 0.0 {
+        cell_size_mm
+    } else {
+        DEFAULT_SDF_CELL_MM
+    }
+}
+
+/// Mesh + BVH + precomputed grids held behind a precompute cache key for
+/// worker-issued native queries.
+pub(crate) struct PreparedGeometry {
+    pub cell_size_mm: f32,
+    pub mesh: IndexedMesh,
+    pub bvh: Bvh,
+    pub grid: Option<SdfGridData>,
+    pub column_maps: Vec<ColumnClearanceData>,
+    pub min: Vec3,
+    pub max: Vec3,
+    pub determinant_sign: f32,
+}
+
 fn quantized_signed_distance(mesh: &IndexedMesh, bvh: &Bvh, q: Vec3, det_sign: f32) -> f32 {
     let Some((distance_sq, face)) = bvh.nearest_triangle(mesh, q) else {
         return f32::INFINITY;
@@ -226,16 +248,37 @@ pub fn build_signed_distance_grid(
     max_cells: usize,
     determinant_sign: f32,
 ) -> Option<SdfGridData> {
-    let cell = if cell_size_mm.is_finite() && cell_size_mm > 0.0 { cell_size_mm } else { DEFAULT_SDF_CELL_MM };
     if soup.len() < 36 || soup.len() % 9 != 0 || max_cells == 0 {
         return None;
     }
-    let started = std::time::Instant::now();
     let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
     if mesh.triangles.is_empty() {
         return None;
     }
     let bvh = Bvh::build(&mesh);
+    build_signed_distance_grid_from_mesh(
+        &mesh,
+        &bvh,
+        cell_size_mm,
+        margin_cells,
+        max_cells,
+        determinant_sign,
+    )
+}
+
+pub(crate) fn build_signed_distance_grid_from_mesh(
+    mesh: &IndexedMesh,
+    bvh: &Bvh,
+    cell_size_mm: f32,
+    margin_cells: i32,
+    max_cells: usize,
+    determinant_sign: f32,
+) -> Option<SdfGridData> {
+    let cell = effective_cell_size(cell_size_mm);
+    if max_cells == 0 || mesh.triangles.is_empty() {
+        return None;
+    }
+    let started = std::time::Instant::now();
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut min_z = f32::INFINITY;
@@ -309,10 +352,9 @@ pub struct ClearanceRequest {
     pub cell_mm: f32,
 }
 
-#[derive(Clone, Debug)]
 struct PreparedEntry {
     metadata: PrecomputeMetadata,
-    buffers: HashMap<String, Vec<u8>>,
+    geometry: Option<Arc<PreparedGeometry>>,
     last_used: u64,
 }
 
@@ -356,18 +398,35 @@ pub fn get_or_prepare(
     }
 
     let started = std::time::Instant::now();
-    let mut buffers: HashMap<String, Vec<u8>> = HashMap::new();
-    let sdf_grid = build_signed_distance_grid(
-        soup,
-        cell_size_mm,
-        margin_cells,
-        max_cells,
-        determinant_sign,
-    );
+    let built_mesh = if soup.len() >= 36 && soup.len() % 9 == 0 {
+        let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+        if mesh.triangles.is_empty() {
+            None
+        } else {
+            let bvh = Bvh::build(&mesh);
+            let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+            let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for p in &mesh.positions {
+                min = min.min(*p);
+                max = max.max(*p);
+            }
+            Some((mesh, bvh, min, max))
+        }
+    } else {
+        None
+    };
+    let sdf_grid = built_mesh.as_ref().and_then(|(mesh, bvh, _, _)| {
+        build_signed_distance_grid_from_mesh(
+            mesh,
+            bvh,
+            cell_size_mm,
+            margin_cells,
+            max_cells,
+            determinant_sign,
+        )
+    });
     let sdf_metadata = sdf_grid.as_ref().map(|grid| {
         let buffer_id = "sdf-grid".to_string();
-        let bytes = grid.values_bytes();
-        buffers.insert(buffer_id.clone(), bytes);
         SdfGridMetadata {
             cell_size_mm: grid.cell_size_mm,
             min_qx: grid.min_qx,
@@ -381,13 +440,13 @@ pub fn get_or_prepare(
         }
     });
     let mut column_maps = Vec::new();
+    let mut column_map_data = Vec::new();
     for request in clearances {
         if let Some(map) = build_column_clearance_map(soup, request.clearance_mm, request.cell_mm) {
             let buffer_id = format!(
                 "column-map-{:.6}-{:.6}",
                 request.clearance_mm, request.cell_mm,
             );
-            buffers.insert(buffer_id.clone(), map.lowest_z_bytes());
             column_maps.push(ColumnMapMetadata {
                 clearance_mm: map.clearance_mm,
                 cell_mm: map.cell_mm,
@@ -400,6 +459,7 @@ pub fn get_or_prepare(
                 build_ms: map.build_ms,
                 buffer_id,
             });
+            column_map_data.push(map);
         }
     }
     let metadata = PrecomputeMetadata {
@@ -409,10 +469,26 @@ pub fn get_or_prepare(
         column_maps,
         build_ms: started.elapsed().as_secs_f64() * 1000.0,
     };
-    let total_bytes = buffers.values().map(|b| b.len()).sum::<usize>();
+    let geometry = built_mesh.map(|(mesh, bvh, min, max)| {
+        Arc::new(PreparedGeometry {
+            cell_size_mm: effective_cell_size(cell_size_mm),
+            mesh,
+            bvh,
+            grid: sdf_grid,
+            column_maps: column_map_data,
+            min,
+            max,
+            determinant_sign: if determinant_sign < 0.0 { -1.0 } else { 1.0 },
+        })
+    });
+    let total_bytes = geometry.as_ref().map_or(0, |g| {
+        let grid_bytes = g.grid.as_ref().map_or(0, |grid| grid.values.len() * 4);
+        let map_bytes: usize = g.column_maps.iter().map(|m| m.lowest_z.len() * 4).sum();
+        grid_bytes + map_bytes
+    });
     let entry = PreparedEntry {
         metadata: metadata.clone(),
-        buffers,
+        geometry,
         last_used: 0,
     };
     let mut state = PRECOMPUTE_CACHE.lock().unwrap();
@@ -426,7 +502,16 @@ pub fn get_or_prepare(
         let mut keys: Vec<(u64, String, usize)> = state
             .entries
             .iter()
-            .map(|(k, e)| (e.last_used, k.clone(), e.buffers.values().map(|b| b.len()).sum()))
+            .map(|(k, e)| {
+                let grid_bytes = e.metadata.sdf_grid.as_ref().map_or(0, |g| g.nx * g.ny * g.nz * 4);
+                let map_bytes: usize = e
+                    .metadata
+                    .column_maps
+                    .iter()
+                    .map(|m| m.width * m.height * 4)
+                    .sum();
+                (e.last_used, k.clone(), grid_bytes + map_bytes)
+            })
             .collect();
         keys.sort_by_key(|(used, _, _)| *used);
         for (_, key, bytes) in keys {
@@ -447,7 +532,30 @@ pub fn read_buffer(cache_key: &str, buffer_id: &str) -> Option<Vec<u8>> {
     let clock = state.clock;
     let entry = state.entries.get_mut(cache_key)?;
     entry.last_used = clock;
-    entry.buffers.get(buffer_id).cloned()
+    let geometry = entry.geometry.as_ref()?;
+    if entry
+        .metadata
+        .sdf_grid
+        .as_ref()
+        .is_some_and(|grid| grid.buffer_id == buffer_id)
+    {
+        return geometry.grid.as_ref().map(|grid| grid.values_bytes());
+    }
+    let index = entry
+        .metadata
+        .column_maps
+        .iter()
+        .position(|map| map.buffer_id == buffer_id)?;
+    geometry.column_maps.get(index).map(|map| map.lowest_z_bytes())
+}
+
+pub(crate) fn get_query_geometry(cache_key: &str) -> Option<Arc<PreparedGeometry>> {
+    let mut state = PRECOMPUTE_CACHE.lock().unwrap();
+    state.clock += 1;
+    let clock = state.clock;
+    let entry = state.entries.get_mut(cache_key)?;
+    entry.last_used = clock;
+    entry.geometry.clone()
 }
 
 #[cfg(test)]

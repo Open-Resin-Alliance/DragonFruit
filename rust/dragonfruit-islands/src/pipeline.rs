@@ -104,6 +104,79 @@ pub fn run_island_scan(
     result
 }
 
+/// Run the island pipeline over cached model masks plus optional support-only
+/// masks. Mirrors `run_island_scan_streaming(..., store_labels=false)` without
+/// storing labels, and avoids re-rasterizing model triangles between passes.
+pub fn run_island_scan_from_mask_layers(
+    job: &IslandScanJob,
+    model_masks: &[RleMask],
+    support_masks: Option<&[RleMask]>,
+) -> IslandScanResult {
+    let num_layers = model_masks.len();
+    let combined: Option<Vec<RleMask>> = support_masks.map(|support| {
+        (0..num_layers)
+            .into_par_iter()
+            .map(|l| model_masks[l].union(&support[l]))
+            .collect()
+    });
+    let masks: &[RleMask] = combined.as_deref().unwrap_or(model_masks);
+    let layer_results: Vec<ScanLayerResult> = (0..num_layers)
+        .into_par_iter()
+        .map(|l| {
+            let prev = if l > 0 { Some(&masks[l - 1]) } else { None };
+            scan_layer(
+                &masks[l],
+                prev,
+                job.px_mm,
+                job.support_buffer_mm,
+                job.connectivity,
+            )
+        })
+        .collect();
+
+    let mut tracker = IslandTracker::with_candidate_reach(
+        job.px_mm,
+        job.min_overlap_px,
+        job.overlap_neighborhood_px,
+        job.cantilever_overlap_neighborhood_px(),
+        job.connectivity,
+    )
+    .with_plate_z(job.bbox_min_z, job.plate_z);
+    let mut branch_tracker = SolidBranchTracker::new(
+        job.grid.clone(),
+        job.layer_height_mm,
+        job.bbox_min_z,
+        job.connectivity,
+        num_layers as u32,
+    )
+    .with_plate_z(job.plate_z);
+
+    let mut prev_island_labels: Option<RleLabels> = None;
+    for (l, lr) in layer_results.iter().enumerate() {
+        let island_labels = tracker.process_layer(
+            l as u32,
+            &lr.labels,
+            &lr.components,
+            prev_island_labels.as_ref(),
+            &lr.solid_mask,
+            job.candidate_only,
+        );
+        branch_tracker.process_layer(l as u32, &lr.solid_mask);
+        prev_island_labels = Some(island_labels);
+    }
+    tracker.finalize_islands(num_layers.saturating_sub(1) as u32);
+    let mut result = postprocess_with_mode(
+        job.grid.clone(),
+        tracker.get_islands(),
+        Vec::new(),
+        job.layer_height_mm,
+        job.min_island_area_mm2,
+        job.candidate_only,
+    );
+    result.sub_volume_branches = branch_tracker.finalize();
+    result
+}
+
 /// Phase 3 of the island pipeline: volume calculation, max-area, placeholder
 /// dropping, true-parent resolution, and min-area filtering. Shared by the
 /// batch (`run_island_scan`) and streaming (`run_island_scan_streaming`)

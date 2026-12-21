@@ -153,6 +153,8 @@ export class SDFCache {
     private _columnMapClearance = 0;
     /** Optional native-precomputed quantized signed distance grid for this pose. */
     private _nativeGrid: NativeSdfGridSnapshot | null = null;
+    /** Native precompute cache key for geometry-query RPCs at this pose. */
+    private _nativeQueryContext: { cacheKey: string } | null = null;
 
     /**
      * Column maps built earlier, most recently used first.
@@ -423,6 +425,25 @@ export class SDFCache {
         this.cellCount = 0;
         this.cache.clear();
         this._nativeGrid = null;
+        this._nativeQueryContext = null;
+    }
+
+    installNativeQueryContext(cacheKey: string): void {
+        this._nativeQueryContext = { cacheKey };
+    }
+
+    getNativeQueryContext(): { cacheKey: string } | null {
+        return this._nativeQueryContext;
+    }
+
+    invalidateNativeQueryContext(cacheKey: string): void {
+        if (this._nativeQueryContext?.cacheKey === cacheKey) {
+            this._nativeQueryContext = null;
+        }
+    }
+
+    hasNativeDistanceGrid(): boolean {
+        return this._nativeGrid !== null;
     }
 
     /**
@@ -450,6 +471,7 @@ export class SDFCache {
         this._columnMapClearance = 0;
         this._columnMapCache.length = 0;
         this._columnMapCacheBytes = 0;
+        this._nativeQueryContext = null;
     }
 
     private _snapshotMatrix(): void {

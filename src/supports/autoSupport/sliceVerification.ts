@@ -104,6 +104,13 @@ export function resolveSliceVerificationGrid(
     };
 }
 
+export interface SliceVerificationBreakdown {
+    scanMs: number;
+    closeMs: number;
+    scans: number;
+    closures: number;
+}
+
 export interface SliceVerificationOutcome {
     plan: AutoSupportPlan;
     /** Number of scanner passes, including the final read-only scan. */
@@ -118,6 +125,15 @@ export interface SliceVerificationOutcome {
 }
 
 const LOG_PREFIX = '[AutoSupport]';
+
+let lastVerificationBreakdown: SliceVerificationBreakdown | undefined;
+
+/** Timing split for the verification call just completed (diagnostics only). */
+export function consumeSliceVerificationBreakdown(): SliceVerificationBreakdown | undefined {
+    const breakdown = lastVerificationBreakdown;
+    lastVerificationBreakdown = undefined;
+    return breakdown;
+}
 
 export { buildWorldMeshTriangleSoup } from '@/utils/modelTriangleSoup';
 
@@ -261,6 +277,13 @@ export async function verifyAndCloseSliceIslands(
     mesh: THREE.Mesh,
     options?: SliceVerificationOptions,
 ): Promise<SliceVerificationOutcome> {
+    const breakdown: SliceVerificationBreakdown = {
+        scanMs: 0,
+        closeMs: 0,
+        scans: 0,
+        closures: 0,
+    };
+    lastVerificationBreakdown = breakdown;
     const core = await loadTauriCore();
     if (!core || typeof core.invoke !== 'function') {
         return {
@@ -318,7 +341,10 @@ export async function verifyAndCloseSliceIslands(
 
     {
     for (let pass = 0; pass < maxPasses; pass++) {
+        const scanStartedAt = performance.now();
         const residualsRaw = await scanResidualsOnCachedModel(plan.support);
+        breakdown.scanMs += performance.now() - scanStartedAt;
+        breakdown.scans++;
         passes++;
         residualCount = residualsRaw.length;
         if (residualsRaw.length === 0) {
@@ -329,6 +355,7 @@ export async function verifyAndCloseSliceIslands(
 
         const residualIslands = residualsRaw.map(mapResidualToDetectedIsland);
         unresolved = residualIslands;
+        const closeStartedAt = performance.now();
         const closed = closeResidualSliceIslands(
             plan,
             residualIslands,
@@ -336,6 +363,8 @@ export async function verifyAndCloseSliceIslands(
             mesh,
             options?.settingsOverride,
         );
+        breakdown.closeMs += performance.now() - closeStartedAt;
+        breakdown.closures++;
         totalClosed += closed.placed;
         console.log(
             LOG_PREFIX,
@@ -353,7 +382,10 @@ export async function verifyAndCloseSliceIslands(
         // last allowed pass, run one read-only scan instead of trusting placement.
         if (pass === maxPasses - 1) {
             try {
+                const finalScanStartedAt = performance.now();
                 const finalRaw = await scanResidualsOnCachedModel(plan.support);
+                breakdown.scanMs += performance.now() - finalScanStartedAt;
+                breakdown.scans++;
                 passes++;
                 residualCount = finalRaw.length;
                 unresolved = finalRaw.map(mapResidualToDetectedIsland);

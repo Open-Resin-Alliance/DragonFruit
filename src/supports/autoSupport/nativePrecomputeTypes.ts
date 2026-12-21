@@ -28,6 +28,8 @@ export interface NativePrecomputeDiagnostics {
 
 /** Native geometry artifacts handed to an auto-support worker run. */
 export interface NativeAutoSupportPrecompute {
+    /** Rust precompute cache identity used by native geometry query RPCs. */
+    cacheKey: string;
     sdfGrid?: NativeSdfGridSnapshot;
     columnMaps: NativeColumnMapPrecompute[];
     diagnostics?: NativePrecomputeDiagnostics;

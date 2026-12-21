@@ -19,7 +19,12 @@ import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStor
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { cancelledAutoPlaceResult, commitAutoPlacePlan, computeAutoSupportPlan, logAutoPlaceTimings, staleAutoPlaceResult } from './autoPlace';
-import { verifyAndCloseSliceIslands, withSliceVerificationReport, type SliceRasterGrid } from './sliceVerification';
+import {
+    consumeSliceVerificationBreakdown,
+    verifyAndCloseSliceIslands,
+    withSliceVerificationReport,
+    type SliceRasterGrid,
+} from './sliceVerification';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import {
     autoSupportNativePrecomputeOptions,
@@ -686,6 +691,7 @@ async function runInProcessWithVerification(
     const verifyStartedAt = performance.now();
     const verifiedPlan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
     const verificationMs = performance.now() - verifyStartedAt;
+    const verificationBreakdown = consumeSliceVerificationBreakdown();
     if (token.cancelled) return cancelledAutoPlaceResult();
     if (getSupportCollectionsSnapshot() !== plannedCollections) {
         console.warn('[AutoSupport] Discarding the auto-support fallback: the support state changed while it ran.');
@@ -694,7 +700,12 @@ async function runInProcessWithVerification(
     const planWithSpeed = verifiedPlan
         ? attachSpeedDiagnostics(
             verifiedPlan,
-            buildSpeedDiagnostics(verifiedPlan.analytics.timings, speedContext, verificationMs),
+            buildSpeedDiagnostics(
+                verifiedPlan.analytics.timings,
+                speedContext,
+                verificationMs,
+                verificationBreakdown,
+            ),
         )
         : verifiedPlan;
     return commitAutoPlacePlan(planWithSpeed, beforeOverride);
@@ -801,6 +812,7 @@ export async function runAutoPlaceInWorker(
     const verifyStartedAt = performance.now();
     plan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
     const verificationMs = performance.now() - verifyStartedAt;
+    const verificationBreakdown = consumeSliceVerificationBreakdown();
     if (token.cancelled) return cancelledAutoPlaceResult();
 
     if (getSupportCollectionsSnapshot() !== plannedCollections) {
@@ -810,7 +822,12 @@ export async function runAutoPlaceInWorker(
     if (plan) {
         plan = attachSpeedDiagnostics(
             plan,
-            buildSpeedDiagnostics(plan.analytics.timings, speedContext, verificationMs),
+            buildSpeedDiagnostics(
+                plan.analytics.timings,
+                speedContext,
+                verificationMs,
+                verificationBreakdown,
+            ),
         );
     }
 

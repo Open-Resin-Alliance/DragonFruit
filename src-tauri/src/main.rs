@@ -4294,6 +4294,7 @@ fn main() {
             auto_support_native::auto_support_precompute,
             auto_support_native::auto_support_precompute_read,
             auto_support_native::auto_support_frame_solve_raw,
+            auto_support_native::auto_support_escape_joint_raw,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs,

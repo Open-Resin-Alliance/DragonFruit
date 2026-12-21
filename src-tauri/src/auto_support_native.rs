@@ -5,6 +5,7 @@
 //! mesh soup and read by the worker as typed arrays.
 
 use dragonfruit_auto_support::frame_solver::{solve_frame_cg, FrameSystem};
+use dragonfruit_auto_support::router_search::{self, EscapeJointRequest};
 use dragonfruit_auto_support::{
     get_or_prepare, read_buffer, ClearanceRequest, PrecomputeMetadata,
 };
@@ -12,6 +13,15 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use tauri::ipc::{InvokeBody, Request, Response};
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSupportVerificationPrecompute {
+    pub layer_height_mm: f64,
+    pub px_mm: f64,
+    pub origin_x_mm: Option<f64>,
+    pub origin_z_mm: Option<f64>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +33,8 @@ pub struct AutoSupportPrecomputeRequest {
     pub max_sdf_cells: usize,
     pub determinant_sign: f32,
     pub clearances: Vec<ClearanceRequest>,
+    #[serde(default)]
+    pub verification: Option<AutoSupportVerificationPrecompute>,
 }
 
 #[tauri::command]
@@ -41,8 +53,27 @@ pub async fn auto_support_precompute(
             request.determinant_sign,
             &request.clearances,
         );
+        let mut verification_warm_ms = 0.0;
+        if let Some(verification) = request.verification {
+            let started = std::time::Instant::now();
+            if let Err(error) = crate::mesh_minima::warm_verification_model_masks(
+                &request.mesh_id,
+                &soup,
+                verification.layer_height_mm,
+                verification.px_mm,
+                verification.origin_x_mm,
+                verification.origin_z_mm,
+            ) {
+                log::warn!(
+                    "[auto-support-precompute] verification warmup skipped for {}: {}",
+                    request.mesh_id,
+                    error
+                );
+            }
+            verification_warm_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
         log::info!(
-            "[auto-support-precompute] mesh={} cache={} sdf_cells={} column_maps={} total={:.1}ms",
+            "[auto-support-precompute] mesh={} cache={} sdf_cells={} column_maps={} build={:.1}ms warm={:.1}ms",
             request.mesh_id,
             request.cache_key,
             metadata
@@ -52,6 +83,7 @@ pub async fn auto_support_precompute(
                 .unwrap_or(0),
             metadata.column_maps.len(),
             metadata.build_ms,
+            verification_warm_ms,
         );
         Ok(metadata)
     })
@@ -202,6 +234,36 @@ fn parse_frame_system(
 /// keyBytes(padded to 8), rhs f64*dof, (optional system arrays)]`.
 /// Response: `[status u32, dof u32, zero u64, u f64*dof]` where status is
 /// 0 = converged, 1 = iteration cap, 2 = system cache miss, 3 = bad request.
+#[tauri::command]
+pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Response, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(_) => {
+            return Err("auto_support_escape_joint_raw expects a raw binary body".into())
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = match serde_json::from_slice::<EscapeJointRequest>(&bytes) {
+            Ok(parsed) => router_search::search_cached(&parsed.cache_key, &parsed),
+            Err(_) => router_search::empty_response(3, "bad-request"),
+        };
+        if response.status == 0 {
+            log::debug!(
+                "[auto-support-escape] outcome={} probes={} roots={} {:.2}ms",
+                response.outcome,
+                response.probes,
+                response.roots_checks,
+                response.solve_ms,
+            );
+        }
+        let bytes = serde_json::to_vec(&response)
+            .map_err(|e| format!("auto_support_escape_joint_raw encode: {e}"))?;
+        Ok::<Response, String>(Response::new(bytes))
+    })
+    .await
+    .map_err(|e| format!("Auto-support escape search panicked: {e}"))?
+}
+
 #[tauri::command]
 pub async fn auto_support_frame_solve_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {

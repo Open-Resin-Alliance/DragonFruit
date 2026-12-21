@@ -228,9 +228,27 @@ impl Bvh {
     /// exists for, while "which side of the nearest triangle am I on" is local and survives a bad
     /// region elsewhere in the mesh.
     pub fn nearest_triangle(&self, mesh: &IndexedMesh, q: Vec3) -> Option<(f32, u32)> {
-        if self.nodes.is_empty() {
+        self.nearest_triangle_within(mesh, q, f32::INFINITY)
+    }
+
+    /// Nearest triangle whose squared distance is at most `max_distance^2`.
+    ///
+    /// The bound prunes both subtree boxes and leaf candidates, matching the
+    /// bounded `closestPointToPoint` contract used by the support SDF march.
+    pub fn nearest_triangle_within(
+        &self,
+        mesh: &IndexedMesh,
+        q: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, u32)> {
+        if self.nodes.is_empty() || max_distance < 0.0 || max_distance.is_nan() {
             return None;
         }
+        let max_distance2 = if max_distance.is_infinite() {
+            f32::INFINITY
+        } else {
+            max_distance * max_distance
+        };
         let mut best: Option<(f32, u32)> = None;
         let mut stack = vec![self.root];
         while let Some(index) = stack.pop() {
@@ -240,6 +258,9 @@ impl Bvh {
             let dy = (node.min[1] - q.y).max(0.0).max(q.y - node.max[1]);
             let dz = (node.min[2] - q.z).max(0.0).max(q.z - node.max[2]);
             let box_distance2 = dx * dx + dy * dy + dz * dz;
+            if box_distance2 > max_distance2 {
+                continue;
+            }
             if let Some((best_distance2, _)) = best {
                 if box_distance2 >= best_distance2 {
                     continue;

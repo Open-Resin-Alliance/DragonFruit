@@ -8,6 +8,8 @@ import {
     solveFrameCgNative,
     type NativeFrameSystemInput,
 } from '../autoSupport/nativeRpcClient';
+import { solveEscapeJointNative } from '../PlacementLogicV3/nativeEscapeJoint';
+import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 
 function systemFixture(): NativeFrameSystemInput {
     return {
@@ -48,6 +50,104 @@ test('native frame RPC is skipped while the solver bridge is disabled', () => {
         assert.equal(calls, 0);
     } finally {
         setNativeRpcTransport(null);
+    }
+});
+
+function escapeOptions() {
+    return {
+        clearanceMm: 0.98,
+        stepMm: 0.5,
+        maxLateralMm: 48,
+        leanFromVerticalDeg: 45,
+        minVerticalLegMm: 1,
+        directions: [{ x: 1, y: 0 }],
+        baseFitsAt: () => true,
+        native: {
+            roots: {
+                diskHeightMm: 0.5,
+                coneHeightMm: 1.5,
+                rootsRadiusMm: 1.5,
+                shaftRadiusMm: 0.5,
+                safetyMm: 0.48,
+                perimeterSamples: 16,
+            },
+        },
+    };
+}
+
+function fakeSdf(options?: { hasGrid?: boolean; hasColumnMap?: boolean }) {
+    let invalidated = false;
+    const sdf = {
+        getNativeQueryContext: () => ({ cacheKey: 'router-key' }),
+        hasNativeDistanceGrid: () => options?.hasGrid ?? true,
+        hasColumnMap: () => options?.hasColumnMap ?? true,
+        invalidateNativeQueryContext: () => {
+            invalidated = true;
+        },
+    };
+    return {
+        sdf: sdf as unknown as SDFCache,
+        wasInvalidated: () => invalidated,
+    };
+}
+
+test('native escape-joint RPC decodes a routed result and falls back on cache miss', () => {
+    const calls: Array<{ command: string; request: Record<string, unknown> }> = [];
+    setNativeRpcTransport((command, request) => {
+        const parsed = JSON.parse(new TextDecoder().decode(request)) as Record<string, unknown>;
+        calls.push({ command, request: parsed });
+        if (parsed.maxLateralMm === 9) {
+            return new TextEncoder().encode(JSON.stringify({ status: 2, outcome: 'native-cache-miss' }));
+        }
+        return new TextEncoder().encode(JSON.stringify({
+            status: 0,
+            outcome: 'found',
+            joint: [1, 2, 3],
+            leanFromVerticalDeg: 45,
+            lateralMm: 1.25,
+            directionIndex: 0,
+            probes: 7,
+            rootsChecks: 1,
+            rootsSamples: 5,
+        }));
+    });
+    setNativeSolverEnabled(true);
+    try {
+        // The production gate requires a native SDF grid and a matching column map.
+        const gated = fakeSdf({ hasGrid: false });
+        assert.equal(
+            solveEscapeJointNative(gated.sdf, { x: 0, y: 0, z: 10 }, 0, escapeOptions()),
+            null,
+        );
+        assert.equal(calls.length, 0, 'missing grid must not reach the native bridge');
+
+        const fake = fakeSdf();
+        const result = solveEscapeJointNative(fake.sdf, { x: 0, y: 0, z: 10 }, 2, escapeOptions());
+        assert.ok(result);
+        assert.equal(result.outcome, 'found');
+        assert.deepEqual(result.joint?.joint, { x: 1, y: 2, z: 3 });
+        assert.equal(result.joint?.lateralMm, 1.25);
+        assert.equal(result.probes, 7);
+        assert.deepEqual(result.rootsChecks, 1);
+        assert.deepEqual(result.rootsSamples, 5);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].command, 'auto_support_escape_joint_raw');
+        assert.equal(calls[0].request.cacheKey, 'router-key');
+        assert.deepEqual(calls[0].request.socket, [0, 0, 10]);
+        assert.equal(calls[0].request.rootTopZ, 2);
+        assert.equal((calls[0].request.roots as { perimeterSamples: number }).perimeterSamples, 16);
+
+        const missing = solveEscapeJointNative(
+            fake.sdf,
+            { x: 0, y: 0, z: 10 },
+            0,
+            { ...escapeOptions(), maxLateralMm: 9 },
+        );
+        assert.equal(missing, null);
+        assert.equal(fake.wasInvalidated(), true, 'cache miss drops the stale native context');
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
     }
 });
 

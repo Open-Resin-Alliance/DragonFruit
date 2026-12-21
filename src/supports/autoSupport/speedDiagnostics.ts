@@ -12,6 +12,7 @@ import type {
     NativeAccelerationTimings,
 } from './types';
 import { getNativeMeshCacheUsage, type NativeMeshCacheUsage } from '@/utils/nativeMeshCache';
+import type { SliceVerificationBreakdown } from './sliceVerification';
 
 export interface SpeedRunContext {
     startedAt: number;
@@ -82,6 +83,7 @@ export function buildSpeedDiagnostics(
     timings: AutoPlaceTimings | undefined,
     context: SpeedRunContext,
     verificationMs?: number,
+    verification?: SliceVerificationBreakdown,
 ): ForestReportSpeedDiagnostics {
     const phasesMs = phaseDurations(timings);
     if (verificationMs !== undefined) phasesMs.verification = verificationMs;
@@ -89,6 +91,14 @@ export function buildSpeedDiagnostics(
         wallMs: Math.max(0, performance.now() - context.startedAt),
         ...(timings?.totalMs !== undefined ? { plannerTotalMs: timings.totalMs } : {}),
         ...(verificationMs !== undefined ? { verificationMs } : {}),
+        ...(verification ? {
+            verification: {
+                scanMs: verification.scanMs,
+                closeMs: verification.closeMs,
+                scans: verification.scans,
+                closures: verification.closures,
+            },
+        } : {}),
         phasesMs,
         native: { ...EMPTY_NATIVE, ...(timings?.native ?? {}) },
         meshes: usageDelta(context.usageBefore, getNativeMeshCacheUsage()),

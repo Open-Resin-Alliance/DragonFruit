@@ -950,9 +950,21 @@ export function calculateSmartPlacementV3(
                     outward.lengthSq() > 1e-6 ? { x: outward.x, y: outward.y } : null,
                     DIRECTION_COUNT,
                 ),
+                native: {
+                    roots: {
+                        diskHeightMm: diskHeight,
+                        coneHeightMm: coneHeight,
+                        rootsRadiusMm: rootsRadius,
+                        shaftRadiusMm: shaftRadius,
+                        safetyMm: ROOTS_DISK_SAFETY_MM,
+                        perimeterSamples: ROOTS_DISK_PERIMETER_SAMPLES,
+                    },
+                },
             });
         perfMeasure('router:joint-search', 'router:joint-search');
         routerStats.jointSearches++;
+        routerStats.rootsChecks += found.rootsChecks ?? 0;
+        routerStats.rootsSamples += found.rootsSamples ?? 0;
         routerStats.jointProbes += found.probes;
         routerStats.jointOutcomes[found.outcome] = (routerStats.jointOutcomes[found.outcome] ?? 0) + 1;
         if (found.joint) {

@@ -7704,6 +7704,13 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
             + (speed.plannerTotalMs !== undefined ? ` · planner ${speed.plannerTotalMs.toFixed(0)}ms` : '')
             + (speed.verificationMs !== undefined ? ` · verification ${speed.verificationMs.toFixed(0)}ms` : ''),
         );
+        if (speed.verification) {
+            const v = speed.verification;
+            lines.push(
+                `  verification split: scans ${v.scans} · native scan ${v.scanMs.toFixed(0)}ms`
+                + ` · closure ${v.closures} · ${v.closeMs.toFixed(0)}ms`,
+            );
+        }
         if (phases) lines.push(`  phases: ${phases}`);
         const native = speed.native;
         lines.push(

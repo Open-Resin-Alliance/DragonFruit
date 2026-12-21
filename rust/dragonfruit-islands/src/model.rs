@@ -68,6 +68,59 @@ impl RleMask {
             .map(|r| r.length as u64)
             .sum()
     }
+
+    /// Union of two masks over the same grid. Rows stay sorted and coalesced.
+    pub fn union(&self, other: &RleMask) -> RleMask {
+        debug_assert_eq!(self.width, other.width);
+        debug_assert_eq!(self.height, other.height);
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for (left, right) in self.rows.iter().zip(other.rows.iter()) {
+            if left.is_empty() {
+                rows.push(right.clone());
+                continue;
+            }
+            if right.is_empty() {
+                rows.push(left.clone());
+                continue;
+            }
+            let mut merged: RleRow = Vec::with_capacity(left.len() + right.len());
+            let mut i = 0;
+            let mut j = 0;
+            while i < left.len() || j < right.len() {
+                let run = if j >= right.len()
+                    || (i < left.len() && left[i].start <= right[j].start)
+                {
+                    let run = &left[i];
+                    i += 1;
+                    run
+                } else {
+                    let run = &right[j];
+                    j += 1;
+                    run
+                };
+                let end = run.start + run.length;
+                if let Some(last) = merged.last_mut() {
+                    let last_end = last.start + last.length;
+                    if run.start <= last_end {
+                        if end > last_end {
+                            last.length = end - last.start;
+                        }
+                        continue;
+                    }
+                }
+                merged.push(RleRun {
+                    start: run.start,
+                    length: run.length,
+                });
+            }
+            rows.push(merged);
+        }
+        RleMask {
+            rows,
+            width: self.width,
+            height: self.height,
+        }
+    }
 }
 
 /// A single run in a labeled RLE row: [start, length, id).

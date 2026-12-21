@@ -82,6 +82,53 @@ Two details that are not obvious:
   reads those fields. The test asserts that too, so a future method call on the
   contact fails loudly.
 
+## Native accelerators
+
+Desktop runs can prepare geometry in Rust before the worker plans, and send
+probe-heavy kernels over a synchronous worker ↔ main ↔ Tauri bridge. Every
+native path keeps the JS implementation as its fallback; the worker never
+requires Tauri to produce a plan.
+
+- **Precompute.** `src/supports/autoSupport/nativePrecompute.ts` uploads the
+  world-space model soup to the native mesh store and calls
+  `auto_support_precompute`. Rust builds the quantized signed-distance grid
+  and column-clearance maps in `rust/dragonfruit-auto-support/src/lib.rs`,
+  keyed by mesh identity, pose, layer height, raster pitch and requested
+  clearances. `auto_support_precompute_read` returns the typed buffers, which
+  `installNativePrecomputeOnMesh` installs on the pooled `SDFCache`. The cache
+  key travels on `NativeAutoSupportPrecompute.cacheKey`.
+- **Sync RPC.** `autoPlace.worker.ts` installs a transport on
+  `src/supports/autoSupport/nativeRpcClient.ts`. A request allocates a
+  `SharedArrayBuffer`, posts it to the main thread with the raw payload, and
+  waits on `Atomics.wait`; `src/supports/autoSupport/nativeRpcMain.ts` invokes
+  the Tauri command and writes the reply into that buffer. The main thread
+  stays free while Rust runs.
+- **Frame CG.** `solveFrameCgNative` sends a frame system and RHS to
+  `auto_support_frame_solve_raw`; `rust/dragonfruit-auto-support/src/frame_solver.rs`
+  caches the assembled system by key and solves the PCG system. Missing cache
+  entries or an unavailable bridge fall through to the JS solver in
+  `supportGraphStress.ts`.
+- **Escape-joint search.** When the pooled SDF has both an installed native
+  distance grid and a matching column-clearance map,
+  `src/supports/PlacementLogicV3/nativeEscapeJoint.ts` sends the joint search
+  to `auto_support_escape_joint_raw`. `rust/dragonfruit-auto-support/src/router_search.rs`
+  mirrors the JS `findEscapeJoint` probe order, adaptive SDF march, column map
+  verdict and roots-volume base check. Without either native input, or on a
+  native cache miss, `findEscapeJoint` runs its existing JS loop. The native
+  reply's probe and roots counts feed the normal router diagnostics.
+- **Verification cache.** `auto_support_precompute` also warms the verification
+  model cache for the active layer height/raster grid. Slice verification's
+  native model entry (`mesh_minima.rs`) caches the welded model, BVH/normals and
+  per-layer model RLE masks by mesh id and grid; each reusable scan rasterizes
+  only the small support soup, unions its masks with the cached model masks,
+  and runs per-layer scanning in parallel before the sequential island tracker.
+  The model entry is dropped if its mesh id leaves the native store.
+- **Diagnostics stay out of geometry.** `ForestReport.speed` records wall
+  time, per-phase timings, verification scan/closure split, native
+  precompute/frame-solver use and mesh-cache upload/reuse counts. Those fields
+  are not part of deterministic plan equality, slice-verification status or
+  undo snapshots.
+
 ## Constraints
 
 - **No module-scope DOM access anywhere in the worker's import graph.** The

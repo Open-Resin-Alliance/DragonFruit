@@ -16,6 +16,7 @@ import {
 import { ensureCachedWorldMesh } from '@/utils/nativeMeshCache';
 import { decodeF32, loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
 import { worldMeshKey } from '@/utils/modelTriangleSoup';
+import { resolveSliceVerificationGrid } from './sliceVerification';
 import type {
     NativeAutoSupportPrecompute,
     NativeColumnMapPrecompute,
@@ -26,6 +27,12 @@ export interface NativePrecomputeOptions {
     layerHeightMm: number;
     pxMm: number;
     clearances: Array<{ clearanceMm: number; cellMm: number }>;
+    rasterGrid?: {
+        buildWidthMm: number;
+        buildDepthMm: number;
+        sourceWidthPx: number;
+        sourceHeightPx: number;
+    };
     cellSizeMm?: number;
     marginCells?: number;
     maxSdfCells?: number;
@@ -132,7 +139,7 @@ async function computeNativePrecompute(
     mesh: THREE.Mesh,
     options: NativePrecomputeOptions,
 ): Promise<NativeAutoSupportPrecompute | null> {
-    const { meshId } = await ensureCachedWorldMesh(core, modelId, mesh, 'precompute');
+    const { meshId, bounds: cachedBounds } = await ensureCachedWorldMesh(core, modelId, mesh, 'precompute');
     const cellSizeMm = options.cellSizeMm ?? 0.5;
     const marginCells = options.marginCells ?? 2;
     const maxSdfCells = options.maxSdfCells ?? 2_000_000;
@@ -142,6 +149,9 @@ async function computeNativePrecompute(
         worldMeshKey(modelId, mesh),
         options.layerHeightMm.toFixed(4),
         options.pxMm.toFixed(4),
+        options.rasterGrid
+            ? `${options.rasterGrid.buildWidthMm.toFixed(4)}x${options.rasterGrid.buildDepthMm.toFixed(4)}@${options.rasterGrid.sourceWidthPx}x${options.rasterGrid.sourceHeightPx}`
+            : 'no-raster',
         cellSizeMm.toFixed(4),
         marginCells,
         maxSdfCells,
@@ -149,6 +159,11 @@ async function computeNativePrecompute(
             .map((entry) => `${entry.clearanceMm.toFixed(4)}@${entry.cellMm.toFixed(4)}`)
             .sort(),
     ].join('|');
+    const verificationGrid = resolveSliceVerificationGrid(
+        cachedBounds,
+        options.pxMm,
+        options.rasterGrid,
+    );
     const determinantSign = mesh.matrixWorld.determinant() < 0 ? -1 : 1;
     const metadata = await core.invoke<NativePrecomputeMetadata>('auto_support_precompute', {
         request: {
@@ -162,6 +177,12 @@ async function computeNativePrecompute(
                 clearanceMm: entry.clearanceMm,
                 cellMm: entry.cellMm,
             })),
+            verification: {
+                layerHeightMm: options.layerHeightMm,
+                pxMm: verificationGrid.pxMm,
+                originXMm: verificationGrid.originXMm ?? null,
+                originZMm: verificationGrid.originZMm ?? null,
+            },
         },
     });
 
@@ -207,6 +228,7 @@ async function computeNativePrecompute(
         });
     }
     return {
+        cacheKey,
         ...(sdfGrid ? { sdfGrid } : {}),
         columnMaps,
         diagnostics: {
@@ -234,6 +256,9 @@ export function prepareNativeAutoSupportPrecompute(
         worldMeshKey(modelId, mesh),
         options.layerHeightMm.toFixed(4),
         options.pxMm.toFixed(4),
+        options.rasterGrid
+            ? `${options.rasterGrid.buildWidthMm.toFixed(4)}x${options.rasterGrid.buildDepthMm.toFixed(4)}@${options.rasterGrid.sourceWidthPx}x${options.rasterGrid.sourceHeightPx}`
+            : 'no-raster',
         (options.cellSizeMm ?? 0.5).toFixed(4),
         options.marginCells ?? 2,
         options.maxSdfCells ?? 2_000_000,
@@ -289,9 +314,18 @@ export function autoSupportNativePrecomputeOptions(): NativePrecomputeOptions {
             pxMm = Math.min(pxX, pxY);
         }
     }
+    const rasterGrid = printer?.buildVolumeMm && printer?.display
+        ? {
+            buildWidthMm: printer.buildVolumeMm.width,
+            buildDepthMm: printer.buildVolumeMm.depth,
+            sourceWidthPx: printer.display.resolutionX,
+            sourceHeightPx: printer.display.resolutionY,
+        }
+        : undefined;
     return {
         layerHeightMm: material?.layerHeightMm ?? 0.05,
         pxMm,
+        ...(rasterGrid ? { rasterGrid } : {}),
         clearances: supportColumnMapClearances().map((clearanceMm) => ({
             clearanceMm,
             cellMm: COLUMN_MAP_CELL_MM,

@@ -57,6 +57,24 @@ export function canUseNativeFrameSolver(): boolean {
     return nativeSolverEnabled && transport !== null;
 }
 
+export function canUseNativeRpc(): boolean {
+    return nativeSolverEnabled && transport !== null;
+}
+
+/** Send one raw binary request through the worker's sync native bridge. */
+export function callNativeSyncRpc(
+    command: string,
+    request: Uint8Array,
+    responseBytes: number,
+): Uint8Array | null {
+    if (!nativeSolverEnabled || !transport) return null;
+    try {
+        return transport(command, request, responseBytes);
+    } catch {
+        return null;
+    }
+}
+
 export function createNativeFrameSystemKey(): string {
     keyCounter += 1;
     const random = typeof globalThis.crypto?.randomUUID === 'function'
@@ -160,12 +178,11 @@ export function solveFrameCgNative(
     for (let attempt = 0; attempt < 2; attempt++) {
         const request = encodeFrameRequest(key, includeSystem, system, rhs, maxIter);
         const responseBytes = FRAME_RESPONSE_HEADER_BYTES + system.freeCount * 6 * 8;
-        let response: Uint8Array | null;
-        try {
-            response = transport('auto_support_frame_solve_raw', request, responseBytes);
-        } catch {
-            return null;
-        }
+        const response = callNativeSyncRpc(
+            'auto_support_frame_solve_raw',
+            request,
+            responseBytes,
+        );
         if (!response) return null;
         const decoded = decodeFrameResponse(response, system.freeCount * 6);
         if (decoded.status === 2 && !includeSystem) {

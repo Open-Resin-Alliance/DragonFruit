@@ -175,6 +175,13 @@ export interface ForestReportSpeedDiagnostics {
     plannerTotalMs?: number;
     /** Post-plan slice verification wall time when it ran on the desktop bridge. */
     verificationMs?: number;
+    /** Split of verification wall time into native scans and residual closure. */
+    verification?: {
+        scanMs: number;
+        closeMs: number;
+        scans: number;
+        closures: number;
+    };
     phasesMs: Partial<{
         candidates: number;
         dedup: number;

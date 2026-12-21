@@ -9,17 +9,21 @@
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
-    model::{Connectivity, GridRef, IslandScanJob, SubVolumeBranch},
-    pipeline::run_island_scan,
+    model::{
+        Connectivity, GridRef, IslandScanJob, IslandScanResult, RleMask, SubVolumeBranch,
+    },
+    pipeline::{run_island_scan, run_island_scan_from_mask_layers},
     rasterize::rasterize_for_island_scan,
-    stream::run_island_scan_streaming,
+    stream::{rasterize_island_scan_masks, run_island_scan_streaming},
 };
 use dragonfruit_mesh_repair::{core::mesh::Vec3, IndexedMesh};
+use dragonfruit_slicing_engine::geometry::{parse_triangles, Triangle};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 
 use crate::overhang;
@@ -1653,30 +1657,22 @@ fn prune_unreachable_voxel_islands(
         .collect()
 }
 
-pub fn verify_combined_slice_islands(
+fn verification_scan_job(
     model_mesh: &IndexedMesh,
-    support_soup: &[f32],
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: f64,
     grid_origin_x_mm: Option<f64>,
     grid_origin_z_mm: Option<f64>,
-) -> Vec<VoxelIsland> {
+) -> Option<(IslandScanJob, f64, f64)> {
     if model_mesh.triangle_count() == 0 {
-        return Vec::new();
+        return None;
     }
     let bbox = model_mesh.bbox();
     let model_height = bbox.max.z as f64 - bbox.min.z as f64;
     if model_height <= 0.0 {
-        return Vec::new();
+        return None;
     }
-
-    let mut combined_soup = model_mesh.to_triangle_soup();
-    if !support_soup.is_empty() {
-        combined_soup.extend_from_slice(support_soup);
-    }
-    let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&combined_soup);
-
     // Optional plate-lattice origin from the printer raster; without it the
     // crop starts at the model bbox. Cell centers are origin + (i + 0.5) * px
     // in X and -(origin_z + (row + 0.5) * px) in world Y.
@@ -1696,7 +1692,6 @@ pub fn verify_combined_slice_islands(
     let num_layers = ((bbox.max.z as f64 - scan_z_min) / layer_height_mm)
         .ceil()
         .max(1.0) as u32;
-
     let job = IslandScanJob {
         px_mm,
         support_buffer_mm,
@@ -1717,12 +1712,194 @@ pub fn verify_combined_slice_islands(
         bbox_min_z: scan_z_min,
         plate_z: 0.0,
     };
+    Some((job, scan_z_min, bbox.max.z as f64))
+}
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct VerificationMaskKey {
+    px_bits: u64,
+    layer_bits: u64,
+    origin_x_bits: u64,
+    origin_z_bits: u64,
+    grid_px_bits: u64,
+    width: i32,
+    height: i32,
+    num_layers: u32,
+    scan_min_bits: u64,
+    max_z_bits: u64,
+}
+
+impl VerificationMaskKey {
+    fn new(job: &IslandScanJob, scan_z_min: f64, max_z: f64) -> Self {
+        Self {
+            px_bits: job.px_mm.to_bits(),
+            layer_bits: job.layer_height_mm.to_bits(),
+            origin_x_bits: job.grid.origin_x.to_bits(),
+            origin_z_bits: job.grid.origin_z.to_bits(),
+            grid_px_bits: job.grid.px_mm.to_bits(),
+            width: job.grid.width,
+            height: job.grid.height,
+            num_layers: job.num_layers,
+            scan_min_bits: scan_z_min.to_bits(),
+            max_z_bits: max_z.to_bits(),
+        }
+    }
+}
+
+pub(crate) struct VerifyModelEntry {
+    model_mesh: Arc<IndexedMesh>,
+    model_triangles: Vec<Triangle>,
+    bvh: Option<Arc<dragonfruit_mesh_repair::core::bvh::Bvh>>,
+    normals: Vec<Vec3>,
+    z_buckets: Vec<Vec<u32>>,
+    z_min: f32,
+    z_range: f32,
+    masks: Mutex<Vec<(VerificationMaskKey, Arc<Vec<RleMask>>)>>,
+}
+
+static VERIFY_MODEL_CACHE: OnceLock<Mutex<HashMap<String, Arc<VerifyModelEntry>>>> = OnceLock::new();
+
+fn verify_model_cache() -> &'static Mutex<HashMap<String, Arc<VerifyModelEntry>>> {
+    VERIFY_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn get_cached_verify_model(mesh_id: &str) -> Option<Arc<VerifyModelEntry>> {
+    let live = crate::mesh_store::global().get_soup(mesh_id).is_ok();
+    let mut cache = verify_model_cache().lock().ok()?;
+    if !live {
+        cache.remove(mesh_id);
+        return None;
+    }
+    cache.get(mesh_id).cloned()
+}
+
+pub(crate) fn get_or_cache_verify_model(
+    mesh_id: &str,
+    model_soup: &[f32],
+) -> Arc<VerifyModelEntry> {
+    if let Some(entry) = get_cached_verify_model(mesh_id) {
+        return entry;
+    }
+    let model_mesh = Arc::new(IndexedMesh::from_triangle_soup(model_soup, 1e-5));
+    let bbox = model_mesh.bbox();
+    let model_triangles = parse_triangles(&model_mesh.to_triangle_soup());
+    let (bvh, normals, z_buckets) = if model_mesh.triangle_count() > 0 {
+        let bvh = Arc::new(dragonfruit_mesh_repair::core::bvh::Bvh::build(&model_mesh));
+        let normals: Vec<Vec3> = (0..model_mesh.triangle_count())
+            .into_par_iter()
+            .map(|fi| model_mesh.tri_normal(fi as u32))
+            .collect();
+        let z_min = bbox.min.z;
+        let z_range = bbox.max.z - z_min;
+        let z_buckets = build_z_buckets(&model_mesh, z_min, z_range, 128);
+        (Some(bvh), normals, z_buckets)
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+    let entry = Arc::new(VerifyModelEntry {
+        model_mesh,
+        model_triangles,
+        bvh,
+        normals,
+        z_buckets,
+        z_min: bbox.min.z,
+        z_range: bbox.max.z - bbox.min.z,
+        masks: Mutex::new(Vec::new()),
+    });
+    if let Ok(mut cache) = verify_model_cache().lock() {
+        if cache.len() >= 4 {
+            cache.clear();
+        }
+        cache.insert(mesh_id.to_string(), entry.clone());
+    }
+    entry
+}
+
+impl VerifyModelEntry {
+    fn masks_for(
+        &self,
+        job: &IslandScanJob,
+        scan_z_min: f64,
+        max_z: f64,
+        key: &VerificationMaskKey,
+    ) -> Arc<Vec<RleMask>> {
+        if let Ok(guard) = self.masks.lock() {
+            if let Some((_, masks)) = guard.iter().find(|(cached, _)| cached == key) {
+                return masks.clone();
+            }
+        }
+        let masks = Arc::new(rasterize_island_scan_masks(
+            job,
+            &self.model_triangles,
+            scan_z_min,
+            max_z,
+        ));
+        if let Ok(mut guard) = self.masks.lock() {
+            if guard.len() >= 2 {
+                guard.remove(0);
+            }
+            guard.push((key.clone(), masks.clone()));
+        }
+        masks
+    }
+}
+
+/// Build and cache model-side verification masks while idle, keyed by the
+/// model mesh id and the verification grid parameters.
+pub(crate) fn warm_verification_model_masks(
+    mesh_id: &str,
+    model_soup: &[f32],
+    layer_height_mm: f64,
+    px_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<(), String> {
+    let entry = get_or_cache_verify_model(mesh_id, model_soup);
+    let Some((job, scan_z_min, max_z)) = verification_scan_job(
+        &entry.model_mesh,
+        layer_height_mm,
+        px_mm,
+        0.0,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    ) else {
+        return Ok(());
+    };
+    let key = VerificationMaskKey::new(&job, scan_z_min, max_z);
+    let _ = entry.masks_for(&job, scan_z_min, max_z, &key);
+    Ok(())
+}
+
+pub fn verify_combined_slice_islands(
+    model_mesh: &IndexedMesh,
+    support_soup: &[f32],
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Vec<VoxelIsland> {
+    let Some((job, scan_z_min, max_z)) = verification_scan_job(
+        model_mesh,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    ) else {
+        return Vec::new();
+    };
+    let bbox = model_mesh.bbox();
+    let mut combined_soup = model_mesh.to_triangle_soup();
+    if !support_soup.is_empty() {
+        combined_soup.extend_from_slice(support_soup);
+    }
+    let triangles = parse_triangles(&combined_soup);
     let scan_result = run_island_scan_streaming(
         &job,
         &triangles,
         scan_z_min,
-        bbox.max.z as f64,
+        max_z,
         false,
         None,
     );
@@ -1740,11 +1917,45 @@ pub fn verify_combined_slice_islands(
         .into_par_iter()
         .map(|fi| model_mesh.tri_normal(fi as u32))
         .collect();
+    finish_verify_scan(
+        model_mesh,
+        &bvh,
+        &normals,
+        &z_buckets,
+        z_min,
+        z_range,
+        num_buckets,
+        bbox.min.z,
+        &scan_result,
+        scan_z_min,
+        layer_height_mm,
+        px_mm,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_verify_scan(
+    model_mesh: &IndexedMesh,
+    bvh: &dragonfruit_mesh_repair::core::bvh::Bvh,
+    normals: &[Vec3],
+    z_buckets: &[Vec<u32>],
+    z_min: f32,
+    z_range: f32,
+    num_buckets: usize,
+    bbox_min_z: f32,
+    scan_result: &IslandScanResult,
+    scan_z_min: f64,
+    layer_height_mm: f64,
+    px_mm: f64,
+) -> Vec<VoxelIsland> {
+    if scan_result.islands.is_empty() {
+        return Vec::new();
+    }
     let epsilon = (layer_height_mm * 1.5) as f32;
     let max_snap_dist = (px_mm * 3.0 + layer_height_mm * 2.5) as f32;
     let max_snap_dist_sq = max_snap_dist * max_snap_dist;
     let plate_grounded_limit = layer_height_mm + 1e-4;
-    let model_min_z_guard = (bbox.min.z as f64) - layer_height_mm * 0.5;
+    let model_min_z_guard = (bbox_min_z as f64) - layer_height_mm * 0.5;
     let lh = (layer_height_mm as f32).max(0.01);
 
     let mut out = Vec::new();
@@ -1754,7 +1965,7 @@ pub fn verify_combined_slice_islands(
         }
         if island.first_layer == 0
             && scan_z_min <= plate_grounded_limit
-            && (bbox.min.z as f64) <= plate_grounded_limit
+            && (bbox_min_z as f64) <= plate_grounded_limit
         {
             continue;
         }
@@ -1789,7 +2000,7 @@ pub fn verify_combined_slice_islands(
             ry,
             rz,
             epsilon,
-            &z_buckets,
+            z_buckets,
             z_min,
             z_range,
             num_buckets,
@@ -1802,7 +2013,7 @@ pub fn verify_combined_slice_islands(
         if snap_dist > max_snap_dist {
             continue;
         }
-        if !contact_is_reachable(&bvh, model_mesh, &normals, contact, lh) {
+        if !contact_is_reachable(bvh, model_mesh, normals, contact, lh) {
             continue;
         }
         let mut entry = build_voxel_island_from_scan(idx, island, contact, raw_base_z, Vec::new());
@@ -1810,6 +2021,74 @@ pub fn verify_combined_slice_islands(
         out.push(entry);
     }
     out
+}
+
+/// Verification against a cached model-side mesh/masks. Model rasterization is
+/// computed once per grid and reused for every pass; the small support soup is
+/// rasterized separately and merged by row-wise mask union.
+fn verify_combined_slice_islands_cached(
+    entry: &VerifyModelEntry,
+    support_soup: &[f32],
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Vec<VoxelIsland> {
+    let model_mesh = entry.model_mesh.as_ref();
+    let Some((job, scan_z_min, max_z)) = verification_scan_job(
+        model_mesh,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    ) else {
+        return Vec::new();
+    };
+    let bbox = model_mesh.bbox();
+    let key = VerificationMaskKey::new(&job, scan_z_min, max_z);
+    let model_masks = entry.masks_for(&job, scan_z_min, max_z, &key);
+    let support_triangles: Vec<Triangle> = if support_soup.is_empty() {
+        Vec::new()
+    } else {
+        parse_triangles(support_soup)
+    };
+    let support_masks = if support_triangles.is_empty() {
+        None
+    } else {
+        Some(rasterize_island_scan_masks(
+            &job,
+            &support_triangles,
+            scan_z_min,
+            max_z,
+        ))
+    };
+    let scan_result = run_island_scan_from_mask_layers(
+        &job,
+        &model_masks,
+        support_masks.as_deref(),
+    );
+    if scan_result.islands.is_empty() {
+        return Vec::new();
+    }
+    let Some(bvh) = entry.bvh.as_deref() else {
+        return Vec::new();
+    };
+    finish_verify_scan(
+        model_mesh,
+        bvh,
+        &entry.normals,
+        &entry.z_buckets,
+        entry.z_min,
+        entry.z_range,
+        128,
+        bbox.min.z,
+        &scan_result,
+        scan_z_min,
+        layer_height_mm,
+        px_mm,
+    )
 }
 
 #[tauri::command]
@@ -1851,13 +2130,19 @@ pub async fn verify_supports_slice_islands_reusable(
     grid_origin_x_mm: Option<f64>,
     grid_origin_z_mm: Option<f64>,
 ) -> Result<Vec<VoxelIsland>, String> {
-    let model_soup = crate::peek_stored_soup(&model_mesh_id, "Slice verification model")?;
+    let model_entry = match get_cached_verify_model(&model_mesh_id) {
+        Some(entry) => entry,
+        None => {
+            let model_soup = crate::peek_stored_soup(&model_mesh_id, "Slice verification model")?;
+            get_or_cache_verify_model(&model_mesh_id, &model_soup)
+        }
+    };
     let support_soup = match support_mesh_id.as_deref() {
         Some(id) => crate::take_stored_soup(id, "Slice verification supports")?,
         None => Vec::new(),
     };
-    run_verify_supports_slice_islands(
-        model_soup,
+    run_verify_supports_slice_islands_cached(
+        model_entry,
         support_soup,
         layer_height_mm,
         px_mm,
@@ -1866,6 +2151,39 @@ pub async fn verify_supports_slice_islands_reusable(
         grid_origin_z_mm,
     )
     .await
+}
+
+async fn run_verify_supports_slice_islands_cached(
+    model_entry: Arc<VerifyModelEntry>,
+    support_soup: Vec<f32>,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: Option<f64>,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<Vec<VoxelIsland>, String> {
+    let buf = support_buffer_mm.unwrap_or_else(|| (px_mm * 1.5).clamp(0.05, 0.15));
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let residuals = verify_combined_slice_islands_cached(
+            &model_entry,
+            &support_soup,
+            layer_height_mm,
+            px_mm,
+            buf,
+            grid_origin_x_mm,
+            grid_origin_z_mm,
+        );
+        log::info!(
+            "[slice-verify-cached] {} residual detached island(s) at lh={} px={}",
+            residuals.len(),
+            layer_height_mm,
+            px_mm
+        );
+        Ok(residuals)
+    })
+    .await
+    .map_err(|e| format!("Slice verification task panicked: {e}"))?
 }
 
 async fn run_verify_supports_slice_islands(
@@ -3054,6 +3372,68 @@ endsolid tet
             prom <= 0.05,
             "K11: unescaped bounded 0.02mm micro-dimple must report true prominence <= 0.05mm, got {prom}"
         );
+    }
+}
+
+#[cfg(test)]
+mod verify_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_slice_verification_matches_combined_soup() {
+        let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2], [0, 2, 1],
+                [4, 5, 6], [4, 6, 7],
+                [0, 5, 4], [0, 1, 5],
+                [3, 7, 6], [3, 6, 2],
+                [0, 4, 7], [0, 7, 3],
+                [1, 6, 5], [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+
+        let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
+        let full_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 2.05);
+        let short_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 1.6);
+        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let entry = get_or_cache_verify_model("cached-verify-test", &model_soup);
+        let supports: [&[f32]; 3] = [&[], &full_support, &short_support];
+        for support in supports {
+            let expected = verify_combined_slice_islands(
+                &model_mesh,
+                support,
+                0.05,
+                0.05,
+                0.10,
+                None,
+                None,
+            );
+            let actual = verify_combined_slice_islands_cached(
+                &entry,
+                support,
+                0.05,
+                0.05,
+                0.10,
+                None,
+                None,
+            );
+            assert_eq!(
+                format!("{expected:?}"),
+                format!("{actual:?}"),
+                "cached verification must match combined-soup verification"
+            );
+        }
     }
 }
 

@@ -4,7 +4,7 @@ import { ColumnClearanceMap } from '@/supports/PlacementLogic/Pathfinding/Column
 import type { NativeAutoSupportPrecompute } from './nativePrecomputeTypes';
 import { noteNativePrecomputeInstalled } from './nativeDiagnostics';
 
-function hasUniformWorldScale(mesh: THREE.Mesh): boolean {
+export function hasUniformWorldScale(mesh: THREE.Mesh): boolean {
     const e = mesh.matrixWorld.elements;
     const sx = Math.hypot(e[0], e[1], e[2]);
     const sy = Math.hypot(e[4], e[5], e[6]);
@@ -38,6 +38,9 @@ export function installNativePrecomputeOnMesh(
         const map = ColumnClearanceMap.fromSnapshot(entry.snapshot);
         sdf.installColumnMap(entry.clearanceMm, map);
         columnMapsInstalled++;
+    }
+    if (hasUniformWorldScale(mesh) && sdfGridInstalled && columnMapsInstalled > 0) {
+        sdf.installNativeQueryContext(precompute.cacheKey);
     }
     const installed = { sdfGridInstalled, columnMapsInstalled };
     noteNativePrecomputeInstalled(precompute, installed);
