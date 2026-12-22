@@ -14,6 +14,7 @@ use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub mod coverage;
 pub mod frame_solver;
 pub mod router_search;
 

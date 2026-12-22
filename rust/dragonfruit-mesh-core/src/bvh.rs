@@ -464,6 +464,61 @@ impl Bvh {
         }
     }
 
+    /// Nearest hit within `max_distance`, returning both distance and face index.
+    pub fn ray_nearest_face_within(
+        &self,
+        mesh: &IndexedMesh,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, u32)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = inverse_direction(dir);
+        let mut best = max_distance;
+        let mut best_face: Option<u32> = None;
+        let entry = node_entry(origin, inv_dir, &self.nodes[self.root as usize], best);
+        if entry.is_infinite() {
+            return None;
+        }
+        let mut stack = [0u32; STACK_DEPTH];
+        let mut depth = 1usize;
+        stack[0] = self.root;
+        while depth > 0 {
+            depth -= 1;
+            let node = self.nodes[stack[depth] as usize];
+            if node_entry(origin, inv_dir, &node, best).is_infinite() {
+                continue;
+            }
+            if node.is_leaf() {
+                for k in 0..node.face_count() {
+                    let face = self.faces[node.a as usize + k];
+                    let [a, b, c] = mesh.tri_positions(face);
+                    if let Some(t) = ray_tri(origin, dir, a, b, c) {
+                        if t >= 0.0 && t <= best {
+                            best = t;
+                            best_face = Some(face);
+                        }
+                    }
+                }
+                continue;
+            }
+            let near = node_entry(origin, inv_dir, &self.nodes[node.a as usize], best);
+            let far = node_entry(origin, inv_dir, &self.nodes[node.b as usize], best);
+            let (first, second) = if near <= far {
+                (node.a, node.b)
+            } else {
+                (node.b, node.a)
+            };
+            stack[depth] = second;
+            depth += 1;
+            stack[depth] = first;
+            depth += 1;
+        }
+        best_face.map(|face| (best, face))
+    }
+
     fn traverse_count<F>(
         &self,
         mesh: &IndexedMesh,

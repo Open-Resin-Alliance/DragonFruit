@@ -9,6 +9,7 @@ import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Is
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { evaluateNativeRegionCoverage } from './nativeCoverage';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -858,13 +859,30 @@ function coverageResultFor(
         }
     }
     const voxels = region.contactVoxels!;
-    let covered = 0;
-    const uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined = needUncoveredCells ? [] : undefined;
-    visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
-        if (isCovered) covered++;
-        else if (uncoveredCells) uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
-    }, options);
-    const coverage = covered / voxels.count;
+    const native = mesh && tips.length > 0
+        ? evaluateNativeRegionCoverage(
+            mesh,
+            region,
+            tips,
+            radiusMm,
+            zOffsetMm,
+            needUncoveredCells,
+        )
+        : null;
+    let coverage: number;
+    let uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined;
+    if (native) {
+        coverage = native.coverage;
+        uncoveredCells = needUncoveredCells ? native.uncoveredCells : undefined;
+    } else {
+        let covered = 0;
+        uncoveredCells = needUncoveredCells ? [] : undefined;
+        visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
+            if (isCovered) covered++;
+            else if (uncoveredCells) uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
+        }, options);
+        coverage = covered / voxels.count;
+    }
     if (cache && cacheKey) {
         if (!list) {
             list = [];
