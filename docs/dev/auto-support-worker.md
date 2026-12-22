@@ -116,22 +116,25 @@ requires Tauri to produce a plan.
   verdict and roots-volume base check. Without either native input, or on a
   native cache miss, `findEscapeJoint` runs its existing JS loop. The native
   reply's probe and roots counts feed the normal router diagnostics.
-- **Geometry warmup and speculative plans.** While a model is idle in Support
-  Studio, the client can seed the persistent worker with geometry analysis
-  caches (`warmAutoPlaceWorker`) and, after a scan is available, run the current
-  plan speculatively. The worker stores it under the normal plan cache key, so
-  a Generate click with unchanged model, settings and support state returns the
-  cached plan; any difference misses and recomputes normally. Warm requests are
-  coalesced to the latest settings, and a real run drops any queued speculative
-  plan behind the one already executing. For a model with existing supports,
-  the warm payload uses a pure post-removal state clone so it matches the
-  Replace path without touching the live store. After the warm plan arrives and
-  the UI is idle, the client can also pre-verify it through the normal slice
-  verifier, populating the verified-plan cache. A matching Generate click
-  awaits an in-flight preverification and then reuses the verified result; a
-  failed warmup retires the worker so confirmed mesh/island keys cannot leak
-  into a later run. Existing-support models also pre-verify their warmed
-  Replace plan.
++- **Native voxel coverage.** `src/supports/autoSupport/nativeCoverage.ts`
+  sends footprint coverage queries to `auto_support_coverage_raw`;
+  `rust/dragonfruit-auto-support/src/coverage.rs` mirrors
+  `visitVoxelCoverage` and `hasSolidSurfaceBridge` against the cached world
+  mesh + BVH. It returns per-region coverage and uncovered cells, falling back
+  to the JS engine when the native geometry cache or sync RPC is unavailable.
+- **Geometry warmup, not speculative planning.** While a model is idle in
+  Support Studio, the client seeds the persistent worker with geometry analysis
+  caches (`warmAutoPlaceWorker`). It does not run or pre-verify a speculative
+  plan: Generate always plans and verifies the selected state, and a failed
+  warmup retires the worker so confirmed mesh/island keys cannot leak into a
+  later run.
+- **Pose-independent mesh reuse.** The island scan and auto-support precompute
+  share one local-space native mesh entry (`localMeshKey`) and the
+  `mesh_store_transform` command derives a world-space soup from it for a new
+  pose. Re-orienting a part no longer rebuilds or re-uploads the model soup in
+  JS; it only transforms the cached local triangles natively and refreshes the
+  pose-keyed precompute. Column-map construction de-duplicates repeated
+  triangle corners before stamping clearance balls.
 - **Plan and verification caches.** The worker caches the last completed plan
   by a hash of the model mesh, pose/cavity, app/support settings, material,
   islands and canonical base support state: support collections plus
@@ -142,7 +145,9 @@ requires Tauri to produce a plan.
   with mesh, pose/cavity, grid/profile settings and support state, and its
   cache hit also overlays live interaction state. Cache entries are returned
   as clones so callers can mutate the returned plan without changing the
-  cache, and cache fields remain out of deterministic geometry comparisons.
+  cache, and cache fields remain out of deterministic geometry comparisons. A
+  repeat Generate against the same geometry/settings/support state reuses both
+  caches; changed pose, settings or support state misses and recomputes.
 - **Verification soup reuse.** Export-side support triangle soup imported by
   `sliceVerification.ts` keeps a per-verification-run cache keyed by support
   entity identity and JSON signature (including host/root dependencies). The

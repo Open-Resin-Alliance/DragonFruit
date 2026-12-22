@@ -298,7 +298,7 @@ const ensureWorker = (): Worker | null => {
             } else if (response.type === 'analysis') {
                 entry.resolve(response.result);
             } else if (response.type === 'warm-done') {
-                entry.resolve(response.plan ?? null);
+                entry.resolve();
             } else {
                 entry.resolve(response.plan);
             }
@@ -324,7 +324,6 @@ const ensureWorker = (): Worker | null => {
  * again. For tests, and for a caller that knows the cause is fixed.
  */
 export function resetAutoPlaceWorker(): void {
-    cancelQueuedSpeculativeWarm();
     workerUnusable = false;
     clearWorkerSessionCaches();
     clearVerifiedPlanCache();
@@ -434,10 +433,9 @@ export function buildAutoPlaceWorkerPayload(
     settingsOverride?: Partial<AutoSupportSettings>,
     cavityGeometry?: THREE.BufferGeometry | null,
     subVolumeBranches?: SubVolumeBranch[],
-    baseStateOverride?: SupportState,
 ): AutoPlaceWorkerPayload {
     const appSettings = getSettings();
-    const baseState = baseStateOverride ?? getSnapshot();
+    const baseState = getSnapshot();
     const raftState = getRaftStateSnapshot();
     const primaryMesh = getModelMesh(modelId);
     const encodedPrimary = encodeMeshForWorker(modelId, primaryMesh);
@@ -534,22 +532,21 @@ const requestPlan = (
 const requestWarm = (
     target: Worker,
     payload: AutoPlaceWorkerPayload,
-    plan = false,
-): Promise<AutoSupportPlan | null> => {
+): Promise<void> => {
     const requestId = requestSeq++;
-    return new Promise<AutoSupportPlan | null>((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
         const startupTimer = setTimeout(() => {
             pending.delete(requestId);
             reject(new Error('auto-support worker did not answer warmup'));
         }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS * 3);
         pending.set(requestId, {
-            resolve: (result) => resolve(result as AutoSupportPlan | null),
+            resolve: () => resolve(),
             reject,
             startupTimer,
         });
         try {
             target.postMessage(
-                { type: 'warm', requestId, payload, ...(plan ? { plan: true } : {}) },
+                { type: 'warm', requestId, payload },
                 collectPayloadTransferBuffers(payload),
             );
         } catch (error) {
@@ -560,75 +557,6 @@ const requestWarm = (
     });
 };
 
-type WarmAutoPlaceOptions = {
-    islands?: readonly DetectedIsland[];
-    subVolumeBranches?: SubVolumeBranch[];
-    settingsOverride?: Partial<AutoSupportSettings>;
-    nativePrecompute?: NativeAutoSupportPrecompute | null;
-    speculativePlan?: boolean;
-    baseStateOverride?: SupportState;
-};
-
-interface SpeculativeWarmRequest {
-    modelId: string;
-    cavityGeometry?: THREE.BufferGeometry | null;
-    options: WarmAutoPlaceOptions;
-    token: number;
-    resolve: (plan: AutoSupportPlan | null) => void;
-}
-
-let speculativeWarmToken = 0;
-let activeSpeculativeWarm: Promise<void> | null = null;
-let queuedSpeculativeWarm: SpeculativeWarmRequest | null = null;
-
-/** Real runs take priority; drop any queued speculative plan behind the active one. */
-function cancelQueuedSpeculativeWarm(): void {
-    speculativeWarmToken++;
-    const queued = queuedSpeculativeWarm;
-    queuedSpeculativeWarm = null;
-    queued?.resolve(null);
-}
-
-function scheduleSpeculativeWarm(
-    modelId: string,
-    cavityGeometry: THREE.BufferGeometry | null | undefined,
-    options: WarmAutoPlaceOptions,
-): Promise<AutoSupportPlan | null> {
-    return new Promise<AutoSupportPlan | null>((resolve) => {
-        speculativeWarmToken++;
-        const token = speculativeWarmToken;
-        if (activeSpeculativeWarm) {
-            const replaced = queuedSpeculativeWarm;
-            queuedSpeculativeWarm = { modelId, cavityGeometry, options, token, resolve };
-            replaced?.resolve(null);
-            return;
-        }
-        const start = (request: SpeculativeWarmRequest): void => {
-            const advance = (): void => {
-                const next = queuedSpeculativeWarm;
-                queuedSpeculativeWarm = null;
-                if (!next) return;
-                if (next.token === speculativeWarmToken) start(next);
-                else next.resolve(null);
-            };
-            activeSpeculativeWarm = performWarmAutoPlaceWorker(
-                request.modelId,
-                request.cavityGeometry,
-                request.options,
-            ).then((plan) => {
-                activeSpeculativeWarm = null;
-                request.resolve(request.token === speculativeWarmToken ? plan : null);
-                advance();
-            }, () => {
-                activeSpeculativeWarm = null;
-                request.resolve(null);
-                advance();
-            });
-        };
-        start({ modelId, cavityGeometry, options, token, resolve });
-    });
-}
-
 /**
  * Pre-populate the persistent worker's mesh and geometry-analysis caches
  * (BVH, pose stability, topple profile, stabilization anchors, slender
@@ -637,32 +565,17 @@ function scheduleSpeculativeWarm(
 export async function warmAutoPlaceWorker(
     modelId: string,
     cavityGeometry?: THREE.BufferGeometry | null,
-    options?: WarmAutoPlaceOptions,
-): Promise<AutoSupportPlan | null> {
-    if (options?.speculativePlan) {
-        return scheduleSpeculativeWarm(modelId, cavityGeometry, options);
-    }
-    return performWarmAutoPlaceWorker(modelId, cavityGeometry, options);
-}
-
-async function performWarmAutoPlaceWorker(
-    modelId: string,
-    cavityGeometry?: THREE.BufferGeometry | null,
-    options?: WarmAutoPlaceOptions,
-): Promise<AutoSupportPlan | null> {
+): Promise<void> {
     const target = ensureWorker();
-    if (!target) return null;
+    if (!target) return;
     try {
         const payload = buildAutoPlaceWorkerPayload(
-            options?.islands ?? [],
+            [],
             modelId,
-            options?.settingsOverride,
+            undefined,
             cavityGeometry ?? undefined,
-            options?.subVolumeBranches,
-            options?.baseStateOverride,
         );
-        if (options?.nativePrecompute) payload.nativePrecompute = options.nativePrecompute;
-        return await requestWarm(target, payload, options?.speculativePlan === true);
+        await requestWarm(target, payload);
     } catch (error) {
         // A failed warmup may have already advanced the client's confirmed
         // mesh/island keys; retire the worker so the next Generate re-seeds it
@@ -670,88 +583,6 @@ async function performWarmAutoPlaceWorker(
         clearWorkerSessionCaches();
         if (worker) dropWorker(worker);
         console.warn('[AutoSupport] worker geometry warmup skipped:', error);
-        return null;
-    }
-}
-
-function hashPreverifyKey(value: string): string {
-    let h1 = 0xdeadbeef;
-    let h2 = 0x41c6ce57;
-    for (let i = 0; i < value.length; i++) {
-        const ch = value.charCodeAt(i);
-        h1 = Math.imul(h1 ^ ch, 2654435761);
-        h2 = Math.imul(h2 ^ ch, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-}
-
-function preverificationKey(
-    plan: AutoSupportPlan,
-    modelId: string,
-    settingsOverride: Partial<AutoSupportSettings> | undefined,
-): string {
-    try {
-        return hashPreverifyKey(JSON.stringify([
-            modelId,
-            settingsOverride ?? null,
-            getActiveMaterialProfile()?.layerHeightMm ?? null,
-            activeRasterGrid() ?? null,
-            plan.support,
-            getSettings(),
-            getRaftStateSnapshot(),
-            resolvedSizingBandsForRun(),
-        ]));
-    } catch {
-        return '';
-    }
-}
-
-let activePreverification: {
-    key: string;
-    promise: Promise<void>;
-} | null = null;
-
-/**
- * Run slice verification for a speculatively warmed plan while the panel is
- * idle. The normal Generate path awaits an in-flight matching preverification
- * and then hits `verifiedPlanCache`, so a warm click skips both planning and
- * verification. Failures are ignored; Generate will verify normally.
- */
-export async function preverifyAutoPlacePlan(
-    plan: AutoSupportPlan,
-    modelId: string,
-    settingsOverride?: Partial<AutoSupportSettings>,
-): Promise<void> {
-    const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
-    if (!verifyMesh) return;
-    const key = preverificationKey(plan, modelId, settingsOverride);
-    if (!key) return;
-    if (activePreverification?.key === key) {
-        await activePreverification.promise;
-        return;
-    }
-    const promise = (async () => {
-        try {
-            const rasterGrid = activeRasterGrid();
-            await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
-                layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
-                ...(rasterGrid ? { rasterGrid } : {}),
-                ...(settingsOverride ? { settingsOverride } : {}),
-            });
-            consumeSliceVerificationBreakdown();
-            console.log('[AutoSupport] Warmed plan pre-verified in background; Generate can reuse it.');
-        } catch (error) {
-            console.warn('[AutoSupport] Idle slice preverification skipped:', error);
-        }
-    })();
-    const entry = { key, promise };
-    activePreverification = entry;
-    try {
-        await promise;
-    } finally {
-        if (activePreverification === entry) activePreverification = null;
     }
 }
 
@@ -877,15 +708,6 @@ async function verifyPlanBeforeCommit(
         return withSliceVerificationReport(plan, UNVERIFIED_SLICE_SUMMARY);
     }
     try {
-        if (activePreverification?.key === preverificationKey(plan, modelId, settingsOverride)) {
-            const pre = activePreverification.promise;
-            if (token) {
-                await raceWithCancel(pre, token);
-            } else {
-                await pre;
-            }
-            if (token?.cancelled) return plan;
-        }
         const rasterGrid = activeRasterGrid();
         const verification = verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
             layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
@@ -984,7 +806,6 @@ export async function runAutoPlaceInWorker(
     beforeOverride?: SupportState,
     subVolumeBranches?: SubVolumeBranch[],
 ): Promise<AutoPlaceResult> {
-    cancelQueuedSpeculativeWarm();
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
     const plannedCollections = getSupportCollectionsSnapshot();

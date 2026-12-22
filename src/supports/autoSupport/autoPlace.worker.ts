@@ -64,12 +64,8 @@ self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     let out: AutoPlaceWorkerResponse;
     try {
         if (msg.type === 'warm') {
-            const plan = runAutoPlaceWarmRequest(msg.payload, msg.plan === true);
-            out = {
-                type: 'warm-done',
-                requestId: msg.requestId,
-                ...(plan !== undefined ? { plan } : {}),
-            };
+            runAutoPlaceWarmRequest(msg.payload);
+            out = { type: 'warm-done', requestId: msg.requestId };
         } else {
             out = msg.type === 'run'
                 ? {

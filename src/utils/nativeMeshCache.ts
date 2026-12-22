@@ -15,10 +15,12 @@ import {
 import type { TauriCoreModule } from './tauriMeshBridge';
 import {
     buildWorldMeshTriangleSoup,
+    localMeshKey,
     triangleSoupBounds,
     worldMeshKey,
     type TriangleSoupBounds,
 } from './modelTriangleSoup';
+import { expandGeometryToTriangleSoup } from './tauriMeshBridge';
 
 const idsByKey = new Map<string, string>();
 const worldBoundsByKey = new Map<string, TriangleSoupBounds>();
@@ -128,9 +130,37 @@ export interface CachedWorldMesh {
 }
 
 /**
+ * Resolve (and upload if needed) a model's local-space soup. Reuses the same
+ * cached id across the island scan and auto-support precompute, so pose
+ * changes never re-upload the model.
+ */
+export async function ensureCachedLocalMesh(
+    core: TauriCoreModule,
+    modelId: string,
+    mesh: THREE.Mesh,
+    bucket: NativeMeshUsageBucket,
+): Promise<string> {
+    const key = localMeshKey(modelId, mesh.geometry);
+    return ensureCachedNativeMesh(
+        core,
+        key,
+        () => expandGeometryToTriangleSoup(mesh.geometry),
+        bucket,
+    );
+}
+
+interface TransformedWorldMesh {
+    meshId: string;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+}
+
+/**
  * Resolve (and upload if needed) a model's world-space soup and its bounds.
- * Reuses the same cached id across slice verification and auto-support
- * precompute for an unchanged model/pose.
+ * The local soup is uploaded once (shared with the island scan); every pose is
+ * a cheap native transform instead of a fresh JS soup build and IPC upload.
  */
 export async function ensureCachedWorldMesh(
     core: TauriCoreModule,
@@ -139,22 +169,43 @@ export async function ensureCachedWorldMesh(
     bucket: NativeMeshUsageBucket,
 ): Promise<CachedWorldMesh> {
     const key = worldMeshKey(modelId, mesh);
+    const cachedId = idsByKey.get(key);
     let bounds = worldBoundsByKey.get(key);
-    const meshId = await ensureCachedNativeMesh(core, key, () => {
-        const soup = buildWorldMeshTriangleSoup(mesh);
-        if (!bounds) {
-            bounds = triangleSoupBounds(soup);
-            worldBoundsByKey.set(key, bounds);
-        }
-        return soup;
-    }, bucket);
-    if (!bounds) {
-        // The id was cached but its bounds were dropped with a store retry.
-        const soup = buildWorldMeshTriangleSoup(mesh);
-        bounds = triangleSoupBounds(soup);
-        worldBoundsByKey.set(key, bounds);
+    if (cachedId !== undefined && bounds) {
+        recordNativeMeshUsage(bucket, 'reuse');
+        return { meshId: cachedId, bounds };
     }
-    return { meshId, bounds };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const localKey = localMeshKey(modelId, mesh.geometry);
+        const localId = await ensureCachedLocalMesh(core, modelId, mesh, bucket);
+        try {
+            const transformed = await core.invoke<TransformedWorldMesh>('mesh_store_transform', {
+                meshId: localId,
+                matrix: Array.from(mesh.matrixWorld.elements),
+            });
+            bounds = {
+                minX: transformed.minX,
+                maxX: transformed.maxX,
+                minY: transformed.minY,
+                maxY: transformed.maxY,
+            };
+            idsByKey.set(key, transformed.meshId);
+            worldBoundsByKey.set(key, bounds);
+            return { meshId: transformed.meshId, bounds };
+        } catch (error) {
+            const storeError = asNativeMeshStoreError(error);
+            if (
+                attempt === 0
+                && storeError
+                && (storeError.code === 'expired' || storeError.code === 'unknown')
+            ) {
+                invalidateCachedNativeMesh(localKey, localId);
+                continue;
+            }
+            throw error;
+        }
+    }
+    throw new Error(`native local mesh transform failed for ${key}`);
 }
 
 /** Run a native verification pass against a cached model soup. */

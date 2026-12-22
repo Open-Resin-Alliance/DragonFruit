@@ -5,7 +5,7 @@
 //! the persistent native mesh soup: column-clearance maps and a world-space
 //! signed-distance grid that matches the JS SDF cell quantization.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use bytemuck::cast_slice;
@@ -126,12 +126,18 @@ pub fn build_column_clearance_map(
     let r2 = radius * radius;
     let rc = (radius / cell).ceil() as i32;
     let cells = w * h;
-    let stamp_vertex = |lowest: &mut [f32], chunk: &[f32]| {
+    let stamp_vertex = |lowest: &mut [f32], chunk: &[f32], seen: &mut HashSet<[u32; 3]>| {
         for vertex in chunk.chunks_exact(3) {
             let vx = vertex[0];
             let vy = vertex[1];
             let vz = vertex[2];
             if !vx.is_finite() || !vy.is_finite() || !vz.is_finite() {
+                continue;
+            }
+            // Triangle soups repeat shared corners once per incident face;
+            // stamping each corner once keeps the same lowest-Z envelope at a
+            // fraction of the write traffic.
+            if !seen.insert([vx.to_bits(), vy.to_bits(), vz.to_bits()]) {
                 continue;
             }
             let ix = ((vx - ox) / cell).floor() as i32;
@@ -172,26 +178,29 @@ pub fn build_column_clearance_map(
         let chunk_len = chunk_vertices * 3;
         soup.par_chunks(chunk_len)
             .fold(
-                || vec![f32::INFINITY; cells],
-                |mut local, chunk| {
-                    stamp_vertex(&mut local, chunk);
-                    local
+                || (vec![f32::INFINITY; cells], HashSet::<[u32; 3]>::new()),
+                |(mut local, mut seen), chunk| {
+                    stamp_vertex(&mut local, chunk, &mut seen);
+                    (local, seen)
                 },
             )
             .reduce(
-                || vec![f32::INFINITY; cells],
-                |mut acc, part| {
+                || (vec![f32::INFINITY; cells], HashSet::<[u32; 3]>::new()),
+                |(mut acc, mut seen_acc), (part, seen_part)| {
                     for (dst, src) in acc.iter_mut().zip(part.iter()) {
                         if *src < *dst {
                             *dst = *src;
                         }
                     }
-                    acc
+                    seen_acc.extend(seen_part);
+                    (acc, seen_acc)
                 },
             )
+            .0
     } else {
         let mut lowest = vec![f32::INFINITY; cells];
-        stamp_vertex(&mut lowest, soup);
+        let mut seen = HashSet::<[u32; 3]>::new();
+        stamp_vertex(&mut lowest, soup, &mut seen);
         lowest
     };
 

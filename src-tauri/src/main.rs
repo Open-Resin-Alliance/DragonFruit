@@ -4386,6 +4386,7 @@ fn main() {
             mesh_repair::mesh_organic_cut_session_membrane_preview,
             mesh_repair::mesh_organic_cut_session_plane_tenon_preview,
             mesh_store_ipc::mesh_store_put,
+            mesh_store_ipc::mesh_store_transform,
             mesh_store_ipc::mesh_store_begin,
             mesh_store_ipc::mesh_store_append,
             mesh_store_ipc::mesh_store_finish,

@@ -551,6 +551,9 @@ test('cancelling during final slice verification prevents a late commit', async 
                 invoke: async (cmd: string) => {
                     if (cmd === 'mesh_store_open_client') return 0;
                     if (cmd === 'mesh_store_put') return `mesh-${Math.random()}`;
+                    if (cmd === 'mesh_store_transform') {
+                        return { meshId: `mesh-${Math.random()}`, minX: -100, maxX: 100, minY: -100, maxY: 100 };
+                    }
                     if (cmd === 'mesh_store_drop') return null;
                     if (cmd === 'verify_supports_slice_islands_reusable') {
                         resolveVerifyStarted?.();

@@ -319,6 +319,13 @@ function installVerifyScanner(responses: Array<() => unknown>): {
             invoke: async (cmd: string) => {
                 if (cmd === 'mesh_store_open_client') return 0;
                 if (cmd === 'mesh_store_put') return `mesh-${++meshSeq}`;
+                if (cmd === 'mesh_store_transform') return {
+                    meshId: `mesh-${++meshSeq}`,
+                    minX: -100,
+                    maxX: 100,
+                    minY: -100,
+                    maxY: 100,
+                };
                 if (cmd === 'mesh_store_drop') return null;
                 if (cmd === 'verify_supports_slice_islands_reusable') {
                     const respond = responses[verifyCalls] ?? responses[responses.length - 1];

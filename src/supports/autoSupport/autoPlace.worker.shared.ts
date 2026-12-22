@@ -143,14 +143,14 @@ export type AutoPlaceWorkerPayload = {
 export type AutoPlaceWorkerRequest =
     | { type: 'run'; requestId: number; payload: AutoPlaceWorkerPayload }
     | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload }
-    | { type: 'warm'; requestId: number; payload: AutoPlaceWorkerPayload; plan?: boolean };
+    | { type: 'warm'; requestId: number; payload: AutoPlaceWorkerPayload };
 
 export type AutoPlaceWorkerResponse =
     | { type: 'started'; requestId: number }
     | { type: 'progress'; requestId: number; progress: AutoPlaceProgress }
     | { type: 'result'; requestId: number; plan: AutoSupportPlan | null }
     | { type: 'analysis'; requestId: number; result: SupportAnalysisResult }
-    | { type: 'warm-done'; requestId: number; plan?: AutoSupportPlan | null }
+    | { type: 'warm-done'; requestId: number }
     | { type: 'error'; requestId: number; error: string; stack?: string };
 
 export function serializeIsland(island: DetectedIsland): SerializedIsland {
@@ -606,18 +606,10 @@ export function runAutoPlaceRequest(
 
 
 /** Seed the mesh and pre-populate its geometry analysis caches. */
-export function runAutoPlaceWarmRequest(
-    payload: AutoPlaceWorkerPayload,
-    plan = false,
-): AutoSupportPlan | null | undefined {
+export function runAutoPlaceWarmRequest(payload: AutoPlaceWorkerPayload): void {
     const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload, { requireBvh: true });
-    if (!mesh) return undefined;
+    if (!mesh) return;
     warmAutoSupportPlannerForMesh(mesh, cavityMesh, payload.modelId, payload.layerHeightMm);
-    if (!plan) return undefined;
-    // Speculative full plan on the warm cached mesh. Stored in `lastPlans`
-    // so the next matching Generate request returns it from the cache; it is
-    // also returned so the client can pre-verify it while idle.
-    return runAutoPlaceRequest(payload);
 }
 
 /** Seed this thread, then run the frame/printability/topple pass. */

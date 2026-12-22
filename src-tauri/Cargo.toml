@@ -153,6 +153,9 @@ opt-level = 3
 [profile.dev.package.dragonfruit-mesh-core]
 opt-level = 3
 
+[profile.dev.package.dragonfruit-auto-support]
+opt-level = 3
+
 [profile.dev.package.dragonfruit-slicing-engine]
 opt-level = 3
 

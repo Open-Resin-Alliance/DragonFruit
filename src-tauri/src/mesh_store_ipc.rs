@@ -2,6 +2,8 @@
 //! back, drop ids, open a client, and the counters. The store itself is `mesh_store.rs`;
 //! `docs/dev/native-mesh-store.md` has the contract.
 
+use bytemuck::cast_slice;
+use serde::Serialize;
 use tauri::ipc::{InvokeBody, Response};
 
 use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats};
@@ -97,6 +99,78 @@ pub async fn mesh_store_read(mesh_id: String, release: Option<bool>) -> Result<R
 }
 
 /// Drops these ids and returns how many were still there.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformedWorldMesh {
+    pub mesh_id: String,
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+/// Derive a world-space triangle soup from a stored local-space soup and a
+/// column-major affine matrix, storing it under a new id. The island scan,
+/// auto-support precompute and verification can then share one cached local
+/// upload across pose changes.
+#[tauri::command]
+pub async fn mesh_store_transform(
+    mesh_id: String,
+    matrix: Vec<f64>,
+) -> Result<TransformedWorldMesh, String> {
+    if matrix.len() != 16 {
+        return Err(format!(
+            "mesh_store_transform expects 16 matrix values, got {}",
+            matrix.len()
+        ));
+    }
+    let store = mesh_store::global();
+    let entry = store.get(&mesh_id)?;
+    let bytes = entry
+        .soup_bytes()
+        .ok_or_else(|| format!("mesh_store_transform: '{mesh_id}' is not a triangle soup"))?;
+    if bytes.len() % 36 != 0 {
+        return Err(format!(
+            "mesh_store_transform: {} bytes is not a triangle soup",
+            bytes.len()
+        ));
+    }
+    let src: Vec<f32> = bytes
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    let m = |i: usize| matrix[i] as f32;
+    let mut out = Vec::with_capacity(src.len());
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for vertex in src.chunks_exact(3) {
+        let x = vertex[0];
+        let y = vertex[1];
+        let z = vertex[2];
+        let wx = m(0) * x + m(4) * y + m(8) * z + m(12);
+        let wy = m(1) * x + m(5) * y + m(9) * z + m(13);
+        let wz = m(2) * x + m(6) * y + m(10) * z + m(14);
+        out.push(wx);
+        out.push(wy);
+        out.push(wz);
+        if wx < min_x { min_x = wx; }
+        if wx > max_x { max_x = wx; }
+        if wy < min_y { min_y = wy; }
+        if wy > max_y { max_y = wy; }
+    }
+    let owner = store.owner_of(&mesh_id)?;
+    let world_id = store.put(owner, Entry::Soup(cast_slice(&out).to_vec()));
+    Ok(TransformedWorldMesh {
+        mesh_id: world_id,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+    })
+}
+
 #[tauri::command]
 pub async fn mesh_store_drop(mesh_ids: Vec<String>) -> Result<usize, String> {
     Ok(mesh_store::global().drop_ids(&mesh_ids))

@@ -25,14 +25,14 @@ import {
   getAutoSupportPresetsSnapshot,
   subscribeToAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
-import { cloneSupportState, cloneSupportStateWithoutModelSupports, getSnapshot, getSupportCollectionsSnapshot, removeSupportEntitiesForModel, setSnapshot, type SupportCollections } from '@/supports/state';
+import { cloneSupportState, getSnapshot, getSupportCollectionsSnapshot, removeSupportEntitiesForModel, setSnapshot, type SupportCollections } from '@/supports/state';
 import { SUPPORT_STATE_TYPES, type SupportCollectionKey } from '@/supports/supportTypeRegistry';
 import type { SupportState } from '@/supports/types';
 import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
 import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
 import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
-import { cancelAutoSupportRun as cancelWorkerAutoSupportRun, preverifyAutoPlacePlan, warmAutoPlaceWorker } from '@/supports/autoSupport/autoPlaceWorkerClient';
+import { cancelAutoSupportRun as cancelWorkerAutoSupportRun, warmAutoPlaceWorker } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import {
   autoSupportNativePrecomputeOptions,
   prepareNativeAutoSupportPrecompute,
@@ -359,90 +359,6 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       window.clearTimeout(id);
     };
   }, [activeModelId, hasGeometry]);
-  // Once the island scan is available, speculatively warm the full plan in
-  // the persistent worker (using the same payload key Generate will build).
-  // The idle work turns the first click after a settled scan into a cache hit;
-  // if settings change before Generate, the geometry analysis caches still help.
-  React.useEffect(() => {
-    if (!activeModelId || !hasGeometry || !isTauriRuntime()) return;
-    if (islands.scanning || getAutoSupportBusy()) return;
-    const list = islands.structuralIslands ?? islands.filteredIslands;
-    if (list.length === 0 && (islands.subVolumeBranches?.length ?? 0) === 0) return;
-    // Generate on a model with supports asks Add/Replace. Warm the Replace
-    // path against the state the store will have after removal; the plan cache
-    // key then matches that click without touching the live store.
-    const baseSnapshot = getSnapshot();
-    const hasExistingSupports = modelHasExistingSupports(baseSnapshot, activeModelId);
-    const baseStateOverride = hasExistingSupports
-      ? cloneSupportStateWithoutModelSupports(baseSnapshot, [activeModelId])
-      : undefined;
-    let cancelled = false;
-    let cancelPreverifyIdle: (() => void) | null = null;
-    const warmPlan = () => {
-      if (cancelled || getAutoSupportBusy()) return;
-      const mesh = getModelMesh(activeModelId);
-      if (!mesh) return;
-      void prepareNativeAutoSupportPrecompute(
-        activeModelId,
-        mesh,
-        autoSupportNativePrecomputeOptions(),
-      ).then(async (precompute) => {
-        if (cancelled || getAutoSupportBusy()) return;
-        const settingsOverride = withAvailableStructureStyle(getSettings().autoSupport);
-        const plan = await warmAutoPlaceWorker(activeModelId, getCavityGeometry?.(activeModelId) ?? null, {
-          islands: list,
-          subVolumeBranches: islands.subVolumeBranches,
-          settingsOverride,
-          nativePrecompute: precompute,
-          speculativePlan: true,
-          baseStateOverride,
-        });
-        if (!plan || cancelled || getAutoSupportBusy()) return;
-        cancelPreverifyIdle?.();
-        const startPreverify = () => {
-          cancelPreverifyIdle = null;
-          if (cancelled || getAutoSupportBusy()) return;
-          void preverifyAutoPlacePlan(plan, activeModelId, settingsOverride).catch(() => undefined);
-        };
-        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-          const preverifyId = window.requestIdleCallback(startPreverify, { timeout: 1500 });
-          cancelPreverifyIdle = () => {
-            window.cancelIdleCallback(preverifyId);
-            cancelPreverifyIdle = null;
-          };
-        } else {
-          const preverifyId = window.setTimeout(startPreverify, 0);
-          cancelPreverifyIdle = () => {
-            window.clearTimeout(preverifyId);
-            cancelPreverifyIdle = null;
-          };
-        }
-      }).catch(() => undefined);
-    };
-    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(warmPlan, { timeout: 500 });
-      return () => {
-        cancelled = true;
-        cancelPreverifyIdle?.();
-        window.cancelIdleCallback(id);
-      };
-    }
-    const id = window.setTimeout(warmPlan, 0);
-    return () => {
-      cancelled = true;
-      cancelPreverifyIdle?.();
-      window.clearTimeout(id);
-    };
-  }, [
-    activeModelId,
-    hasGeometry,
-    supportSettings,
-    islands.scanning,
-    islands.structuralIslands,
-    islands.filteredIslands,
-    islands.subVolumeBranches,
-    getCavityGeometry,
-  ]);
 
   const islandsRef = React.useRef(islands);
   React.useLayoutEffect(() => {
