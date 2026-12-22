@@ -38,7 +38,6 @@
 
 import type { Vec3 } from '../types';
 import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
-import { solveEscapeJointNative } from './nativeEscapeJoint';
 
 export interface EscapeJointSearchOptions {
     /** Shaft keep-out radius: shaft radius + the global collision standoff. */
@@ -132,8 +131,6 @@ export function findEscapeJoint(
     rootTopZ: number,
     opts: EscapeJointSearchOptions,
 ): EscapeJointSearchResult {
-    const nativeResult = solveEscapeJointNative(sdf, socketPos, rootTopZ, opts);
-    if (nativeResult) return nativeResult;
     let probes = 0;
 
     /** Is the column from this point down to the root clear? */

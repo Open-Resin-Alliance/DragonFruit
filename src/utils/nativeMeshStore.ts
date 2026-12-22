@@ -93,28 +93,9 @@ export function putNativeMesh(
  * Puts a triangle soup (nine floats per triangle) into the store and returns its id, for a
  * caller that has to change the positions first, such as scaling them to printed size.
  */
-const LARGE_SOUP_UPLOAD_THRESHOLD_BYTES = 1024 * 1024;
-const SOUP_UPLOAD_CHUNK_BYTES = 512 * 1024;
-
 export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): Promise<string> {
-  const bytes = new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength);
-  if (bytes.byteLength > LARGE_SOUP_UPLOAD_THRESHOLD_BYTES) {
-    // A single multi-megabyte fetch to the Tauri IPC custom protocol can fail
-    // in WebView2 and permanently demote every later invoke to the JSON
-    // postMessage fallback. Chunking keeps each request small enough for the
-    // fast protocol path; a mid-upload failure drops the partial entry.
-    const upload = await beginNativeUpload(core, bytes.byteLength);
-    try {
-      for (let offset = 0; offset < bytes.byteLength; offset += SOUP_UPLOAD_CHUNK_BYTES) {
-        await upload.append(bytes.subarray(offset, Math.min(bytes.byteLength, offset + SOUP_UPLOAD_CHUNK_BYTES)));
-      }
-      return (await upload.finish()).meshId;
-    } catch (error) {
-      await dropNativeMeshes(core, [upload.meshId]).catch(() => undefined);
-      throw error;
-    }
-  }
   const client = await openNativeMeshClient(core);
+  const bytes = new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength);
   return core.invoke<string>('mesh_store_put', bytes, {
     headers: {
       'Content-Type': 'application/octet-stream',

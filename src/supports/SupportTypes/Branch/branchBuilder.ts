@@ -6,7 +6,10 @@ import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone/cont
 import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/contactDiskUtils';
 // Direct, not through the barrel: the barrel re-exports renderers and their
 // React hooks, which a server route cannot import.
-import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
+import {
+    recomputeContactConeWithStatus,
+    type RecomputeContactConeWithStatusResult,
+} from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { getSettings } from '../../Settings/state';
 import type { SupportSettings } from '../../Settings/types';
@@ -19,8 +22,12 @@ import {
     resolveConeAxisPolicy,
 } from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
-import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
-import { isContactConeFrustumClearOnMesh } from '../../PlacementLogic/contactConeInvariant';
+import { isCollisionFrustumBlocked, getOrCreateCollisionSdf, type ContactConeSdf } from '../../PlacementLogic/CollisionAvoidance';
+import {
+    contactConeSweepOf,
+    isContactConeFrustumClearOnMesh,
+    isTipWindowAxisClear,
+} from '../../PlacementLogic/contactConeInvariant';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 
 const BRANCH_CONE_COLLISION_SAFETY_MM = 0.3;
@@ -65,13 +72,24 @@ function getConeStartPosition(cone: ContactCone): Vec3 {
     };
 }
 
-function isConePlacementClear(cone: ContactCone, mesh?: THREE.Mesh): boolean {
+function isConePlacementClear(
+    cone: ContactCone,
+    mesh?: THREE.Mesh,
+    precomputedSdf?: ContactConeSdf | null,
+    exactConeBlocked?: boolean,
+): boolean {
     if (!mesh) return true;
+    if (exactConeBlocked === true && precomputedSdf) {
+        return false;
+    }
+    if (exactConeBlocked === false && precomputedSdf) {
+        return isTipWindowAxisClear(precomputedSdf, contactConeSweepOf(cone));
+    }
 
     // With an SDF, the tangent-aware exact frustum gate: the padded quantized
     // frustum below reads the cone's own attachment surface as a collision,
     // so on a BVH mesh it refused every placement.
-    const exact = isContactConeFrustumClearOnMesh(cone, mesh);
+    const exact = isContactConeFrustumClearOnMesh(cone, mesh, undefined, precomputedSdf);
     if (exact !== null) return exact;
 
     const coneStart = getConeStartPosition(cone);
@@ -81,7 +99,7 @@ function isConePlacementClear(cone: ContactCone, mesh?: THREE.Mesh): boolean {
     return !isCollisionFrustumBlocked(coneStart, socketPos, contactRadius, bodyRadius, mesh);
 }
 
-function buildAuthoredBranchCone(
+function buildAuthoredBranchConeWithStatus(
     tipPos: Vec3,
     tipNormal: Vec3,
     effectiveConeAxis: Vec3,
@@ -89,8 +107,9 @@ function buildAuthoredBranchCone(
     socketTarget: Vec3,
     mesh?: THREE.Mesh,
     edgeSafeguards = false,
-): ContactCone {
-    return recomputeContactConeForMovedDisk(
+    skipCache = false,
+): RecomputeContactConeWithStatusResult {
+    return recomputeContactConeWithStatus(
         {
             id: 'preview-branch-cone',
             pos: tipPos,
@@ -102,7 +121,7 @@ function buildAuthoredBranchCone(
         tipNormal,
         socketTarget,
         mesh,
-        { edgeSafeguards },
+        { edgeSafeguards, skipCache },
     );
 }
 
@@ -132,13 +151,23 @@ function scoreBranchConeCandidate(args: {
     nominalLengthMm: number;
 }): number {
     const { socketPos, desiredSocket, cone, surfaceNormal, desiredDirection, nominalLengthMm } = args;
-    const axis = normalizeVectorOrFallback(
-        new THREE.Vector3(cone.normal.x, cone.normal.y, cone.normal.z),
-        surfaceNormal,
-    );
+    const lenSq = cone.normal.x * cone.normal.x + cone.normal.y * cone.normal.y + cone.normal.z * cone.normal.z;
+    let ax: number, ay: number, az: number;
+    if (lenSq > 0.000001) {
+        const inv = 1 / Math.sqrt(lenSq);
+        ax = cone.normal.x * inv;
+        ay = cone.normal.y * inv;
+        az = cone.normal.z * inv;
+    } else {
+        ax = surfaceNormal.x;
+        ay = surfaceNormal.y;
+        az = surfaceNormal.z;
+    }
 
-    const surfaceAlignmentPenalty = (1 - Math.max(-1, Math.min(1, axis.dot(surfaceNormal)))) * 6.75;
-    const desiredDirectionPenalty = (1 - Math.max(-1, Math.min(1, axis.dot(desiredDirection)))) * 0.35;
+    const dotSurface = ax * surfaceNormal.x + ay * surfaceNormal.y + az * surfaceNormal.z;
+    const dotDesired = ax * desiredDirection.x + ay * desiredDirection.y + az * desiredDirection.z;
+    const surfaceAlignmentPenalty = (1 - Math.max(-1, Math.min(1, dotSurface))) * 6.75;
+    const desiredDirectionPenalty = (1 - Math.max(-1, Math.min(1, dotDesired))) * 0.35;
     const socketDistancePenalty = socketPos.distanceTo(desiredSocket) * 0.95;
     const extraLengthMm = Math.max(0, cone.profile.lengthMm - nominalLengthMm);
     const extraLengthPenalty = extraLengthMm * 5.5 + extraLengthMm * extraLengthMm * 1.6;
@@ -146,11 +175,67 @@ function scoreBranchConeCandidate(args: {
     return surfaceAlignmentPenalty + desiredDirectionPenalty + socketDistancePenalty + extraLengthPenalty;
 }
 
-interface BranchConePlacementResult {
+export interface BranchConePlacementResult {
     cone: ContactCone;
     socketPos: Vec3;
     rerouted: boolean;
     blocked: boolean;
+}
+
+/** Resolve branch contact-cone placement once so fan host loops can reuse it across candidate hosts. */
+export function resolveBranchConePlacement(args: {
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    mesh?: THREE.Mesh;
+    shaftDiameterMm?: number;
+    tipContactDiameterMm?: number;
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
+    settings?: SupportSettings;
+    tipProfile?: SupportTipProfile;
+    manual?: boolean;
+}): BranchConePlacementResult {
+    const settings = args.settings ?? getSettings();
+    const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
+    const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
+    const { coneAxis } = resolveConeAxisPolicy({
+        surfaceNormal: args.tipNormal,
+        coneAngleMode,
+        adaptiveConeAngleOffsetDeg,
+    });
+    const effectiveConeAxis = coneAxis ?? args.tipNormal;
+    const rawTipProfile: SupportTipProfile = args.tipProfile ?? {
+        type: 'disk',
+        contactDiameterMm: args.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
+        bodyDiameterMm: settings.tip.bodyDiameterMm,
+        lengthMm: args.tipLengthMm ?? settings.tip.lengthMm,
+        penetrationMm: args.tipPenetrationMm ?? settings.tip.penetrationMm,
+        diskThicknessMm: 0.1,
+        maxStandoffMm: 1.5,
+        standoffAngleThreshold: Math.PI / 4,
+    };
+    const rawShaftDiameter = args.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(rawTipProfile.contactDiameterMm, rawShaftDiameter);
+    const tipProfile: SupportTipProfile = {
+        ...rawTipProfile,
+        bodyDiameterMm: Math.max(
+            rawTipProfile.contactDiameterMm,
+            Math.min(rawTipProfile.bodyDiameterMm, shaftDiameter),
+        ),
+    };
+    const isManual = args.manual ?? (args.tipContactDiameterMm === undefined);
+    perfMark('branch:cone-search');
+    const result = findBestBranchConePlacement({
+        tipPos: args.tipPos,
+        tipNormal: args.tipNormal,
+        effectiveConeAxis,
+        tipProfile,
+        mesh: args.mesh,
+        edgeSafeguards: Boolean(args.mesh && isManual),
+        manual: isManual,
+    });
+    perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
+    return result;
 }
 
 const BRANCH_CONE_CACHE_MAX_ENTRIES = 4096;
@@ -272,9 +357,10 @@ function findBestBranchConePlacement(args: {
         effectiveConeAxis,
         tipProfile,
     );
-    const directCone = buildAuthoredBranchCone(
+    const directRes = buildAuthoredBranchConeWithStatus(
         tipPos, tipNormal, effectiveConeAxis, tipProfile, nominalSocketTarget, mesh, edgeSafeguards,
     );
+    const directCone = directRes.cone;
     const directSocketPos = getFinalSocketPosition(directCone);
 
     const surfaceNormal = normalizeVectorOrFallback(
@@ -295,7 +381,9 @@ function findBestBranchConePlacement(args: {
     const branchTangentComponent = new THREE.Vector3();
     const branchAxis = new THREE.Vector3();
     const branchCandidateSocket = new THREE.Vector3();
-    const branchScoreSocket = new THREE.Vector3();
+    const branchDirectScoreSocket = new THREE.Vector3();
+    const scratchAxisVec = { x: 0, y: 0, z: 0 };
+    const scratchSocketVec = { x: 0, y: 0, z: 0 };
     const tangentForward = desiredDirection.clone().sub(
         surfaceNormal.clone().multiplyScalar(desiredDirection.dot(surfaceNormal)),
     );
@@ -337,12 +425,13 @@ function findBestBranchConePlacement(args: {
         if (!best.preferred || candidate.score < best.preferred.score) best.preferred = candidate;
     };
 
-    if (!mesh || isConePlacementClear(directCone, mesh)) {
+    const coneSdf = mesh ? getOrCreateCollisionSdf(mesh) : null;
+    if (!mesh || isConePlacementClear(directCone, mesh, coneSdf, directRes.exactConeBlocked)) {
         consider({
             cone: directCone,
             socketPos: directSocketPos,
             score: scoreBranchConeCandidate({
-                socketPos: branchScoreSocket.set(directSocketPos.x, directSocketPos.y, directSocketPos.z),
+                socketPos: branchDirectScoreSocket.set(directSocketPos.x, directSocketPos.y, directSocketPos.z),
                 desiredSocket,
                 cone: directCone,
                 surfaceNormal,
@@ -419,12 +508,21 @@ function findBestBranchConePlacement(args: {
                     + preExtraLengthMm * 5.5
                     + preExtraLengthMm * preExtraLengthMm * 1.6;
 
+                scratchAxisVec.x = branchAxis.x;
+                scratchAxisVec.y = branchAxis.y;
+                scratchAxisVec.z = branchAxis.z;
                 const candidateExceedsPreferredLean = lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
-                    || (!manual && isRenderedConeSideWall({ x: branchAxis.x, y: branchAxis.y, z: branchAxis.z }));
+                    || (!manual && isRenderedConeSideWall(scratchAxisVec));
                 if (
                     best.preferred !== null
                     && (candidateExceedsPreferredLean || candidateScore >= best.preferred.score - 1e-9)
                 ) {
+                    continue;
+                }
+                if (!manual && !edgeSafeguards && lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG) {
+                    // Without edgeSafeguards socketPos matches candidateSocket, so
+                    // isPreferredCandidate rejects (>75°); auto-mode treats !best.preferred
+                    // as blocked anyway.
                     continue;
                 }
                 if (
@@ -436,17 +534,22 @@ function findBestBranchConePlacement(args: {
                     continue;
                 }
 
-                const candidateCone = buildAuthoredBranchCone(
+                scratchSocketVec.x = candidateSocket.x;
+                scratchSocketVec.y = candidateSocket.y;
+                scratchSocketVec.z = candidateSocket.z;
+                const candidateRes = buildAuthoredBranchConeWithStatus(
                     tipPos,
                     tipNormal,
                     effectiveConeAxis,
                     tipProfile,
-                    { x: candidateSocket.x, y: candidateSocket.y, z: candidateSocket.z },
+                    scratchSocketVec,
                     mesh,
                     edgeSafeguards,
+                    !edgeSafeguards && coneSdf !== null,
                 );
+                const candidateCone = candidateRes.cone;
 
-                if (!isConePlacementClear(candidateCone, mesh)) {
+                if (!isConePlacementClear(candidateCone, mesh, coneSdf, candidateRes.exactConeBlocked)) {
                     continue;
                 }
 
@@ -464,6 +567,17 @@ function findBestBranchConePlacement(args: {
                     socketPos: getFinalSocketPosition(candidateCone),
                     score,
                 });
+                if (best.preferred !== null && best.preferred.score <= 1e-9) {
+                    return storeAndReturn({
+                        cone: best.preferred.cone,
+                        socketPos: best.preferred.socketPos,
+                        rerouted:
+                            Math.abs(best.preferred.socketPos.x - directSocketPos.x) > 0.0001
+                            || Math.abs(best.preferred.socketPos.y - directSocketPos.y) > 0.0001
+                            || Math.abs(best.preferred.socketPos.z - directSocketPos.z) > 0.0001,
+                        blocked: false,
+                    });
+                }
             }
         }
     }
@@ -538,6 +652,10 @@ export interface BranchBuildInput {
      *  `tipContactDiameterMm`), cones exceeding 75° lean or lifting above their
      *  tip are hard-rejected; when true, manual placement remains unblocked. */
     manual?: boolean;
+    /** Optional caller-resolved cone placement (e.g. hoisted across fan candidate hosts). */
+    precomputedConePlacement?: BranchConePlacementResult;
+    /** Optional caller-encoded settings hex matching the effective branch sizing overrides. */
+    settingsCodeHex?: string;
 }
 
 export interface BranchBuildResult {
@@ -556,57 +674,63 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
     const { tipPos, tipNormal, modelId, parentKnot, mesh } = input;
 
     const settings = input.settings ?? getSettings();
-    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
-        shaftDiameterMm: input.shaftDiameterMm,
-        tipContactDiameterMm: input.tipContactDiameterMm,
-        tipLengthMm: input.tipLengthMm,
-        tipPenetrationMm: input.tipPenetrationMm,
-        rootsDiameterMm: input.rootsDiameterMm,
-    }));
-    const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
-    const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
-
-    const { coneAxis } = resolveConeAxisPolicy({
-        surfaceNormal: tipNormal,
-        coneAngleMode,
-        adaptiveConeAngleOffsetDeg,
-    });
-
-    const effectiveConeAxis = coneAxis ?? tipNormal;
-    const rawTipProfile: SupportTipProfile = input.tipProfile ?? {
-        type: 'disk',
-        contactDiameterMm: input.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
-        bodyDiameterMm: settings.tip.bodyDiameterMm,
-        lengthMm: input.tipLengthMm ?? settings.tip.lengthMm,
-        penetrationMm: input.tipPenetrationMm ?? settings.tip.penetrationMm,
-        diskThicknessMm: 0.1,
-        maxStandoffMm: 1.5,
-        standoffAngleThreshold: Math.PI / 4,
-    };
-
+    const settingsCodeHex = input.settingsCodeHex
+        ?? encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
+            shaftDiameterMm: input.shaftDiameterMm,
+            tipContactDiameterMm: input.tipContactDiameterMm,
+            tipLengthMm: input.tipLengthMm,
+            tipPenetrationMm: input.tipPenetrationMm,
+            rootsDiameterMm: input.rootsDiameterMm,
+        }));
     const rawShaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
-    const shaftDiameter = Math.max(rawTipProfile.contactDiameterMm, rawShaftDiameter);
-    const tipProfile: SupportTipProfile = {
-        ...rawTipProfile,
-        bodyDiameterMm: Math.max(
-            rawTipProfile.contactDiameterMm,
-            Math.min(rawTipProfile.bodyDiameterMm, shaftDiameter),
-        ),
-    };
+    const contactDiaForFloor = input.tipProfile?.contactDiameterMm
+        ?? input.tipContactDiameterMm
+        ?? settings.tip.contactDiameterMm;
+    const shaftDiameter = Math.max(contactDiaForFloor, rawShaftDiameter);
     const jointDiameter = getJointDiameter(shaftDiameter);
-    const isManual = input.manual ?? (input.tipContactDiameterMm === undefined);
-    perfMark('branch:cone-search');
-    const { cone: authoredCone, socketPos, rerouted, blocked } = findBestBranchConePlacement({
-        tipPos,
-        tipNormal,
-        effectiveConeAxis,
-        tipProfile,
-        mesh,
-        // Manual placement (no auto tier contact) gets the Pen-A1 safeguards.
-        edgeSafeguards: Boolean(mesh && isManual),
-        manual: isManual,
-    });
-    perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
+
+    let conePlacement = input.precomputedConePlacement;
+    if (!conePlacement) {
+        const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
+        const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
+        const { coneAxis } = resolveConeAxisPolicy({
+            surfaceNormal: tipNormal,
+            coneAngleMode,
+            adaptiveConeAngleOffsetDeg,
+        });
+        const effectiveConeAxis = coneAxis ?? tipNormal;
+        const rawTipProfile: SupportTipProfile = input.tipProfile ?? {
+            type: 'disk',
+            contactDiameterMm: input.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
+            bodyDiameterMm: settings.tip.bodyDiameterMm,
+            lengthMm: input.tipLengthMm ?? settings.tip.lengthMm,
+            penetrationMm: input.tipPenetrationMm ?? settings.tip.penetrationMm,
+            diskThicknessMm: 0.1,
+            maxStandoffMm: 1.5,
+            standoffAngleThreshold: Math.PI / 4,
+        };
+        const tipProfile: SupportTipProfile = {
+            ...rawTipProfile,
+            bodyDiameterMm: Math.max(
+                rawTipProfile.contactDiameterMm,
+                Math.min(rawTipProfile.bodyDiameterMm, shaftDiameter),
+            ),
+        };
+        const isManual = input.manual ?? (input.tipContactDiameterMm === undefined);
+        perfMark('branch:cone-search');
+        conePlacement = findBestBranchConePlacement({
+            tipPos,
+            tipNormal,
+            effectiveConeAxis,
+            tipProfile,
+            mesh,
+            // Manual placement (no auto tier contact) gets the Pen-A1 safeguards.
+            edgeSafeguards: Boolean(mesh && isManual),
+            manual: isManual,
+        });
+        perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
+    }
+    const { cone: authoredCone, socketPos, rerouted, blocked } = conePlacement;
 
     const socketJoint: Joint = {
         id: uuidv4(),

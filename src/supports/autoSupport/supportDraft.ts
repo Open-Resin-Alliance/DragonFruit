@@ -19,7 +19,20 @@ import type { Knot, Roots, SupportState } from '../types';
 
 const OWNED_DRAFT = Symbol('dragonfruitOwnedSupportDraft');
 const DRAFT_VERSION = Symbol('dragonfruitSupportDraftVersion');
+const DRAFT_MUTATION_LOG = Symbol('dragonfruitSupportDraftMutationLog');
 const READ_ONLY_DRAFT_VIEW = new WeakSet<SupportState>();
+
+export type DraftAdditiveMutation =
+    | { version: number; kind: 'addEntity'; collectionKey: string; id: string }
+    | { version: number; kind: 'addPrimitive'; collectionKey: 'roots' | 'knots'; id: string };
+
+export type DraftMutationLogEntry =
+    | DraftAdditiveMutation
+    | { version: number; kind: 'replaceEntity'; collectionKey: string; id: string }
+    | { version: number; kind: 'removeEntity'; collectionKey: string; id: string }
+    | { version: number; kind: 'replacePrimitive'; collectionKey: 'roots' | 'knots'; id: string }
+    | { version: number; kind: 'removePrimitive'; collectionKey: 'roots' | 'knots'; id: string }
+    | { version: number; kind: 'invalidate' };
 
 /** A shallow snapshot that is never mutated, so derived indexes can cache on
  *  its object identity even though it carries no draft version. */
@@ -55,6 +68,11 @@ export function createOwnedDraft(source: SupportState): SupportState {
         configurable: true,
         writable: true,
     });
+    Object.defineProperty(draft, DRAFT_MUTATION_LOG, {
+        value: [] as DraftMutationLogEntry[],
+        enumerable: false,
+        configurable: true,
+    });
     return draft;
 }
 
@@ -64,7 +82,24 @@ export function draftVersion(state: SupportState): number {
     return (state as SupportState & { [DRAFT_VERSION]?: number })[DRAFT_VERSION] ?? 0;
 }
 
+function bumpOwnedVersion(state: SupportState): number {
+    const record = state as SupportState & { [DRAFT_VERSION]?: number };
+    const next = (record[DRAFT_VERSION] ?? 0) + 1;
+    record[DRAFT_VERSION] = next;
+    return next;
+}
+
+function appendMutationLog(state: SupportState, entry: DraftMutationLogEntry): void {
+    const log = (state as SupportState & { [DRAFT_MUTATION_LOG]?: DraftMutationLogEntry[] })[DRAFT_MUTATION_LOG];
+    if (log) log.push(entry);
+}
+
 export function bumpDraftVersion(state: SupportState): void {
+    if (isOwnedDraft(state)) {
+        const version = bumpOwnedVersion(state);
+        appendMutationLog(state, { version, kind: 'invalidate' });
+        return;
+    }
     const record = state as SupportState & { [DRAFT_VERSION]?: number };
     const current = record[DRAFT_VERSION];
     if (typeof current === 'number') {
@@ -79,6 +114,55 @@ export function bumpDraftVersion(state: SupportState): void {
     });
 }
 
+/**
+ * Additive mutations on an owned draft since `fromVersion`, or null when any
+ * mutation in that span may have removed, replaced, or edited existing state.
+ * Caches that can extend themselves append one record per addition and only
+ * fall back to a full rebuild on null.
+ */
+export function draftAdditionsSince(
+    state: SupportState,
+    fromVersion: number,
+): DraftAdditiveMutation[] | null {
+    const ops = draftMutationsSince(state, fromVersion);
+    if (!ops) return null;
+    for (const entry of ops) {
+        if (entry.kind !== 'addEntity' && entry.kind !== 'addPrimitive') return null;
+    }
+    return ops as DraftAdditiveMutation[];
+}
+
+/**
+ * Sequential mutations on an owned draft since `fromVersion`, or null when any
+ * bulk `bumpDraftVersion` invalidation occurred in that span.
+ */
+export function draftMutationsSince(
+    state: SupportState,
+    fromVersion: number,
+): DraftMutationLogEntry[] | null {
+    if (!isOwnedDraft(state)) return null;
+    const version = draftVersion(state);
+    if (fromVersion === version) return [];
+    if (fromVersion > version) return null;
+    const log = (state as SupportState & { [DRAFT_MUTATION_LOG]?: DraftMutationLogEntry[] })[DRAFT_MUTATION_LOG];
+    if (!log) return null;
+    let start = log.length;
+    for (let i = log.length - 1; i >= 0; i--) {
+        if (log[i].version <= fromVersion) break;
+        start = i;
+    }
+    const out: DraftMutationLogEntry[] = [];
+    let expected = fromVersion + 1;
+    for (let i = start; i < log.length; i++) {
+        const entry = log[i];
+        if (entry.version !== expected) return null;
+        if (entry.kind === 'invalidate') return null;
+        out.push(entry);
+        expected++;
+    }
+    return expected === version + 1 ? out : null;
+}
+
 /** Check whether a state is an owned draft that may be mutated in place. */
 export function isOwnedDraft(state: SupportState): boolean {
     return Boolean((state as SupportState & { [OWNED_DRAFT]?: OwnedCollections })[OWNED_DRAFT]);
@@ -90,6 +174,7 @@ export function isOwnedDraft(state: SupportState): boolean {
  */
 export function sealOwnedDraft(state: SupportState): SupportState {
     delete (state as unknown as Record<symbol, unknown>)[OWNED_DRAFT];
+    delete (state as unknown as Record<symbol, unknown>)[DRAFT_MUTATION_LOG];
     return state;
 }
 
@@ -129,8 +214,39 @@ export function draftAddEntity(
             : 'autoSupport',
     };
     if (!collection) return { ...draft, [key]: { ...draft[key], [entity.id]: stamped } };
+    const replacing = Object.prototype.hasOwnProperty.call(collection, entity.id);
     collection[entity.id] = stamped;
-    bumpDraftVersion(draft);
+    const version = bumpOwnedVersion(draft);
+    appendMutationLog(
+        draft,
+        replacing
+            ? { version, kind: 'replaceEntity', collectionKey: key, id: entity.id }
+            : { version, kind: 'addEntity', collectionKey: key, id: entity.id },
+    );
+    return draft;
+}
+
+/**
+ * Replace an existing entity (or insert without forging provenance) in place on
+ * an owned draft, keeping ownership and appending a `replaceEntity` mutation log.
+ */
+export function draftReplaceEntity(
+    draft: SupportState,
+    typeId: SupportTypeId,
+    entity: { id: string },
+): SupportState {
+    const key = getSupportTypeDescriptor(typeId).location.key;
+    const collection = writableCollection(draft, key);
+    if (!collection) return { ...draft, [key]: { ...draft[key], [entity.id]: entity } };
+    const replacing = Object.prototype.hasOwnProperty.call(collection, entity.id);
+    collection[entity.id] = entity;
+    const version = bumpOwnedVersion(draft);
+    appendMutationLog(
+        draft,
+        replacing
+            ? { version, kind: 'replaceEntity', collectionKey: key, id: entity.id }
+            : { version, kind: 'addEntity', collectionKey: key, id: entity.id },
+    );
     return draft;
 }
 
@@ -142,8 +258,15 @@ export function draftAddPrimitive<K extends 'roots' | 'knots'>(
 ): SupportState {
     const collection = writableCollection(draft, key);
     if (!collection) return { ...draft, [key]: { ...draft[key], [primitive.id]: primitive } };
+    const replacing = Object.prototype.hasOwnProperty.call(collection, primitive.id);
     collection[primitive.id] = primitive;
-    bumpDraftVersion(draft);
+    const version = bumpOwnedVersion(draft);
+    appendMutationLog(
+        draft,
+        replacing
+            ? { version, kind: 'replacePrimitive', collectionKey: key, id: primitive.id }
+            : { version, kind: 'addPrimitive', collectionKey: key, id: primitive.id },
+    );
     return draft;
 }
 
@@ -160,7 +283,8 @@ export function draftRemoveEntity(
     const collection = writableCollection(draft, key);
     if (collection) {
         delete collection[id];
-        bumpDraftVersion(draft);
+        const version = bumpOwnedVersion(draft);
+        appendMutationLog(draft, { version, kind: 'removeEntity', collectionKey: key, id });
         return draft;
     }
     const copy = { ...(draft[key] as unknown as Record<string, unknown>) };
@@ -178,7 +302,8 @@ export function draftRemovePrimitive<K extends 'roots' | 'knots'>(
     const collection = writableCollection(draft, key);
     if (collection) {
         delete collection[id];
-        bumpDraftVersion(draft);
+        const version = bumpOwnedVersion(draft);
+        appendMutationLog(draft, { version, kind: 'removePrimitive', collectionKey: key, id });
         return draft;
     }
     const copy = { ...draft[key] };

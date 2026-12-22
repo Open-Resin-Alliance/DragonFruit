@@ -193,17 +193,17 @@ impl IslandTracker {
             active_prev_ids: HashSet<IslandId>,
         }
 
+        let all_overlaps = Self::count_all_overlapping_labels(
+            &solid_comps,
+            &solid_labels,
+            prev_island_labels,
+            self.overlap_neighborhood_px,
+            false,
+        );
         let mut comp_inputs: Vec<SolidCompInput> = Vec::with_capacity(solid_comps.len());
         for (comp_idx, component) in solid_comps.iter().enumerate() {
-            let prev_id_overlaps = Self::count_overlapping_labels(
-                component.id,
-                &solid_labels,
-                prev_island_labels,
-                self.overlap_neighborhood_px,
-            );
-
             let mut prev_ids: HashSet<IslandId> = HashSet::new();
-            for (&id, &count) in &prev_id_overlaps {
+            for &(id, count) in &all_overlaps[comp_idx] {
                 if count >= self.min_overlap_px as u64 {
                     prev_ids.insert(id);
                 }
@@ -334,13 +334,14 @@ impl IslandTracker {
                     while i < self.pending_merges.len() {
                         if to_flush.contains(&self.pending_merges[i].merged_island_id) {
                             let mut p = self.pending_merges.remove(i);
-                            for comp in &solid_comps {
-                                let overlaps = Self::count_overlapping_labels(
-                                    comp.id,
-                                    &solid_labels,
-                                    &p.pre_merge_labels,
-                                    self.overlap_neighborhood_px,
-                                );
+                            let pre_merge_overlaps = Self::count_all_overlapping_labels(
+                                &solid_comps,
+                                &solid_labels,
+                                &p.pre_merge_labels,
+                                self.overlap_neighborhood_px,
+                                false,
+                            );
+                            for overlaps in pre_merge_overlaps {
                                 for (id, count) in overlaps {
                                     if p.overlap_counts.contains_key(&id) {
                                         *p.overlap_counts.entry(id).or_insert(0) += count;
@@ -458,9 +459,7 @@ impl IslandTracker {
         }
 
         // Track overlaps for pending merges after all component assignments
-        for component in &solid_comps {
-            self.track_pending_merge_overlaps(component.id, &solid_labels, prev_island_labels);
-        }
+        self.track_pending_merge_overlaps(&solid_comps, &solid_labels, prev_island_labels);
 
         // Check and finalize pending merges
         self.evaluate_pending_merges(layer_index);
@@ -477,20 +476,20 @@ impl IslandTracker {
         width: i32,
         height: i32,
     ) -> RleLabels {
-        // Snapshot Active status at the start of the layer so same-layer saddle merges
-        // cannot prematurely mark a split sibling Complete before its continuing branch runs.
-        let active_at_layer_start: HashSet<IslandId> = self
-            .islands
-            .iter()
-            .filter(|(_, island)| island.status == IslandStatus::Active)
-            .map(|(&id, _)| id)
-            .collect();
-
-        let mut comp_to_island: HashMap<i32, IslandId> = HashMap::new();
+        let mut comp_to_island: HashMap<i32, IslandId> =
+            HashMap::with_capacity(current_components.len());
         let mut continuations: Vec<(IslandId, f64, &ComponentInfo)> = Vec::new();
-        let mut merges: Vec<(IslandId, HashSet<IslandId>, f64, &ComponentInfo)> = Vec::new();
+        let mut merges: Vec<(IslandId, Vec<IslandId>, f64, &ComponentInfo)> = Vec::new();
 
-        for component in current_components {
+        let all_overlaps = Self::count_all_overlapping_labels(
+            current_components,
+            current_labels,
+            prev_island_labels,
+            self.cantilever_neighborhood_px,
+            true,
+        );
+
+        for (comp_idx, component) in current_components.iter().enumerate() {
             let area_mm2 = component.area_px as f64 * self.px_mm * self.px_mm;
 
             if component.is_detached {
@@ -499,32 +498,27 @@ impl IslandTracker {
                 continue;
             }
 
-            let prev_id_overlaps = Self::count_overlapping_labels(
-                component.id,
-                current_labels,
-                prev_island_labels,
-                self.cantilever_neighborhood_px,
-            );
-
-            let mut prev_ids: HashSet<IslandId> = HashSet::new();
-            for (&id, &count) in &prev_id_overlaps {
-                if count >= self.min_overlap_px as u64 {
-                    prev_ids.insert(id);
+            let mut prev_ids: Vec<IslandId> = Vec::new();
+            let mut active_prev_ids: Vec<IslandId> = Vec::new();
+            let min_overlap = self.min_overlap_px as u64;
+            for &(id, count) in &all_overlaps[comp_idx] {
+                if count >= min_overlap {
+                    prev_ids.push(id);
+                    if self
+                        .islands
+                        .get(&id)
+                        .is_some_and(|isl| isl.status == IslandStatus::Active)
+                    {
+                        active_prev_ids.push(id);
+                    }
                 }
             }
-
-            // Filter for active islands using start-of-layer snapshot
-            let active_prev_ids: HashSet<IslandId> = prev_ids
-                .iter()
-                .copied()
-                .filter(|id| active_at_layer_start.contains(id))
-                .collect();
 
             if active_prev_ids.is_empty() {
                 if !prev_ids.is_empty() {
                     // Overlaps only non-active islands — resolve to parent chain.
-                    // Pick the smallest id for determinism (HashSet order is not).
-                    let first = *prev_ids.iter().min_by_key(|id| id.0).unwrap();
+                    // Pick the smallest id for determinism.
+                    let first = prev_ids.iter().copied().min_by_key(|id| id.0).unwrap();
                     let target = self.resolve_parent(first);
                     comp_to_island.insert(component.id, target);
                     continuations.push((target, area_mm2, component));
@@ -534,7 +528,7 @@ impl IslandTracker {
                     comp_to_island.insert(component.id, assigned_id);
                 }
             } else if active_prev_ids.len() == 1 {
-                let target = *active_prev_ids.iter().next().unwrap();
+                let target = active_prev_ids[0];
                 comp_to_island.insert(component.id, target);
                 continuations.push((target, area_mm2, component));
             } else {
@@ -542,10 +536,12 @@ impl IslandTracker {
                 // resolve parents and pick deterministic surviving ancestor min by
                 // (first_layer, id.0). Final sibling completion is deferred until after all
                 // continuations and merges on this layer have been recorded.
-                let resolved: HashSet<IslandId> = active_prev_ids
+                let mut resolved: Vec<IslandId> = active_prev_ids
                     .iter()
                     .map(|&id| self.resolve_parent(id))
                     .collect();
+                resolved.sort_unstable_by_key(|id| id.0);
+                resolved.dedup();
                 let ancestor = *resolved
                     .iter()
                     .min_by_key(|id| {
@@ -856,16 +852,54 @@ impl IslandTracker {
     // -----------------------------------------------------------------------
 
     /// Count overlapping previous-layer island pixels within a Euclidean L2
-    /// disk of radius `neighborhood` around every run belonging to `comp_id`.
-    fn count_overlapping_labels(
-        comp_id: i32,
+    /// disk of radius `neighborhood` for every non-skipped component in one
+    /// pass over `solid_labels` using monotonic per-row cursors on
+    /// `prev_island_labels`.
+    fn count_all_overlapping_labels(
+        components: &[ComponentInfo],
         solid_labels: &RleLabels,
         prev_island_labels: &RleLabels,
         neighborhood: i32,
-    ) -> HashMap<IslandId, u64> {
-        let mut counts: HashMap<IslandId, u64> = HashMap::new();
-        if neighborhood < 0 || solid_labels.height <= 0 || prev_island_labels.height <= 0 {
-            return counts;
+        skip_detached: bool,
+    ) -> Vec<Vec<(IslandId, u64)>> {
+        let mut per_comp: Vec<Vec<(IslandId, u64)>> = vec![Vec::new(); components.len()];
+        if components.is_empty()
+            || neighborhood < 0
+            || solid_labels.height <= 0
+            || prev_island_labels.height <= 0
+        {
+            return per_comp;
+        }
+        let max_id = components.iter().map(|c| c.id).max().unwrap_or(0);
+        let dense_ok = max_id >= 0
+            && (max_id as usize) <= components.len().saturating_mul(2).saturating_add(64);
+        let mut dense_slot: Vec<usize> = if dense_ok {
+            vec![usize::MAX; max_id as usize + 1]
+        } else {
+            Vec::new()
+        };
+        let mut sparse_slot: HashMap<i32, usize> = if dense_ok {
+            HashMap::new()
+        } else {
+            HashMap::with_capacity(components.len())
+        };
+        let mut any_wanted = false;
+        for (idx, comp) in components.iter().enumerate() {
+            if skip_detached && comp.is_detached {
+                continue;
+            }
+            if comp.id <= 0 {
+                continue;
+            }
+            any_wanted = true;
+            if dense_ok {
+                dense_slot[comp.id as usize] = idx;
+            } else {
+                sparse_slot.insert(comp.id, idx);
+            }
+        }
+        if !any_wanted {
+            return per_comp;
         }
 
         let r = neighborhood.max(0);
@@ -875,91 +909,132 @@ impl IslandTracker {
             .height
             .min(prev_island_labels.rows.len() as i32);
 
+        let dx_by_abs_dy: Vec<i32> = (0..=r)
+            .map(|dy| {
+                ((rr * rr - (dy as i64) * (dy as i64)) as f64)
+                    .sqrt()
+                    .floor() as i32
+            })
+            .collect();
+        let mut cursors: Vec<usize> = Vec::with_capacity((2 * r + 1) as usize);
+
         for y in 0..height {
             let solid_row = &solid_labels.rows[y as usize];
             if solid_row.is_empty() {
                 continue;
             }
-
             let y_start = y.saturating_sub(r).max(0);
             let y_end = y.saturating_add(r).min(prev_height - 1);
+            if y_end < y_start {
+                continue;
+            }
+            let span_rows = (y_end - y_start + 1) as usize;
+            cursors.clear();
+            cursors.resize(span_rows, 0);
 
             for run in solid_row {
-                if run.id != comp_id {
+                if run.id <= 0 {
+                    continue;
+                }
+                let slot = if dense_ok {
+                    let uid = run.id as usize;
+                    if uid < dense_slot.len() {
+                        dense_slot[uid]
+                    } else {
+                        usize::MAX
+                    }
+                } else {
+                    sparse_slot.get(&run.id).copied().unwrap_or(usize::MAX)
+                };
+                if slot == usize::MAX {
                     continue;
                 }
 
                 let start = run.start;
                 let end = start + run.length;
+                let out = &mut per_comp[slot];
 
                 for py in y_start..=y_end {
                     let p_row = &prev_island_labels.rows[py as usize];
                     if p_row.is_empty() {
                         continue;
                     }
-
-                    let dy = (py - y) as i64;
-                    let dx = ((rr * rr - dy * dy) as f64).sqrt().floor() as i32;
+                    let dy = (py - y).abs() as usize;
+                    let dx = dx_by_abs_dy[dy];
                     let search_start = start.saturating_sub(dx);
                     let search_end = end.saturating_add(dx);
 
-                    for p_run in p_row {
+                    let cursor = &mut cursors[(py - y_start) as usize];
+                    while *cursor < p_row.len()
+                        && p_row[*cursor].start + p_row[*cursor].length <= search_start
+                    {
+                        *cursor += 1;
+                    }
+                    let mut pi = *cursor;
+                    while pi < p_row.len() {
+                        let p_run = &p_row[pi];
                         let p_start = p_run.start;
-                        let p_end = p_start + p_run.length;
-                        let p_id = p_run.id;
-
-                        let overlap_start = search_start.max(p_start);
-                        let overlap_end = search_end.min(p_end);
-
-                        if overlap_start < overlap_end && p_id > 0 {
-                            let overlap_px = (overlap_end - overlap_start) as u64;
-                            *counts.entry(IslandId(p_id as u32)).or_insert(0) += overlap_px;
-                        }
-
                         if p_start >= search_end {
                             break;
                         }
+                        let p_end = p_start + p_run.length;
+                        let p_id = p_run.id;
+                        if p_id > 0 {
+                            let overlap_start = search_start.max(p_start);
+                            let overlap_end = search_end.min(p_end);
+                            if overlap_start < overlap_end {
+                                let overlap_px = (overlap_end - overlap_start) as u64;
+                                let pid = IslandId(p_id as u32);
+                                if let Some(entry) = out.iter_mut().find(|(eid, _)| *eid == pid) {
+                                    entry.1 += overlap_px;
+                                } else {
+                                    out.push((pid, overlap_px));
+                                }
+                            }
+                        }
+                        pi += 1;
                     }
                 }
             }
         }
 
-        counts
+        per_comp
     }
 
     fn track_pending_merge_overlaps(
         &mut self,
-        comp_id: i32,
+        solid_comps: &[ComponentInfo],
         solid_labels: &RleLabels,
         _prev_island_labels: &RleLabels,
     ) {
-        if self.pending_merges.is_empty() {
+        if self.pending_merges.is_empty() || solid_comps.is_empty() {
             return;
         }
 
-        // We need to iterate pending merges and find overlaps with pre-merge labels.
-        // To avoid borrow conflicts, collect the overlap counts first.
         let neighborhood = self.overlap_neighborhood_px;
-        let updates: Vec<(usize, HashMap<IslandId, u64>)> = self
+        let updates: Vec<(usize, Vec<Vec<(IslandId, u64)>>)> = self
             .pending_merges
             .iter()
             .enumerate()
             .map(|(i, pending)| {
-                let overlaps = Self::count_overlapping_labels(
-                    comp_id,
+                let overlaps = Self::count_all_overlapping_labels(
+                    solid_comps,
                     solid_labels,
                     &pending.pre_merge_labels,
                     neighborhood,
+                    false,
                 );
                 (i, overlaps)
             })
             .collect();
 
-        for (i, overlaps) in updates {
+        for (i, per_comp_overlaps) in updates {
             let pending = &mut self.pending_merges[i];
-            for (id, count) in overlaps {
-                if pending.overlap_counts.contains_key(&id) {
-                    *pending.overlap_counts.entry(id).or_insert(0) += count;
+            for overlaps in per_comp_overlaps {
+                for (id, count) in overlaps {
+                    if pending.overlap_counts.contains_key(&id) {
+                        *pending.overlap_counts.entry(id).or_insert(0) += count;
+                    }
                 }
             }
         }
@@ -971,12 +1046,18 @@ impl IslandTracker {
 
     fn resolve_parent(&self, start_id: IslandId) -> IslandId {
         let mut current = start_id;
+        for _ in 0..16 {
+            match self.islands.get(&current).and_then(|i| i.parent_id) {
+                Some(parent) => current = parent,
+                None => return current,
+            }
+        }
         let mut visited = HashSet::new();
+        visited.insert(start_id);
         loop {
-            if visited.contains(&current) {
+            if !visited.insert(current) {
                 break;
             }
-            visited.insert(current);
             match self.islands.get(&current).and_then(|i| i.parent_id) {
                 Some(parent) => current = parent,
                 None => break,
@@ -996,19 +1077,51 @@ impl IslandTracker {
         width: i32,
         height: i32,
     ) -> RleLabels {
+        let max_id = comp_to_island
+            .keys()
+            .copied()
+            .filter(|&k| k >= 0)
+            .max()
+            .unwrap_or(0);
+        let use_dense =
+            (max_id as usize) <= comp_to_island.len().saturating_mul(2).saturating_add(64);
+        let dense_map: Vec<i32> = if use_dense {
+            let mut tbl = vec![0i32; max_id as usize + 1];
+            for (&cid, &iid) in comp_to_island {
+                if cid >= 0 && iid.0 > 0 {
+                    tbl[cid as usize] = iid.0 as i32;
+                }
+            }
+            tbl
+        } else {
+            Vec::new()
+        };
+
         let mut rows = Vec::with_capacity(height as usize);
         for y in 0..height as usize {
             let row = &source_labels.rows[y];
-            let mut new_row = Vec::new();
+            if row.is_empty() {
+                rows.push(Vec::new());
+                continue;
+            }
+            let mut new_row = Vec::with_capacity(row.len());
             for run in row {
-                if let Some(&island_id) = comp_to_island.get(&run.id) {
-                    if island_id.0 > 0 {
-                        new_row.push(RleLabelRun {
-                            start: run.start,
-                            length: run.length,
-                            id: island_id.0 as i32,
-                        });
+                let mapped_id = if use_dense {
+                    let uid = run.id as usize;
+                    if run.id >= 0 && uid < dense_map.len() {
+                        dense_map[uid]
+                    } else {
+                        0
                     }
+                } else {
+                    comp_to_island.get(&run.id).map_or(0, |iid| iid.0 as i32)
+                };
+                if mapped_id > 0 {
+                    new_row.push(RleLabelRun {
+                        start: run.start,
+                        length: run.length,
+                        id: mapped_id,
+                    });
                 }
             }
             rows.push(new_row);

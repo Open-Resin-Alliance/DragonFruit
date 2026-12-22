@@ -6,6 +6,7 @@ import type { ContactCone, LeafCapAnchor, SupportTipProfile } from '../../Suppor
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { v4 as uuidv4 } from 'uuid';
@@ -23,6 +24,10 @@ export interface LeafBuildInput {
     tipPenetrationMm?: number;
     mesh?: THREE.Mesh;
     capAnchor?: LeafCapAnchor;
+    /** Optional caller-supplied settings snapshot / pre-encoded hex to avoid
+     *  re-encoding identical band settings on every leaf candidate. */
+    settings?: SupportSettings;
+    settingsCodeHex?: string;
 }
 
 export interface LeafBuildResult {
@@ -38,50 +43,22 @@ const _axis = new THREE.Vector3();
 const _start = new THREE.Vector3();
 const _coneVec = new THREE.Vector3();
 
-function computeLeafConeAxisAndLength(
-    tipPos: Vec3,
-    surfaceNormal: Vec3,
-    knotPos: Vec3,
-    baseProfile: SupportTipProfile,
-    mesh?: THREE.Mesh,
-    edgeSafeguards = false,
-): { axis: Vec3; lengthMm: number; diskThicknessMm: number } {
-    const cone = recomputeContactConeForMovedDisk(
-        {
-            id: 'preview-leaf-cone',
-            pos: tipPos,
-            normal: surfaceNormal,
-            surfaceNormal,
-            profile: baseProfile,
-        },
-        tipPos,
-        surfaceNormal,
-        knotPos,
-        mesh,
-        { edgeSafeguards },
-    );
-
-    return {
-        axis: cone.normal,
-        lengthMm: cone.profile.lengthMm,
-        diskThicknessMm: cone.diskLengthOverride ?? 0,
-    };
-}
 
 export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const { tipPos, surfaceNormal, modelId, parentKnot, hostDiameterMm, mesh } = input;
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
     // Auto-support tier override — absent for manual placement (global band).
     const rawContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const tipContactDiameterMm = hostDiameterMm > 0
         ? Math.min(rawContactDiameterMm, hostDiameterMm)
         : rawContactDiameterMm;
-    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
-        tipContactDiameterMm: input.tipContactDiameterMm !== undefined ? tipContactDiameterMm : undefined,
-        tipBodyDiameterMm: input.hostDiameterMm,
-        tipLengthMm: input.tipLengthMm,
-        tipPenetrationMm: input.tipPenetrationMm,
-    }));
+    const settingsCodeHex = input.settingsCodeHex
+        ?? encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
+            tipContactDiameterMm: input.tipContactDiameterMm !== undefined ? tipContactDiameterMm : undefined,
+            tipBodyDiameterMm: input.hostDiameterMm,
+            tipLengthMm: input.tipLengthMm,
+            tipPenetrationMm: input.tipPenetrationMm,
+        }));
 
     const baseProfile: SupportTipProfile = {
         type: 'disk',
@@ -97,29 +74,14 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     // Manual placement (no auto tier contact) gets the Pen-A1 safeguards;
     // auto placement applies its own per-run edgeSafeguards setting.
     const edgeSafeguards = Boolean(mesh && input.tipContactDiameterMm === undefined);
-    const { axis, lengthMm } = computeLeafConeAxisAndLength(
-        tipPos,
-        surfaceNormal,
-        parentKnot.pos,
-        baseProfile,
-        mesh,
-        edgeSafeguards,
-    );
-
-    const profile: SupportTipProfile = {
-        ...baseProfile,
-        lengthMm,
-        bodyDiameterMm: hostDiameterMm,
-    };
-
     const contactCone: ContactCone = {
         ...recomputeContactConeForMovedDisk(
             {
                 id: 'leaf-cone',
                 pos: tipPos,
-                normal: axis,
+                normal: surfaceNormal,
                 surfaceNormal,
-                profile,
+                profile: baseProfile,
                 ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),
             },
             tipPos,

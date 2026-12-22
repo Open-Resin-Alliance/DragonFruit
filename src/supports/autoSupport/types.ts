@@ -165,6 +165,11 @@ export interface NativeAccelerationTimings {
     frameNativeCalls: number;
     frameJsFallbacks: number;
     frameNativeSolveMs: number;
+    coverageNativeCalls?: number;
+    coverageNativeBatchCalls?: number;
+    coverageNativeSingleCalls?: number;
+    coverageJsFallbacks?: number;
+    coverageNativeMs?: number;
 }
 
 /** Wall-clock and accelerator diagnostics attached to a forest report. */
@@ -184,6 +189,8 @@ export interface ForestReportSpeedDiagnostics {
         cacheHit?: boolean;
         soupMs?: number;
         uploadMs?: number;
+        uploadBytes?: number;
+        uploadCount?: number;
         nativeScanMs?: number;
         dropMs?: number;
         closurePoolMs?: number;
@@ -191,6 +198,20 @@ export interface ForestReportSpeedDiagnostics {
         closureFanMs?: number;
         closurePlaceMs?: number;
         closureBridgeMs?: number;
+        nativeDetails?: Array<{
+            patch: boolean;
+            layers: number;
+            dirtyLayers: number;
+            modelOnlyHit: boolean;
+            modelMasksMs: number;
+            supportRasterMs: number;
+            mergeMs: number;
+            dirtyMs: number;
+            rescanMs: number;
+            trackerMs: number;
+            finishMs: number;
+            islands: number;
+        }>;
     };
     phasesMs: Partial<{
         candidates: number;
@@ -207,6 +228,8 @@ export interface ForestReportSpeedDiagnostics {
         bracing: number;
         verification: number;
     }>;
+    /** Innermost measured work, ordered by duration (nested inside phases). */
+    detail?: Array<{ label: string; durationMs: number; calls: number }>;
     native: NativeAccelerationTimings;
     meshes: {
         islandScanUploads: number;

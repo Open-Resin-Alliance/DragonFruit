@@ -9,10 +9,11 @@
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
-    model::{
-        Connectivity, GridRef, IslandScanJob, IslandScanResult, RleMask, SubVolumeBranch,
+    model::{Connectivity, GridRef, IslandScanJob, IslandScanResult, RleMask, SubVolumeBranch},
+    pipeline::{
+        rescan_verification_layers, run_island_scan, run_island_scan_from_mask_layers,
+        run_island_scan_from_verification_layer_results, VerificationLayerResult,
     },
-    pipeline::{run_island_scan, run_island_scan_from_mask_layers},
     rasterize::rasterize_for_island_scan,
     stream::{rasterize_island_scan_masks, run_island_scan_streaming},
 };
@@ -363,12 +364,8 @@ fn scan_minima_internal(
                 }
 
                 // Minimax flood-up to compute topographic Z prominence_mm.
-                let min_plateau_vi = ctx
-                    .plateau
-                    .iter()
-                    .copied()
-                    .min()
-                    .unwrap_or(vi as u32) as usize;
+                let min_plateau_vi =
+                    ctx.plateau.iter().copied().min().unwrap_or(vi as u32) as usize;
                 ctx.reset_if_needed();
                 ctx.flood_gen_counter += 1;
                 let fgen = ctx.flood_gen_counter;
@@ -454,7 +451,8 @@ fn scan_minima_internal(
 
                 // Signed downward winding filters vertices enclosed inside solid
                 // shells or concave pockets, then prune unreachable thin air gaps.
-                let perturbed_orig = Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 1e-4);
+                let perturbed_orig =
+                    Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 1e-4);
                 let exits = bvh.ray_hit_count_with_filter(mesh, perturbed_orig, down, &|fi| {
                     normals[fi as usize].z < 0.0
                 });
@@ -464,7 +462,8 @@ fn scan_minima_internal(
                 let keep = if exits > entries {
                     false
                 } else {
-                    let gap_orig = Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 5e-3);
+                    let gap_orig =
+                        Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 5e-3);
                     !crate::overhang::is_unreachable_thin_air_gap(&bvh, mesh, gap_orig, lh)
                 };
 
@@ -795,8 +794,14 @@ pub async fn scan_voxel_islands_from_path(
             plate_z: 0.0,
         };
 
-        let scan_result =
-            run_island_scan_streaming(&job, &triangles, bbox.min.z as f64, bbox.max.z as f64, false, None);
+        let scan_result = run_island_scan_streaming(
+            &job,
+            &triangles,
+            bbox.min.z as f64,
+            bbox.max.z as f64,
+            false,
+            None,
+        );
 
         // 5a. Build Z-bucket index for projection raycasting
         let z_min = bbox.min.z;
@@ -937,7 +942,8 @@ pub async fn scan_voxel_islands_from_path(
             // Retrieve first layer's centroid (seed_voxel)
             if let Some(seed) = island.seed_voxel {
                 // Map pixel coordinates to world coordinates
-                let (contact_x, contact_y) = scan_result.grid.pixel_center_to_world_xy(seed.x, seed.y);
+                let (contact_x, contact_y) =
+                    scan_result.grid.pixel_center_to_world_xy(seed.x, seed.y);
                 let contact_z = bbox.min.z as f64 + island.first_layer as f64 * layer_height_mm;
                 let contact = snap_to_mesh(contact_x as f32, contact_y as f32, contact_z as f32);
 
@@ -951,7 +957,8 @@ pub async fn scan_voxel_islands_from_path(
             } else {
                 // Fallback to global centroid if seed_voxel is somehow missing
                 if let Some(c) = island.centroid {
-                    let (contact_x, contact_y) = scan_result.grid.pixel_center_to_world_xy(c.x, c.y);
+                    let (contact_x, contact_y) =
+                        scan_result.grid.pixel_center_to_world_xy(c.x, c.y);
                     let contact_z = bbox.min.z as f64 + island.first_layer as f64 * layer_height_mm;
                     let contact =
                         snap_to_mesh(contact_x as f32, contact_y as f32, contact_z as f32);
@@ -968,7 +975,8 @@ pub async fn scan_voxel_islands_from_path(
         }
 
         let raw_len = voxel_islands.len();
-        let voxel_islands = prune_unreachable_voxel_islands(&mesh, voxel_islands, layer_height_mm as f32);
+        let voxel_islands =
+            prune_unreachable_voxel_islands(&mesh, voxel_islands, layer_height_mm as f32);
         let pruned_count = raw_len - voxel_islands.len();
         if pruned_count > 0 {
             log::info!(
@@ -1021,9 +1029,21 @@ fn triangles_from_indexed_mesh(
     let mut out = Vec::with_capacity(count);
     for fi in 0..count {
         let [v0, v1, v2] = mesh.tri_positions(fi as u32);
-        let a = SlicerVec3 { x: v0.x, y: v0.y, z: v0.z };
-        let b = SlicerVec3 { x: v1.x, y: v1.y, z: v1.z };
-        let c = SlicerVec3 { x: v2.x, y: v2.y, z: v2.z };
+        let a = SlicerVec3 {
+            x: v0.x,
+            y: v0.y,
+            z: v0.z,
+        };
+        let b = SlicerVec3 {
+            x: v1.x,
+            y: v1.y,
+            z: v1.z,
+        };
+        let c = SlicerVec3 {
+            x: v2.x,
+            y: v2.y,
+            z: v2.z,
+        };
         let ux = b.x - a.x;
         let uy = b.y - a.y;
         let uz = b.z - a.z;
@@ -1070,9 +1090,13 @@ fn scan_islands_from_mesh(
     let vert_count = mesh.vertex_count();
     log::info!(
         "[islands-combined] Mesh loaded: {} triangles, {} vertices",
-        tri_count, vert_count,
+        tri_count,
+        vert_count,
     );
-    let _ = app.emit("island-scan-progress", serde_json::json!({ "done": 5, "total": 100 }));
+    let _ = app.emit(
+        "island-scan-progress",
+        serde_json::json!({ "done": 5, "total": 100 }),
+    );
 
     let bbox = mesh.bbox();
     let triangles = triangles_from_indexed_mesh(&mesh);
@@ -1089,7 +1113,11 @@ fn scan_islands_from_mesh(
     let model_height = bbox.max.z as f64 - bbox.min.z as f64;
     let num_layers = (model_height / layer_height_mm).ceil().max(0.0) as usize;
 
-    let connectivity_enum = if connectivity == 4 { Connectivity::Four } else { Connectivity::Eight };
+    let connectivity_enum = if connectivity == 4 {
+        Connectivity::Four
+    } else {
+        Connectivity::Eight
+    };
 
     let job = IslandScanJob {
         px_mm: eff_px_mm,
@@ -1097,7 +1125,13 @@ fn scan_islands_from_mesh(
         connectivity: connectivity_enum,
         min_island_area_mm2: 0.0001,
         layer_height_mm,
-        grid: GridRef { origin_x: ox, origin_z: oz, width: gw, height: gh, px_mm: eff_px_mm },
+        grid: GridRef {
+            origin_x: ox,
+            origin_z: oz,
+            width: gw,
+            height: gh,
+            px_mm: eff_px_mm,
+        },
         num_layers: num_layers as u32,
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
@@ -1116,7 +1150,12 @@ fn scan_islands_from_mesh(
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
-    let ((voxel_islands, sub_volume_branches, masks, scan_grid), minima_islands, mut overhang_islands, stability) = std::thread::scope(|s| {
+    let (
+        (voxel_islands, sub_volume_branches, masks, scan_grid),
+        minima_islands,
+        mut overhang_islands,
+        stability,
+    ) = std::thread::scope(|s| {
         // Thread A: voxel rasterization + scan, then the surface snap. The snap
         // only needs the voxel result, so it runs here and overlaps the minima
         // and overhang threads instead of starting after they join.
@@ -1233,12 +1272,22 @@ fn scan_islands_from_mesh(
 
         // Thread B: mesh minima scan (uses rayon internally)
         let minima_handle = s.spawn(|| {
-            log::info!("[islands-combined] Running mesh minima scan (k={})…", k.unwrap_or(2));
+            log::info!(
+                "[islands-combined] Running mesh minima scan (k={})…",
+                k.unwrap_or(2)
+            );
             let minima_start = std::time::Instant::now();
             let minima = scan_minima_internal(&mesh, k, Some(layer_height_mm as f32));
             let minima_sec = minima_start.elapsed().as_secs_f64();
-            log::info!("[islands-combined] Minima scan done in {:.1}s — {} minima", minima_sec, minima.len());
-            let _ = app_b.emit("island-scan-progress", serde_json::json!({ "done": 80, "total": 100 }));
+            log::info!(
+                "[islands-combined] Minima scan done in {:.1}s — {} minima",
+                minima_sec,
+                minima.len()
+            );
+            let _ = app_b.emit(
+                "island-scan-progress",
+                serde_json::json!({ "done": 80, "total": 100 }),
+            );
             minima
         });
 
@@ -1246,7 +1295,10 @@ fn scan_islands_from_mesh(
         // topple report beside it — both are independent passes over the same
         // immutable mesh, and stability used to run after classify finished.
         let overhang_handle = s.spawn(|| {
-            log::info!("[islands-combined] Running overhang classification (angle={}°)…", angle_deg);
+            log::info!(
+                "[islands-combined] Running overhang classification (angle={}°)…",
+                angle_deg
+            );
             let oh_start = std::time::Instant::now();
             let regions = overhang::classify_overhangs(overhang_mesh, angle_deg, oh_px_mm);
             log::info!(
@@ -1254,7 +1306,10 @@ fn scan_islands_from_mesh(
                 oh_start.elapsed().as_secs_f64(),
                 regions.len(),
             );
-            let _ = app_c.emit("island-scan-progress", serde_json::json!({ "done": 90, "total": 100 }));
+            let _ = app_c.emit(
+                "island-scan-progress",
+                serde_json::json!({ "done": 90, "total": 100 }),
+            );
             regions
         });
         let stability_handle = s.spawn(|| {
@@ -1292,7 +1347,10 @@ fn scan_islands_from_mesh(
         overhang_islands.len(),
     );
 
-    let _ = app.emit("island-scan-progress", serde_json::json!({ "done": 100, "total": 100 }));
+    let _ = app.emit(
+        "island-scan-progress",
+        serde_json::json!({ "done": 100, "total": 100 }),
+    );
 
     Ok(CombinedIslandScanResult {
         voxel_islands,
@@ -1478,7 +1536,6 @@ fn run_island_scan_staged(
     )
 }
 
-
 /// Surface-snap a raw contact coordinate to the nearest mesh surface triangle
 /// via bidirectional raycasting within a Z-bucket index. Thread-safe: reads
 /// mesh and z_buckets immutably.
@@ -1625,12 +1682,9 @@ fn contact_is_reachable(
 ) -> bool {
     let down = Vec3::new(0.0, 0.0, -1.0);
     let orig = Vec3::new(pos.x + 1.123e-5, pos.y + 2.456e-5, pos.z - 5e-3);
-    let exits = bvh.ray_hit_count_with_filter(mesh, orig, down, &|fi| {
-        normals[fi as usize].z < 0.0
-    });
-    let entries = bvh.ray_hit_count_with_filter(mesh, orig, down, &|fi| {
-        normals[fi as usize].z > 0.0
-    });
+    let exits = bvh.ray_hit_count_with_filter(mesh, orig, down, &|fi| normals[fi as usize].z < 0.0);
+    let entries =
+        bvh.ray_hit_count_with_filter(mesh, orig, down, &|fi| normals[fi as usize].z > 0.0);
     if exits > entries {
         return false;
     }
@@ -1746,6 +1800,102 @@ impl VerificationMaskKey {
     }
 }
 
+/// Everything that determines a verification layer scan/tracker result, beyond
+/// the rasterization grid key. Kept separate from `VerificationMaskKey` so the
+/// model/support mask caches keep their existing invalidation keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerificationScanKey {
+    mask_key: VerificationMaskKey,
+    support_buffer_bits: u64,
+    connectivity: i32,
+    min_overlap_px: i32,
+    overlap_neighborhood_px: i32,
+    cantilever_overlap_px: i32,
+    bbox_min_z_bits: u64,
+    plate_z_bits: u64,
+    min_island_area_bits: u64,
+    candidate_only: bool,
+}
+
+impl VerificationScanKey {
+    fn new(job: &IslandScanJob, scan_z_min: f64, max_z: f64) -> Self {
+        let connectivity = match job.connectivity {
+            Connectivity::Four => 4,
+            Connectivity::Eight => 8,
+        };
+        Self {
+            mask_key: VerificationMaskKey::new(job, scan_z_min, max_z),
+            support_buffer_bits: job.support_buffer_mm.to_bits(),
+            connectivity,
+            min_overlap_px: job.min_overlap_px,
+            overlap_neighborhood_px: job.overlap_neighborhood_px,
+            cantilever_overlap_px: job.cantilever_overlap_neighborhood_px(),
+            bbox_min_z_bits: job.bbox_min_z.to_bits(),
+            plate_z_bits: job.plate_z.to_bits(),
+            min_island_area_bits: job.min_island_area_mm2.to_bits(),
+            candidate_only: job.candidate_only,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SliceVerifyTimingDetail {
+    pub patch: bool,
+    pub layers: usize,
+    pub dirty_layers: usize,
+    pub model_only_hit: bool,
+    pub model_masks_ms: f64,
+    pub support_raster_ms: f64,
+    pub merge_ms: f64,
+    pub dirty_ms: f64,
+    pub rescan_ms: f64,
+    pub tracker_ms: f64,
+    pub finish_ms: f64,
+    pub islands: usize,
+}
+
+static LAST_SLICE_VERIFY_TIMINGS: OnceLock<Mutex<Vec<SliceVerifyTimingDetail>>> = OnceLock::new();
+
+fn record_slice_verify_timing(detail: SliceVerifyTimingDetail) {
+    let store = LAST_SLICE_VERIFY_TIMINGS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = store.lock() {
+        if guard.len() >= 16 {
+            let excess = guard.len() - 15;
+            guard.drain(..excess);
+        }
+        guard.push(detail);
+    }
+}
+
+#[tauri::command]
+pub fn take_slice_verify_timings() -> Vec<SliceVerifyTimingDetail> {
+    let store = LAST_SLICE_VERIFY_TIMINGS.get_or_init(|| Mutex::new(Vec::new()));
+    match store.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(_) => Vec::new(),
+    }
+}
+
+struct VerificationLayerCache {
+    key: VerificationScanKey,
+    /// Exact support masks these layer results were produced from. Compared by
+    /// Arc identity, so a rebuilt or patch-merged mask set invalidates safely.
+    support_masks: Option<Arc<Vec<Arc<RleMask>>>>,
+    layers: Arc<Vec<Arc<VerificationLayerResult>>>,
+}
+
+fn same_support_mask_state(
+    a: &Option<Arc<Vec<Arc<RleMask>>>>,
+    b: &Option<Arc<Vec<Arc<RleMask>>>>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 pub(crate) struct VerifyModelEntry {
     model_mesh: Arc<IndexedMesh>,
     model_triangles: Vec<Triangle>,
@@ -1755,9 +1905,15 @@ pub(crate) struct VerifyModelEntry {
     z_min: f32,
     z_range: f32,
     masks: Mutex<Vec<(VerificationMaskKey, Arc<Vec<RleMask>>)>>,
+    support_masks: Mutex<Option<(String, VerificationMaskKey, Arc<Vec<Arc<RleMask>>>)>>,
+    verification_layers: Mutex<Option<VerificationLayerCache>>,
+    model_only_layers: Mutex<Option<(VerificationScanKey, Arc<Vec<Arc<VerificationLayerResult>>>)>>,
+    #[cfg(test)]
+    verification_layer_reuses: std::sync::atomic::AtomicUsize,
 }
 
-static VERIFY_MODEL_CACHE: OnceLock<Mutex<HashMap<String, Arc<VerifyModelEntry>>>> = OnceLock::new();
+static VERIFY_MODEL_CACHE: OnceLock<Mutex<HashMap<String, Arc<VerifyModelEntry>>>> =
+    OnceLock::new();
 
 fn verify_model_cache() -> &'static Mutex<HashMap<String, Arc<VerifyModelEntry>>> {
     VERIFY_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1805,6 +1961,11 @@ pub(crate) fn get_or_cache_verify_model(
         z_min: bbox.min.z,
         z_range: bbox.max.z - bbox.min.z,
         masks: Mutex::new(Vec::new()),
+        support_masks: Mutex::new(None),
+        verification_layers: Mutex::new(None),
+        model_only_layers: Mutex::new(None),
+        #[cfg(test)]
+        verification_layer_reuses: std::sync::atomic::AtomicUsize::new(0),
     });
     if let Ok(mut cache) = verify_model_cache().lock() {
         if cache.len() >= 4 {
@@ -1842,6 +2003,96 @@ impl VerifyModelEntry {
         }
         masks
     }
+
+    fn cached_support_masks(
+        &self,
+        key: &VerificationMaskKey,
+        mesh_id: &str,
+    ) -> Option<Arc<Vec<Arc<RleMask>>>> {
+        let guard = self.support_masks.lock().ok()?;
+        let (cached_id, cached_key, masks) = guard.as_ref()?;
+        if cached_id == mesh_id && cached_key == key {
+            Some(masks.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Rasterized support-side masks cached by support mesh/primitives id. The
+    fn store_support_masks(
+        &self,
+        key: &VerificationMaskKey,
+        mesh_id: &str,
+        masks: &Arc<Vec<Arc<RleMask>>>,
+    ) {
+        if let Ok(mut guard) = self.support_masks.lock() {
+            *guard = Some((mesh_id.to_string(), key.clone(), masks.clone()));
+        }
+    }
+
+    fn cached_verification_layers(
+        &self,
+        key: &VerificationScanKey,
+        support_masks: &Option<Arc<Vec<Arc<RleMask>>>>,
+    ) -> Option<Arc<Vec<Arc<VerificationLayerResult>>>> {
+        let guard = self.verification_layers.lock().ok()?;
+        let cache = guard.as_ref()?;
+        if &cache.key != key || !same_support_mask_state(&cache.support_masks, support_masks) {
+            return None;
+        }
+        #[cfg(test)]
+        self.verification_layer_reuses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(cache.layers.clone())
+    }
+
+    fn cached_model_only_layers(
+        &self,
+        scan_key: &VerificationScanKey,
+    ) -> Option<Arc<Vec<Arc<VerificationLayerResult>>>> {
+        let guard = self.model_only_layers.lock().ok()?;
+        let (cached_key, layers) = guard.as_ref()?;
+        if cached_key == scan_key {
+            Some(layers.clone())
+        } else {
+            None
+        }
+    }
+
+    fn model_only_layers_for(
+        &self,
+        job: &IslandScanJob,
+        scan_key: &VerificationScanKey,
+        model_masks: &[RleMask],
+    ) -> Arc<Vec<Arc<VerificationLayerResult>>> {
+        if let Ok(guard) = self.model_only_layers.lock() {
+            if let Some((cached_key, layers)) = guard.as_ref() {
+                if cached_key == scan_key {
+                    return layers.clone();
+                }
+            }
+        }
+        let layers = rescan_verification_layers(job, model_masks, None, None, &[]);
+        if let Ok(mut guard) = self.model_only_layers.lock() {
+            *guard = Some((scan_key.clone(), layers.clone()));
+        }
+        layers
+    }
+
+    fn store_verification_layers(
+        &self,
+        key: VerificationScanKey,
+        support_masks: Option<Arc<Vec<Arc<RleMask>>>>,
+        layers: Arc<Vec<Arc<VerificationLayerResult>>>,
+    ) {
+        if let Ok(mut guard) = self.verification_layers.lock() {
+            *guard = Some(VerificationLayerCache {
+                key,
+                support_masks,
+                layers,
+            });
+        }
+    }
 }
 
 /// Build and cache model-side verification masks while idle, keyed by the
@@ -1855,18 +2106,21 @@ pub(crate) fn warm_verification_model_masks(
     grid_origin_z_mm: Option<f64>,
 ) -> Result<(), String> {
     let entry = get_or_cache_verify_model(mesh_id, model_soup);
+    let support_buffer_mm = (px_mm * 1.5).clamp(0.05, 0.15);
     let Some((job, scan_z_min, max_z)) = verification_scan_job(
         &entry.model_mesh,
         layer_height_mm,
         px_mm,
-        0.0,
+        support_buffer_mm,
         grid_origin_x_mm,
         grid_origin_z_mm,
     ) else {
         return Ok(());
     };
     let key = VerificationMaskKey::new(&job, scan_z_min, max_z);
-    let _ = entry.masks_for(&job, scan_z_min, max_z, &key);
+    let model_masks = entry.masks_for(&job, scan_z_min, max_z, &key);
+    let scan_key = VerificationScanKey::new(&job, scan_z_min, max_z);
+    let _ = entry.model_only_layers_for(&job, &scan_key, &model_masks);
     Ok(())
 }
 
@@ -1895,14 +2149,7 @@ pub fn verify_combined_slice_islands(
         combined_soup.extend_from_slice(support_soup);
     }
     let triangles = parse_triangles(&combined_soup);
-    let scan_result = run_island_scan_streaming(
-        &job,
-        &triangles,
-        scan_z_min,
-        max_z,
-        false,
-        None,
-    );
+    let scan_result = run_island_scan_streaming(&job, &triangles, scan_z_min, max_z, false, None);
 
     if scan_result.islands.is_empty() {
         return Vec::new();
@@ -2006,10 +2253,8 @@ fn finish_verify_scan(
             num_buckets,
             model_mesh,
         );
-        let snap_dist = ((contact.x - rx).powi(2)
-            + (contact.y - ry).powi(2)
-            + (contact.z - rz).powi(2))
-        .sqrt();
+        let snap_dist =
+            ((contact.x - rx).powi(2) + (contact.y - ry).powi(2) + (contact.z - rz).powi(2)).sqrt();
         if snap_dist > max_snap_dist {
             continue;
         }
@@ -2023,18 +2268,92 @@ fn finish_verify_scan(
     out
 }
 
+enum SupportGeometryInput<'a> {
+    Soup(&'a [f32]),
+    Primitives(&'a [u8]),
+}
+
+impl SupportGeometryInput<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            SupportGeometryInput::Soup(soup) => soup.is_empty(),
+            SupportGeometryInput::Primitives(bytes) => bytes.is_empty(),
+        }
+    }
+
+    fn rasterize_masks(
+        &self,
+        job: &IslandScanJob,
+        scan_z_min: f64,
+        max_z: f64,
+    ) -> Result<(Vec<RleMask>, usize), String> {
+        match self {
+            SupportGeometryInput::Soup(soup) => {
+                let tris = parse_triangles(soup);
+                let count = tris.len();
+                Ok((
+                    rasterize_island_scan_masks(job, &tris, scan_z_min, max_z),
+                    count,
+                ))
+            }
+            SupportGeometryInput::Primitives(bytes) => {
+                let count =
+                    bytes.len() / dragonfruit_islands::primitives::SUPPORT_PRIMITIVE_RECORD_BYTES;
+                let masks =
+                    dragonfruit_islands::primitives::rasterize_support_primitives_for_island_scan(
+                        bytes, job, scan_z_min, max_z,
+                    )?;
+                Ok((masks, count))
+            }
+        }
+    }
+}
+
 /// Verification against a cached model-side mesh/masks. Model rasterization is
 /// computed once per grid and reused for every pass; the small support soup is
 /// rasterized separately and merged by row-wise mask union.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn verify_combined_slice_islands_cached(
     entry: &VerifyModelEntry,
+    support_mesh_id: Option<&str>,
     support_soup: &[f32],
+    support_patch_mesh_id: Option<&str>,
+    patch_soup: &[f32],
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: f64,
     grid_origin_x_mm: Option<f64>,
     grid_origin_z_mm: Option<f64>,
 ) -> Vec<VoxelIsland> {
+    verify_combined_slice_islands_cached_inputs(
+        entry,
+        support_mesh_id,
+        SupportGeometryInput::Soup(support_soup),
+        support_patch_mesh_id,
+        SupportGeometryInput::Soup(patch_soup),
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    )
+    .expect("triangle soup parsing cannot fail")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_combined_slice_islands_cached_inputs(
+    entry: &VerifyModelEntry,
+    support_mesh_id: Option<&str>,
+    support_input: SupportGeometryInput<'_>,
+    support_patch_mesh_id: Option<&str>,
+    patch_input: SupportGeometryInput<'_>,
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<Vec<VoxelIsland>, String> {
     let model_mesh = entry.model_mesh.as_ref();
     let Some((job, scan_z_min, max_z)) = verification_scan_job(
         model_mesh,
@@ -2044,51 +2363,285 @@ fn verify_combined_slice_islands_cached(
         grid_origin_x_mm,
         grid_origin_z_mm,
     ) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let bbox = model_mesh.bbox();
     let key = VerificationMaskKey::new(&job, scan_z_min, max_z);
+    let started = std::time::Instant::now();
     let model_masks = entry.masks_for(&job, scan_z_min, max_z, &key);
-    let support_triangles: Vec<Triangle> = if support_soup.is_empty() {
-        Vec::new()
-    } else {
-        parse_triangles(support_soup)
-    };
-    let support_masks = if support_triangles.is_empty() {
+    let after_model_masks = started.elapsed().as_secs_f64() * 1000.0;
+
+    let has_support = !support_input.is_empty();
+    let mut support_triangle_count = 0usize;
+    let base_masks = if !has_support {
         None
+    } else if let Some(cached) = support_mesh_id.and_then(|id| entry.cached_support_masks(&key, id))
+    {
+        Some(cached)
     } else {
-        Some(rasterize_island_scan_masks(
-            &job,
-            &support_triangles,
-            scan_z_min,
-            max_z,
-        ))
+        let (masks, count) = support_input.rasterize_masks(&job, scan_z_min, max_z)?;
+        support_triangle_count = count;
+        let arc_masks = Arc::new(masks.into_iter().map(Arc::new).collect::<Vec<_>>());
+        if let Some(id) = support_mesh_id {
+            entry.store_support_masks(&key, id, &arc_masks);
+        }
+        Some(arc_masks)
     };
-    let scan_result = run_island_scan_from_mask_layers(
-        &job,
-        &model_masks,
-        support_masks.as_deref(),
-    );
-    if scan_result.islands.is_empty() {
-        return Vec::new();
+
+    let scan_key = VerificationScanKey::new(&job, scan_z_min, max_z);
+    let cached_layers = if job.candidate_only {
+        entry.cached_verification_layers(&scan_key, &base_masks)
+    } else {
+        None
+    };
+
+    let has_patch = !patch_input.is_empty();
+    let mut patch_triangle_count = 0usize;
+    let mut dirty_layers = vec![false; job.num_layers as usize];
+    let mut patch_masks_opt: Option<Vec<RleMask>> = None;
+    let mut merge_ms = 0.0f64;
+    let support_masks: Option<Arc<Vec<Arc<RleMask>>>> = if !has_patch {
+        base_masks
+    } else {
+        let (patch_masks, count) = patch_input.rasterize_masks(&job, scan_z_min, max_z)?;
+        patch_triangle_count = count;
+        for (l, patch) in patch_masks.iter().enumerate() {
+            if l < dirty_layers.len() && !patch.is_blank() {
+                dirty_layers[l] = true;
+                if l + 1 < dirty_layers.len() {
+                    dirty_layers[l + 1] = true;
+                }
+            }
+        }
+        let merge_started = std::time::Instant::now();
+        let merged_out = match base_masks {
+            Some(base) => {
+                let merged: Vec<Arc<RleMask>> = (0..base.len())
+                    .into_par_iter()
+                    .map(|l| match patch_masks.get(l) {
+                        Some(patch) if !patch.is_blank() => Arc::new(base[l].union(patch)),
+                        _ => Arc::clone(&base[l]),
+                    })
+                    .collect();
+                Some(Arc::new(merged))
+            }
+            None => Some(Arc::new(
+                patch_masks.iter().cloned().map(Arc::new).collect::<Vec<_>>(),
+            )),
+        };
+        merge_ms = merge_started.elapsed().as_secs_f64() * 1000.0;
+        patch_masks_opt = Some(patch_masks);
+        merged_out
+    };
+    let patch_masks_ref = patch_masks_opt.as_ref();
+    if patch_triangle_count > 0 {
+        if let (Some(id), Some(masks)) = (support_mesh_id, support_masks.as_ref()) {
+            entry.store_support_masks(&key, id, masks);
+        }
     }
-    let Some(bvh) = entry.bvh.as_deref() else {
-        return Vec::new();
+    let after_support_masks = started.elapsed().as_secs_f64() * 1000.0;
+    let support_mask_slice = support_masks.as_deref().map(|masks| masks.as_slice());
+    let mut dirty_ms = 0.0f64;
+    let mut rescan_ms = 0.0f64;
+    let mut tracker_ms = 0.0f64;
+    let mut dirty_layer_count = model_masks.len();
+    let mut model_only_hit = false;
+    let scan_result = if job.candidate_only {
+        let dirty_started = std::time::Instant::now();
+        let buffer_px = (job.support_buffer_mm / job.px_mm).round().max(0.0) as i32;
+        let mut effective_cached = cached_layers;
+        if let Some(prev_layers) = effective_cached.as_ref() {
+            if has_patch {
+                dirty_layers = (0..dirty_layers.len())
+                    .into_par_iter()
+                    .map(|l| {
+                        if !dirty_layers[l] || l == 0 {
+                            return dirty_layers[l];
+                        }
+                        let Some(prev_layer) = prev_layers.get(l) else {
+                            return true;
+                        };
+                        let near_radius = buffer_px + 1;
+                        if let Some(patch_cur) = patch_masks_ref.and_then(|pm| pm.get(l)) {
+                            if !patch_cur.is_blank() {
+                                let prev_sup = support_mask_slice
+                                    .and_then(|s| s.get(l - 1))
+                                    .map(|m| m.as_ref());
+                                let covered =
+                                    dragonfruit_islands::rle::rle_is_covered_l2_union(
+                                        patch_cur,
+                                        &model_masks[l - 1],
+                                        prev_sup,
+                                        buffer_px,
+                                    ) && dragonfruit_islands::rle::rle_all_runs_overlap_prev_union(
+                                        patch_cur,
+                                        &model_masks[l - 1],
+                                        prev_sup,
+                                    );
+                                if !covered {
+                                    return true;
+                                }
+                                if !prev_layer.1.is_empty()
+                                    && dragonfruit_islands::rle::rle_labels_near_mask(
+                                        &prev_layer.0,
+                                        patch_cur,
+                                        1,
+                                    )
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        if let Some(patch_prev) = patch_masks_ref.and_then(|pm| pm.get(l - 1)) {
+                            if !patch_prev.is_blank()
+                                && !prev_layer.1.is_empty()
+                                && dragonfruit_islands::rle::rle_labels_near_mask(
+                                    &prev_layer.0,
+                                    patch_prev,
+                                    near_radius,
+                                )
+                            {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+                    .collect();
+            }
+        } else if let Some(support) = support_mask_slice {
+            if let Some(model_layers) = entry.cached_model_only_layers(&scan_key) {
+                model_only_hit = true;
+                let near_radius = buffer_px + 1;
+                dirty_layers = (0..dirty_layers.len())
+                    .into_par_iter()
+                    .map(|l| {
+                        let has_sup = support.get(l).is_some_and(|m| !m.is_blank());
+                        if l == 0 {
+                            return has_sup;
+                        }
+                        let prev_sup = support.get(l - 1).map(|m| m.as_ref());
+                        if has_sup
+                            && !(dragonfruit_islands::rle::rle_is_covered_l2_union(
+                                support[l].as_ref(),
+                                &model_masks[l - 1],
+                                prev_sup,
+                                buffer_px,
+                            ) && dragonfruit_islands::rle::rle_all_runs_overlap_prev_union(
+                                support[l].as_ref(),
+                                &model_masks[l - 1],
+                                prev_sup,
+                            ))
+                        {
+                            return true;
+                        }
+                        let Some(model_layer) = model_layers.get(l) else {
+                            return true;
+                        };
+                        if model_layer.1.is_empty() {
+                            return false;
+                        }
+                        if has_sup
+                            && dragonfruit_islands::rle::rle_labels_near_mask(
+                                &model_layer.0,
+                                support[l].as_ref(),
+                                1,
+                            )
+                        {
+                            return true;
+                        }
+                        prev_sup.is_some_and(|prev_sup| {
+                            !prev_sup.is_blank()
+                                && dragonfruit_islands::rle::rle_labels_near_mask(
+                                    &model_layer.0,
+                                    prev_sup,
+                                    near_radius,
+                                )
+                        })
+                    })
+                    .collect();
+                effective_cached = Some(model_layers);
+            }
+        }
+        dirty_ms = dirty_started.elapsed().as_secs_f64() * 1000.0;
+        dirty_layer_count = if effective_cached.is_some() {
+            dirty_layers.iter().filter(|&&d| d).count()
+        } else {
+            model_masks.len()
+        };
+        let rescan_started = std::time::Instant::now();
+        let layers = dragonfruit_islands::pipeline::rescan_verification_layers_shared(
+            &job,
+            &model_masks,
+            support_mask_slice,
+            effective_cached.as_ref(),
+            &dirty_layers,
+        );
+        rescan_ms = rescan_started.elapsed().as_secs_f64() * 1000.0;
+        entry.store_verification_layers(scan_key, support_masks.clone(), layers.clone());
+        let tracker_started = std::time::Instant::now();
+        let tracked = run_island_scan_from_verification_layer_results(&job, &layers);
+        tracker_ms = tracker_started.elapsed().as_secs_f64() * 1000.0;
+        tracked
+    } else {
+        let cloned_support = support_mask_slice
+            .map(|slice| slice.iter().map(|m| (**m).clone()).collect::<Vec<_>>());
+        run_island_scan_from_mask_layers(&job, &model_masks, cloned_support.as_deref())
     };
-    finish_verify_scan(
-        model_mesh,
-        bvh,
-        &entry.normals,
-        &entry.z_buckets,
-        entry.z_min,
-        entry.z_range,
-        128,
-        bbox.min.z,
-        &scan_result,
-        scan_z_min,
-        layer_height_mm,
-        px_mm,
-    )
+    let after_scan = started.elapsed().as_secs_f64() * 1000.0;
+    log::warn!(
+        "[slice-verify-timing] layers={} dirty={} model_only_hit={} support_tris={}+{} model_masks={:.1}ms support_raster={:.1}ms merge={:.1}ms dirty_ms={:.1}ms rescan={:.1}ms track={:.1}ms islands={} patch={}",
+        model_masks.len(),
+        dirty_layer_count,
+        model_only_hit,
+        support_triangle_count,
+        patch_triangle_count,
+        after_model_masks,
+        (after_support_masks - after_model_masks - merge_ms).max(0.0),
+        merge_ms,
+        dirty_ms,
+        rescan_ms,
+        tracker_ms,
+        scan_result.islands.len(),
+        support_patch_mesh_id.is_some(),
+    );
+    let finish_started = std::time::Instant::now();
+    let out = if scan_result.islands.is_empty() {
+        Vec::new()
+    } else if let Some(bvh) = entry.bvh.as_deref() {
+        finish_verify_scan(
+            model_mesh,
+            bvh,
+            &entry.normals,
+            &entry.z_buckets,
+            entry.z_min,
+            entry.z_range,
+            128,
+            bbox.min.z,
+            &scan_result,
+            scan_z_min,
+            layer_height_mm,
+            px_mm,
+        )
+    } else {
+        Vec::new()
+    };
+    let finish_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
+    let _ = after_scan;
+    record_slice_verify_timing(SliceVerifyTimingDetail {
+        patch: support_patch_mesh_id.is_some(),
+        layers: model_masks.len(),
+        dirty_layers: dirty_layer_count,
+        model_only_hit,
+        model_masks_ms: after_model_masks,
+        support_raster_ms: (after_support_masks - after_model_masks - merge_ms).max(0.0),
+        merge_ms,
+        dirty_ms,
+        rescan_ms,
+        tracker_ms,
+        finish_ms,
+        islands: scan_result.islands.len(),
+    });
+    Ok(out)
 }
 
 #[tauri::command]
@@ -2118,12 +2671,28 @@ pub async fn verify_supports_slice_islands(
     .await
 }
 
-/// As `verify_supports_slice_islands`, but keeps the model soup in the store
-/// for subsequent verification passes while consuming only the support soup.
+fn peek_stored_buffer(mesh_id: &str, what: &str) -> Result<Vec<u8>, String> {
+    let entry = crate::mesh_store::global()
+        .get(mesh_id)
+        .map_err(|e| e.to_string())?;
+    entry
+        .bytes()
+        .map(|bytes| bytes.to_vec())
+        .ok_or_else(|| format!("{what}: mesh {mesh_id} is not a raw byte buffer"))
+}
+
+/// As `verify_supports_slice_islands`, but keeps both model and support soups
+/// in the store so later verification passes can patch supports incrementally.
+/// Supports may also arrive as compact primitive buffers (`mesh_store_put_buffer`
+/// + `support_primitives_id`), avoiding the tessellated support soup upload.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn verify_supports_slice_islands_reusable(
     model_mesh_id: String,
     support_mesh_id: Option<String>,
+    support_patch_mesh_id: Option<String>,
+    support_primitives_id: Option<String>,
+    support_primitives_patch_id: Option<String>,
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: Option<f64>,
@@ -2137,13 +2706,51 @@ pub async fn verify_supports_slice_islands_reusable(
             get_or_cache_verify_model(&model_mesh_id, &model_soup)
         }
     };
-    let support_soup = match support_mesh_id.as_deref() {
-        Some(id) => crate::take_stored_soup(id, "Slice verification supports")?,
-        None => Vec::new(),
-    };
+    let using_primitives = support_primitives_id.is_some() || support_primitives_patch_id.is_some();
+    let (support_id, support_soup, support_primitives, patch_id, patch_soup, patch_primitives) =
+        if using_primitives {
+            let support_bytes = match support_primitives_id.as_deref() {
+                Some(id) => peek_stored_buffer(id, "Slice verification support primitives")?,
+                None => Vec::new(),
+            };
+            let patch_bytes = match support_primitives_patch_id.as_deref() {
+                Some(id) => peek_stored_buffer(id, "Slice verification support primitive patch")?,
+                None => Vec::new(),
+            };
+            (
+                support_primitives_id,
+                Vec::new(),
+                Some(support_bytes),
+                support_primitives_patch_id,
+                Vec::new(),
+                Some(patch_bytes),
+            )
+        } else {
+            let support_soup = match support_mesh_id.as_deref() {
+                Some(id) => crate::peek_stored_soup(id, "Slice verification supports")?,
+                None => Vec::new(),
+            };
+            let patch_soup = match support_patch_mesh_id.as_deref() {
+                Some(id) => crate::peek_stored_soup(id, "Slice verification support patch")?,
+                None => Vec::new(),
+            };
+            (
+                support_mesh_id,
+                support_soup,
+                None,
+                support_patch_mesh_id,
+                patch_soup,
+                None,
+            )
+        };
     run_verify_supports_slice_islands_cached(
         model_entry,
+        support_id,
         support_soup,
+        support_primitives,
+        patch_id,
+        patch_soup,
+        patch_primitives,
         layer_height_mm,
         px_mm,
         support_buffer_mm,
@@ -2153,9 +2760,15 @@ pub async fn verify_supports_slice_islands_reusable(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_verify_supports_slice_islands_cached(
     model_entry: Arc<VerifyModelEntry>,
+    support_id: Option<String>,
     support_soup: Vec<f32>,
+    support_primitives: Option<Vec<u8>>,
+    patch_id: Option<String>,
+    patch_soup: Vec<f32>,
+    patch_primitives: Option<Vec<u8>>,
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: Option<f64>,
@@ -2165,15 +2778,26 @@ async fn run_verify_supports_slice_islands_cached(
     let buf = support_buffer_mm.unwrap_or_else(|| (px_mm * 1.5).clamp(0.05, 0.15));
 
     tauri::async_runtime::spawn_blocking(move || {
-        let residuals = verify_combined_slice_islands_cached(
+        let support_input = match support_primitives.as_deref() {
+            Some(bytes) => SupportGeometryInput::Primitives(bytes),
+            None => SupportGeometryInput::Soup(&support_soup),
+        };
+        let patch_input = match patch_primitives.as_deref() {
+            Some(bytes) => SupportGeometryInput::Primitives(bytes),
+            None => SupportGeometryInput::Soup(&patch_soup),
+        };
+        let residuals = verify_combined_slice_islands_cached_inputs(
             &model_entry,
-            &support_soup,
+            support_id.as_deref(),
+            support_input,
+            patch_id.as_deref(),
+            patch_input,
             layer_height_mm,
             px_mm,
             buf,
             grid_origin_x_mm,
             grid_origin_z_mm,
-        );
+        )?;
         log::info!(
             "[slice-verify-cached] {} residual detached island(s) at lh={} px={}",
             residuals.len(),
@@ -2533,10 +3157,7 @@ endsolid tet
 
         // Column-major matrix with negative X scale (det3 = -1.0)
         let matrix = [
-            -1.0, 0.0, 0.0, 0.0,
-             0.0, 1.0, 0.0, 0.0,
-             0.0, 0.0, 1.0, 0.0,
-             0.0, 0.0, 0.0, 1.0,
+            -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
 
         let mesh = load_and_transform_mesh(&path_str, matrix, [0.0, 0.0, 0.0]);
@@ -2577,11 +3198,7 @@ endsolid tet
     #[test]
     fn c2_voxel_island_base_z_matches_snapped_contact_z() {
         // Single horizontal triangle (+Z normal) at z = 0.06, snapped from raw_contact_z = 0.10
-        let soup = vec![
-            -1.0_f32, -1.0, 0.06,
-             1.0, -1.0, 0.06,
-             0.0,  1.0, 0.06,
-        ];
+        let soup = vec![-1.0_f32, -1.0, 0.06, 1.0, -1.0, 0.06, 0.0, 1.0, 0.06];
         let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-6);
         let z_buckets = vec![vec![0_u32]];
         let raw_contact_z = 0.10_f64;
@@ -2596,7 +3213,11 @@ endsolid tet
             1,
             &mesh,
         );
-        assert!((contact.z - 0.06).abs() < 1e-5, "snap_to_surface should hit z=0.06, got {}", contact.z);
+        assert!(
+            (contact.z - 0.06).abs() < 1e-5,
+            "snap_to_surface should hit z=0.06, got {}",
+            contact.z
+        );
 
         let mut c0 = dragonfruit_islands::model::ComponentInfo {
             id: 1,
@@ -2640,13 +3261,11 @@ endsolid tet
         // must weld identically under local 1e-6 before TRS rotation/translation/mirroring.
         let soup = vec![
             // Base
-            0.0_f32, 0.0, 0.0,   0.0, 2.0, 0.0,   2.0, 0.0, 0.0,
+            0.0_f32, 0.0, 0.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0,
             // Side 1 (v0 shifted by 5e-7 in local space)
-            5e-7, 0.0, 0.0,      0.0, 0.0, 2.0,   0.0, 2.0, 0.0,
-            // Side 2
-            0.0, 0.0, 0.0,       2.0, 0.0, 0.0,   0.0, 0.0, 2.0,
-            // Hypotenuse
-            2.0, 0.0, 0.0,       0.0, 2.0, 0.0,   0.0, 0.0, 2.0,
+            5e-7, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 2.0, 0.0, // Side 2
+            0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, // Hypotenuse
+            2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0,
         ];
 
         let local_ref = build_staged_mesh(&soup, None, None);
@@ -2657,10 +3276,7 @@ endsolid tet
         let angle = 37.0_f32.to_radians();
         let (s, c) = angle.sin_cos();
         let matrix = [
-            -c,  -s, 0.0, 0.0,
-            -s,   c, 0.0, 0.0,
-             0.0, 0.0, 1.0, 0.0,
-            123.45, -67.89, 10.0, 1.0,
+            -c, -s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 123.45, -67.89, 10.0, 1.0,
         ];
         let transformed = build_staged_mesh(&soup, Some(matrix), Some([0.5, 0.5, 0.5]));
         assert_eq!(transformed.vertex_count(), local_ref.vertex_count());
@@ -2682,10 +3298,17 @@ endsolid tet
             let a = transformed.positions[tri[0] as usize];
             let b = transformed.positions[tri[1] as usize];
             let c = transformed.positions[tri[2] as usize];
-            let face_center = Vec3::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0);
+            let face_center = Vec3::new(
+                (a.x + b.x + c.x) / 3.0,
+                (a.y + b.y + c.y) / 3.0,
+                (a.z + b.z + c.z) / 3.0,
+            );
             let outward = face_center.sub(centroid);
             let normal = transformed.tri_normal(fi as u32);
-            assert!(normal.dot(outward) > 0.0, "face {fi} normal must point outward");
+            assert!(
+                normal.dot(outward) > 0.0,
+                "face {fi} normal must point outward"
+            );
         }
     }
 
@@ -2710,12 +3333,18 @@ endsolid tet
             [-5.0, 5.0, 10.0],
         ];
         for t in [
-            [0, 3, 2], [0, 2, 1],
-            [4, 5, 6], [4, 6, 7],
-            [0, 5, 4], [0, 1, 5],
-            [3, 7, 6], [3, 6, 2],
-            [0, 4, 7], [0, 7, 3],
-            [1, 6, 5], [1, 2, 6],
+            [0, 3, 2],
+            [0, 2, 1],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 5, 4],
+            [0, 1, 5],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 6, 5],
+            [1, 2, 6],
         ] {
             push_tri(ov[t[0]], ov[t[1]], ov[t[2]]);
         }
@@ -2796,12 +3425,18 @@ endsolid tet
             [-3.0, 3.0, 2.0],
         ];
         for t in [
-            [0, 3, 2], [0, 2, 1],
-            [4, 5, 6], [4, 6, 7],
-            [0, 5, 4], [0, 1, 5],
-            [3, 7, 6], [3, 6, 2],
-            [0, 4, 7], [0, 7, 3],
-            [1, 6, 5], [1, 2, 6],
+            [0, 3, 2],
+            [0, 2, 1],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 5, 4],
+            [0, 1, 5],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 6, 5],
+            [1, 2, 6],
         ] {
             push_tri(ov[t[0]], ov[t[1]], ov[t[2]]);
         }
@@ -2905,10 +3540,8 @@ endsolid tet
         );
         let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
         let minima = scan_minima_internal(&mesh, Some(2), None);
-        let spike_minima: Vec<&LocalMinimum> = minima
-            .iter()
-            .filter(|m| m.position.z < -0.5)
-            .collect();
+        let spike_minima: Vec<&LocalMinimum> =
+            minima.iter().filter(|m| m.position.z < -0.5).collect();
         assert_eq!(
             spike_minima.len(),
             1,
@@ -2964,7 +3597,11 @@ endsolid tet
             .iter()
             .filter(|m| (m.position.z - (-0.80)).abs() < 0.05)
             .collect();
-        assert_eq!(deep_hits.len(), 1, "real -0.80 mm spike must survive: {minima:?}");
+        assert_eq!(
+            deep_hits.len(),
+            1,
+            "real -0.80 mm spike must survive: {minima:?}"
+        );
         assert!(deep_hits[0].prominence_mm.unwrap_or(0.0) >= 0.75);
     }
 
@@ -2995,10 +3632,8 @@ endsolid tet
         );
         let lobe_mesh = IndexedMesh::from_triangle_soup(&lobe_soup, 1e-6);
         let lobe_minima = scan_minima_internal(&lobe_mesh, Some(2), None);
-        let apex_hits: Vec<&LocalMinimum> = lobe_minima
-            .iter()
-            .filter(|m| m.position.z < -1.5)
-            .collect();
+        let apex_hits: Vec<&LocalMinimum> =
+            lobe_minima.iter().filter(|m| m.position.z < -1.5).collect();
         assert_eq!(
             apex_hits.len(),
             1,
@@ -3029,13 +3664,17 @@ endsolid tet
         let hem_mesh = IndexedMesh::from_triangle_soup(&hem_soup, 1e-6);
         let hem_minima = scan_minima_internal(&hem_mesh, Some(2), None);
         assert!(
-            hem_minima.iter().any(|m| (m.position.z - (-0.18)).abs() < 0.05),
+            hem_minima
+                .iter()
+                .any(|m| (m.position.z - (-0.18)).abs() < 0.05),
             "thin 0.20 mm hanging hem/blade tip with no escape must be preserved: {hem_minima:?}"
         );
 
         // (3) Multi-layer 0.20 mm bump + steep 65 deg 0.14 mm tooth over z=0 ceiling
         // (saddle escapes to flat z=0 ceiling, so both failed old < 0.25 mm drop).
-        let f_xs = [-4.0, -2.5, -1.5, -1.0, -0.5, 0.0, 1.0, 1.435, 1.5, 1.565, 2.0, 4.0];
+        let f_xs = [
+            -4.0, -2.5, -1.5, -1.0, -0.5, 0.0, 1.0, 1.435, 1.5, 1.565, 2.0, 4.0,
+        ];
         let f_ys = [-2.0, -1.0, -0.065, 0.0, 0.065, 1.0, 2.0];
         let feat_soup = build_bottom_heightfield_slab_soup(
             &f_xs,
@@ -3054,11 +3693,15 @@ endsolid tet
         let feat_mesh = IndexedMesh::from_triangle_soup(&feat_soup, 1e-6);
         let feat_minima = scan_minima_internal(&feat_mesh, Some(2), None);
         assert!(
-            feat_minima.iter().any(|m| (m.position.x - (-1.5)).abs() < 0.05),
+            feat_minima
+                .iter()
+                .any(|m| (m.position.x - (-1.5)).abs() < 0.05),
             "multi-layer -0.20 mm (4-layer) feature must be preserved: {feat_minima:?}"
         );
         assert!(
-            feat_minima.iter().any(|m| (m.position.x - 1.5).abs() < 0.05),
+            feat_minima
+                .iter()
+                .any(|m| (m.position.x - 1.5).abs() < 0.05),
             "steep 65 deg -0.14 mm sharp tooth must be preserved: {feat_minima:?}"
         );
     }
@@ -3067,16 +3710,28 @@ endsolid tet
     fn verify_combined_slice_islands_detects_and_clears_with_support() {
         let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
             let v = [
-                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
             ];
             let tris = [
-                [0, 3, 2], [0, 2, 1],
-                [4, 5, 6], [4, 6, 7],
-                [0, 5, 4], [0, 1, 5],
-                [3, 7, 6], [3, 6, 2],
-                [0, 4, 7], [0, 7, 3],
-                [1, 6, 5], [1, 2, 6],
+                [0, 3, 2],
+                [0, 2, 1],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 5, 4],
+                [0, 1, 5],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 6, 5],
+                [1, 2, 6],
             ];
             let mut out = Vec::new();
             for t in tris {
@@ -3091,8 +3746,13 @@ endsolid tet
         let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
         let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
 
-        let without_support = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
-        assert_eq!(without_support.len(), 1, "expected 1 detached floating island: {without_support:?}");
+        let without_support =
+            verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
+        assert_eq!(
+            without_support.len(),
+            1,
+            "expected 1 detached floating island: {without_support:?}"
+        );
 
         // Support pillar rising to Z=2.05 connects the floating box to the plate (Z=0)
         let full_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 2.05);
@@ -3105,8 +3765,15 @@ endsolid tet
 
         // Short support stopping 0.40 mm below the floating box leaves the island detached
         let short_support = make_box(1.5, 1.5, 0.0, 2.5, 2.5, 1.6);
-        let with_short =
-            verify_combined_slice_islands(&model_mesh, &short_support, 0.05, 0.05, 0.10, None, None);
+        let with_short = verify_combined_slice_islands(
+            &model_mesh,
+            &short_support,
+            0.05,
+            0.05,
+            0.10,
+            None,
+            None,
+        );
         assert_eq!(
             with_short.len(),
             1,
@@ -3118,16 +3785,28 @@ endsolid tet
     fn verify_combined_slice_islands_samples_printer_layer_centers() {
         let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
             let v = [
-                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
             ];
             let tris = [
-                [0, 3, 2], [0, 2, 1],
-                [4, 5, 6], [4, 6, 7],
-                [0, 5, 4], [0, 1, 5],
-                [3, 7, 6], [3, 6, 2],
-                [0, 4, 7], [0, 7, 3],
-                [1, 6, 5], [1, 2, 6],
+                [0, 3, 2],
+                [0, 2, 1],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 5, 4],
+                [0, 1, 5],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 6, 5],
+                [1, 2, 6],
             ];
             let mut out = Vec::new();
             for t in tris {
@@ -3143,7 +3822,8 @@ endsolid tet
         // and 0.10. It must be measured on the printer plane and reported.
         let model_soup = make_box(0.0, 0.0, 0.070, 4.0, 4.0, 0.080);
         let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
-        let residuals = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
+        let residuals =
+            verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10, None, None);
         assert_eq!(
             residuals.len(),
             1,
@@ -3177,10 +3857,8 @@ endsolid tet
         );
         let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
         let minima = scan_minima_internal(&mesh, Some(2), None);
-        let mut fang_hits: Vec<&LocalMinimum> = minima
-            .iter()
-            .filter(|m| m.position.z < -0.5)
-            .collect();
+        let mut fang_hits: Vec<&LocalMinimum> =
+            minima.iter().filter(|m| m.position.z < -0.5).collect();
         assert_eq!(
             fang_hits.len(),
             2,
@@ -3304,8 +3982,7 @@ endsolid tet
         }
 
         // 0.70 mm 3-vertex chain exceeding MAX_PLATEAU_XY_MM = 0.60 must be permutation-invariant (0 minima).
-        let (wide_mesh, [wl, wc, wr]) =
-            build_chain_mesh([-0.35, 0.0, 0.35], [-1.0, -1.0, -1.0]);
+        let (wide_mesh, [wl, wc, wr]) = build_chain_mesh([-0.35, 0.0, 0.35], [-1.0, -1.0, -1.0]);
         let wide_perms = [
             ("outer left index 0", [wl, wc, wr]),
             ("center index 0", [wc, wl, wr]),
@@ -3366,8 +4043,14 @@ endsolid tet
             ..Default::default()
         };
         let minima = scan_minima_internal(&mesh, Some(2), None);
-        assert_eq!(minima.len(), 1, "expected 1 micro-dimple minimum, got {minima:?}");
-        let prom = minima[0].prominence_mm.expect("prominence_mm must be populated");
+        assert_eq!(
+            minima.len(),
+            1,
+            "expected 1 micro-dimple minimum, got {minima:?}"
+        );
+        let prom = minima[0]
+            .prominence_mm
+            .expect("prominence_mm must be populated");
         assert!(
             prom <= 0.05,
             "K11: unescaped bounded 0.02mm micro-dimple must report true prominence <= 0.05mm, got {prom}"
@@ -3383,16 +4066,28 @@ mod verify_cache_tests {
     fn cached_slice_verification_matches_combined_soup() {
         let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
             let v = [
-                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
             ];
             let tris = [
-                [0, 3, 2], [0, 2, 1],
-                [4, 5, 6], [4, 6, 7],
-                [0, 5, 4], [0, 1, 5],
-                [3, 7, 6], [3, 6, 2],
-                [0, 4, 7], [0, 7, 3],
-                [1, 6, 5], [1, 2, 6],
+                [0, 3, 2],
+                [0, 2, 1],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 5, 4],
+                [0, 1, 5],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 6, 5],
+                [1, 2, 6],
             ];
             let mut out = Vec::new();
             for t in tris {
@@ -3410,18 +4105,14 @@ mod verify_cache_tests {
         let entry = get_or_cache_verify_model("cached-verify-test", &model_soup);
         let supports: [&[f32]; 3] = [&[], &full_support, &short_support];
         for support in supports {
-            let expected = verify_combined_slice_islands(
-                &model_mesh,
-                support,
-                0.05,
-                0.05,
-                0.10,
-                None,
-                None,
-            );
+            let expected =
+                verify_combined_slice_islands(&model_mesh, support, 0.05, 0.05, 0.10, None, None);
             let actual = verify_combined_slice_islands_cached(
                 &entry,
+                None,
                 support,
+                None,
+                &[],
                 0.05,
                 0.05,
                 0.10,
@@ -3434,6 +4125,381 @@ mod verify_cache_tests {
                 "cached verification must match combined-soup verification"
             );
         }
+    }
+
+    fn primitive_cylinder_z(config: [f64; 16]) -> Vec<u8> {
+        // config = [cx, cy, z0, z1, radius, unused, unused, unused, ...]
+        let (cx, cy, z0, z1, radius) = (config[0], config[1], config[2], config[3], config[4]);
+        let height = z1 - z0;
+        let mut record = vec![0u8; dragonfruit_islands::primitives::SUPPORT_PRIMITIVE_RECORD_BYTES];
+        record[0..4].copy_from_slice(&1u32.to_le_bytes()); // cylinder
+        record[4..8].copy_from_slice(&8u32.to_le_bytes()); // radialSegments
+        record[8..12].copy_from_slice(&1u32.to_le_bytes()); // heightSegments
+        record[16..24].copy_from_slice(&radius.to_le_bytes());
+        record[24..32].copy_from_slice(&radius.to_le_bytes());
+        record[32..40].copy_from_slice(&height.to_le_bytes());
+        // Rotate local Y onto world Z, then translate to the segment centre.
+        let matrix = [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+            0.0,
+            cx,
+            cy,
+            (z0 + z1) / 2.0,
+            1.0,
+        ];
+        for (i, value) in matrix.iter().enumerate() {
+            record[40 + i * 8..48 + i * 8].copy_from_slice(&value.to_le_bytes());
+        }
+        record
+    }
+
+    fn soup_of_triangles(triangles: &[Triangle]) -> Vec<f32> {
+        let mut soup = Vec::with_capacity(triangles.len() * 9);
+        for tri in triangles {
+            for v in [tri.a, tri.b, tri.c] {
+                soup.extend_from_slice(&[v.x, v.y, v.z]);
+            }
+        }
+        soup
+    }
+
+    #[test]
+    fn cached_primitive_verification_matches_soup_and_patch_cache() {
+        let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2],
+                [0, 2, 1],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 5, 4],
+                [0, 1, 5],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 6, 5],
+                [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+
+        let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
+        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let entry = get_or_cache_verify_model("primitive-verify-test", &model_soup);
+        let base_prim = primitive_cylinder_z([
+            2.0, 2.0, 0.0, 2.05, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let base_triangles =
+            dragonfruit_islands::primitives::expand_support_primitives(&base_prim).unwrap();
+        let base_soup = soup_of_triangles(&base_triangles);
+
+        let expected =
+            verify_combined_slice_islands(&model_mesh, &base_soup, 0.05, 0.05, 0.10, None, None);
+        let actual = verify_combined_slice_islands_cached_inputs(
+            &entry,
+            Some("prim-base-id"),
+            SupportGeometryInput::Primitives(base_prim.as_slice()),
+            None,
+            SupportGeometryInput::Primitives(&[] as &[u8]),
+            0.05,
+            0.05,
+            0.10,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{expected:?}"),
+            format!("{actual:?}"),
+            "primitive cached verification must match the soup verification"
+        );
+
+        let patch_prim = primitive_cylinder_z([
+            1.5, 1.5, 0.0, 2.05, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let patch_triangles =
+            dragonfruit_islands::primitives::expand_support_primitives(&patch_prim).unwrap();
+        let mut merged_soup = base_soup.clone();
+        merged_soup.extend(soup_of_triangles(&patch_triangles));
+        let expected_patch =
+            verify_combined_slice_islands(&model_mesh, &merged_soup, 0.05, 0.05, 0.10, None, None);
+        let actual_patch = verify_combined_slice_islands_cached_inputs(
+            &entry,
+            Some("prim-base-id"),
+            SupportGeometryInput::Primitives(base_prim.as_slice()),
+            Some("prim-patch-id"),
+            SupportGeometryInput::Primitives(patch_prim.as_slice()),
+            0.05,
+            0.05,
+            0.10,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{expected_patch:?}"),
+            format!("{actual_patch:?}"),
+            "incrementally merged primitive masks must match the full soup verification"
+        );
+    }
+
+    #[test]
+    fn incremental_patch_verification_matches_fresh_full_scan() {
+        let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2],
+                [0, 2, 1],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 5, 4],
+                [0, 1, 5],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 6, 5],
+                [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+
+        let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
+        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let entry = get_or_cache_verify_model("incremental-patch-verify-test", &model_soup);
+        let base_prim = primitive_cylinder_z([
+            2.0, 2.0, 0.0, 2.05, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let base_tris =
+            dragonfruit_islands::primitives::expand_support_primitives(&base_prim).unwrap();
+        let mut merged_soup = soup_of_triangles(&base_tris);
+
+        let run_cached = |patch: &[u8], patch_id: Option<&str>| {
+            verify_combined_slice_islands_cached_inputs(
+                &entry,
+                Some("incremental-base-id"),
+                SupportGeometryInput::Primitives(base_prim.as_slice()),
+                patch_id,
+                SupportGeometryInput::Primitives(patch),
+                0.05,
+                0.05,
+                0.10,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        // Tracker HashMap iteration order is not stable across independent
+        // scans; compare the full geometry/attribution multiset and assert the
+        // residual ids are still the contiguous rv0..rvN sequence.
+        let canonical_islands = |islands: &[VoxelIsland]| -> Vec<String> {
+            let mut ids: Vec<String> = islands.iter().map(|i| i.id.clone()).collect();
+            ids.sort();
+            let expected_ids: Vec<String> = (0..islands.len()).map(|i| format!("rv{i}")).collect();
+            assert_eq!(ids, expected_ids, "residual ids must be rv0..rvN");
+            let mut rows: Vec<String> = islands
+                .iter()
+                .map(|i| {
+                    format!(
+                        "{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}",
+                        i.source,
+                        i.contact,
+                        i.base_z,
+                        i.raw_base_z,
+                        i.area_mm2,
+                        i.peak_area_mm2,
+                        i.is_detached,
+                        i.layer_span,
+                        i.contact_voxels
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        let assert_matches_full = |actual: &[VoxelIsland], support_soup: &[f32]| {
+            let expected = verify_combined_slice_islands(
+                &model_mesh,
+                support_soup,
+                0.05,
+                0.05,
+                0.10,
+                None,
+                None,
+            );
+            assert_eq!(
+                canonical_islands(&expected),
+                canonical_islands(actual),
+                "incremental patch verification must match a fresh full scan"
+            );
+        };
+        let patch_layers = |prim: &[u8]| -> Vec<usize> {
+            let (job, scan_z_min, max_z) =
+                verification_scan_job(&model_mesh, 0.05, 0.05, 0.10, None, None).unwrap();
+            let tris = dragonfruit_islands::primitives::expand_support_primitives(prim).unwrap();
+            let masks = rasterize_island_scan_masks(&job, &tris, scan_z_min, max_z);
+            masks
+                .iter()
+                .enumerate()
+                .filter(|(_, mask)| !mask.is_blank())
+                .map(|(l, _)| l)
+                .collect()
+        };
+
+        // Initial full pass populates the per-layer verification cache.
+        let base_actual = run_cached(&[], None);
+        assert_matches_full(&base_actual, &merged_soup);
+        assert_eq!(
+            entry
+                .verification_layer_reuses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+
+        // Patch touching exactly one layer (layer 1, immediately below the
+        // model bottom layer 2): exercises neighbor-layer prev coupling.
+        let patch_one_layer = primitive_cylinder_z([
+            1.0, 2.0, 1.95, 2.00, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let one_layers = patch_layers(&patch_one_layer);
+        assert_eq!(
+            one_layers.len(),
+            1,
+            "patch must touch exactly one scan layer"
+        );
+        let before = entry
+            .verification_layer_reuses
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let one_layer_actual = run_cached(&patch_one_layer, Some("inc-patch-one"));
+        assert!(
+            entry
+                .verification_layer_reuses
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > before,
+            "patch pass must reuse cached layer scan results"
+        );
+        merged_soup.extend(soup_of_triangles(
+            &dragonfruit_islands::primitives::expand_support_primitives(&patch_one_layer).unwrap(),
+        ));
+        assert_matches_full(&one_layer_actual, &merged_soup);
+
+        // Patch spanning multiple layers (1..=3) and therefore multiple
+        // boundary layers including the unchanged layers after it.
+        let patch_multi_layer = primitive_cylinder_z([
+            3.0, 2.0, 1.95, 2.12, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let multi_layers = patch_layers(&patch_multi_layer);
+        assert_eq!(
+            multi_layers.len(),
+            3,
+            "patch must span multiple scan layers"
+        );
+        assert_eq!(
+            multi_layers,
+            (multi_layers[0]..multi_layers[0] + 3).collect::<Vec<_>>()
+        );
+        let multi_layer_actual = run_cached(&patch_multi_layer, Some("inc-patch-multi"));
+        merged_soup.extend(soup_of_triangles(
+            &dragonfruit_islands::primitives::expand_support_primitives(&patch_multi_layer)
+                .unwrap(),
+        ));
+        assert_matches_full(&multi_layer_actual, &merged_soup);
+
+        // Patch high in the model above the bottom range, with many unchanged
+        // model layers above and below it.
+        let patch_upper = primitive_cylinder_z([
+            3.0, 1.5, 2.95, 3.05, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let upper_layers = patch_layers(&patch_upper);
+        assert_eq!(
+            upper_layers.len(),
+            2,
+            "upper patch must touch two scan layers"
+        );
+        assert!(upper_layers[0] > multi_layers[2] + 10);
+        let upper_actual = run_cached(&patch_upper, Some("inc-patch-upper"));
+        merged_soup.extend(soup_of_triangles(
+            &dragonfruit_islands::primitives::expand_support_primitives(&patch_upper).unwrap(),
+        ));
+        assert_matches_full(&upper_actual, &merged_soup);
+
+        // No-op follow-up pass must reuse every layer and remain identical.
+        let before = entry
+            .verification_layer_reuses
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let repeat_actual = run_cached(&[], None);
+        assert!(
+            entry
+                .verification_layer_reuses
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > before,
+            "unchanged follow-up pass must hit the layer cache"
+        );
+        assert_matches_full(&repeat_actual, &merged_soup);
+
+        // Changing a scan-affecting parameter (support buffer) must invalidate
+        // the layer cache and still match a fresh full scan.
+        let expected_buffered =
+            verify_combined_slice_islands(&model_mesh, &merged_soup, 0.05, 0.05, 0.15, None, None);
+        let actual_buffered = verify_combined_slice_islands_cached_inputs(
+            &entry,
+            Some("incremental-base-id"),
+            SupportGeometryInput::Primitives(base_prim.as_slice()),
+            None,
+            SupportGeometryInput::Primitives(&[] as &[u8]),
+            0.05,
+            0.05,
+            0.15,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            canonical_islands(&expected_buffered),
+            canonical_islands(&actual_buffered),
+            "scan-key change must recompute every layer"
+        );
     }
 }
 
@@ -3454,30 +4520,41 @@ mod scan_profile {
         let layer_height_mm = 0.05_f64;
         let px_mm = 0.1_f64;
         let identity = [
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
         let load_start = Instant::now();
         let mesh = load_and_transform_mesh(&path, identity, [0.0, 0.0, 0.0]).unwrap();
-        eprintln!("load {:.3}s triangles={}", load_start.elapsed().as_secs_f64(), mesh.triangle_count());
+        eprintln!(
+            "load {:.3}s triangles={}",
+            load_start.elapsed().as_secs_f64(),
+            mesh.triangle_count()
+        );
 
         let soup = mesh.to_triangle_soup();
         let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&soup);
         let bbox = mesh.bbox();
 
         let profile_voxel = |px: f64, layer: f64, label: &str| {
-            let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px).ceil().max(1.0) as i32;
-            let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px).ceil().max(1.0) as i32;
-            let n = ((bbox.max.z as f64 - bbox.min.z as f64) / layer).ceil().max(0.0) as usize;
+            let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px)
+                .ceil()
+                .max(1.0) as i32;
+            let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px)
+                .ceil()
+                .max(1.0) as i32;
+            let n = ((bbox.max.z as f64 - bbox.min.z as f64) / layer)
+                .ceil()
+                .max(0.0) as usize;
             let start = Instant::now();
             let (masks, _, _, _, _, _) = rasterize_for_island_scan(
                 &triangles,
-                bbox.min.x as f64, bbox.max.x as f64,
-                bbox.min.y as f64, bbox.max.y as f64,
-                bbox.min.z as f64, bbox.max.z as f64,
-                px, layer,
+                bbox.min.x as f64,
+                bbox.max.x as f64,
+                bbox.min.y as f64,
+                bbox.max.y as f64,
+                bbox.min.z as f64,
+                bbox.max.z as f64,
+                px,
+                layer,
             );
             let raster = start.elapsed().as_secs_f64();
             let scan_start = Instant::now();
@@ -3487,7 +4564,13 @@ mod scan_profile {
                 connectivity: Connectivity::Eight,
                 min_island_area_mm2: 0.0001,
                 layer_height_mm: layer,
-                grid: GridRef { origin_x: bbox.min.x as f64, origin_z: -bbox.max.y as f64, width: gw, height: gh, px_mm: px },
+                grid: GridRef {
+                    origin_x: bbox.min.x as f64,
+                    origin_z: -bbox.max.y as f64,
+                    width: gw,
+                    height: gh,
+                    px_mm: px,
+                },
                 num_layers: n as u32,
                 min_overlap_px: 1,
                 overlap_neighborhood_px: 1,
@@ -3499,20 +4582,32 @@ mod scan_profile {
             let scan = scan_start.elapsed().as_secs_f64();
             eprintln!(
                 "{label} grid={}x{}x{} cells={} raster={:.3}s scan={:.3}s islands={}",
-                gw, gh, n,
+                gw,
+                gh,
+                n,
                 gw as u64 * gh as u64 * n as u64,
-                raster, scan, result.islands.len(),
+                raster,
+                scan,
+                result.islands.len(),
             );
         };
         profile_voxel(px_mm, layer_height_mm, "voxel-fine");
 
         let minima_start = Instant::now();
         let minima = scan_minima_internal(&mesh, Some(2), Some(layer_height_mm as f32));
-        eprintln!("minima {:.3}s count={}", minima_start.elapsed().as_secs_f64(), minima.len());
+        eprintln!(
+            "minima {:.3}s count={}",
+            minima_start.elapsed().as_secs_f64(),
+            minima.len()
+        );
 
         let overhang_start = Instant::now();
         let regions = overhang::classify_overhangs(&mesh, 45.0, 0.25);
-        eprintln!("overhang {:.3}s regions={}", overhang_start.elapsed().as_secs_f64(), regions.len());
+        eprintln!(
+            "overhang {:.3}s regions={}",
+            overhang_start.elapsed().as_secs_f64(),
+            regions.len()
+        );
 
         let stability_start = Instant::now();
         let _ = overhang::compute_stability_report(&mesh, 45.0, false);

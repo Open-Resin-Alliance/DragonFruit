@@ -16,7 +16,6 @@ import type { TauriCoreModule } from './tauriMeshBridge';
 import {
     buildWorldMeshTriangleSoup,
     localMeshKey,
-    triangleSoupBounds,
     worldMeshKey,
     type TriangleSoupBounds,
 } from './modelTriangleSoup';

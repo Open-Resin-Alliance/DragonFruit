@@ -13,6 +13,26 @@ use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats};
 /// arguments as well, so it rides in a header.
 pub(crate) const CLIENT_ID_HEADER: &str = "x-mesh-client-id";
 
+fn client_id_from_request(
+    request: &tauri::ipc::Request<'_>,
+    command: &str,
+) -> Result<String, String> {
+    let client = request
+        .headers()
+        .get(CLIENT_ID_HEADER)
+        .ok_or_else(|| format!("{command} is missing its x-mesh-client-id header"))?
+        .to_str()
+        .map_err(|e| format!("invalid x-mesh-client-id header: {e}"))?
+        .trim()
+        .to_string();
+    if client.is_empty() {
+        return Err(format!(
+            "{command} received an empty x-mesh-client-id header"
+        ));
+    }
+    Ok(client)
+}
+
 /// Stores a triangle soup sent as the raw request body (little-endian `f32`, nine per
 /// triangle) and returns its id.
 #[tauri::command]
@@ -23,17 +43,7 @@ pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, 
             return Err("mesh_store_put expects a raw binary body, got JSON".into())
         }
     };
-    let client = request
-        .headers()
-        .get(CLIENT_ID_HEADER)
-        .ok_or("mesh_store_put is missing its x-mesh-client-id header")?
-        .to_str()
-        .map_err(|e| format!("invalid x-mesh-client-id header: {e}"))?
-        .trim()
-        .to_string();
-    if client.is_empty() {
-        return Err("mesh_store_put received an empty x-mesh-client-id header".into());
-    }
+    let client = client_id_from_request(&request, "mesh_store_put")?;
     if bytes.len() % 36 != 0 {
         return Err(format!(
             "mesh_store_put: {} bytes is not a triangle soup (9 x f32 per triangle)",
@@ -41,6 +51,20 @@ pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, 
         ));
     }
     Ok(mesh_store::global().put(Owner::Frontend(client), Entry::Soup(bytes.to_vec())))
+}
+
+/// Stores a raw byte buffer sent as the request body (compact support primitives held for
+/// slice verification) and returns its id.
+#[tauri::command]
+pub async fn mesh_store_put_buffer(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes,
+        InvokeBody::Json(_) => {
+            return Err("mesh_store_put_buffer expects a raw binary body, got JSON".into())
+        }
+    };
+    let client = client_id_from_request(&request, "mesh_store_put_buffer")?;
+    Ok(mesh_store::global().put(Owner::Frontend(client), Entry::Buffer(bytes.to_vec())))
 }
 
 /// The header that names the upload a `mesh_store_append` chunk belongs to.
@@ -96,6 +120,33 @@ pub async fn mesh_store_read(mesh_id: String, release: Option<bool>) -> Result<R
         store.read_bytes(&mesh_id)?
     };
     Ok(Response::new(bytes))
+}
+
+/// Concatenate two stored triangle soups into a new soup without sending
+/// their bytes back through the webview. Used to patch verified support
+/// geometry when a closure pass adds members to an existing base soup.
+#[tauri::command]
+pub async fn mesh_store_concat(
+    base_mesh_id: String,
+    patch_mesh_id: String,
+) -> Result<String, String> {
+    let store = mesh_store::global();
+    let base = store.get_soup(&base_mesh_id).map_err(|e| e.to_string())?;
+    let patch = store.get_soup(&patch_mesh_id).map_err(|e| e.to_string())?;
+    let base_bytes = base
+        .soup_bytes()
+        .ok_or_else(|| format!("mesh_store_concat: '{base_mesh_id}' is not a triangle soup"))?;
+    let patch_bytes = patch
+        .soup_bytes()
+        .ok_or_else(|| format!("mesh_store_concat: '{patch_mesh_id}' is not a triangle soup"))?;
+    if base_bytes.len() % 36 != 0 || patch_bytes.len() % 36 != 0 {
+        return Err("mesh_store_concat: inputs must be triangle soups".into());
+    }
+    let mut combined = Vec::with_capacity(base_bytes.len() + patch_bytes.len());
+    combined.extend_from_slice(base_bytes);
+    combined.extend_from_slice(patch_bytes);
+    let owner = store.owner_of(&base_mesh_id).map_err(|e| e.to_string())?;
+    Ok(store.put(owner, Entry::Soup(combined)))
 }
 
 /// Drops these ids and returns how many were still there.
@@ -155,10 +206,18 @@ pub async fn mesh_store_transform(
         out.push(wx);
         out.push(wy);
         out.push(wz);
-        if wx < min_x { min_x = wx; }
-        if wx > max_x { max_x = wx; }
-        if wy < min_y { min_y = wy; }
-        if wy > max_y { max_y = wy; }
+        if wx < min_x {
+            min_x = wx;
+        }
+        if wx > max_x {
+            max_x = wx;
+        }
+        if wy < min_y {
+            min_y = wy;
+        }
+        if wy > max_y {
+            max_y = wy;
+        }
     }
     let owner = store.owner_of(&mesh_id)?;
     let world_id = store.put(owner, Entry::Soup(cast_slice(&out).to_vec()));

@@ -5,6 +5,7 @@ import { resolveSegmentEndpoints } from '../../../SupportPrimitives/Knot/segment
 import { getSettings } from '../../../Settings/state';
 import { decodeSupportSettingsHex, encodeSupportSettingsHex } from '../../../Settings/supportSettingsCodec';
 import { applySizingOverridesToSettings } from '../../../autoSupport/parameterSizing';
+import { draftAddPrimitive, draftReplaceEntity, isOwnedDraft } from '../../../autoSupport/supportDraft';
 import { coneKnotHostType, getSupportTypeDescriptor, knotHostId, SUPPORT_TYPES, type SupportTypeDescriptor, type SupportTypeId } from '../../../supportTypeRegistry';
 
 function maxNum(a: number, b: number) {
@@ -592,6 +593,7 @@ export function computeForestDiameterProfile(
     modelId?: string,
     options?: { preserveManual?: boolean },
 ): SupportState {
+    const ownedSnapshot = isOwnedDraft(snapshot);
     const knotsByParentShaftId = collectKnotsByParentShaftId(snapshot);
     const context: DiameterProfileContext = {
         branchesByParentKnotId: collectBranchesByParentKnotId(snapshot),
@@ -603,7 +605,7 @@ export function computeForestDiameterProfile(
     let working: SupportState = snapshot;
 
     for (const trunkId of Object.keys(snapshot.trunks)) {
-        const trunk = snapshot.trunks[trunkId];
+        const trunk = working.trunks[trunkId];
         if (modelId !== undefined && trunk?.modelId !== modelId) continue;
         if (options?.preserveManual && !trunk?.generatedBy) continue;
 
@@ -632,14 +634,23 @@ export function computeForestDiameterProfile(
                 || Math.abs((seg.bottomJoint?.diameter ?? 0) - (trunk.segments[i]?.bottomJoint?.diameter ?? 0)) > 1e-6);
         if (!trunkChanged) continue;
 
-        if (!nextTrunks || !nextKnots) {
-            nextTrunks = { ...snapshot.trunks };
-            nextKnots = { ...snapshot.knots };
-            working = { ...snapshot, trunks: nextTrunks, knots: nextKnots };
+        if (ownedSnapshot) {
+            working = draftReplaceEntity(working, 'trunk', applied.trunk);
+            for (const u of applied.knotUpdates) {
+                working = draftAddPrimitive(working, 'knots', u.after);
+            }
+        } else {
+            if (!nextTrunks || !nextKnots) {
+                nextTrunks = { ...snapshot.trunks };
+                nextKnots = { ...snapshot.knots };
+                working = { ...snapshot, trunks: nextTrunks, knots: nextKnots };
+            }
+            nextTrunks[applied.trunk.id] = applied.trunk;
+            for (const u of applied.knotUpdates) {
+                nextKnots[u.after.id] = u.after;
+            }
         }
-        nextTrunks[applied.trunk.id] = applied.trunk;
         for (const u of applied.knotUpdates) {
-            nextKnots[u.after.id] = u.after;
             if (u.before.parentShaftId !== u.after.parentShaftId) {
                 const prevList = knotsByParentShaftId.get(u.before.parentShaftId);
                 if (prevList) {

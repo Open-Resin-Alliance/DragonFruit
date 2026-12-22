@@ -4,42 +4,42 @@
 
 use crate::model::*;
 use crate::rle::{
-    mark_detached_and_rescue_candidates, rle_intersect_dilated, rle_label_components, rle_subtract,
+    mark_detached_and_rescue_candidates, rle_all_runs_overlap_prev, rle_label_components,
+    rle_subtract_dilated,
 };
 
 /// Scan a single layer to identify unsupported island candidates.
 ///
 /// Logic:
-/// 1. `Supported = Current AND Dilate(Prev, buffer)`
-/// 2. `Candidates = Current MINUS Supported`
-/// 3. `Labels = ConnectedComponents(Candidates)`
-/// 4. Classify solid-component `is_detached` via Chebyshev-1 against `Prev`
+/// 1. `Candidates = Current MINUS Dilate(Prev, buffer)`
+/// 2. `Labels = ConnectedComponents(Candidates)`
+/// 3. Classify solid-component `is_detached` via Chebyshev-1 against `Prev`
 ///    and rescue any detached solid runs clipped by a neighbor wall's `B`-px halo.
-pub fn scan_layer(
+pub fn scan_layer_components(
     current: &RleMask,
     prev: Option<&RleMask>,
     px_mm: f64,
     support_buffer_mm: f64,
     connectivity: Connectivity,
-) -> ScanLayerResult {
+) -> (RleLabels, Vec<ComponentInfo>) {
     match prev {
         None => {
             // First layer: everything is a candidate and has no polymer below.
-            let island_candidates = current.clone();
-            let (labels, mut components) = rle_label_components(&island_candidates, connectivity);
+            let (labels, mut components) = rle_label_components(current, connectivity);
             for comp in &mut components {
                 comp.is_detached = true;
             }
-            ScanLayerResult {
-                labels,
-                components,
-                solid_mask: current.clone(),
-            }
+            (labels, components)
         }
         Some(prev_mask) => {
             let buffer_px = (support_buffer_mm / px_mm).round().max(0.0) as i32;
-            let supported = rle_intersect_dilated(current, prev_mask, buffer_px);
-            let mut island_candidates = rle_subtract(current, &supported);
+            let mut island_candidates = rle_subtract_dilated(current, prev_mask, buffer_px);
+            if rle_all_runs_overlap_prev(current, prev_mask) {
+                if island_candidates.is_blank() {
+                    return (RleLabels::empty(current.width, current.height), Vec::new());
+                }
+                return rle_label_components(&island_candidates, connectivity);
+            }
             let (mut labels, mut components) =
                 rle_label_components(&island_candidates, connectivity);
             mark_detached_and_rescue_candidates(
@@ -50,12 +50,29 @@ pub fn scan_layer(
                 &mut components,
                 connectivity,
             );
-            ScanLayerResult {
-                labels,
-                components,
-                solid_mask: current.clone(),
-            }
+            (labels, components)
         }
+    }
+}
+
+pub fn scan_layer(
+    current: &RleMask,
+    prev: Option<&RleMask>,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    connectivity: Connectivity,
+) -> ScanLayerResult {
+    let (labels, components) = scan_layer_components(
+        current,
+        prev,
+        px_mm,
+        support_buffer_mm,
+        connectivity,
+    );
+    ScanLayerResult {
+        labels,
+        components,
+        solid_mask: current.clone(),
     }
 }
 

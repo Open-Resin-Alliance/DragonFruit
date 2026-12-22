@@ -681,6 +681,7 @@ mod tests {
         let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
         let bvh = Bvh::build(&mesh);
         let geometry = PreparedGeometry {
+            cache_id: 1,
             cell_size_mm: 0.5,
             mesh,
             bvh,

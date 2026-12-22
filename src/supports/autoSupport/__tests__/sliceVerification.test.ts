@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { clearHistory } from '../../../history/historyStore';
+import { buildSupportExportGroup } from '../../exportGeometry/seam';
 import { accelerateGeometry, initializeBVH } from '../../../utils/bvh';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
@@ -17,6 +18,12 @@ import { collectSupportTips } from '../coverage';
 import { deduplicateCandidates, generateCandidates } from '../candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../settings';
 import { buildSupportTriangleSoup, mapResidualToDetectedIsland, resolveSliceVerificationGrid, verifyAndCloseSliceIslands, withSliceVerificationReport } from '../sliceVerification';
+import {
+    buildSupportPrimitiveDelta,
+    collectSupportPrimitiveChunks,
+    extractSupportPrimitivesFromGroup,
+    SUPPORT_PRIMITIVE_RECORD_BYTES,
+} from '../supportSlicePrimitives';
 import { installFakeWindow } from '../../../utils/__tests__/helpers/fakeWindow';
 import { optimizeContactsByTraction } from '../tractionOptimization';
 import type { CandidatePoint } from '../types';
@@ -206,6 +213,122 @@ test('buildSupportTriangleSoup extracts world-space triangles from placed suppor
 
     const soup = buildSupportTriangleSoup(state, 'model-soup');
     assert.ok(soup.length > 0 && soup.length % 9 === 0, 'expected valid 9-float-per-triangle support soup');
+    const primitiveChunks = collectSupportPrimitiveChunks(state, 'model-soup', new Map());
+    assert.ok(primitiveChunks && primitiveChunks.length === 1, 'supported export shapes must encode as primitives');
+    assert.ok(primitiveChunks[0].primitives.byteLength > 0);
+    assert.equal(primitiveChunks[0].primitives.byteLength % SUPPORT_PRIMITIVE_RECORD_BYTES, 0);
+    assert.ok(
+        primitiveChunks[0].primitives.byteLength < soup.byteLength,
+        'compact primitives must be smaller than the support triangle soup',
+    );
+    const builtGroup = buildSupportExportGroup('trunk', state.trunks['t-1'] as never, {
+        supportState: state,
+        modelIdOf: () => 'model-soup',
+    });
+    assert.ok(builtGroup);
+    const fullPrimitives = extractSupportPrimitivesFromGroup(builtGroup);
+    assert.ok(fullPrimitives);
+    assert.deepEqual(
+        Array.from(primitiveChunks[0].primitives),
+        Array.from(fullPrimitives),
+        'descriptor-only mode must emit identical primitive bytes to full Three.js export geometry',
+    );
+});
+
+test('extractSupportPrimitivesFromGroup encodes cylinders/spheres and rejects unsupported geometry', () => {
+    const group = new THREE.Group();
+    const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.55, 3.0, 8));
+    cylinder.position.set(1.2, -0.7, 2.5);
+    cylinder.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0.3, 0.2, 0.9).normalize(),
+    );
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.35, 8, 6));
+    sphere.position.set(-0.4, 1.1, 4.2);
+    group.add(cylinder, sphere);
+    group.updateMatrixWorld(true);
+
+    const cylinderMatrix = Array.from(cylinder.matrixWorld.elements);
+    const sphereMatrix = Array.from(sphere.matrixWorld.elements);
+    const encoded = extractSupportPrimitivesFromGroup(group);
+    assert.ok(encoded, 'cylinder and sphere must be supported');
+    assert.equal(encoded.byteLength, 2 * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(encoded.buffer);
+    let offset = 0;
+    assert.equal(view.getUint32(offset, true), 1);
+    assert.equal(view.getUint32(offset + 4, true), 8);
+    assert.equal(view.getUint32(offset + 8, true), 1);
+    assert.equal(view.getUint32(offset + 12, true), 0);
+    assert.equal(view.getFloat64(offset + 16, true), 0.4);
+    assert.equal(view.getFloat64(offset + 24, true), 0.55);
+    assert.equal(view.getFloat64(offset + 32, true), 3.0);
+    for (let i = 0; i < 16; i += 1) {
+        assert.equal(view.getFloat64(offset + 40 + i * 8, true), cylinderMatrix[i]);
+    }
+    offset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+    assert.equal(view.getUint32(offset, true), 2);
+    assert.equal(view.getUint32(offset + 4, true), 8);
+    assert.equal(view.getUint32(offset + 8, true), 6);
+    assert.equal(view.getFloat64(offset + 16, true), 0.35);
+    for (let i = 0; i < 16; i += 1) {
+        assert.equal(view.getFloat64(offset + 40 + i * 8, true), sphereMatrix[i]);
+    }
+
+    const exotic = new THREE.Group();
+    exotic.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
+    assert.equal(extractSupportPrimitivesFromGroup(exotic), null, 'box geometry must fall back to soup');
+
+    const multiSegment = new THREE.Group();
+    multiSegment.add(new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 2, 8, 2)));
+    assert.equal(extractSupportPrimitivesFromGroup(multiSegment), null, 'unsupported cylinder params must fall back');
+
+    const partialSphere = new THREE.Group();
+    partialSphere.add(new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6, 0, Math.PI)));
+    assert.equal(extractSupportPrimitivesFromGroup(partialSphere), null, 'unsupported sphere params must fall back');
+});
+
+test('buildSupportPrimitiveDelta sends full on edits/removals and deltas only for additions', () => {
+    const entityA = { id: 'a' };
+    const entityB = { id: 'b' };
+    const entityC = { id: 'c' };
+    const bytesA = new Uint8Array(SUPPORT_PRIMITIVE_RECORD_BYTES).fill(1);
+    const bytesB = new Uint8Array(SUPPORT_PRIMITIVE_RECORD_BYTES).fill(2);
+    const bytesC = new Uint8Array(SUPPORT_PRIMITIVE_RECORD_BYTES).fill(3);
+    const chunks = [
+        { entity: entityA, signature: 'sig-a', primitives: bytesA, count: 1 },
+        { entity: entityB, signature: 'sig-b', primitives: bytesB, count: 1 },
+    ];
+    const full = buildSupportPrimitiveDelta(chunks, null);
+    assert.equal(full.full?.byteLength, 2 * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    assert.equal(full.delta, null);
+
+    const unchanged = buildSupportPrimitiveDelta(chunks, full.signatures);
+    assert.equal(unchanged.full, null);
+    assert.equal(unchanged.delta?.byteLength, 0);
+
+    // A changed existing entity would leave stale geometry in a union-only
+    // native mask patch, so it must re-send the full payload.
+    const changed = [
+        chunks[0],
+        { ...chunks[1], signature: 'sig-b2' },
+    ];
+    const changedResult = buildSupportPrimitiveDelta(changed, full.signatures);
+    assert.equal(changedResult.delta, null);
+    assert.equal(changedResult.full?.byteLength, 2 * SUPPORT_PRIMITIVE_RECORD_BYTES);
+
+    // A newly added entity is additive, so only its primitives need sending.
+    const added = [
+        ...chunks,
+        { entity: entityC, signature: 'sig-c', primitives: bytesC, count: 1 },
+    ];
+    const addedResult = buildSupportPrimitiveDelta(added, full.signatures);
+    assert.equal(addedResult.full, null);
+    assert.equal(addedResult.delta?.byteLength, SUPPORT_PRIMITIVE_RECORD_BYTES);
+    assert.deepEqual(Array.from(addedResult.delta ?? []), Array.from(bytesC));
+
+    const removed = buildSupportPrimitiveDelta([chunks[0]], full.signatures);
+    assert.equal(removed.full?.byteLength, SUPPORT_PRIMITIVE_RECORD_BYTES);
+    assert.equal(removed.delta, null);
 });
 
 test('closeResidualSliceIslands closes residual detached island while preserving plan.before', () => {
@@ -307,18 +430,37 @@ test('closeResidualSliceIslands closes residual detached island while preserving
     }
 });
 
-function installVerifyScanner(responses: Array<() => unknown>): {
+function installVerifyScanner(
+    responses: Array<() => unknown>,
+    options?: { primitiveUploadFails?: boolean },
+): {
     verifyCalls: () => number;
+    verifyArgs: () => Array<Record<string, unknown>>;
+    primitiveUploads: () => number;
+    primitiveUploadedBytes: () => number;
     restore: () => void;
 } {
     let verifyCalls = 0;
     let meshSeq = 0;
+    let primitiveSeq = 0;
+    let primitiveUploads = 0;
+    let primitiveUploadedBytes = 0;
+    const verifyArgs: Array<Record<string, unknown>> = [];
     const restore = installFakeWindow({
         dispatchEvent: () => true,
         __TAURI_INTERNALS__: {
-            invoke: async (cmd: string) => {
+            invoke: async (cmd: string, args?: unknown) => {
                 if (cmd === 'mesh_store_open_client') return 0;
                 if (cmd === 'mesh_store_put') return `mesh-${++meshSeq}`;
+                if (cmd === 'mesh_store_put_buffer') {
+                    if (options?.primitiveUploadFails) {
+                        throw new Error('mesh_store_put_buffer unavailable');
+                    }
+                    const bytes = args as Uint8Array;
+                    primitiveUploads += 1;
+                    primitiveUploadedBytes += bytes.byteLength;
+                    return `prim-${++primitiveSeq}`;
+                }
                 if (cmd === 'mesh_store_transform') return {
                     meshId: `mesh-${++meshSeq}`,
                     minX: -100,
@@ -326,8 +468,10 @@ function installVerifyScanner(responses: Array<() => unknown>): {
                     minY: -100,
                     maxY: 100,
                 };
+                if (cmd === 'mesh_store_concat') return `mesh-${++meshSeq}`;
                 if (cmd === 'mesh_store_drop') return null;
                 if (cmd === 'verify_supports_slice_islands_reusable') {
+                    verifyArgs.push((args ?? {}) as Record<string, unknown>);
                     const respond = responses[verifyCalls] ?? responses[responses.length - 1];
                     verifyCalls += 1;
                     return respond();
@@ -336,8 +480,98 @@ function installVerifyScanner(responses: Array<() => unknown>): {
             },
         },
     });
-    return { verifyCalls: () => verifyCalls, restore };
+    return {
+        verifyCalls: () => verifyCalls,
+        verifyArgs: () => verifyArgs,
+        primitiveUploads: () => primitiveUploads,
+        primitiveUploadedBytes: () => primitiveUploadedBytes,
+        restore,
+    };
 }
+
+function makeVerificationPlan(modelId: string, mesh: THREE.Mesh) {
+    const baseIsland = mapResidualToDetectedIsland({
+        id: `v-base-${modelId}`,
+        source: 'voxel',
+        contact: { x: 2, y: 2, z: 10 },
+        baseZ: 10,
+        areaMm2: 0.05,
+        isDetached: true,
+    });
+    const plan = computeAutoSupportPlan(
+        [baseIsland],
+        modelId,
+        { debugSkipAutoBracing: true, stabilizationEnabled: false },
+        undefined,
+        mesh,
+    );
+    assert.ok(plan);
+    return plan;
+}
+
+function makeVerificationMesh() {
+    const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+    box.translate(0, 0, 12);
+    box.computeVertexNormals();
+    accelerateGeometry(box);
+    const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+    mesh.updateMatrixWorld(true);
+    return mesh;
+}
+
+test('verifyAndCloseSliceIslands prefers compact primitives and falls back to soup when unavailable', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+    try {
+        const modelId = 'slice-verify-primitives-model';
+        const mesh = makeVerificationMesh();
+        const plan = makeVerificationPlan(modelId, mesh);
+        const soup = buildSupportTriangleSoup(plan.support, modelId);
+        const scanner = installVerifyScanner([() => []]);
+        try {
+            const outcome = await verifyAndCloseSliceIslands(plan, modelId, mesh, {
+                settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            });
+            assert.equal(outcome.verified, true);
+            assert.equal(scanner.verifyCalls(), 1);
+            assert.ok(scanner.primitiveUploads() >= 1, 'primitive path must upload compact primitives');
+            assert.ok(
+                scanner.primitiveUploadedBytes() < soup.byteLength,
+                `primitive payload ${scanner.primitiveUploadedBytes()}B must be smaller than soup ${soup.byteLength}B`,
+            );
+            const args = scanner.verifyArgs()[0];
+            assert.equal(args.supportMeshId, null);
+            assert.ok(typeof args.supportPrimitivesId === 'string');
+            assert.equal(args.supportPrimitivesPatchId, undefined);
+        } finally {
+            scanner.restore();
+        }
+
+        const fallbackId = 'slice-verify-primitives-fallback-model';
+        const fallbackMesh = makeVerificationMesh();
+        const fallbackPlan = makeVerificationPlan(fallbackId, fallbackMesh);
+        const fallbackScanner = installVerifyScanner([() => []], { primitiveUploadFails: true });
+        try {
+            const outcome = await verifyAndCloseSliceIslands(fallbackPlan, fallbackId, fallbackMesh, {
+                settingsOverride: { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            });
+            assert.equal(outcome.verified, true);
+            assert.equal(fallbackScanner.verifyCalls(), 1);
+            assert.equal(fallbackScanner.primitiveUploads(), 0);
+            const args = fallbackScanner.verifyArgs()[0];
+            assert.equal(args.supportPrimitivesId, undefined);
+            assert.ok(typeof args.supportMeshId === 'string', 'fallback must upload the support soup');
+        } finally {
+            fallbackScanner.restore();
+        }
+    } finally {
+        setSettings(prevSettings);
+    }
+});
 
 test('verifyAndCloseSliceIslands reuses a cached verified plan without re-running the scanner', async () => {
     const prevSettings = getSettings();
@@ -495,6 +729,18 @@ test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining
         assert.ok(
             reportText.includes('predate the slice-closure additions'),
             `expected stale-analytics note in report:\n${reportText}`,
+        );
+        const primitiveArgs = scanner.verifyArgs();
+        assert.equal(primitiveArgs.length, 3);
+        const basePrimitivesId = primitiveArgs[0].supportPrimitivesId;
+        assert.ok(typeof basePrimitivesId === 'string');
+        for (const args of primitiveArgs) {
+            assert.equal(args.supportMeshId, null);
+            assert.equal(args.supportPrimitivesId, basePrimitivesId);
+        }
+        assert.ok(
+            primitiveArgs.some((args) => typeof args.supportPrimitivesPatchId === 'string'),
+            'closure pass must send only the changed support primitives as a patch',
         );
     } finally {
         scanner.restore();

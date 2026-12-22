@@ -1,8 +1,12 @@
-//! Native matrix-free frame stress CG solve for auto-support.
+//! Native frame stress solver for auto-support.
 //!
-//! This mirrors the JavaScript `solveSupportFrameStress` CG loop on the same
-//! assembled element data. The web worker calls it through the sync native
-//! RPC bridge; the JS path stays as the fallback.
+//! Solves each connected support cluster directly via Minimum-Degree ordered
+//! sparse `LDL^T` Cholesky factorization cached across peel layers, with a
+//! matrix-free block-Jacobi PCG fallback for degenerate components or explicit
+//! tiny iteration caps.
+
+use rayon::prelude::*;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub struct FrameSystem {
@@ -130,19 +134,732 @@ fn apply_k(system: &FrameSystem, vec: &[f64], out: &mut [f64]) {
     }
 }
 
-fn apply_precond(system: &FrameSystem, src: &[f64], dst: &mut [f64]) {
-    for f_idx in 0..system.free_count {
+fn apply_precond_blocks(inv_diag: &[f64], free_count: usize, src: &[f64], dst: &mut [f64]) {
+    for f_idx in 0..free_count {
         let m_off = f_idx * 36;
         let v_off = f_idx * 6;
         for row in 0..6 {
             let mut s = 0.0;
             let r_off = m_off + row * 6;
             for col in 0..6 {
-                s += system.inv_diag[r_off + col] * src[v_off + col];
+                s += inv_diag[r_off + col] * src[v_off + col];
             }
             dst[v_off + row] = s;
         }
     }
+}
+
+fn invert_6x6_block(diag: &[f64], out: &mut [f64]) {
+    let mut a = [0.0f64; 36];
+    let mut inv = [0.0f64; 36];
+    a.copy_from_slice(diag);
+    for i in 0..6 {
+        inv[i * 6 + i] = 1.0;
+    }
+    for col in 0..6 {
+        let mut pivot_row = col;
+        let mut max_val = a[col * 6 + col].abs();
+        for row in (col + 1)..6 {
+            let v = a[row * 6 + col].abs();
+            if v > max_val {
+                max_val = v;
+                pivot_row = row;
+            }
+        }
+        if max_val <= 1e-18 {
+            out.fill(0.0);
+            for i in 0..6 {
+                out[i * 6 + i] = 1.0;
+            }
+            return;
+        }
+        if pivot_row != col {
+            for k in 0..6 {
+                a.swap(col * 6 + k, pivot_row * 6 + k);
+                inv.swap(col * 6 + k, pivot_row * 6 + k);
+            }
+        }
+        let inv_pivot = 1.0 / a[col * 6 + col];
+        for k in 0..6 {
+            a[col * 6 + k] *= inv_pivot;
+            inv[col * 6 + k] *= inv_pivot;
+        }
+        for row in 0..6 {
+            if row == col {
+                continue;
+            }
+            let factor = a[row * 6 + col];
+            if factor == 0.0 {
+                continue;
+            }
+            for k in 0..6 {
+                a[row * 6 + k] -= factor * a[col * 6 + k];
+                inv[row * 6 + k] -= factor * inv[col * 6 + k];
+            }
+        }
+    }
+    out.copy_from_slice(&inv);
+}
+
+fn build_inv_diag_from_elements(system: &FrameSystem) -> Vec<f64> {
+    let mut diag = vec![0.0f64; system.free_count * 36];
+    for e in 0..system.element_count {
+        let k12 = element_global_k12(system, e);
+        let fa = system.free_a[e];
+        let fb = system.free_b[e];
+        if fa >= 0 {
+            let d_off = fa as usize * 36;
+            for r in 0..6 {
+                for c in 0..6 {
+                    diag[d_off + r * 6 + c] += k12[r * 12 + c];
+                }
+            }
+        }
+        if fb >= 0 {
+            let d_off = fb as usize * 36;
+            for r in 0..6 {
+                for c in 0..6 {
+                    diag[d_off + r * 6 + c] += k12[(6 + r) * 12 + (6 + c)];
+                }
+            }
+        }
+    }
+    let mut inv = vec![0.0f64; system.free_count * 36];
+    for f_idx in 0..system.free_count {
+        let off = f_idx * 36;
+        invert_6x6_block(&diag[off..off + 36], &mut inv[off..off + 36]);
+    }
+    inv
+}
+
+/// Exact 12x12 global element stiffness matrix (row-major) matching `apply_k`.
+fn element_global_k12(system: &FrameSystem, e: usize) -> [f64; 144] {
+    let ro = e * 9;
+    let r00 = system.rot[ro];
+    let r01 = system.rot[ro + 1];
+    let r02 = system.rot[ro + 2];
+    let r10 = system.rot[ro + 3];
+    let r11 = system.rot[ro + 4];
+    let r12 = system.rot[ro + 5];
+    let r20 = system.rot[ro + 6];
+    let r21 = system.rot[ro + 7];
+    let r22 = system.rot[ro + 8];
+
+    let so = e * 6;
+    let k_ax = system.stiff[so];
+    let k_tor = system.stiff[so + 1];
+    let ei12 = system.stiff[so + 2];
+    let ei6 = system.stiff[so + 3];
+    let ei4 = system.stiff[so + 4];
+    let ei2 = system.stiff[so + 5];
+
+    let mut k = [0.0f64; 144];
+    for col in 0..12 {
+        let (mut u0, mut u1, mut u2, mut u3, mut u4, mut u5) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut u6, mut u7, mut u8, mut u9, mut u10, mut u11) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        match col {
+            0 => { u0 = r00; u1 = r10; u2 = r20; }
+            1 => { u0 = r01; u1 = r11; u2 = r21; }
+            2 => { u0 = r02; u1 = r12; u2 = r22; }
+            3 => { u3 = r00; u4 = r10; u5 = r20; }
+            4 => { u3 = r01; u4 = r11; u5 = r21; }
+            5 => { u3 = r02; u4 = r12; u5 = r22; }
+            6 => { u6 = r00; u7 = r10; u8 = r20; }
+            7 => { u6 = r01; u7 = r11; u8 = r21; }
+            8 => { u6 = r02; u7 = r12; u8 = r22; }
+            9 => { u9 = r00; u10 = r10; u11 = r20; }
+            10 => { u9 = r01; u10 = r11; u11 = r21; }
+            _ => { u9 = r02; u10 = r12; u11 = r22; }
+        }
+
+        let f0 = k_ax * (u0 - u6);
+        let f3 = k_tor * (u3 - u9);
+        let duy = u1 - u7;
+        let srz = u5 + u11;
+        let f1 = ei12 * duy + ei6 * srz;
+        let f5 = ei6 * duy + ei4 * u5 + ei2 * u11;
+        let f11 = ei6 * duy + ei2 * u5 + ei4 * u11;
+        let duz = u2 - u8;
+        let sry = u4 + u10;
+        let f2 = ei12 * duz - ei6 * sry;
+        let f4 = -ei6 * duz + ei4 * u4 + ei2 * u10;
+        let f10 = -ei6 * duz + ei2 * u4 + ei4 * u10;
+
+        let g0 = r00 * f0 + r10 * f1 + r20 * f2;
+        let g1 = r01 * f0 + r11 * f1 + r21 * f2;
+        let g2 = r02 * f0 + r12 * f1 + r22 * f2;
+        let g3 = r00 * f3 + r10 * f4 + r20 * f5;
+        let g4 = r01 * f3 + r11 * f4 + r21 * f5;
+        let g5 = r02 * f3 + r12 * f4 + r22 * f5;
+        let g6 = -g0;
+        let g7 = -g1;
+        let g8 = -g2;
+        let g9 = r00 * (-f3) + r10 * f10 + r20 * f11;
+        let g10 = r01 * (-f3) + r11 * f10 + r21 * f11;
+        let g11 = r02 * (-f3) + r12 * f10 + r22 * f11;
+
+        let gs = [g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11];
+        for row in 0..12 {
+            k[row * 12 + col] = gs[row];
+        }
+    }
+    k
+}
+
+struct SparseLdl {
+    /// Mapping from local node index `0..node_count` to global `free_idx`.
+    global_nodes: Vec<usize>,
+    /// Minimum-degree permutation: `perm[new_node] = old_local_node`.
+    perm: Vec<usize>,
+    lp: Vec<usize>,
+    li: Vec<usize>,
+    lx: Vec<f64>,
+    d: Vec<f64>,
+}
+
+const MAX_LDL_COMPONENT_NODES: usize = 3000;
+const MAX_LDL_FILL_EDGES: usize = 250_000;
+
+fn minimum_degree_order(n: usize, edges: &[(usize, usize)]) -> Option<Vec<usize>> {
+    if n <= 2 {
+        return Some((0..n).collect());
+    }
+    if n > MAX_LDL_COMPONENT_NODES {
+        return None;
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(u, v) in edges {
+        if u != v {
+            adj[u].push(v);
+            adj[v].push(u);
+        }
+    }
+    for list in &mut adj {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut alive = vec![true; n];
+    let mut perm = Vec::with_capacity(n);
+    let mut fill_edges = edges.len();
+
+    for _ in 0..n {
+        let mut best_u = usize::MAX;
+        let mut best_deg = usize::MAX;
+        for u in 0..n {
+            if !alive[u] {
+                continue;
+            }
+            let deg = adj[u].len();
+            if deg < best_deg {
+                best_deg = deg;
+                best_u = u;
+                if deg <= 1 {
+                    break;
+                }
+            }
+        }
+        if best_u == usize::MAX {
+            break;
+        }
+        alive[best_u] = false;
+        perm.push(best_u);
+
+        let nbrs = std::mem::take(&mut adj[best_u]);
+        // Remove best_u from neighbors' adjacency lists.
+        for &w in &nbrs {
+            if let Ok(pos) = adj[w].binary_search(&best_u) {
+                adj[w].remove(pos);
+            }
+        }
+        // Connect remaining clique neighbors of best_u (exact graph elimination step).
+        let len = nbrs.len();
+        if len > 1 {
+            fill_edges += (len * (len - 1)) / 2;
+            if fill_edges > MAX_LDL_FILL_EDGES {
+                return None;
+            }
+            for i in 0..len {
+                let u = nbrs[i];
+                for &v in &nbrs[i + 1..] {
+                    if let Err(pos) = adj[u].binary_search(&v) {
+                        adj[u].insert(pos, v);
+                    }
+                    if let Err(pos) = adj[v].binary_search(&u) {
+                        adj[v].insert(pos, u);
+                    }
+                }
+            }
+        }
+    }
+    Some(perm)
+}
+
+impl SparseLdl {
+    fn try_build(
+        system: &FrameSystem,
+        global_nodes: Vec<usize>,
+        comp_elements: &[usize],
+        local_of_global: &[usize],
+    ) -> Option<Self> {
+        let n_nodes = global_nodes.len();
+        if n_nodes == 0 {
+            return None;
+        }
+        let mut raw_edges: Vec<(usize, usize)> = Vec::with_capacity(comp_elements.len());
+        let mut block_pairs: HashSet<(usize, usize)> = HashSet::new();
+        for ni in 0..n_nodes {
+            block_pairs.insert((ni, ni));
+        }
+        for &e in comp_elements {
+            let fa = system.free_a[e];
+            let fb = system.free_b[e];
+            if fa >= 0 && fb >= 0 {
+                let la = local_of_global[fa as usize];
+                let lb = local_of_global[fb as usize];
+                if la != lb {
+                    let (lo, hi) = if la < lb { (la, lb) } else { (lb, la) };
+                    if block_pairs.insert((lo, hi)) {
+                        raw_edges.push((lo, hi));
+                    }
+                }
+            }
+        }
+
+        let perm = minimum_degree_order(n_nodes, &raw_edges)?;
+        let mut inv_perm = vec![0usize; n_nodes];
+        for (new_idx, &old_idx) in perm.iter().enumerate() {
+            inv_perm[old_idx] = new_idx;
+        }
+
+        // Build symmetric upper-triangle permuted block graph in node space,
+        // then expand to scalar CSC upper triangle of dimension `dof = n_nodes * 6`.
+        let mut permuted_upper_blocks: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+        for (u, v) in block_pairs {
+            let pu = inv_perm[u];
+            let pv = inv_perm[v];
+            let (row_b, col_b) = if pu <= pv { (pu, pv) } else { (pv, pu) };
+            permuted_upper_blocks[col_b].push(row_b);
+        }
+        for col_list in &mut permuted_upper_blocks {
+            col_list.sort_unstable();
+        }
+
+        let dof = n_nodes * 6;
+        let mut ap = Vec::with_capacity(dof + 1);
+        let mut total_upper_nnz = 0usize;
+        ap.push(0);
+        for col_b in 0..n_nodes {
+            let row_blocks = &permuted_upper_blocks[col_b];
+            for local_col in 0..6 {
+                let off_diag_rows = row_blocks.len().saturating_sub(1) * 6;
+                // Diagonal block includes rows `0..=local_col`.
+                let count = off_diag_rows + local_col + 1;
+                total_upper_nnz += count;
+                ap.push(total_upper_nnz);
+            }
+        }
+
+        let mut ai = Vec::with_capacity(total_upper_nnz);
+        for col_b in 0..n_nodes {
+            let row_blocks = &permuted_upper_blocks[col_b];
+            let off_diag_len = row_blocks.len().saturating_sub(1);
+            for local_col in 0..6 {
+                for &rb in &row_blocks[..off_diag_len] {
+                    let row_base = rb * 6;
+                    for lr in 0..6 {
+                        ai.push(row_base + lr);
+                    }
+                }
+                let diag_base = col_b * 6;
+                for lr in 0..=local_col {
+                    ai.push(diag_base + lr);
+                }
+            }
+        }
+
+        let mut ax = vec![0.0f64; total_upper_nnz];
+        let mut max_diag = 0.0f64;
+        // Scatter upper entries from elements directly into sorted CSC slots.
+        let add_entry = |row_perm: usize, col_perm: usize, val: f64, ax: &mut [f64]| {
+            let (r, c) = if row_perm <= col_perm {
+                (row_perm, col_perm)
+            } else {
+                (col_perm, row_perm)
+            };
+            let start = ap[c];
+            let end = ap[c + 1];
+            if let Ok(offset) = ai[start..end].binary_search(&r) {
+                ax[start + offset] += val;
+            }
+        };
+
+        for &e in comp_elements {
+            let fa = system.free_a[e];
+            let fb = system.free_b[e];
+            let k12 = element_global_k12(system, e);
+            let pa = if fa >= 0 { Some(inv_perm[local_of_global[fa as usize]] * 6) } else { None };
+            let pb = if fb >= 0 { Some(inv_perm[local_of_global[fb as usize]] * 6) } else { None };
+
+            if let Some(pa_base) = pa {
+                for r in 0..6 {
+                    for c in r..6 {
+                        add_entry(pa_base + r, pa_base + c, k12[r * 12 + c], &mut ax);
+                    }
+                }
+            }
+            if let Some(pb_base) = pb {
+                for r in 0..6 {
+                    for c in r..6 {
+                        add_entry(pb_base + r, pb_base + c, k12[(6 + r) * 12 + (6 + c)], &mut ax);
+                    }
+                }
+            }
+            if let (Some(pa_base), Some(pb_base)) = (pa, pb) {
+                for r in 0..6 {
+                    for c in 0..6 {
+                        add_entry(pa_base + r, pb_base + c, k12[r * 12 + (6 + c)], &mut ax);
+                    }
+                }
+            }
+        }
+
+        for c in 0..dof {
+            let diag_idx = ap[c + 1] - 1;
+            if ax[diag_idx] > max_diag {
+                max_diag = ax[diag_idx];
+            }
+        }
+        if !(max_diag > 0.0) || !max_diag.is_finite() {
+            return None;
+        }
+        let diag_tol = max_diag * 1e-14;
+
+        // Timothy Davis LDL symbolic factorization.
+        let mut parent = vec![-1isize; dof];
+        let mut lnz = vec![0usize; dof];
+        let mut flag = vec![0usize; dof];
+        for k in 0..dof {
+            let mark = k + 1;
+            flag[k] = mark;
+            parent[k] = -1;
+            lnz[k] = 0;
+            for p in ap[k]..ap[k + 1] {
+                let mut i = ai[p];
+                if i < k {
+                    while flag[i] != mark {
+                        lnz[i] += 1;
+                        flag[i] = mark;
+                        if parent[i] == -1 {
+                            parent[i] = k as isize;
+                            break;
+                        }
+                        i = parent[i] as usize;
+                    }
+                }
+            }
+        }
+        let mut lp: Vec<usize> = Vec::with_capacity(dof + 1);
+        lp.push(0usize);
+        for k in 0..dof {
+            let next = lp[k].checked_add(lnz[k])?;
+            lp.push(next);
+        }
+        let nnz_l = lp[dof];
+
+        // Timothy Davis LDL numeric factorization.
+        let mut li = vec![0usize; nnz_l];
+        let mut lx = vec![0.0f64; nnz_l];
+        let mut d = vec![0.0f64; dof];
+        let mut y = vec![0.0f64; dof];
+        let mut pattern = vec![0usize; dof];
+        flag.fill(0);
+        lnz.fill(0);
+
+        for k in 0..dof {
+            let mark = k + 1;
+            y[k] = 0.0;
+            let mut top = dof;
+            flag[k] = mark;
+            lnz[k] = 0;
+
+            for p in ap[k]..ap[k + 1] {
+                let i = ai[p];
+                if i <= k {
+                    y[i] += ax[p];
+                    let mut len = 0usize;
+                    let mut cur = i;
+                    while flag[cur] != mark {
+                        pattern[len] = cur;
+                        len += 1;
+                        flag[cur] = mark;
+                        let par = parent[cur];
+                        if par < 0 {
+                            break;
+                        }
+                        cur = par as usize;
+                    }
+                    while len > 0 {
+                        len -= 1;
+                        top -= 1;
+                        pattern[top] = pattern[len];
+                    }
+                }
+            }
+
+            let mut dk = y[k];
+            y[k] = 0.0;
+
+            for pat_idx in top..dof {
+                let i = pattern[pat_idx];
+                let yi = y[i];
+                y[i] = 0.0;
+                let p_end = lp[i] + lnz[i];
+                for p in lp[i]..p_end {
+                    y[li[p]] -= lx[p] * yi;
+                }
+                let di = d[i];
+                if !di.is_finite() || di.abs() <= diag_tol {
+                    return None;
+                }
+                let l_ki = yi / di;
+                dk -= l_ki * yi;
+                li[p_end] = k;
+                lx[p_end] = l_ki;
+                lnz[i] += 1;
+            }
+            if !dk.is_finite() || dk <= diag_tol {
+                return None;
+            }
+            d[k] = dk;
+        }
+
+        Some(Self {
+            global_nodes,
+            perm,
+            lp,
+            li,
+            lx,
+            d,
+        })
+    }
+
+    fn solve_into(&self, global_rhs: &[f64], global_u: &mut [f64]) {
+        let n_nodes = self.global_nodes.len();
+        let dof = n_nodes * 6;
+        let mut x = vec![0.0f64; dof];
+        for (new_node, &old_local) in self.perm.iter().enumerate() {
+            let g_src = self.global_nodes[old_local] * 6;
+            let x_dst = new_node * 6;
+            x[x_dst..x_dst + 6].copy_from_slice(&global_rhs[g_src..g_src + 6]);
+        }
+
+        // L solve (forward substitution)
+        for k in 0..dof {
+            let xk = x[k];
+            if xk == 0.0 {
+                continue;
+            }
+            for p in self.lp[k]..self.lp[k + 1] {
+                x[self.li[p]] -= self.lx[p] * xk;
+            }
+        }
+        // D^-1 solve
+        for k in 0..dof {
+            x[k] /= self.d[k];
+        }
+        // L^T solve (back substitution)
+        for k in (0..dof).rev() {
+            let mut s = x[k];
+            for p in self.lp[k]..self.lp[k + 1] {
+                s -= self.lx[p] * x[self.li[p]];
+            }
+            x[k] = s;
+        }
+
+        for (new_node, &old_local) in self.perm.iter().enumerate() {
+            let g_dst = self.global_nodes[old_local] * 6;
+            let x_src = new_node * 6;
+            global_u[g_dst..g_dst + 6].copy_from_slice(&x[x_src..x_src + 6]);
+        }
+    }
+}
+
+/// Pre-factored frame solver cached alongside a support graph across layers.
+pub struct PreparedFrameSystem {
+    pub system: FrameSystem,
+    direct_components: Option<Vec<SparseLdl>>,
+}
+
+impl PreparedFrameSystem {
+    pub fn build(system: FrameSystem) -> Self {
+        let direct_components = build_direct_components(&system);
+        Self {
+            system,
+            direct_components,
+        }
+    }
+
+    pub fn solve(&self, rhs: &[f64], max_iter: usize) -> (bool, Vec<f64>) {
+        // Preserve explicit small-iteration diagnostic/test caps (e.g. `maxCgIterations: 1`).
+        if max_iter <= 5 {
+            return solve_frame_cg(&self.system, rhs, max_iter);
+        }
+        let dof = self.system.free_count * 6;
+        if dof == 0 {
+            return (true, Vec::new());
+        }
+        let mut rhs_norm_sq = 0.0;
+        for &v in rhs {
+            rhs_norm_sq += v * v;
+        }
+        if rhs_norm_sq <= 1e-20 {
+            return (true, vec![0.0; dof]);
+        }
+
+        if let Some(components) = &self.direct_components {
+            let mut u = vec![0.0; dof];
+            if components.len() >= 4 && dof >= 1024 {
+                let solved: Vec<(&SparseLdl, Vec<f64>)> = components
+                    .par_iter()
+                    .map(|comp| {
+                        let c_dof = comp.global_nodes.len() * 6;
+                        let mut cu = vec![0.0f64; c_dof];
+                        let mut cx = vec![0.0f64; c_dof];
+                        for (new_node, &old_local) in comp.perm.iter().enumerate() {
+                            let g_src = comp.global_nodes[old_local] * 6;
+                            let x_dst = new_node * 6;
+                            cx[x_dst..x_dst + 6].copy_from_slice(&rhs[g_src..g_src + 6]);
+                        }
+                        for k in 0..c_dof {
+                            let xk = cx[k];
+                            if xk == 0.0 {
+                                continue;
+                            }
+                            for p in comp.lp[k]..comp.lp[k + 1] {
+                                cx[comp.li[p]] -= comp.lx[p] * xk;
+                            }
+                        }
+                        for k in 0..c_dof {
+                            cx[k] /= comp.d[k];
+                        }
+                        for k in (0..c_dof).rev() {
+                            let mut s = cx[k];
+                            for p in comp.lp[k]..comp.lp[k + 1] {
+                                s -= comp.lx[p] * cx[comp.li[p]];
+                            }
+                            cx[k] = s;
+                        }
+                        for (new_node, &old_local) in comp.perm.iter().enumerate() {
+                            let l_dst = old_local * 6;
+                            let x_src = new_node * 6;
+                            cu[l_dst..l_dst + 6].copy_from_slice(&cx[x_src..x_src + 6]);
+                        }
+                        (comp, cu)
+                    })
+                    .collect();
+                for (comp, cu) in solved {
+                    for (local_node, &global_node) in comp.global_nodes.iter().enumerate() {
+                        let g_dst = global_node * 6;
+                        let l_src = local_node * 6;
+                        u[g_dst..g_dst + 6].copy_from_slice(&cu[l_src..l_src + 6]);
+                    }
+                }
+            } else {
+                for comp in components {
+                    comp.solve_into(rhs, &mut u);
+                }
+            }
+
+            // One-shot residual check + warm-started PCG polish if extreme
+            // ill-conditioning lost float64 digits during factorization.
+            let mut ku = vec![0.0; dof];
+            apply_k(&self.system, &u, &mut ku);
+            let mut res_norm_sq = 0.0;
+            for i in 0..dof {
+                let ri = rhs[i] - ku[i];
+                res_norm_sq += ri * ri;
+            }
+            if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
+                return (true, u);
+            }
+            return solve_frame_cg_from(&self.system, rhs, max_iter, Some(u));
+        }
+
+        solve_frame_cg(&self.system, rhs, max_iter)
+    }
+}
+
+fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn union_nodes(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find_root(parent, a);
+    let rb = find_root(parent, b);
+    if ra != rb {
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+    }
+}
+
+fn build_direct_components(system: &FrameSystem) -> Option<Vec<SparseLdl>> {
+    let n = system.free_count;
+    if n == 0 || system.element_count == 0 {
+        return Some(Vec::new());
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    for e in 0..system.element_count {
+        let fa = system.free_a[e];
+        let fb = system.free_b[e];
+        if fa >= 0 && fb >= 0 {
+            union_nodes(&mut parent, fa as usize, fb as usize);
+        }
+    }
+
+    let mut comp_id_by_root = vec![usize::MAX; n];
+    let mut comp_nodes: Vec<Vec<usize>> = Vec::new();
+    let mut local_of_global = vec![0usize; n];
+    for node in 0..n {
+        let r = find_root(&mut parent, node);
+        let cid = if comp_id_by_root[r] == usize::MAX {
+            let next = comp_nodes.len();
+            comp_id_by_root[r] = next;
+            comp_nodes.push(Vec::new());
+            next
+        } else {
+            comp_id_by_root[r]
+        };
+        local_of_global[node] = comp_nodes[cid].len();
+        comp_nodes[cid].push(node);
+    }
+
+    let mut comp_elements: Vec<Vec<usize>> = vec![Vec::new(); comp_nodes.len()];
+    for e in 0..system.element_count {
+        let anchor = if system.free_a[e] >= 0 {
+            system.free_a[e] as usize
+        } else if system.free_b[e] >= 0 {
+            system.free_b[e] as usize
+        } else {
+            continue;
+        };
+        let r = find_root(&mut parent, anchor);
+        comp_elements[comp_id_by_root[r]].push(e);
+    }
+
+    let built: Vec<Option<SparseLdl>> = comp_nodes
+        .into_par_iter()
+        .zip(comp_elements.into_par_iter())
+        .map(|(nodes, elems)| SparseLdl::try_build(system, nodes, &elems, &local_of_global))
+        .collect();
+
+    built.into_iter().collect()
 }
 
 /// Solve the frame system for one RHS with the same block-Jacobi PCG loop as
@@ -152,22 +869,54 @@ pub fn solve_frame_cg(
     rhs: &[f64],
     max_iter: usize,
 ) -> (bool, Vec<f64>) {
+    solve_frame_cg_from(system, rhs, max_iter, None)
+}
+
+fn solve_frame_cg_from(
+    system: &FrameSystem,
+    rhs: &[f64],
+    max_iter: usize,
+    initial_u: Option<Vec<f64>>,
+) -> (bool, Vec<f64>) {
     let dof = system.free_count * 6;
-    let mut u = vec![0.0; dof];
-    let mut r = rhs.to_vec();
+    let mut u = initial_u.unwrap_or_else(|| vec![0.0; dof]);
+    let mut r = vec![0.0; dof];
     let mut z = vec![0.0; dof];
     let mut p = vec![0.0; dof];
     let mut ap = vec![0.0; dof];
 
     let mut rhs_norm_sq = 0.0;
     for i in 0..dof {
-        rhs_norm_sq += r[i] * r[i];
+        rhs_norm_sq += rhs[i] * rhs[i];
     }
     if rhs_norm_sq <= 1e-20 {
+        u.fill(0.0);
         return (true, u);
     }
 
-    apply_precond(system, &r, &mut z);
+    if u.iter().any(|&v| v != 0.0) {
+        apply_k(system, &u, &mut ap);
+        let mut r_norm_sq = 0.0;
+        for i in 0..dof {
+            r[i] = rhs[i] - ap[i];
+            r_norm_sq += r[i] * r[i];
+        }
+        if r_norm_sq <= 1e-10 * rhs_norm_sq {
+            return (true, u);
+        }
+    } else {
+        r.copy_from_slice(rhs);
+    }
+
+    let owned_inv_diag;
+    let inv_diag: &[f64] = if system.free_count > 0 && system.inv_diag.iter().all(|&v| v == 0.0) {
+        owned_inv_diag = build_inv_diag_from_elements(system);
+        &owned_inv_diag
+    } else {
+        &system.inv_diag
+    };
+
+    apply_precond_blocks(inv_diag, system.free_count, &r, &mut z);
     p.copy_from_slice(&z);
     let mut rz_old = 0.0;
     for i in 0..dof {
@@ -194,7 +943,7 @@ pub fn solve_frame_cg(
         if r_norm_sq <= tol_sq {
             return (true, u);
         }
-        apply_precond(system, &r, &mut z);
+        apply_precond_blocks(inv_diag, system.free_count, &r, &mut z);
         let mut rz_new = 0.0;
         for i in 0..dof {
             rz_new += r[i] * z[i];
@@ -253,5 +1002,75 @@ mod tests {
         let (converged, u) = solve_frame_cg(&system, &rhs, 20);
         assert!(converged);
         assert!((u[0] - 0.5).abs() < 1e-6, "u0={}", u[0]);
+        let prepared = PreparedFrameSystem::build(system);
+        let (p_conv, pu) = prepared.solve(&rhs, 20);
+        assert!(p_conv);
+        assert!((pu[0] - 0.5).abs() < 1e-12, "pu0={}", pu[0]);
+    }
+
+    #[test]
+    fn sparse_ldl_solves_slender_multi_component_frame_where_cg_hits_cap() {
+        // Two slender tilted 3D cantilever chains with high bending stiffness contrast
+        // plus one diagonal brace connecting nodes 1 and 3: condition number is high,
+        // so direct LDLt solves exactly in one pass even if CG needs many iterations.
+        let free_count = 6usize;
+        let mut rot = Vec::new();
+        let mut stiff = Vec::new();
+        let free_a = vec![0, 1, 2, 3, 4, 5, 1];
+        let free_b = vec![-1, 0, 1, -1, 3, 4, 4];
+        let dirs = [
+            [0.1f64, 0.2, 0.9746794344808963],
+            [0.3, -0.1, 0.9486832980505138],
+            [-0.2, 0.4, 0.8944271909999159],
+            [0.0, 0.15, 0.9886859966642594],
+            [-0.25, -0.2, 0.9473647660748208],
+            [0.35, 0.1, 0.9313968005098579],
+            [0.8, 0.2, 0.565685424949238],
+        ];
+        for d in &dirs {
+            let l0 = [d[0], d[1], d[2]];
+            let ref_v = if l0[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+            let mut l1 = [
+                l0[1] * ref_v[2] - l0[2] * ref_v[1],
+                l0[2] * ref_v[0] - l0[0] * ref_v[2],
+                l0[0] * ref_v[1] - l0[1] * ref_v[0],
+            ];
+            let l1_norm = (l1[0] * l1[0] + l1[1] * l1[1] + l1[2] * l1[2]).sqrt();
+            l1[0] /= l1_norm;
+            l1[1] /= l1_norm;
+            l1[2] /= l1_norm;
+            let l2 = [
+                l0[1] * l1[2] - l0[2] * l1[1],
+                l0[2] * l1[0] - l0[0] * l1[2],
+                l0[0] * l1[1] - l0[1] * l1[0],
+            ];
+            rot.extend_from_slice(&l0);
+            rot.extend_from_slice(&l1);
+            rot.extend_from_slice(&l2);
+            // High axial vs soft bending ratio typical of slender resin supports
+            stiff.extend_from_slice(&[5000.0, 40.0, 12.0, 30.0, 100.0, 50.0]);
+        }
+        let system = FrameSystem {
+            free_count,
+            element_count: free_a.len(),
+            inv_diag: vec![1.0; free_count * 36],
+            free_a,
+            free_b,
+            rot,
+            stiff,
+        };
+        let mut rhs = vec![0.0; free_count * 6];
+        for i in 0..rhs.len() {
+            rhs[i] = ((i % 7) as f64 - 3.0) * 0.25;
+        }
+        let prepared = PreparedFrameSystem::build(system);
+        assert!(prepared.direct_components.is_some());
+        let (converged, u) = prepared.solve(&rhs, 200);
+        assert!(converged);
+        let mut ku = vec![0.0; rhs.len()];
+        apply_k(&prepared.system, &u, &mut ku);
+        for (idx, (&a, &b)) in ku.iter().zip(rhs.iter()).enumerate() {
+            assert!((a - b).abs() < 1e-10, "residual mismatch at dof {idx}: ku={a}, rhs={b}");
+        }
     }
 }

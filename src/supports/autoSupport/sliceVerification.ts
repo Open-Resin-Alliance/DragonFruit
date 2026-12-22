@@ -18,6 +18,15 @@ import {
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands, forestReportSnapshotSummary, type ClosureTimingBreakdown } from './autoPlace';
 import { canonicalSupportStateKey, copySupportInteractionState } from './supportCacheKey';
+import {
+    buildSupportPrimitiveDelta,
+    collectSupportPrimitiveChunks,
+    entityExportDependencies,
+    entitySoupSignature,
+    putNativePrimitiveBuffer,
+    type SupportPrimitiveBaseline,
+    type SupportPrimitiveSessionCache,
+} from './supportSlicePrimitives';
 import type { AutoSupportSettings } from './settings';
 import type { AutoSupportPlan, ForestReport } from './types';
 
@@ -108,6 +117,21 @@ export function resolveSliceVerificationGrid(
     };
 }
 
+export interface SliceVerifyNativeTimingDetail {
+    patch: boolean;
+    layers: number;
+    dirtyLayers: number;
+    modelOnlyHit: boolean;
+    modelMasksMs: number;
+    supportRasterMs: number;
+    mergeMs: number;
+    dirtyMs: number;
+    rescanMs: number;
+    trackerMs: number;
+    finishMs: number;
+    islands: number;
+}
+
 export interface SliceVerificationBreakdown {
     scanMs: number;
     closeMs: number;
@@ -115,6 +139,8 @@ export interface SliceVerificationBreakdown {
     closures: number;
     soupMs?: number;
     uploadMs?: number;
+    uploadBytes?: number;
+    uploadCount?: number;
     nativeScanMs?: number;
     dropMs?: number;
     closurePoolMs?: number;
@@ -123,6 +149,7 @@ export interface SliceVerificationBreakdown {
     closurePlaceMs?: number;
     closureBridgeMs?: number;
     cacheHit?: boolean;
+    nativeDetails?: SliceVerifyNativeTimingDetail[];
 }
 
 export interface SliceVerificationOutcome {
@@ -211,40 +238,114 @@ export type SupportSoupSessionCache = Map<object, {
     triangles: Float32Array;
 }>;
 
-function entityExportDependencies(state: SupportState, typeId: string, entity: unknown): unknown[] {
-    const record = entity as {
-        rootId?: string;
-        parentKnotId?: string;
-        startKnotId?: string;
-        endKnotId?: string;
-        hostKnotId?: string;
-    };
-    switch (typeId) {
-        case 'trunk':
-            return [state.roots[record.rootId ?? ''] ?? null];
-        case 'branch':
-            return [state.knots[record.parentKnotId ?? ''] ?? null];
-        case 'brace':
-            return [
-                state.knots[record.startKnotId ?? ''] ?? null,
-                state.knots[record.endKnotId ?? ''] ?? null,
-            ];
-        case 'kickstand':
-            return [
-                state.roots[record.rootId ?? ''] ?? null,
-                state.knots[record.hostKnotId ?? ''] ?? null,
-            ];
-        default:
-            return [];
-    }
+interface SupportSoupChunk {
+    entity: object;
+    signature: string | null;
+    triangles: Float32Array;
 }
 
-function entitySoupSignature(entity: unknown, deps: readonly unknown[]): string | null {
-    try {
-        return JSON.stringify([entity, deps]);
-    } catch {
-        return null;
+function concatenateChunks(chunks: ReadonlyArray<Float32Array>): Float32Array {
+    if (chunks.length === 0) return new Float32Array(0);
+    if (chunks.length === 1) return chunks[0];
+    let total = 0;
+    for (const chunk of chunks) total += chunk.length;
+    const out = new Float32Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.length;
     }
+    return out;
+}
+
+function collectSupportSoupChunks(
+    state: SupportState,
+    modelId: string,
+    sessionCache: SupportSoupSessionCache,
+): SupportSoupChunk[] {
+    const payload = extractScopedSupportPayload(state, [modelId]) as unknown as Record<string, readonly { id: string }[]>;
+    const context = {
+        supportState: state,
+        modelIdOf: getModelIdForSupportEntityId,
+    };
+    const chunks: SupportSoupChunk[] = [];
+    for (const descriptor of SUPPORT_TYPES) {
+        const rows = payload[descriptor.location.key] ?? [];
+        for (const entity of rows) {
+            const deps = entityExportDependencies(state, descriptor.id, entity);
+            const signature = entitySoupSignature(entity, deps);
+            const cached = sessionCache.get(entity);
+            let triangles: Float32Array;
+            if (cached && signature !== null && cached.signature === signature) {
+                triangles = cached.triangles;
+            } else {
+                const built = buildSupportExportGroup(descriptor.id, entity as never, context);
+                if (!built) {
+                    triangles = new Float32Array(0);
+                } else {
+                    triangles = trianglesForExportGroup(built).triangles;
+                }
+                if (signature !== null) sessionCache.set(entity, { signature, triangles });
+            }
+            chunks.push({ entity: entity as object, signature, triangles });
+        }
+    }
+    return chunks;
+}
+
+type SupportSoupBaseline = Map<object, string | null>;
+
+function buildSupportSoupDelta(
+    state: SupportState,
+    modelId: string,
+    sessionCache: SupportSoupSessionCache,
+    baseline: SupportSoupBaseline | null,
+): { soup: Float32Array | null; delta: Float32Array | null; signatures: SupportSoupBaseline } {
+    const chunks = collectSupportSoupChunks(state, modelId, sessionCache);
+    const signatures: SupportSoupBaseline = new Map();
+    for (const chunk of chunks) signatures.set(chunk.entity, chunk.signature);
+    if (!baseline) {
+        return {
+            soup: concatenateChunks(chunks.filter((chunk) => chunk.triangles.length > 0).map((chunk) => chunk.triangles)),
+            delta: null,
+            signatures,
+        };
+    }
+    const current = new Set(chunks.map((chunk) => chunk.entity));
+    for (const entity of baseline.keys()) {
+        if (!current.has(entity)) {
+            return {
+                soup: concatenateChunks(chunks.filter((chunk) => chunk.triangles.length > 0).map((chunk) => chunk.triangles)),
+                delta: null,
+                signatures,
+            };
+        }
+    }
+    const deltaChunks: Float32Array[] = [];
+    for (const chunk of chunks) {
+        const previous = baseline.get(chunk.entity);
+        if (previous === undefined) {
+            // Added entities only gain geometry; the native verifier unions
+            // patches onto its cached base mask.
+            if (chunk.triangles.length > 0) deltaChunks.push(chunk.triangles);
+        } else if (previous !== chunk.signature) {
+            // A changed existing entity cannot be represented by a union patch:
+            // the base mask would keep the old geometry too. Re-upload full.
+            return {
+                soup: concatenateChunks(
+                    chunks.filter((chunk) => chunk.triangles.length > 0).map((chunk) => chunk.triangles),
+                ),
+                delta: null,
+                signatures,
+            };
+        }
+    }
+    return {
+        // The full concatenation is only needed if a fallback upload runs.
+        soup: null,
+        delta: concatenateChunks(deltaChunks),
+        signatures,
+    };
 }
 
 function trianglesForExportGroup(group: THREE.Group): { triangles: Float32Array; count: number } {
@@ -282,45 +383,10 @@ export function buildSupportTriangleSoup(
     sessionCache?: SupportSoupSessionCache,
 ): Float32Array {
     if (sessionCache) {
-        const payload = extractScopedSupportPayload(state, [modelId]) as unknown as Record<string, readonly { id: string }[]>;
-        const context = {
-            supportState: state,
-            modelIdOf: getModelIdForSupportEntityId,
-        };
-        const chunks: Float32Array[] = [];
-        let totalFloats = 0;
-        for (const descriptor of SUPPORT_TYPES) {
-            const rows = payload[descriptor.location.key] ?? [];
-            for (const entity of rows) {
-                const deps = entityExportDependencies(state, descriptor.id, entity);
-                const signature = entitySoupSignature(entity, deps);
-                const cached = sessionCache.get(entity);
-                let triangles: Float32Array;
-                if (cached && signature !== null && cached.signature === signature) {
-                    triangles = cached.triangles;
-                } else {
-                    const built = buildSupportExportGroup(descriptor.id, entity as never, context);
-                    if (!built) {
-                        triangles = new Float32Array(0);
-                    } else {
-                        triangles = trianglesForExportGroup(built).triangles;
-                    }
-                    if (signature !== null) sessionCache.set(entity, { signature, triangles });
-                }
-                if (triangles.length > 0) {
-                    chunks.push(triangles);
-                    totalFloats += triangles.length;
-                }
-            }
-        }
-        if (chunks.length === 1) return chunks[0];
-        const out = new Float32Array(totalFloats);
-        let offset = 0;
-        for (const chunk of chunks) {
-            out.set(chunk, offset);
-            offset += chunk.length;
-        }
-        return out;
+        const chunks = collectSupportSoupChunks(state, modelId, sessionCache)
+            .filter((chunk) => chunk.triangles.length > 0)
+            .map((chunk) => chunk.triangles);
+        return concatenateChunks(chunks);
     }
     const group = buildScopedSupportGeometryGroup(state, [modelId]);
     const meshes: THREE.Mesh[] = [];
@@ -410,6 +476,135 @@ export function withSliceVerificationReport(
     };
 }
 
+interface SupportSoupUploadState {
+    baseMeshId: string | null;
+    signatures: SupportSoupBaseline | null;
+}
+
+interface SupportPrimitiveUploadState {
+    baseId: string | null;
+    signatures: SupportPrimitiveBaseline | null;
+    disabled: boolean;
+}
+
+function primitiveFallbackMessage(error: unknown): boolean {
+    const message = typeof error === 'string'
+        ? error
+        : error instanceof Error
+            ? error.message
+            : '';
+    return message.includes('support-primitives:');
+}
+
+async function scanSliceResidualsWithPrimitives(
+    core: TauriCoreModule,
+    modelMeshId: string,
+    support: SupportState,
+    modelId: string,
+    layerHeightMm: number,
+    grid: SliceVerificationGrid,
+    supportBufferMm: number | undefined,
+    breakdown: SliceVerificationBreakdown | undefined,
+    sessionCache: SupportPrimitiveSessionCache,
+    uploadState: SupportPrimitiveUploadState,
+): Promise<NativeResidualVoxelIsland[] | null> {
+    const prepStartedAt = performance.now();
+    const chunks = collectSupportPrimitiveChunks(support, modelId, sessionCache);
+    if (!chunks) {
+        if (breakdown) breakdown.soupMs = (breakdown.soupMs ?? 0) + (performance.now() - prepStartedAt);
+        return null;
+    }
+    const built = buildSupportPrimitiveDelta(
+        chunks,
+        uploadState.baseId ? uploadState.signatures : null,
+    );
+    if (breakdown) breakdown.soupMs = (breakdown.soupMs ?? 0) + (performance.now() - prepStartedAt);
+
+    const oldBase = uploadState.baseId;
+    let nextBase = oldBase;
+    let uploadedBase: string | null = null;
+    let patchId: string | null = null;
+    let scanSucceeded = false;
+
+    try {
+        if (built.full !== null) {
+            if (built.full.byteLength > 0) {
+                const uploadStartedAt = performance.now();
+                try {
+                    uploadedBase = await putNativePrimitiveBuffer(core, built.full);
+                } catch {
+                    return null;
+                }
+                nextBase = uploadedBase;
+                recordNativeMeshUsage('verificationSupports', 'upload');
+                if (breakdown) {
+                    breakdown.uploadBytes = (breakdown.uploadBytes ?? 0) + built.full.byteLength;
+                    breakdown.uploadCount = (breakdown.uploadCount ?? 0) + 1;
+                    breakdown.uploadMs = (breakdown.uploadMs ?? 0) + (performance.now() - uploadStartedAt);
+                }
+            } else {
+                nextBase = null;
+            }
+        } else if (built.delta !== null && built.delta.byteLength > 0 && nextBase) {
+            const uploadStartedAt = performance.now();
+            try {
+                patchId = await putNativePrimitiveBuffer(core, built.delta);
+            } catch {
+                return null;
+            }
+            recordNativeMeshUsage('verificationSupports', 'upload');
+            if (breakdown) {
+                breakdown.uploadBytes = (breakdown.uploadBytes ?? 0) + built.delta.byteLength;
+                breakdown.uploadCount = (breakdown.uploadCount ?? 0) + 1;
+                breakdown.uploadMs = (breakdown.uploadMs ?? 0) + (performance.now() - uploadStartedAt);
+            }
+        }
+
+        const scanStartedAt = performance.now();
+        let result: NativeResidualVoxelIsland[];
+        try {
+            result = await core.invoke<NativeResidualVoxelIsland[]>(
+                'verify_supports_slice_islands_reusable',
+                {
+                    modelMeshId,
+                    supportMeshId: null,
+                    ...(nextBase !== null ? { supportPrimitivesId: nextBase } : {}),
+                    ...(patchId !== null ? { supportPrimitivesPatchId: patchId } : {}),
+                    layerHeightMm,
+                    pxMm: grid.pxMm,
+                    supportBufferMm: supportBufferMm ?? null,
+                    ...(grid.originXMm !== undefined && grid.originZMm !== undefined
+                        ? { gridOriginXMm: grid.originXMm, gridOriginZMm: grid.originZMm }
+                        : {}),
+                },
+            );
+        } catch (error) {
+            if (primitiveFallbackMessage(error)) return null;
+            throw error;
+        }
+        scanSucceeded = true;
+        if (breakdown) breakdown.nativeScanMs = (breakdown.nativeScanMs ?? 0) + (performance.now() - scanStartedAt);
+
+        if (nextBase !== oldBase) {
+            uploadState.baseId = nextBase;
+            if (oldBase && oldBase !== nextBase) {
+                const dropStartedAt = performance.now();
+                await dropNativeMeshes(core, [oldBase]).catch(() => undefined);
+                if (breakdown) breakdown.dropMs = (breakdown.dropMs ?? 0) + (performance.now() - dropStartedAt);
+            }
+        }
+        uploadState.signatures = nextBase ? built.signatures : null;
+        return result;
+    } finally {
+        if (patchId !== null) {
+            await dropNativeMeshes(core, [patchId]).catch(() => undefined);
+        }
+        if (!scanSucceeded && uploadedBase !== null && uploadState.baseId !== uploadedBase) {
+            await dropNativeMeshes(core, [uploadedBase]).catch(() => undefined);
+        }
+    }
+}
+
 async function scanSliceResiduals(
     core: TauriCoreModule,
     modelMeshId: string,
@@ -420,17 +615,89 @@ async function scanSliceResiduals(
     supportBufferMm: number | undefined,
     breakdown?: SliceVerificationBreakdown,
     supportSoupCache?: SupportSoupSessionCache,
+    uploadState?: SupportSoupUploadState,
+    supportPrimitiveCache?: SupportPrimitiveSessionCache,
+    primitiveUploadState?: SupportPrimitiveUploadState,
 ): Promise<NativeResidualVoxelIsland[]> {
+    if (supportPrimitiveCache && primitiveUploadState && !primitiveUploadState.disabled) {
+        const primitiveResult = await scanSliceResidualsWithPrimitives(
+            core,
+            modelMeshId,
+            support,
+            modelId,
+            layerHeightMm,
+            grid,
+            supportBufferMm,
+            breakdown,
+            supportPrimitiveCache,
+            primitiveUploadState,
+        );
+        if (primitiveResult !== null) return primitiveResult;
+        if (primitiveUploadState.baseId) {
+            const baseId = primitiveUploadState.baseId;
+            primitiveUploadState.baseId = null;
+            primitiveUploadState.signatures = null;
+            const dropStartedAt = performance.now();
+            await dropNativeMeshes(core, [baseId]).catch(() => undefined);
+            if (breakdown) breakdown.dropMs = (breakdown.dropMs ?? 0) + (performance.now() - dropStartedAt);
+        }
+        primitiveUploadState.disabled = true;
+    }
     const soupStartedAt = performance.now();
-    const supportSoup = buildSupportTriangleSoup(support, modelId, supportSoupCache);
+    let supportSoup: Float32Array | null = null;
+    let delta: Float32Array | null = null;
+    let nextSignatures = uploadState?.signatures ?? null;
+    if (uploadState && supportSoupCache) {
+        const built = buildSupportSoupDelta(
+            support,
+            modelId,
+            supportSoupCache,
+            uploadState.baseMeshId ? uploadState.signatures : null,
+        );
+        supportSoup = built.soup;
+        delta = built.delta;
+        nextSignatures = built.signatures;
+    } else {
+        supportSoup = buildSupportTriangleSoup(support, modelId, supportSoupCache);
+    }
     if (breakdown) breakdown.soupMs = (breakdown.soupMs ?? 0) + (performance.now() - soupStartedAt);
     let supportMeshId: string | null = null;
+    let patchMeshId: string | null = null;
+    let nextBaseId: string | null = null;
+    let uploadedThisPass = false;
+    let reusedBase = false;
+    let scanSucceeded = false;
     try {
-        if (supportSoup.length >= 9) {
+        const fullSoup = (): Float32Array =>
+            supportSoup ?? buildSupportTriangleSoup(support, modelId, supportSoupCache);
+        if ((uploadState && uploadState.baseMeshId && delta !== null) || (supportSoup && supportSoup.length >= 9)) {
             const uploadStartedAt = performance.now();
-            supportMeshId = await putNativeSoup(core, supportSoup);
+            if (uploadState && uploadState.baseMeshId && delta !== null) {
+                if (delta.length >= 9) {
+                    patchMeshId = await putNativeSoup(core, delta);
+                    supportMeshId = uploadState.baseMeshId;
+                    uploadedThisPass = true;
+                    if (breakdown) {
+                        breakdown.uploadBytes = (breakdown.uploadBytes ?? 0) + delta.byteLength;
+                        breakdown.uploadCount = (breakdown.uploadCount ?? 0) + 1;
+                    }
+                } else {
+                    supportMeshId = uploadState.baseMeshId;
+                    reusedBase = true;
+                }
+            } else {
+                const uploadedSoup = supportSoup ?? fullSoup();
+                supportMeshId = await putNativeSoup(core, uploadedSoup);
+                uploadedThisPass = true;
+                if (breakdown) {
+                    breakdown.uploadBytes = (breakdown.uploadBytes ?? 0) + uploadedSoup.byteLength;
+                    breakdown.uploadCount = (breakdown.uploadCount ?? 0) + 1;
+                }
+                if (uploadState) nextBaseId = supportMeshId;
+            }
             if (breakdown) breakdown.uploadMs = (breakdown.uploadMs ?? 0) + (performance.now() - uploadStartedAt);
-            recordNativeMeshUsage('verificationSupports', 'upload');
+            if (uploadedThisPass) recordNativeMeshUsage('verificationSupports', 'upload');
+            if (reusedBase) recordNativeMeshUsage('verificationSupports', 'reuse');
         }
         const scanStartedAt = performance.now();
         const result = await core.invoke<NativeResidualVoxelIsland[]>(
@@ -438,6 +705,7 @@ async function scanSliceResiduals(
             {
                 modelMeshId,
                 supportMeshId,
+                ...(patchMeshId !== null ? { supportPatchMeshId: patchMeshId } : {}),
                 layerHeightMm,
                 pxMm: grid.pxMm,
                 supportBufferMm: supportBufferMm ?? null,
@@ -446,10 +714,30 @@ async function scanSliceResiduals(
                     : {}),
             },
         );
+        scanSucceeded = true;
         if (breakdown) breakdown.nativeScanMs = (breakdown.nativeScanMs ?? 0) + (performance.now() - scanStartedAt);
         return result;
     } finally {
-        if (supportMeshId !== null) {
+        if (patchMeshId !== null) {
+            await dropNativeMeshes(core, [patchMeshId]).catch(() => undefined);
+        }
+        if (uploadState) {
+            if (nextBaseId !== null) {
+                const oldBase = uploadState.baseMeshId;
+                uploadState.baseMeshId = nextBaseId;
+                uploadState.signatures = nextSignatures;
+                if (oldBase && oldBase !== nextBaseId) {
+                    await dropNativeMeshes(core, [oldBase]).catch(() => undefined);
+                }
+            } else if (uploadState.baseMeshId && scanSucceeded) {
+                // The native base stayed in place and either the delta was
+                // applied as a patch or nothing changed; advance the signatures
+                // so the next pass only sends newer geometry.
+                uploadState.signatures = nextSignatures;
+            } else if (!reusedBase && supportMeshId !== null && supportMeshId !== uploadState.baseMeshId) {
+                await dropNativeMeshes(core, [supportMeshId]).catch(() => undefined);
+            }
+        } else if (supportMeshId !== null) {
             const dropStartedAt = performance.now();
             await dropNativeMeshes(core, [supportMeshId]).catch(() => undefined);
             if (breakdown) breakdown.dropMs = (breakdown.dropMs ?? 0) + (performance.now() - dropStartedAt);
@@ -506,6 +794,16 @@ export async function verifyAndCloseSliceIslands(
     const modelKey = worldMeshKey(modelId, mesh);
     const verificationGrid = resolveSliceVerificationGrid(cachedModel.bounds, options?.pxMm, options?.rasterGrid);
     const supportSoupCache: SupportSoupSessionCache = new Map();
+    const supportUploadState: SupportSoupUploadState = {
+        baseMeshId: null,
+        signatures: null,
+    };
+    const supportPrimitiveCache: SupportPrimitiveSessionCache = new Map();
+    const supportPrimitiveUploadState: SupportPrimitiveUploadState = {
+        baseId: null,
+        signatures: null,
+        disabled: false,
+    };
     const cacheKey = verificationCacheKey(
         initialPlan,
         modelId,
@@ -544,6 +842,9 @@ export async function verifyAndCloseSliceIslands(
             supportBufferMm,
             breakdown,
             supportSoupCache,
+            supportUploadState,
+            supportPrimitiveCache,
+            supportPrimitiveUploadState,
         ),
         'verification',
     );
@@ -555,7 +856,7 @@ export async function verifyAndCloseSliceIslands(
     let unresolved: DetectedIsland[] = [];
     let verified = false;
 
-    {
+    try {
     for (let pass = 0; pass < maxPasses; pass++) {
         const scanStartedAt = performance.now();
         const residualsRaw = await scanResidualsOnCachedModel(plan.support);
@@ -625,6 +926,21 @@ export async function verifyAndCloseSliceIslands(
             }
         }
     }
+    } finally {
+        if (passes > 0) {
+            const nativeDetails = await core.invoke<SliceVerifyNativeTimingDetail[]>('take_slice_verify_timings').catch(() => []);
+            if (Array.isArray(nativeDetails) && nativeDetails.length > 0) {
+                breakdown.nativeDetails = nativeDetails;
+            }
+        }
+        if (supportUploadState.baseMeshId) {
+            await dropNativeMeshes(core, [supportUploadState.baseMeshId]).catch(() => undefined);
+            supportUploadState.baseMeshId = null;
+        }
+        if (supportPrimitiveUploadState.baseId) {
+            await dropNativeMeshes(core, [supportPrimitiveUploadState.baseId]).catch(() => undefined);
+            supportPrimitiveUploadState.baseId = null;
+        }
     }
 
     const summary = passes > 0

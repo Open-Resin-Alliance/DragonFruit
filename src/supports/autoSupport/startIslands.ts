@@ -560,6 +560,27 @@ export interface StartSupportStatus {
     pancakeRisk: boolean;
 }
 
+/**
+ * Exact coverage request `assessStartSupport` will make for one start.
+ * Prefetchers must use this helper (including the snapped-birth-surface
+ * z-offset) or the cached coverage result will miss on every snapped start.
+ */
+export function startAssessmentCoverageQuery(
+    island: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    mesh?: unknown,
+): { tips: Array<{ x: number; y: number; z: number }>; radiusMm: number; zOffsetMm: number } {
+    const recipe = startRecipeForArea(startFootprintAreaMm2(island));
+    const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
+    const snappedTip = sameLayerRaw.find((tip) =>
+        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, mesh as THREE.Mesh | undefined));
+    return {
+        tips: sameLayerRaw,
+        radiusMm: recipe.coverageRadiusMm,
+        zOffsetMm: snappedTip ? snappedTip.z - island.baseZ : 0,
+    };
+}
+
 /** Recipe compliance for one start at the current draft. */
 export function assessStartSupport(
     island: DetectedIsland,
@@ -577,15 +598,14 @@ export function assessStartSupport(
     const sameLayer = normalizeStartAssessmentTips(island, sameLayerRaw, typedMesh);
     const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, typedMesh);
     const voxels = island.contactVoxels;
-    const snappedTip = sameLayerRaw.find((tip) =>
-        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, typedMesh));
+    const coverageQuery = startAssessmentCoverageQuery(island, tips, typedMesh);
     const coverage = voxels && voxels.count > 0
         ? computeRegionCoverage(
             island,
-            sameLayerRaw,
-            recipe.coverageRadiusMm,
+            coverageQuery.tips,
+            coverageQuery.radiusMm,
             typedMesh,
-            snappedTip ? { voxelZOffsetMm: snappedTip.z - island.baseZ } : undefined,
+            coverageQuery.zOffsetMm !== 0 ? { voxelZOffsetMm: coverageQuery.zOffsetMm } : undefined,
         )
         : contacts > 0 ? 1 : 0;
     return {

@@ -42,29 +42,80 @@ fn scan_z_buckets(
     const Z_TOL: f64 = 3.0e-5;
     let z_range = bbox_max_z - bbox_min_z;
     let num_z_buckets = num_layers.max(1);
-    let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
-    for (ti, tri) in triangles.iter().enumerate() {
-        let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
-        let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
-        if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
-            continue; // triangle entirely outside model Z range
+    if triangles.len() < 16_384 || num_z_buckets < 16 {
+        let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
+        for (ti, tri) in triangles.iter().enumerate() {
+            let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
+            let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
+            if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
+                continue;
+            }
+            let b_start = if z_range > EPS {
+                (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                    .floor()
+                    .max(0.0) as usize
+            } else {
+                0
+            };
+            let b_end = if z_range > EPS {
+                (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                    .ceil()
+                    .min(num_z_buckets as f64 - 1.0) as usize
+            } else {
+                num_z_buckets - 1
+            };
+            for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+                bucket.push(ti as u32);
+            }
         }
-        let b_start = if z_range > EPS {
-            (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .floor()
-                .max(0.0) as usize
-        } else {
-            0
-        };
-        let b_end = if z_range > EPS {
-            (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .ceil()
-                .min(num_z_buckets as f64 - 1.0) as usize
-        } else {
-            num_z_buckets - 1
-        };
-        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
-            bucket.push(ti as u32);
+        return z_buckets;
+    }
+
+    let z_scale = if z_range > EPS {
+        (num_z_buckets as f64 - 1.0) / z_range
+    } else {
+        0.0
+    };
+    let ranges: Vec<(u32, u32)> = triangles
+        .par_iter()
+        .map(|tri| {
+            let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
+            let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
+            if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
+                return (1u32, 0u32);
+            }
+            let b_start = if z_range > EPS {
+                (((tri_min_z - Z_TOL - bbox_min_z) * z_scale)
+                    .floor()
+                    .max(0.0)) as u32
+            } else {
+                0
+            };
+            let b_end = if z_range > EPS {
+                (((tri_max_z + Z_TOL - bbox_min_z) * z_scale)
+                    .ceil()
+                    .min((num_z_buckets - 1) as f64)) as u32
+            } else {
+                (num_z_buckets - 1) as u32
+            };
+            (b_start, b_end)
+        })
+        .collect();
+
+    let mut counts = vec![0usize; num_z_buckets];
+    for &(b_start, b_end) in &ranges {
+        if b_start <= b_end {
+            for count in &mut counts[b_start as usize..=b_end as usize] {
+                *count += 1;
+            }
+        }
+    }
+    let mut z_buckets: Vec<Vec<u32>> = counts.into_iter().map(Vec::with_capacity).collect();
+    for (ti, &(b_start, b_end)) in ranges.iter().enumerate() {
+        if b_start <= b_end {
+            for bucket in &mut z_buckets[b_start as usize..=b_end as usize] {
+                bucket.push(ti as u32);
+            }
         }
     }
     z_buckets
@@ -106,14 +157,7 @@ pub fn rasterize_island_scan_masks(
     (0..num_layers)
         .into_par_iter()
         .map_init(Vec::new, |bucket_tris, l| {
-            rasterize_z_bucket_layer(
-                triangles,
-                &z_buckets,
-                l,
-                bbox_min_z,
-                job,
-                bucket_tris,
-            )
+            rasterize_z_bucket_layer(triangles, &z_buckets, l, bbox_min_z, job, bucket_tris)
         })
         .collect()
 }

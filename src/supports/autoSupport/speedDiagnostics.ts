@@ -48,6 +48,11 @@ const EMPTY_NATIVE: NativeAccelerationTimings = {
     frameNativeCalls: 0,
     frameJsFallbacks: 0,
     frameNativeSolveMs: 0,
+    coverageNativeCalls: 0,
+    coverageNativeBatchCalls: 0,
+    coverageNativeSingleCalls: 0,
+    coverageJsFallbacks: 0,
+    coverageNativeMs: 0,
 };
 
 function phaseDurations(timings: AutoPlaceTimings | undefined): ForestReportSpeedDiagnostics['phasesMs'] {
@@ -100,6 +105,8 @@ export function buildSpeedDiagnostics(
                 ...(verification.cacheHit ? { cacheHit: true } : {}),
                 ...(verification.soupMs !== undefined ? { soupMs: verification.soupMs } : {}),
                 ...(verification.uploadMs !== undefined ? { uploadMs: verification.uploadMs } : {}),
+                ...(verification.uploadBytes !== undefined ? { uploadBytes: verification.uploadBytes } : {}),
+                ...(verification.uploadCount !== undefined ? { uploadCount: verification.uploadCount } : {}),
                 ...(verification.nativeScanMs !== undefined ? { nativeScanMs: verification.nativeScanMs } : {}),
                 ...(verification.dropMs !== undefined ? { dropMs: verification.dropMs } : {}),
                 ...(verification.closurePoolMs !== undefined ? { closurePoolMs: verification.closurePoolMs } : {}),
@@ -107,9 +114,19 @@ export function buildSpeedDiagnostics(
                 ...(verification.closureFanMs !== undefined ? { closureFanMs: verification.closureFanMs } : {}),
                 ...(verification.closurePlaceMs !== undefined ? { closurePlaceMs: verification.closurePlaceMs } : {}),
                 ...(verification.closureBridgeMs !== undefined ? { closureBridgeMs: verification.closureBridgeMs } : {}),
+                ...(verification.nativeDetails && verification.nativeDetails.length > 0
+                    ? { nativeDetails: verification.nativeDetails }
+                    : {}),
             },
         } : {}),
         phasesMs,
+        ...(timings?.detail?.length
+            ? {
+                detail: [...timings.detail]
+                    .sort((a, b) => b.durationMs - a.durationMs)
+                    .slice(0, 12),
+            }
+            : {}),
         native: { ...EMPTY_NATIVE, ...(timings?.native ?? {}) },
         meshes: usageDelta(context.usageBefore, getNativeMeshCacheUsage()),
     };

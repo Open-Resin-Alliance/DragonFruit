@@ -51,6 +51,12 @@ pub struct RleMask {
     pub height: i32,
 }
 
+impl AsRef<RleMask> for RleMask {
+    fn as_ref(&self) -> &RleMask {
+        self
+    }
+}
+
 impl RleMask {
     pub fn empty(width: i32, height: i32) -> Self {
         Self {
@@ -58,6 +64,11 @@ impl RleMask {
             width,
             height,
         }
+    }
+
+    /// True when no run is present in any row.
+    pub fn is_blank(&self) -> bool {
+        self.rows.iter().all(|row| row.is_empty())
     }
 
     /// Total number of ON pixels.

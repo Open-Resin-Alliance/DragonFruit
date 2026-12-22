@@ -4,7 +4,7 @@
 //! not depend on the draft are prepared once here from the persistent native
 //! mesh soup and read by the worker as typed arrays.
 
-use dragonfruit_auto_support::frame_solver::{solve_frame_cg, FrameSystem};
+use dragonfruit_auto_support::frame_solver::{FrameSystem, PreparedFrameSystem};
 use dragonfruit_auto_support::router_search::{self, EscapeJointRequest};
 use dragonfruit_auto_support::{
     get_or_prepare, read_buffer, ClearanceRequest, PrecomputeMetadata,
@@ -110,7 +110,7 @@ const FRAME_RESPONSE_HEADER_BYTES: usize = 16;
 const MAX_CACHED_FRAME_SYSTEMS: usize = 16;
 
 struct CachedFrameSystem {
-    system: std::sync::Arc<FrameSystem>,
+    system: std::sync::Arc<PreparedFrameSystem>,
     tick: u64,
 }
 
@@ -246,6 +246,23 @@ pub async fn auto_support_coverage_raw(request: Request<'_>) -> Result<Response,
 }
 
 #[tauri::command]
+pub async fn auto_support_branch_cone_raw(request: Request<'_>) -> Result<Response, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(_) => {
+            return Err("auto_support_branch_cone_raw expects a raw binary body".into())
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok::<Response, String>(Response::new(
+            dragonfruit_auto_support::cone_search::handle_request_bytes(&bytes),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Auto-support branch cone task panicked: {e}"))?
+}
+
+#[tauri::command]
 pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),
@@ -313,7 +330,7 @@ pub async fn auto_support_frame_solve_raw(request: Request<'_>) -> Result<Respon
 
         let system = if has_system {
             let parsed = parse_frame_system(&mut reader, free_count, element_count)?;
-            let system = std::sync::Arc::new(parsed);
+            let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
             let mut cache = FRAME_CACHE.lock().unwrap();
             cache.tick += 1;
             let tick = cache.tick;
@@ -348,11 +365,11 @@ pub async fn auto_support_frame_solve_raw(request: Request<'_>) -> Result<Respon
             entry.system.clone()
         };
 
-        if system.free_count != free_count || system.element_count != element_count {
+        if system.system.free_count != free_count || system.system.element_count != element_count {
             return Ok(Response::new(frame_response(3, dof, &[], 0.0)));
         }
         let started = std::time::Instant::now();
-        let (converged, u) = solve_frame_cg(&system, &rhs, max_iter);
+        let (converged, u) = system.solve(&rhs, max_iter);
         let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
         log::info!(
             "[auto-support-frame] free={} elements={} iter_cap={} converged={} {:.1}ms",

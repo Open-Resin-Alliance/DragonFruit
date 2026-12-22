@@ -32,7 +32,6 @@ import {
     autoSupportNativePrecomputeOptions,
     prepareNativeAutoSupportPrecompute,
 } from './nativePrecompute';
-import type { NativeAutoSupportPrecompute } from './nativePrecomputeTypes';
 import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
 import { resetNativeRunDiagnostics } from './nativeDiagnostics';
 import { setNativeSolverEnabled } from './nativeRpcClient';

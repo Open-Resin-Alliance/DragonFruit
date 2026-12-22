@@ -168,11 +168,479 @@ pub fn rle_intersect_dilated(a: &RleMask, b: &RleMask, buffer: i32) -> RleMask {
     }
 }
 
+fn is_row_covered_by_dilated_row(a_row: &[RleRun], b_row: &[RleRun], dx: i32, width: i32) -> bool {
+    if a_row.is_empty() {
+        return true;
+    }
+    if b_row.is_empty() {
+        return false;
+    }
+    let mut bi = 0usize;
+    let b_len = b_row.len();
+    for a_run in a_row {
+        let mut cur_start = a_run.start;
+        let cur_end = a_run.start + a_run.length;
+        while bi < b_len {
+            let b_end = (b_row[bi].start + b_row[bi].length)
+                .saturating_add(dx)
+                .min(width);
+            if b_end <= cur_start {
+                bi += 1;
+            } else {
+                break;
+            }
+        }
+        let mut tbi = bi;
+        while tbi < b_len && cur_start < cur_end {
+            let b_start = b_row[tbi].start.saturating_sub(dx).max(0);
+            if b_start > cur_start {
+                return false;
+            }
+            let b_end = (b_row[tbi].start + b_row[tbi].length)
+                .saturating_add(dx)
+                .min(width);
+            cur_start = cur_start.max(b_end);
+            if cur_start >= cur_end {
+                break;
+            }
+            tbi += 1;
+        }
+        if cur_start < cur_end {
+            return false;
+        }
+    }
+    true
+}
+
+/// Subtract one row's horizontally dilated runs `(start - dx, end + dx)` from
+/// sorted disjoint `rem` runs, writing remaining sub-intervals into `out`.
+fn subtract_dilated_row(
+    rem: &[RleRun],
+    b_row: &[RleRun],
+    dx: i32,
+    width: i32,
+    out: &mut Vec<RleRun>,
+) {
+    out.clear();
+    if rem.is_empty() {
+        return;
+    }
+    if b_row.is_empty() {
+        out.extend_from_slice(rem);
+        return;
+    }
+    let mut bi = 0usize;
+    let b_len = b_row.len();
+    for a_run in rem {
+        let mut cur_start = a_run.start;
+        let cur_end = a_run.start + a_run.length;
+        while bi < b_len {
+            let b_end = (b_row[bi].start + b_row[bi].length)
+                .saturating_add(dx)
+                .min(width);
+            if b_end <= cur_start {
+                bi += 1;
+            } else {
+                break;
+            }
+        }
+        let mut tbi = bi;
+        while tbi < b_len {
+            let b_start = b_row[tbi].start.saturating_sub(dx).max(0);
+            if b_start >= cur_end {
+                break;
+            }
+            let b_end = (b_row[tbi].start + b_row[tbi].length)
+                .saturating_add(dx)
+                .min(width);
+            if b_start > cur_start {
+                out.push(RleRun {
+                    start: cur_start,
+                    length: b_start - cur_start,
+                });
+            }
+            cur_start = cur_start.max(b_end);
+            if cur_start >= cur_end {
+                break;
+            }
+            tbi += 1;
+        }
+        if cur_start < cur_end {
+            out.push(RleRun {
+                start: cur_start,
+                length: cur_end - cur_start,
+            });
+        }
+    }
+}
+
+/// Compute `A MINUS Dilate(B, buffer)` directly in progressive outward `dy`
+/// order, reusing row scratch buffers so interior rows already covered by
+/// `dilate_1d(B[y], buffer)` exit after a single row with zero sorting or heap
+/// churn.
+pub fn rle_subtract_dilated(a: &RleMask, b: &RleMask, buffer: i32) -> RleMask {
+    let width = a.width.max(0);
+    let height = a.height.max(0);
+    if width <= 0 || height <= 0 {
+        return RleMask::empty(width, height);
+    }
+    let valid_a_rows = (height as usize).min(a.rows.len());
+    let b_height = (b.height.max(0) as usize).min(b.rows.len());
+    if b_height == 0 || b.width <= 0 {
+        let mut rows = Vec::with_capacity(height as usize);
+        for y in 0..height as usize {
+            rows.push(if y < valid_a_rows {
+                a.rows[y].clone()
+            } else {
+                Vec::new()
+            });
+        }
+        return RleMask {
+            rows,
+            width,
+            height,
+        };
+    }
+
+    let r = buffer.max(0);
+    let rr = r as i64;
+    let mut result_rows = Vec::with_capacity(height as usize);
+    let mut rem: Vec<RleRun> = Vec::new();
+    let mut next_rem: Vec<RleRun> = Vec::new();
+
+    for y in 0..height as usize {
+        if y >= valid_a_rows || a.rows[y].is_empty() {
+            result_rows.push(Vec::new());
+            continue;
+        }
+        if y < b_height && is_row_covered_by_dilated_row(&a.rows[y], &b.rows[y], r, width) {
+            result_rows.push(Vec::new());
+            continue;
+        }
+        rem.clear();
+        rem.extend_from_slice(&a.rows[y]);
+        if y < b_height && !b.rows[y].is_empty() {
+            subtract_dilated_row(&rem, &b.rows[y], r, width, &mut next_rem);
+            std::mem::swap(&mut rem, &mut next_rem);
+        }
+        if !rem.is_empty() {
+            for d in 1..=r {
+                let dy = d as i64;
+                let dx = ((rr * rr - dy * dy) as f64).sqrt().floor() as i32;
+                let du = d as usize;
+                if y >= du {
+                    let by = y - du;
+                    if by < b_height && !b.rows[by].is_empty() {
+                        subtract_dilated_row(&rem, &b.rows[by], dx, width, &mut next_rem);
+                        std::mem::swap(&mut rem, &mut next_rem);
+                        if rem.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                let by_up = y + du;
+                if by_up < b_height && !b.rows[by_up].is_empty() {
+                    subtract_dilated_row(&rem, &b.rows[by_up], dx, width, &mut next_rem);
+                    std::mem::swap(&mut rem, &mut next_rem);
+                    if rem.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        result_rows.push(if rem.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut rem)
+        });
+    }
+
+    RleMask {
+        rows: result_rows,
+        width,
+        height,
+    }
+}
+
+/// True when any run in `mask` lies within Chebyshev-`radius` of any labeled
+/// run in `labels`. Used by incremental slice verification to keep clean
+/// island layers cached when a support patch passes elsewhere on the plate.
+pub fn rle_labels_near_mask(labels: &RleLabels, mask: &RleMask, radius: i32) -> bool {
+    let r = radius.max(0);
+    let lbl_h = (labels.height.max(0) as usize).min(labels.rows.len());
+    let mask_h = (mask.height.max(0) as usize).min(mask.rows.len());
+    if lbl_h == 0 || mask_h == 0 || labels.width <= 0 || mask.width <= 0 {
+        return false;
+    }
+    let ru = r as usize;
+    for (my, m_row) in mask.rows.iter().take(mask_h).enumerate() {
+        if m_row.is_empty() {
+            continue;
+        }
+        let ly_lo = my.saturating_sub(ru);
+        let ly_hi = (my + ru).min(lbl_h - 1);
+        for l_row in &labels.rows[ly_lo..=ly_hi] {
+            if l_row.is_empty() {
+                continue;
+            }
+            let (mut mi, mut li) = (0usize, 0usize);
+            while mi < m_row.len() && li < l_row.len() {
+                let ms = m_row[mi].start.saturating_sub(r);
+                let me = (m_row[mi].start + m_row[mi].length).saturating_add(r);
+                let ls = l_row[li].start;
+                let le = ls + l_row[li].length;
+                if me <= ls {
+                    mi += 1;
+                } else if le <= ms {
+                    li += 1;
+                } else {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True when every run in `patch` lies within Chebyshev-`radius` (`0` or `1`)
+/// of `prev_a UNION prev_b`.
+pub fn rle_is_covered_chebyshev_union(
+    patch: &RleMask,
+    prev_a: &RleMask,
+    prev_b: Option<&RleMask>,
+    radius: i32,
+) -> bool {
+    let width = patch.width.max(0);
+    let height = patch.height.max(0);
+    if width == 0 || height == 0 {
+        return true;
+    }
+    let rad = radius.clamp(0, 1);
+    let a_h = (prev_a.height.max(0) as usize).min(prev_a.rows.len());
+    let b_h = prev_b
+        .map(|b| (b.height.max(0) as usize).min(b.rows.len()))
+        .unwrap_or(0);
+    let mut rem: Vec<RleRun> = Vec::new();
+    let mut next_rem: Vec<RleRun> = Vec::new();
+
+    for (y, p_row) in patch.rows.iter().take(height as usize).enumerate() {
+        if p_row.is_empty() {
+            continue;
+        }
+        rem.clear();
+        rem.extend_from_slice(p_row);
+        let y_lo = y.saturating_sub(rad as usize);
+        let y_hi = (y + rad as usize).min(height as usize - 1);
+        for by in y_lo..=y_hi {
+            if let Some(pb) = prev_b {
+                if by < b_h && !pb.rows[by].is_empty() {
+                    subtract_dilated_row(&rem, &pb.rows[by], rad, width, &mut next_rem);
+                    std::mem::swap(&mut rem, &mut next_rem);
+                    if rem.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if by < a_h && !prev_a.rows[by].is_empty() {
+                subtract_dilated_row(&rem, &prev_a.rows[by], rad, width, &mut next_rem);
+                std::mem::swap(&mut rem, &mut next_rem);
+                if rem.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !rem.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Subtract: Result = A AND NOT B
 // ---------------------------------------------------------------------------
 
 /// Compute `A MINUS B` (= `A AND NOT B`).
+/// Exact Euclidean L2 check whether every pixel of `patch` is within `buffer`
+/// pixels of `prev_a ∪ prev_b`. Equivalent to `rle_subtract_dilated(patch, prev_a ∪ prev_b, buffer).is_empty()`.
+pub fn rle_is_covered_l2_union(
+    patch: &RleMask,
+    prev_a: &RleMask,
+    prev_b: Option<&RleMask>,
+    buffer: i32,
+) -> bool {
+    let width = patch.width;
+    let height = patch.height;
+    if width <= 0 || height <= 0 || patch.rows.is_empty() {
+        return true;
+    }
+    let r = buffer.max(0);
+    let rr = r as i64;
+    let valid_h = (height as usize).min(patch.rows.len());
+    let a_h = (prev_a.height.max(0) as usize).min(prev_a.rows.len());
+    let b_h = prev_b
+        .map(|b| (b.height.max(0) as usize).min(b.rows.len()))
+        .unwrap_or(0);
+    let mut rem: Vec<RleRun> = Vec::new();
+    let mut next_rem: Vec<RleRun> = Vec::new();
+
+    for (y, p_row) in patch.rows.iter().take(valid_h).enumerate() {
+        if p_row.is_empty() {
+            continue;
+        }
+        if y < a_h && is_row_covered_by_dilated_row(p_row, &prev_a.rows[y], r, width) {
+            continue;
+        }
+        if let Some(pb) = prev_b {
+            if y < b_h && is_row_covered_by_dilated_row(p_row, &pb.rows[y], r, width) {
+                continue;
+            }
+        }
+
+        rem.clear();
+        rem.extend_from_slice(p_row);
+        if y < a_h && !prev_a.rows[y].is_empty() {
+            subtract_dilated_row(&rem, &prev_a.rows[y], r, width, &mut next_rem);
+            std::mem::swap(&mut rem, &mut next_rem);
+            if rem.is_empty() {
+                continue;
+            }
+        }
+        if let Some(pb) = prev_b {
+            if y < b_h && !pb.rows[y].is_empty() {
+                subtract_dilated_row(&rem, &pb.rows[y], r, width, &mut next_rem);
+                std::mem::swap(&mut rem, &mut next_rem);
+                if rem.is_empty() {
+                    continue;
+                }
+            }
+        }
+
+        for dy in 1..=r {
+            let dx = ((rr * rr - (dy as i64) * (dy as i64)) as f64)
+                .sqrt()
+                .floor() as i32;
+            let dy_u = dy as usize;
+            if y >= dy_u {
+                let by = y - dy_u;
+                if by < a_h && !prev_a.rows[by].is_empty() {
+                    subtract_dilated_row(&rem, &prev_a.rows[by], dx, width, &mut next_rem);
+                    std::mem::swap(&mut rem, &mut next_rem);
+                    if rem.is_empty() {
+                        break;
+                    }
+                }
+                if let Some(pb) = prev_b {
+                    if by < b_h && !pb.rows[by].is_empty() {
+                        subtract_dilated_row(&rem, &pb.rows[by], dx, width, &mut next_rem);
+                        std::mem::swap(&mut rem, &mut next_rem);
+                        if rem.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let by_up = y + dy_u;
+            if by_up < a_h && !prev_a.rows[by_up].is_empty() {
+                subtract_dilated_row(&rem, &prev_a.rows[by_up], dx, width, &mut next_rem);
+                std::mem::swap(&mut rem, &mut next_rem);
+                if rem.is_empty() {
+                    break;
+                }
+            }
+            if let Some(pb) = prev_b {
+                if by_up < b_h && !pb.rows[by_up].is_empty() {
+                    subtract_dilated_row(&rem, &pb.rows[by_up], dx, width, &mut next_rem);
+                    std::mem::swap(&mut rem, &mut next_rem);
+                    if rem.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !rem.is_empty() {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// Returns true when every non-empty run of `current` strictly overlaps at least one run
+/// of `prev` at the same row `y`, guaranteeing every component of `current` is bridged.
+pub fn rle_all_runs_overlap_prev(current: &RleMask, prev: &RleMask) -> bool {
+    let valid_h = (current.height.max(0) as usize).min(current.rows.len());
+    let prev_h = (prev.height.max(0) as usize).min(prev.rows.len());
+    for (y, c_row) in current.rows.iter().take(valid_h).enumerate() {
+        if c_row.is_empty() {
+            continue;
+        }
+        if y >= prev_h || prev.rows[y].is_empty() {
+            return false;
+        }
+        let p_row = &prev.rows[y];
+        let mut pi = 0usize;
+        for run in c_row {
+            let r_end = run.start + run.length;
+            while pi < p_row.len() && p_row[pi].start + p_row[pi].length <= run.start {
+                pi += 1;
+            }
+            if pi >= p_row.len() || p_row[pi].start >= r_end {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Returns true when every non-empty run of `patch` strictly overlaps at least one run
+/// in `prev_a ∪ prev_b` at the same row `y`.
+pub fn rle_all_runs_overlap_prev_union(
+    patch: &RleMask,
+    prev_a: &RleMask,
+    prev_b: Option<&RleMask>,
+) -> bool {
+    let valid_h = (patch.height.max(0) as usize).min(patch.rows.len());
+    let a_h = (prev_a.height.max(0) as usize).min(prev_a.rows.len());
+    let b_h = prev_b
+        .map(|b| (b.height.max(0) as usize).min(b.rows.len()))
+        .unwrap_or(0);
+    for (y, c_row) in patch.rows.iter().take(valid_h).enumerate() {
+        if c_row.is_empty() {
+            continue;
+        }
+        let a_row: &[RleRun] = if y < a_h { &prev_a.rows[y] } else { &[] };
+        let b_row: &[RleRun] = match prev_b {
+            Some(pb) if y < b_h => &pb.rows[y],
+            _ => &[],
+        };
+        if a_row.is_empty() && b_row.is_empty() {
+            return false;
+        }
+        let mut ai = 0usize;
+        let mut bi = 0usize;
+        for run in c_row {
+            let r_end = run.start + run.length;
+            while ai < a_row.len() && a_row[ai].start + a_row[ai].length <= run.start {
+                ai += 1;
+            }
+            let hit_a = ai < a_row.len() && a_row[ai].start < r_end;
+            if hit_a {
+                continue;
+            }
+            while bi < b_row.len() && b_row[bi].start + b_row[bi].length <= run.start {
+                bi += 1;
+            }
+            let hit_b = bi < b_row.len() && b_row[bi].start < r_end;
+            if !hit_b {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn rle_subtract(a: &RleMask, b: &RleMask) -> RleMask {
     let width = a.width;
     let height = a.height;
@@ -249,6 +717,16 @@ pub fn rle_label_components(
     connectivity: Connectivity,
 ) -> (RleLabels, Vec<ComponentInfo>) {
     let height = mask.height as usize;
+    if mask.rows.iter().all(|r| r.is_empty()) {
+        return (
+            RleLabels {
+                rows: vec![Vec::new(); height],
+                width: mask.width,
+                height: mask.height,
+            },
+            Vec::new(),
+        );
+    }
     let expand = if connectivity == Connectivity::Eight {
         1
     } else {
@@ -295,7 +773,8 @@ pub fn rle_label_components(
 
     for y in 0..height {
         let row = &mask.rows[y];
-        let mut current_row_labels = Vec::new();
+        let mut current_row_labels = Vec::with_capacity(row.len());
+        let mut prev_cursor = 0usize;
 
         for run in row {
             let start = run.start;
@@ -320,19 +799,25 @@ pub fn rle_label_components(
                 id: my_id as i32,
             });
 
-            // Check connectivity with previous row
+            // Check connectivity with previous row via monotonic cursor
             if y > 0 {
                 let prev_row = &label_rows[y - 1];
                 let search_start = start - expand;
                 let search_end = end + expand;
 
-                for prev_run in prev_row {
+                while prev_cursor < prev_row.len()
+                    && prev_row[prev_cursor].start + prev_row[prev_cursor].length <= search_start
+                {
+                    prev_cursor += 1;
+                }
+                let mut pi = prev_cursor;
+                while pi < prev_row.len() {
+                    let prev_run = &prev_row[pi];
                     let p_start = prev_run.start;
-                    let p_end = p_start + prev_run.length;
-
                     if p_start >= search_end {
                         break;
                     }
+                    let p_end = p_start + prev_run.length;
                     if search_start.max(p_start) < search_end.min(p_end) {
                         union(
                             &mut parent,
@@ -343,6 +828,7 @@ pub fn rle_label_components(
                             prev_run.id as usize,
                         );
                     }
+                    pi += 1;
                 }
             }
         }
@@ -351,31 +837,30 @@ pub fn rle_label_components(
     }
 
     // Second pass: resolve labels to sequential IDs, build components
-    let mut id_map: HashMap<usize, i32> = HashMap::new();
+    let mut remap = vec![0i32; next_id];
     let mut components = Vec::new();
     let mut final_next_id: i32 = 1;
-
-    use std::collections::HashMap;
 
     for row in label_rows.iter_mut().take(height) {
         for run in row {
             let old_id = run.id as usize;
             let root = find(&mut parent, old_id);
 
-            let final_id = *id_map.entry(root).or_insert_with(|| {
-                let fid = final_next_id;
+            let mut final_id = remap[root];
+            if final_id == 0 {
+                final_id = final_next_id;
                 final_next_id += 1;
+                remap[root] = final_id;
                 components.push(ComponentInfo {
-                    id: fid,
-                    label: fid,
+                    id: final_id,
+                    label: final_id,
                     area_px: area[root] as i32,
                     size: area[root] as i32,
                     centroid_sum_x: sum_x[root],
                     centroid_sum_y: sum_y[root],
                     is_detached: false,
                 });
-                fid
-            });
+            }
 
             run.id = final_id;
         }
@@ -417,6 +902,72 @@ pub fn mark_detached_and_rescue_candidates(
     }
 
     let prev_height = prev_solid.height.max(0).min(prev_solid.rows.len() as i32) as usize;
+    let mut first_unbridged_y: Option<usize> = None;
+    if prev_height > 0 {
+        for y in 0..height {
+            let row = &current.rows[y];
+            if row.is_empty() {
+                continue;
+            }
+            let mut c_same = 0usize;
+            let mut c_above = 0usize;
+            let mut c_below = 0usize;
+            for run in row {
+                let search_start = run.start.saturating_sub(1);
+                let search_end = (run.start + run.length).saturating_add(1);
+                let mut bridged = false;
+                if y < prev_height {
+                    let p_row = &prev_solid.rows[y];
+                    while c_same < p_row.len()
+                        && p_row[c_same].start + p_row[c_same].length <= search_start
+                    {
+                        c_same += 1;
+                    }
+                    if c_same < p_row.len() && p_row[c_same].start < search_end {
+                        bridged = true;
+                    }
+                }
+                if !bridged && y > 0 && y - 1 < prev_height {
+                    let p_row = &prev_solid.rows[y - 1];
+                    while c_above < p_row.len()
+                        && p_row[c_above].start + p_row[c_above].length <= search_start
+                    {
+                        c_above += 1;
+                    }
+                    if c_above < p_row.len() && p_row[c_above].start < search_end {
+                        bridged = true;
+                    }
+                }
+                if !bridged && y + 1 < prev_height {
+                    let p_row = &prev_solid.rows[y + 1];
+                    while c_below < p_row.len()
+                        && p_row[c_below].start + p_row[c_below].length <= search_start
+                    {
+                        c_below += 1;
+                    }
+                    if c_below < p_row.len() && p_row[c_below].start < search_end {
+                        bridged = true;
+                    }
+                }
+                if !bridged {
+                    first_unbridged_y = Some(y);
+                    break;
+                }
+            }
+            if first_unbridged_y.is_some() {
+                break;
+            }
+        }
+    } else if let Some(y) = current.rows.iter().take(height).position(|r| !r.is_empty()) {
+        first_unbridged_y = Some(y);
+    }
+    let Some(unbridged_start_y) = first_unbridged_y else {
+        for comp in components.iter_mut() {
+            comp.is_detached = false;
+        }
+        return;
+    };
+
     let expand = if connectivity == Connectivity::Eight {
         1
     } else {
@@ -432,46 +983,74 @@ pub fn mark_detached_and_rescue_candidates(
         i
     }
 
-    let run_bridges_prev_chebyshev1 = |y: usize, start: i32, end: i32| -> bool {
-        if prev_height == 0 {
-            return false;
-        }
-        let py_start = y.saturating_sub(1);
-        let py_end = (y + 1).min(prev_height - 1);
-        if py_start > py_end {
-            return false;
-        }
-        let search_start = start.saturating_sub(1);
-        let search_end = end.saturating_add(1);
-        for py in py_start..=py_end {
-            for p_run in &prev_solid.rows[py] {
-                let p_start = p_run.start;
-                if p_start >= search_end {
-                    break;
-                }
-                let p_end = p_start + p_run.length;
-                if search_start.max(p_start) < search_end.min(p_end) {
-                    return true;
-                }
-            }
-        }
-        false
-    };
-
     let mut parent: Vec<u32> = Vec::new();
     let mut has_bridge: Vec<bool> = Vec::new();
     let mut row_run_offset: Vec<usize> = Vec::with_capacity(height);
+    let mut any_unbridged = false;
 
     for y in 0..height {
         let cur_offset = parent.len();
         row_run_offset.push(cur_offset);
         let row = &current.rows[y];
+        let mut prev_cursor_above = 0usize;
+        let mut prev_cursor_same = 0usize;
+        let mut prev_cursor_below = 0usize;
+        let mut cur_prev_cursor = 0usize;
 
         for run in row {
             let my_id = parent.len() as u32;
             let end = run.start + run.length;
+            let mut bridged = y < unbridged_start_y;
+            if !bridged && prev_height > 0 {
+                let search_start = run.start.saturating_sub(1);
+                let search_end = end.saturating_add(1);
+                if y > 0 && y - 1 < prev_height {
+                    let p_row = &prev_solid.rows[y - 1];
+                    while prev_cursor_above < p_row.len()
+                        && p_row[prev_cursor_above].start + p_row[prev_cursor_above].length
+                            <= search_start
+                    {
+                        prev_cursor_above += 1;
+                    }
+                    if prev_cursor_above < p_row.len()
+                        && p_row[prev_cursor_above].start < search_end
+                    {
+                        bridged = true;
+                    }
+                }
+                if y < prev_height {
+                    let p_row = &prev_solid.rows[y];
+                    while prev_cursor_same < p_row.len()
+                        && p_row[prev_cursor_same].start + p_row[prev_cursor_same].length
+                            <= search_start
+                    {
+                        prev_cursor_same += 1;
+                    }
+                    if prev_cursor_same < p_row.len() && p_row[prev_cursor_same].start < search_end
+                    {
+                        bridged = true;
+                    }
+                }
+                if y + 1 < prev_height {
+                    let p_row = &prev_solid.rows[y + 1];
+                    while prev_cursor_below < p_row.len()
+                        && p_row[prev_cursor_below].start + p_row[prev_cursor_below].length
+                            <= search_start
+                    {
+                        prev_cursor_below += 1;
+                    }
+                    if prev_cursor_below < p_row.len()
+                        && p_row[prev_cursor_below].start < search_end
+                    {
+                        bridged = true;
+                    }
+                }
+            }
+            if !bridged {
+                any_unbridged = true;
+            }
             parent.push(my_id);
-            has_bridge.push(run_bridges_prev_chebyshev1(y, run.start, end));
+            has_bridge.push(bridged);
 
             if y > 0 {
                 let prev_row = &current.rows[y - 1];
@@ -479,7 +1058,15 @@ pub fn mark_detached_and_rescue_candidates(
                 let search_start = run.start - expand;
                 let search_end = end + expand;
 
-                for (pi, p_run) in prev_row.iter().enumerate() {
+                while cur_prev_cursor < prev_row.len()
+                    && prev_row[cur_prev_cursor].start + prev_row[cur_prev_cursor].length
+                        <= search_start
+                {
+                    cur_prev_cursor += 1;
+                }
+                let mut pi = cur_prev_cursor;
+                while pi < prev_row.len() {
+                    let p_run = &prev_row[pi];
                     if p_run.start >= search_end {
                         break;
                     }
@@ -492,12 +1079,13 @@ pub fn mark_detached_and_rescue_candidates(
                             has_bridge[ri as usize] |= has_bridge[rj as usize];
                         }
                     }
+                    pi += 1;
                 }
             }
         }
     }
 
-    if parent.is_empty() {
+    if parent.is_empty() || !any_unbridged {
         for comp in components.iter_mut() {
             comp.is_detached = false;
         }
@@ -2198,5 +2786,56 @@ mod tests {
             got.iter().all(|&d| d == u32::MAX),
             "empty eroded core must fill dt_sq with u32::MAX"
         );
+    }
+
+    #[test]
+    fn rle_subtract_dilated_matches_intersect_dilated_and_subtract() {
+        let w = 24;
+        let h = 20;
+        let mut a_data = vec![0u8; (w * h) as usize];
+        let mut b_data = vec![0u8; (w * h) as usize];
+        for y in 2..18 {
+            for x in 3..21 {
+                if (x + y) % 5 != 0 {
+                    a_data[(y * w + x) as usize] = 1;
+                }
+            }
+        }
+        for y in 4..14 {
+            for x in 6..15 {
+                b_data[(y * w + x) as usize] = 1;
+            }
+        }
+        let a = rle_encode(&a_data, w, h);
+        let b = rle_encode(&b_data, w, h);
+        for buffer in [0, 1, 2, 4] {
+            let expected = rle_subtract(&a, &rle_intersect_dilated(&a, &b, buffer));
+            let direct = rle_subtract_dilated(&a, &b, buffer);
+            assert_eq!(direct.rows, expected.rows, "buffer={buffer}");
+        }
+        assert!(rle_is_covered_chebyshev_union(&b, &b, None, 1));
+        assert!(!rle_is_covered_chebyshev_union(&a, &b, None, 1));
+
+        let (lbls, _) = rle_label_components(&b, Connectivity::Eight);
+        let far = rle_encode(
+            &{
+                let mut d = vec![0u8; (w * h) as usize];
+                d[(18 * w + 20) as usize] = 1;
+                d
+            },
+            w,
+            h,
+        );
+        let near = rle_encode(
+            &{
+                let mut d = vec![0u8; (w * h) as usize];
+                d[(15 * w + 15) as usize] = 1;
+                d
+            },
+            w,
+            h,
+        );
+        assert!(!rle_labels_near_mask(&lbls, &far, 2));
+        assert!(rle_labels_near_mask(&lbls, &near, 2));
     }
 }

@@ -9,7 +9,7 @@ import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Is
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
-import { evaluateNativeRegionCoverage } from './nativeCoverage';
+import { evaluateNativeRegionCoverage, evaluateNativeRegionCoverageBatch } from './nativeCoverage';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -128,11 +128,11 @@ function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, angleDeg: num
  * O(footprint voxels × tips), which on a large region is millions of distance
  * tests per call and the single hottest loop in a run.
  */
-class TipIndex {
+export class TipIndex {
     private readonly buckets = new Map<number, TipPos[]>();
     private readonly cell: number;
 
-    constructor(tips: TipPos[], radiusMm: number) {
+    constructor(tips: ReadonlyArray<TipPos>, radiusMm: number) {
         this.cell = Math.max(0.5, radiusMm + MAX_INFLUENCE_GROWTH_MM);
         for (const tip of tips) {
             const key = cellKey(Math.floor(tip.x / this.cell), Math.floor(tip.y / this.cell));
@@ -778,7 +778,7 @@ interface CoverageCacheEntry {
     mesh: THREE.Mesh | undefined;
     zOffsetMm: number;
     tipCount: number;
-    tips: Float32Array;
+    tips: Float64Array;
     coverage: number;
     uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
 }
@@ -824,8 +824,11 @@ function findCoverageEntry(
     return undefined;
 }
 
-function snapshotCoverageTips(tips: ReadonlyArray<{ x: number; y: number; z: number }>): Float32Array {
-    const out = new Float32Array(tips.length * 3);
+function snapshotCoverageTips(tips: ReadonlyArray<{ x: number; y: number; z: number }>): Float64Array {
+    // Keep full double precision: cache lookup compares these snapshots with
+    // the live tip coordinates by exact equality. A Float32 snapshot rounds
+    // arbitrary mesh-derived coordinates and makes every lookup miss.
+    const out = new Float64Array(tips.length * 3);
     for (let i = 0; i < tips.length; i++) {
         const tip = tips[i];
         const o = i * 3;
@@ -834,6 +837,367 @@ function snapshotCoverageTips(tips: ReadonlyArray<{ x: number; y: number; z: num
         out[o + 2] = tip.z;
     }
     return out;
+}
+
+function coverageTipKey(x: number, y: number, z: number): string {
+    return `${x}|${y}|${z}`;
+}
+
+interface TipDiffResult {
+    added: Array<{ x: number; y: number; z: number }>;
+    removed: Array<{ x: number; y: number; z: number }>;
+}
+
+const voxelBoundsCache = new WeakMap<
+    object,
+    { minX: number; minY: number; maxX: number; maxY: number; maxRawZ: number }
+>();
+
+function getCachedVoxelBounds(voxels: NonNullable<DetectedIsland['contactVoxels']>) {
+    let bounds = voxelBoundsCache.get(voxels as object);
+    if (bounds) return bounds;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let maxRawZ = -Infinity;
+    const zs = voxels.z;
+    for (let i = 0; i < voxels.count; i++) {
+        const vx = footprintX(voxels, i);
+        const vy = footprintY(voxels, i);
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy;
+        if (vy > maxY) maxY = vy;
+        if (zs && zs[i] > maxRawZ) maxRawZ = zs[i];
+    }
+    bounds = { minX, minY, maxX, maxY, maxRawZ };
+    voxelBoundsCache.set(voxels as object, bounds);
+    return bounds;
+}
+
+function diffCoverageTips(
+    previousTips: Float64Array,
+    previousTipCount: number,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+): TipDiffResult {
+    if (tips.length >= previousTipCount) {
+        let prefixMatches = true;
+        for (let i = 0; i < previousTipCount; i++) {
+            const o = i * 3;
+            const tip = tips[i];
+            if (
+                previousTips[o] !== tip.x
+                || previousTips[o + 1] !== tip.y
+                || previousTips[o + 2] !== tip.z
+            ) {
+                prefixMatches = false;
+                break;
+            }
+        }
+        if (prefixMatches) {
+            return {
+                added: tips.length === previousTipCount ? [] : tips.slice(previousTipCount),
+                removed: [],
+            };
+        }
+    }
+    const previousRemaining = new Map<string, number>();
+    const previousByKey = new Map<string, { x: number; y: number; z: number }>();
+    for (let i = 0; i < previousTipCount; i++) {
+        const o = i * 3;
+        const x = previousTips[o];
+        const y = previousTips[o + 1];
+        const z = previousTips[o + 2];
+        const key = coverageTipKey(x, y, z);
+        previousRemaining.set(key, (previousRemaining.get(key) ?? 0) + 1);
+        if (!previousByKey.has(key)) previousByKey.set(key, { x, y, z });
+    }
+    const added: Array<{ x: number; y: number; z: number }> = [];
+    for (const tip of tips) {
+        const key = coverageTipKey(tip.x, tip.y, tip.z);
+        const left = previousRemaining.get(key) ?? 0;
+        if (left > 0) previousRemaining.set(key, left - 1);
+        else added.push(tip);
+    }
+    const removed: Array<{ x: number; y: number; z: number }> = [];
+    for (const [key, left] of previousRemaining) {
+        if (left > 0) {
+            const tip = previousByKey.get(key);
+            if (tip) removed.push(tip);
+        }
+    }
+    return { added, removed };
+}
+
+/**
+ * True when every tip added since `entry` was computed, and every removed
+ * tip, is provably outside this region's coverage influence. Coverage only
+ * tests a tip inside `radiusMm + MAX_INFLUENCE_GROWTH_MM` in plan, and only
+ * when the tip is not more than the region's causality tolerance above the
+ * voxel. A changed tip outside both bounds cannot change any voxel's result.
+ */
+function coverageEntryUnaffectedByTipChanges(
+    region: DetectedIsland,
+    entry: CoverageCacheEntry,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    zOffsetMm: number,
+    tipDiff?: TipDiffResult,
+): boolean {
+    const voxels = region.contactVoxels;
+    if (!voxels || voxels.count === 0) return true;
+    const { added, removed } = tipDiff ?? diffCoverageTips(entry.tips, entry.tipCount, tips);
+    if (added.length === 0 && removed.length === 0) return true;
+
+    const maxRadius = radiusMm + MAX_INFLUENCE_GROWTH_MM;
+    const maxRadiusSq = maxRadius * maxRadius;
+    const shallow = (region.overhangAngleDeg ?? 0) <= SHALLOW_OVERHANG_ANGLE_DEG;
+    const maxTipAboveVoxelMm = shallow ? 0.20 : 0.30;
+    const zs = voxels.z;
+    const { minX, minY, maxX, maxY, maxRawZ } = getCachedVoxelBounds(voxels);
+    const maxVoxelZ = zs ? maxRawZ + zOffsetMm : -Infinity;
+    const couldAffect = (tip: { x: number; y: number; z: number }): boolean => {
+        if (
+            tip.x < minX - maxRadius || tip.x > maxX + maxRadius
+            || tip.y < minY - maxRadius || tip.y > maxY + maxRadius
+        ) return false;
+        if (zs && tip.z > maxVoxelZ + maxTipAboveVoxelMm) return false;
+        for (let i = 0; i < voxels.count; i++) {
+            const vx = footprintX(voxels, i);
+            const vy = footprintY(voxels, i);
+            if (zs) {
+                const vz = zs[i] + zOffsetMm;
+                if (tip.z - vz > maxTipAboveVoxelMm) continue;
+            }
+            const dx = vx - tip.x;
+            const dy = vy - tip.y;
+            if (dx * dx + dy * dy <= maxRadiusSq) return true;
+        }
+        return false;
+    };
+    for (const tip of added) if (couldAffect(tip)) return false;
+    for (const tip of removed) if (couldAffect(tip)) return false;
+    return true;
+}
+
+/**
+ * Conservative O(|tips|) bounding-box check answering whether any tip in `tips`
+ * lies within coverage influence distance of `region`'s voxels.
+ */
+export function anyTipNearRegionBounds(
+    region: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    zOffsetMm: number = 0,
+): boolean {
+    const voxels = region.contactVoxels;
+    if (!voxels || voxels.count === 0 || tips.length === 0) return false;
+    const maxRadius = radiusMm + MAX_INFLUENCE_GROWTH_MM;
+    const maxTipAboveVoxelMm = (region.overhangAngleDeg ?? 0) <= SHALLOW_OVERHANG_ANGLE_DEG ? 0.20 : 0.30;
+    const { minX, minY, maxX, maxY, maxRawZ } = getCachedVoxelBounds(voxels);
+    const maxTipZ = voxels.z ? maxRawZ + zOffsetMm + maxTipAboveVoxelMm : Infinity;
+    for (const tip of tips) {
+        if (
+            tip.x >= minX - maxRadius && tip.x <= maxX + maxRadius
+            && tip.y >= minY - maxRadius && tip.y <= maxY + maxRadius
+            && tip.z <= maxTipZ
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function findReusableCoverageEntry(
+    region: DetectedIsland,
+    list: CoverageCacheEntry[],
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    mesh: THREE.Mesh | undefined,
+    zOffsetMm: number,
+    needUncoveredCells: boolean,
+    diffLookup?: (entry: CoverageCacheEntry) => TipDiffResult,
+): CoverageCacheEntry | undefined {
+    for (const entry of list) {
+        if (entry.radiusMm !== radiusMm || entry.mesh !== mesh || entry.zOffsetMm !== zOffsetMm) continue;
+        if (needUncoveredCells && !entry.uncoveredCells) continue;
+        const diff = diffLookup ? diffLookup(entry) : undefined;
+        if (coverageEntryUnaffectedByTipChanges(region, entry, tips, radiusMm, zOffsetMm, diff)) {
+            return entry;
+        }
+    }
+    return undefined;
+}
+
+interface CoverageBatchEntry {
+    region: DetectedIsland;
+    tips: Array<{ x: number; y: number; z: number }>;
+    radiusMm: number;
+    mesh?: THREE.Mesh;
+    options?: { voxelZOffsetMm?: number };
+    needUncoveredCells: boolean;
+}
+
+function storeCoverageResult(
+    region: DetectedIsland,
+    tips: Array<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    mesh: THREE.Mesh | undefined,
+    zOffsetMm: number,
+    coverage: number,
+    uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined,
+    precomputedSnapshot?: Float64Array,
+): void {
+    const cache = activeCoverageCache();
+    const cacheKey = region.contactVoxels as object | undefined;
+    if (!cache || !cacheKey) return;
+    let list = cache.get(cacheKey);
+    if (!list) {
+        list = [];
+        cache.set(cacheKey, list);
+    }
+    const existing = findCoverageEntry(list, tips, radiusMm, mesh, zOffsetMm);
+    if (existing) {
+        existing.coverage = coverage;
+        if (uncoveredCells) existing.uncoveredCells = uncoveredCells;
+    } else {
+        list.push({
+            radiusMm,
+            mesh,
+            zOffsetMm,
+            tipCount: tips.length,
+            tips: precomputedSnapshot ?? snapshotCoverageTips(tips),
+            coverage,
+            ...(uncoveredCells ? { uncoveredCells } : {}),
+        });
+    }
+}
+
+function computeJsCoverage(
+    entry: CoverageBatchEntry,
+): { coverage: number; uncoveredCells?: Array<{ x: number; y: number; z?: number }> } {
+    const voxels = entry.region.contactVoxels!;
+    let covered = 0;
+    const uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined =
+        entry.needUncoveredCells ? [] : undefined;
+    visitVoxelCoverage(entry.region, entry.tips, entry.radiusMm, entry.mesh, (vx, vy, vz, isCovered) => {
+        if (isCovered) covered++;
+        else if (uncoveredCells) uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
+    }, entry.options);
+    return { coverage: covered / voxels.count, uncoveredCells };
+}
+
+/**
+ * Resolve a set of region coverage queries in one native round trip and seed
+ * the active result cache. Parked callers (`assessStartSupport`,
+ * `computeRegionCoverage`, gap-fill) then hit the cache without issuing one
+ * synchronous worker→main RPC per island.
+ */
+const NATIVE_SINGLE_COVERAGE_MIN_VOXELS = 2500;
+
+export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>): void {
+    if (entries.length === 0) return;
+    const cache = activeCoverageCache();
+    const pending: CoverageBatchEntry[] = [];
+    const batchTipSnapshots = new Map<ReadonlyArray<{ x: number; y: number; z: number }>, Float64Array>();
+    const batchDiffsByPrevTips = new Map<
+        ReadonlyArray<{ x: number; y: number; z: number }>,
+        WeakMap<Float64Array, TipDiffResult>
+    >();
+    const snapshotForTips = (tips: ReadonlyArray<{ x: number; y: number; z: number }>): Float64Array => {
+        let snap = batchTipSnapshots.get(tips);
+        if (!snap) {
+            snap = snapshotCoverageTips(tips);
+            batchTipSnapshots.set(tips, snap);
+        }
+        return snap;
+    };
+    const finish = (entry: CoverageBatchEntry, result: { coverage: number; uncoveredCells?: Array<{ x: number; y: number; z?: number }> }): void => {
+        storeCoverageResult(
+            entry.region,
+            entry.tips,
+            entry.radiusMm,
+            entry.mesh,
+            entry.options?.voxelZOffsetMm ?? 0,
+            result.coverage,
+            result.uncoveredCells,
+            snapshotForTips(entry.tips),
+        );
+    };
+    for (const entry of entries) {
+        const voxels = entry.region.contactVoxels;
+        if (!voxels || voxels.count === 0) continue;
+        const zOffsetMm = entry.options?.voxelZOffsetMm ?? 0;
+        if (cache) {
+            const list = cache.get(voxels as object);
+            const existing = list ? findCoverageEntry(list, entry.tips, entry.radiusMm, entry.mesh, zOffsetMm) : undefined;
+            if (existing && (!entry.needUncoveredCells || existing.uncoveredCells)) continue;
+            if (list) {
+                let diffByPrev = batchDiffsByPrevTips.get(entry.tips);
+                if (!diffByPrev) {
+                    diffByPrev = new WeakMap();
+                    batchDiffsByPrevTips.set(entry.tips, diffByPrev);
+                }
+                const reusable = findReusableCoverageEntry(
+                    entry.region,
+                    list,
+                    entry.tips,
+                    entry.radiusMm,
+                    entry.mesh,
+                    zOffsetMm,
+                    entry.needUncoveredCells,
+                    (prevEntry) => {
+                        let diff = diffByPrev!.get(prevEntry.tips);
+                        if (!diff) {
+                            diff = diffCoverageTips(prevEntry.tips, prevEntry.tipCount, entry.tips);
+                            diffByPrev!.set(prevEntry.tips, diff);
+                        }
+                        return diff;
+                    },
+                );
+                if (reusable) {
+                    reusable.tips = snapshotForTips(entry.tips);
+                    reusable.tipCount = entry.tips.length;
+                    continue;
+                }
+            }
+        }
+        if (entry.mesh && entry.tips.length > 0) pending.push(entry);
+        else finish(entry, computeJsCoverage(entry));
+    }
+    if (pending.length === 0) return;
+    const byMesh = new Map<THREE.Mesh, CoverageBatchEntry[]>();
+    for (const entry of pending) {
+        const mesh = entry.mesh!;
+        const group = byMesh.get(mesh);
+        if (group) group.push(entry);
+        else byMesh.set(mesh, [entry]);
+    }
+    for (const [mesh, group] of byMesh) {
+        const useNative =
+            group.length >= 2 || (group[0].region.contactVoxels?.count ?? 0) >= NATIVE_SINGLE_COVERAGE_MIN_VOXELS;
+        const native = useNative
+            ? evaluateNativeRegionCoverageBatch(mesh, group.map((entry) => ({
+                region: entry.region,
+                tips: entry.tips,
+                radiusMm: entry.radiusMm,
+                zOffsetMm: entry.options?.voxelZOffsetMm ?? 0,
+                needUncovered: entry.needUncoveredCells,
+            })))
+            : null;
+        if (native) {
+            for (let i = 0; i < group.length; i++) {
+                const entry = group[i];
+                const result = native[i];
+                finish(entry, {
+                    coverage: result.coverage,
+                    uncoveredCells: entry.needUncoveredCells ? result.uncoveredCells : undefined,
+                });
+            }
+        } else {
+            for (const entry of group) {
+                finish(entry, computeJsCoverage(entry));
+            }
+        }
+    }
 }
 
 function coverageResultFor(
@@ -857,9 +1221,24 @@ function coverageResultFor(
         if (!needUncoveredCells || existing.uncoveredCells) {
             return { coverage: existing.coverage, uncoveredCells: existing.uncoveredCells };
         }
+    } else if (list) {
+        const reusable = findReusableCoverageEntry(
+            region,
+            list,
+            tips,
+            radiusMm,
+            mesh,
+            zOffsetMm,
+            needUncoveredCells,
+        );
+        if (reusable) {
+            reusable.tips = snapshotCoverageTips(tips);
+            reusable.tipCount = tips.length;
+            return { coverage: reusable.coverage, uncoveredCells: reusable.uncoveredCells };
+        }
     }
     const voxels = region.contactVoxels!;
-    const native = mesh && tips.length > 0
+    const native = mesh && tips.length > 0 && voxels.count >= NATIVE_SINGLE_COVERAGE_MIN_VOXELS
         ? evaluateNativeRegionCoverage(
             mesh,
             region,
@@ -1211,6 +1590,24 @@ export function buildGapFillCandidates(
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
     const sharedSpanIndex = mesh ? new HoldingTipIndex(tips) : null;
+    prefetchCoverageBatch(overhangIslands
+        .filter((region) =>
+            (region.source === 'overhang' || options.includeNonOverhang)
+            && !region.interior
+            && region.contactVoxels
+            && region.contactVoxels.count > 0)
+        .map((region) => {
+            const regionTips = mesh
+                ? tips
+                : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
+            return {
+                region,
+                tips: regionTips,
+                radiusMm: options.radiusMm ?? coverageRadiusForRegion(region),
+                mesh,
+                needUncoveredCells: true,
+            };
+        }));
     for (const region of overhangIslands) {
         if (region.source !== 'overhang' && !options.includeNonOverhang) continue;
         // Internal ceilings use the sparser interior grid; re-densifying them

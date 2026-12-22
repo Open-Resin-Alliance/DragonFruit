@@ -1672,17 +1672,15 @@ export function solveSupportFrameStress(
             ? 'frame3d'
             : 'rigidBodyOnly';
 
-    // Precompute element stiffness + global-diagonal 6x6 block preconditioner once across all layers.
+    // Precompute element stiffness once across all layers; build the 6x6 block
+    // Jacobi preconditioner lazily unless running JS CG directly, because the
+    // native solver factors sparse LDLt clusters without `invDiagBlocks`.
     let elements: ElementBasisAndLocalK[] = [];
     let invDiagBlocks = new Float64Array(0);
-    if (solverMode === 'frame3d') {
-        elements = [];
-        for (let mi = 0; mi < graph.members.length; mi++) {
-            const m = graph.members[mi];
-            if (!grounded[m.nodeA] || !grounded[m.nodeB]) continue;
-            elements.push(buildElementStiffness(graph, mi));
-        }
-
+    let invDiagReady = false;
+    const ensureInvDiagBlocks = () => {
+        if (invDiagReady || solverMode !== 'frame3d') return;
+        invDiagReady = true;
         const diagBlocks = new Float64Array(freeNodeCount * 36);
         const uGlob12 = new Float64Array(12);
         const uLoc12 = new Float64Array(12);
@@ -1719,6 +1717,20 @@ export function solveSupportFrameStress(
         invDiagBlocks = new Float64Array(freeNodeCount * 36);
         for (let fIdx = 0; fIdx < freeNodeCount; fIdx++) {
             invert6x6(diagBlocks, fIdx * 36, invDiagBlocks, fIdx * 36);
+        }
+    };
+    const nativeWillRun = canUseNativeFrameSolver() && solverMode === 'frame3d' && freeNodeCount > 0;
+    if (solverMode === 'frame3d') {
+        elements = [];
+        for (let mi = 0; mi < graph.members.length; mi++) {
+            const m = graph.members[mi];
+            if (!grounded[m.nodeA] || !grounded[m.nodeB]) continue;
+            elements.push(buildElementStiffness(graph, mi));
+        }
+        if (nativeWillRun && freeNodeCount <= 3000 && options?.maxCgIterations === undefined) {
+            invDiagBlocks = new Float64Array(freeNodeCount * 36);
+        } else {
+            ensureInvDiagBlocks();
         }
     }
 
@@ -1883,6 +1895,7 @@ export function solveSupportFrameStress(
             }
         }
         noteNativeFrameSolve(false);
+        ensureInvDiagBlocks();
 
         u.fill(0);
         r.set(rhs);
@@ -1957,6 +1970,11 @@ export function solveSupportFrameStress(
     const tipPeakUtil = new Map<number, { utilPct: number; loadN: number }>();
     const criticalStatsByRepIndex = new Map<number, { maxTipUtilPct: number; maxMemberUtilPct: number }>();
     const syntheticLayerPoints: LayerPeelPoint[] = [];
+    const plateInput = plateContacts.map((contact) => ({
+        x: contact.x,
+        y: contact.y,
+        contactDiameterMm: 2 * Math.sqrt(contact.areaMm2 / Math.PI),
+    }));
 
     for (const layer of criticalLayers) {
         if (layer.peelForceN > peakLayerPeelForceN) {
@@ -1991,12 +2009,7 @@ export function solveSupportFrameStress(
             // area; distributing by contact stiffness keeps the plate's share
             // out of the support frame. This is not a free rigid anchor: the
             // same stiffness solve decides how much each contact takes.
-            const plateInput = plateContacts.map((contact) => ({
-                x: contact.x,
-                y: contact.y,
-                contactDiameterMm: 2 * Math.sqrt(contact.areaMm2 / Math.PI),
-            }));
-            const allContacts = [...rigidInput, ...plateInput];
+            const allContacts = plateInput.length > 0 ? [...rigidInput, ...plateInput] : rigidInput;
             const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
             const tipForces = allForces.slice(0, rigidInput.length);
             const plateForces = allForces.slice(rigidInput.length);
@@ -2316,29 +2329,74 @@ export function solveSupportFrameStress(
         });
         const samples = profile.samples ?? profile.layers.map((layer) => ({ zMm: layer.zMm, areaMm2: layer.areaMm2 }));
         const sampled = computePeelLayerSamples(samples, profile.layers, fallbackArea);
-        for (const sample of sampled) {
+        const orderedSampleIndices = sampled.map((_, index) => index);
+        for (let i = 1; i < sampled.length; i++) {
+            if (sampled[i].zMm < sampled[i - 1].zMm) {
+                orderedSampleIndices.sort((a, b) => sampled[a].zMm - sampled[b].zMm);
+                break;
+            }
+        }
+        const tipsByZ = tipNodes
+            .map((ni) => ({
+                x: graph.nodes[ni].pos.x,
+                y: graph.nodes[ni].pos.y,
+                contactDiameterMm: graph.nodes[ni].tipContactDiameterMm ?? 0.28,
+                z: graph.nodes[ni].pos.z,
+            }))
+            .sort((a, b) => a.z - b.z);
+        let tipCursor = 0;
+        const activeRigidTips: Array<{ x: number; y: number; contactDiameterMm: number }> = [];
+        let cachedActiveCount = -1;
+        let cachedUnitMaxTipUtil = 0;
+
+        for (const sampleIndex of orderedSampleIndices) {
+            const sample = sampled[sampleIndex];
             const representative = representativeByZ.get(Math.round(sample.zMm * 1000));
             const crit = representative ? criticalStatsByRepIndex.get(representative.index) : undefined;
+            while (tipCursor < tipsByZ.length && tipsByZ[tipCursor].z <= sample.zMm + 0.5) {
+                const tip = tipsByZ[tipCursor++];
+                activeRigidTips.push({
+                    x: tip.x,
+                    y: tip.y,
+                    contactDiameterMm: tip.contactDiameterMm,
+                });
+            }
             let maxTipUtil = crit?.maxTipUtilPct ?? 0;
-            if (!crit && sample.areaMm2 > 0.05) {
-                const activeTips = tipNodes.filter((ni) => graph.nodes[ni].pos.z <= sample.zMm + 0.5);
-                if (activeTips.length > 0) {
-                    const rigidInput = activeTips.map((ni) => ({
-                        x: graph.nodes[ni].pos.x,
-                        y: graph.nodes[ni].pos.y,
-                        contactDiameterMm: graph.nodes[ni].tipContactDiameterMm ?? 0.28,
-                    }));
-                    const tipForces = distributeRigidBodyPeelLoads(rigidInput, sample.forceN, sample.copX, sample.copY);
+            if (!crit && sample.areaMm2 > 0.05 && activeRigidTips.length > 0) {
+                if (sample.copX === 0 && sample.copY === 0 && sample.forceN > 1e-6) {
+                    if (cachedActiveCount !== activeRigidTips.length) {
+                        const unitForces = distributeRigidBodyPeelLoads(activeRigidTips, 1, 0, 0);
+                        const unitDrag = distributeRigidBodyDragLoads(
+                            activeRigidTips,
+                            unitForces,
+                            null,
+                            LATERAL_PEEL_DRAG_RATIO,
+                            Math.SQRT1_2,
+                            Math.SQRT1_2,
+                        );
+                        let maxUnit = 0;
+                        for (let ti = 0; ti < activeRigidTips.length; ti++) {
+                            const tipDia = activeRigidTips[ti].contactDiameterMm;
+                            const lateralN = Math.hypot(unitDrag.fx[ti], unitDrag.fy[ti]);
+                            const util = (100 * biaxialContactStressMpa(unitForces[ti], lateralN, tipDia)) / supportStrengthMpa;
+                            if (util > maxUnit) maxUnit = util;
+                        }
+                        cachedActiveCount = activeRigidTips.length;
+                        cachedUnitMaxTipUtil = maxUnit;
+                    }
+                    maxTipUtil = cachedUnitMaxTipUtil * sample.forceN;
+                } else {
+                    const tipForces = distributeRigidBodyPeelLoads(activeRigidTips, sample.forceN, sample.copX, sample.copY);
                     const dragLoads = distributeRigidBodyDragLoads(
-                        rigidInput,
+                        activeRigidTips,
                         tipForces,
                         null,
                         LATERAL_PEEL_DRAG_RATIO,
                         Math.SQRT1_2,
                         Math.SQRT1_2,
                     );
-                    for (let ti = 0; ti < activeTips.length; ti++) {
-                        const tipDia = graph.nodes[activeTips[ti]].tipContactDiameterMm ?? 0.28;
+                    for (let ti = 0; ti < activeRigidTips.length; ti++) {
+                        const tipDia = activeRigidTips[ti].contactDiameterMm;
                         const lateralN = Math.hypot(dragLoads.fx[ti], dragLoads.fy[ti]);
                         const util = (100 * biaxialContactStressMpa(tipForces[ti], lateralN, tipDia)) / supportStrengthMpa;
                         if (util > maxTipUtil) maxTipUtil = util;

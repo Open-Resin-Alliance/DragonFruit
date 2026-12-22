@@ -326,8 +326,39 @@ export function calculateSafeOffset(
     collisionFrustum?: CollisionFrustumProfile,
     options?: CalculateSafeOffsetOptions,
 ): number {
-    const start = new THREE.Vector3(surfacePos.x, surfacePos.y, surfacePos.z);
-    const normal = new THREE.Vector3(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z).normalize();
+    return calculateSafeOffsetDetailed(
+        surfacePos,
+        surfaceNormal,
+        targetPos,
+        collisionRadius,
+        mesh,
+        minOffset,
+        maxOffset,
+        step,
+        collisionFrustum,
+        options,
+    ).offset;
+}
+
+export function calculateSafeOffsetDetailed(
+    surfacePos: Vec3,
+    surfaceNormal: Vec3,
+    targetPos: Vec3,
+    collisionRadius: number,
+    mesh: THREE.Mesh,
+    minOffset: number,
+    maxOffset: number,
+    step: number = 0.2,
+    collisionFrustum?: CollisionFrustumProfile,
+    options?: CalculateSafeOffsetOptions,
+): { offset: number; exactConeBlocked?: boolean } {
+    const startX = surfacePos.x;
+    const startY = surfacePos.y;
+    const startZ = surfacePos.z;
+    const nLen = Math.hypot(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
+    const nx = nLen > 0 ? surfaceNormal.x / nLen : 0;
+    const ny = nLen > 0 ? surfaceNormal.y / nLen : 0;
+    const nz = nLen > 0 ? surfaceNormal.z / nLen : 0;
     const normalizedStep = Math.max(0.025, step);
     const scale = (
         options?.maxOffsetScale !== undefined
@@ -341,31 +372,36 @@ export function calculateSafeOffset(
     const useExactContactConeSweep = Boolean(options?.useExactContactConeSweep && exactConeRadii);
     const exactSdf = useExactContactConeSweep ? getOrCreateCollisionSdf(mesh) : null;
     let previousBlockedOffset = minOffset;
+    const scratchStart: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchEnd: Vec3 = { x: targetPos.x, y: targetPos.y, z: targetPos.z };
+    const scratchConeSweep: ContactConeSweep = {
+        start: scratchStart,
+        end: scratchEnd,
+        startRadius: exactConeRadii?.startRadius ?? 0,
+        endRadius: exactConeRadii?.endRadius ?? 0,
+    };
 
     const testOffset = (offset: number): boolean => {
-        // Calculate proposed start position: Surface + (Normal * t)
-        const testStartVec = start.clone().add(normal.clone().multiplyScalar(offset));
-        const testStart: Vec3 = { x: testStartVec.x, y: testStartVec.y, z: testStartVec.z };
+        scratchStart.x = startX + nx * offset;
+        scratchStart.y = startY + ny * offset;
+        scratchStart.z = startZ + nz * offset;
         const deltaOffset = offset - minOffset;
-        const effectiveTarget: Vec3 = options?.shiftTargetRigidly
-            ? {
-                x: targetPos.x + normal.x * deltaOffset,
-                y: targetPos.y + normal.y * deltaOffset,
-                z: targetPos.z + normal.z * deltaOffset,
-            }
-            : targetPos;
+        if (options?.shiftTargetRigidly) {
+            scratchEnd.x = targetPos.x + nx * deltaOffset;
+            scratchEnd.y = targetPos.y + ny * deltaOffset;
+            scratchEnd.z = targetPos.z + nz * deltaOffset;
+        } else {
+            scratchEnd.x = targetPos.x;
+            scratchEnd.y = targetPos.y;
+            scratchEnd.z = targetPos.z;
+        }
 
         if (useExactContactConeSweep && exactConeRadii) {
             return exactSdf
-                ? isContactConeBlocked(exactSdf, {
-                    start: testStart,
-                    end: effectiveTarget,
-                    startRadius: exactConeRadii.startRadius,
-                    endRadius: exactConeRadii.endRadius,
-                })
+                ? isContactConeBlocked(exactSdf, scratchConeSweep)
                 : isCollisionFrustumBlocked(
-                    testStart,
-                    effectiveTarget,
+                    scratchStart,
+                    scratchEnd,
                     exactConeRadii.startRadius,
                     exactConeRadii.endRadius,
                     mesh,
@@ -374,8 +410,8 @@ export function calculateSafeOffset(
 
         if (collisionFrustum) {
             return isCollisionFrustumBlocked(
-                testStart,
-                effectiveTarget,
+                scratchStart,
+                scratchEnd,
                 collisionFrustum.startRadius,
                 collisionFrustum.endRadius,
                 mesh,
@@ -384,15 +420,17 @@ export function calculateSafeOffset(
         }
 
         return segmentBlockedWithBestAvailableMethod(
-            testStart.x, testStart.y, testStart.z,
-            effectiveTarget.x, effectiveTarget.y, effectiveTarget.z,
+            scratchStart.x, scratchStart.y, scratchStart.z,
+            scratchEnd.x, scratchEnd.y, scratchEnd.z,
             collisionRadius,
             mesh,
         );
     };
 
+    const hasExactVerdict = Boolean(useExactContactConeSweep && exactConeRadii && exactSdf);
+
     if (!testOffset(minOffset)) {
-        return minOffset;
+        return { offset: minOffset, ...(hasExactVerdict ? { exactConeBlocked: false } : {}) };
     }
 
     for (let t = minOffset + normalizedStep; previousBlockedOffset < effectiveMaxOffset - 1e-6; t += normalizedStep) {
@@ -410,7 +448,7 @@ export function calculateSafeOffset(
                 }
             }
 
-            return high;
+            return { offset: high, ...(hasExactVerdict ? { exactConeBlocked: false } : {}) };
         }
 
         previousBlockedOffset = clampedOffset;
@@ -419,5 +457,5 @@ export function calculateSafeOffset(
         }
     }
 
-    return effectiveMaxOffset;
+    return { offset: effectiveMaxOffset, ...(hasExactVerdict ? { exactConeBlocked: true } : {}) };
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 
 import {
     createNativeFrameSystemKey,
@@ -8,8 +9,12 @@ import {
     solveFrameCgNative,
     type NativeFrameSystemInput,
 } from '../autoSupport/nativeRpcClient';
+import { evaluateNativeRegionCoverageBatch } from '../autoSupport/nativeCoverage';
+import { solveNativeBranchConePlacement } from '../autoSupport/nativeConeSearch';
+import { clearAllSDFCaches, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { solveEscapeJointNative } from '../PlacementLogicV3/nativeEscapeJoint';
 import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
+import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 
 function systemFixture(): NativeFrameSystemInput {
     return {
@@ -211,6 +216,176 @@ test('native frame RPC retries with the system when the backend cache missed', (
         assert.deepEqual([...result.u], [1, 2, 3, 4, 5, 6]);
         assert.deepEqual(attempts, [0, 1], 'retry must resend the system after status 2');
     } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+    }
+});
+
+function createWarmTestMesh(cacheKey: string): THREE.Mesh {
+    const geom = new THREE.BoxGeometry(2, 2, 2);
+    const mesh = new THREE.Mesh(geom);
+    mesh.updateMatrixWorld(true);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.installNativeQueryContext(cacheKey);
+    return mesh;
+}
+
+test('native coverage batch deduplicates shared tip arrays under ACVS wire format', () => {
+    const mesh = createWarmTestMesh('cov-key');
+    const sharedTips = [
+        { x: 1, y: 2, z: 3 },
+        { x: 4, y: 5, z: 6 },
+    ];
+    const otherTips = [{ x: -1, y: -2, z: 0 }];
+    const captured: Array<{ command: string; magic: number; groupCount: number; queryCount: number }> = [];
+
+    setNativeRpcTransport((command, request) => {
+        const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+        const magic = view.getUint32(0, true);
+        const keyLen = view.getUint32(4, true);
+        const keyEnd = (8 + keyLen + 7) & ~7;
+        const groupCount = view.getUint32(keyEnd, true);
+        let cursor = keyEnd + 4;
+        for (let g = 0; g < groupCount; g++) {
+            const tipCount = view.getUint32(cursor, true);
+            cursor += 4 + tipCount * 12;
+        }
+        const queryCount = view.getUint32(cursor, true);
+        captured.push({ command, magic, groupCount, queryCount });
+
+        const resp = new Uint8Array(8 + 8 + 12 + 8 + 8);
+        const rv = new DataView(resp.buffer);
+        rv.setUint32(0, 0, true);
+        rv.setUint32(4, 3, true);
+        rv.setFloat32(8, 0.5, true);
+        rv.setUint32(12, 1, true);
+        rv.setFloat32(16, 10, true);
+        rv.setFloat32(20, 20, true);
+        rv.setFloat32(24, Number.NaN, true);
+        rv.setFloat32(28, 1.0, true);
+        rv.setUint32(32, 0, true);
+        rv.setFloat32(36, 1.0, true);
+        rv.setUint32(40, 0, true);
+        return resp;
+    });
+    setNativeSolverEnabled(true);
+    try {
+        const mkRegion = (id: string, x: number, y: number): DetectedIsland => ({
+            id,
+            source: 'overhang',
+            baseZ: 5,
+            areaMm2: 4,
+            contact: new THREE.Vector3(x, y, 5),
+            contactVoxels: { count: 1, xy: new Float32Array([x, y]), z: new Float32Array([5]) },
+        });
+        const results = evaluateNativeRegionCoverageBatch(mesh, [
+            { region: mkRegion('r1', 10, 20), tips: sharedTips, radiusMm: 1.5, zOffsetMm: 0.4, needUncovered: true },
+            { region: mkRegion('r2', 1, 2), tips: sharedTips, radiusMm: 1.5, zOffsetMm: 0.4, needUncovered: false },
+            { region: mkRegion('r3', -1, -2), tips: otherTips, radiusMm: 1.5, zOffsetMm: 0.4, needUncovered: false },
+        ]);
+        assert.ok(results);
+        assert.equal(captured.length, 1);
+        assert.equal(captured[0].command, 'auto_support_coverage_raw');
+        assert.equal(captured[0].magic, 0x5356_4341);
+        assert.equal(captured[0].groupCount, 2, 'sharedTips array must be sent once for two queries');
+        assert.equal(captured[0].queryCount, 3);
+        assert.equal(results[0].coverage, 0.5);
+        assert.deepEqual(results[0].uncoveredCells, [{ x: 10, y: 20 }]);
+        assert.equal(results[1].coverage, 1);
+        assert.deepEqual(results[1].uncoveredCells, []);
+    } finally {
+        clearAllSDFCaches();
+        mesh.geometry.dispose();
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+    }
+});
+
+test('native branch-cone placement RPC round-trips ASBC request and decodes rerouted cone', () => {
+    const mesh = createWarmTestMesh('cone-key');
+    const captured: Array<{ command: string; magic: number; manual: number; isDisk: number }> = [];
+
+    setNativeRpcTransport((command, request) => {
+        const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+        const magic = view.getUint32(0, true);
+        const keyLen = view.getUint32(4, true);
+        const keyEnd = (8 + keyLen + 7) & ~7;
+        const manual = view.getUint32(keyEnd + 16 * 8, true);
+        const isDisk = view.getUint32(keyEnd + 16 * 8 + 4, true);
+        captured.push({ command, magic, manual, isDisk });
+
+        const resp = new Uint8Array(8 + 120);
+        const rv = new DataView(resp.buffer);
+        rv.setUint32(0, 0, true);
+        rv.setUint32(4, 1, true);
+        rv.setUint32(8, 1 | 4, true); // rerouted + diskLengthOverride present
+        const values = [
+            1.1, 2.2, 3.3, // pos
+            0, 0.6, -0.8, // normal
+            0, 0, -1, // surfaceNormal
+            1.1, 3.7, 1.3, // socketPos
+            2.5, // lengthMm
+            0.9, // diskLengthOverride
+        ];
+        for (let i = 0; i < values.length; i++) {
+            rv.setFloat64(16 + i * 8, values[i], true);
+        }
+        return resp;
+    });
+    setNativeSolverEnabled(true);
+    try {
+        const skipped = solveNativeBranchConePlacement({
+            tipPos: { x: 1, y: 2, z: 3 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            effectiveConeAxis: { x: 0, y: 0, z: -1 },
+            tipProfile: {
+                type: 'sphere',
+                sphereRadiusRatio: 1,
+                contactDiameterMm: 0.3,
+                bodyDiameterMm: 1.0,
+                lengthMm: 2.5,
+                penetrationMm: 0.1,
+            },
+            mesh,
+            edgeSafeguards: true,
+            manual: false,
+        });
+        assert.equal(skipped, null);
+        assert.equal(captured.length, 0);
+
+        const result = solveNativeBranchConePlacement({
+            tipPos: { x: 1, y: 2, z: 3 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            effectiveConeAxis: { x: 0, y: 0, z: -1 },
+            tipProfile: {
+                type: 'disk',
+                contactDiameterMm: 0.3,
+                bodyDiameterMm: 1.0,
+                lengthMm: 2.5,
+                penetrationMm: 0.0,
+                diskThicknessMm: 0.25,
+                maxStandoffMm: 1.2,
+                standoffAngleThreshold: 0.785,
+            },
+            mesh,
+            edgeSafeguards: false,
+            manual: true,
+        });
+        assert.ok(result);
+        assert.equal(captured.length, 1);
+        assert.equal(captured[0].command, 'auto_support_branch_cone_raw');
+        assert.equal(captured[0].magic, 0x4342_5341);
+        assert.equal(captured[0].manual, 1);
+        assert.equal(captured[0].isDisk, 1);
+        assert.deepEqual(result.pos, { x: 1.1, y: 2.2, z: 3.3 });
+        assert.deepEqual(result.socketPos, { x: 1.1, y: 3.7, z: 1.3 });
+        assert.equal(result.lengthMm, 2.5);
+        assert.equal(result.diskLengthOverride, 0.9);
+        assert.equal(result.rerouted, true);
+        assert.equal(result.blocked, false);
+    } finally {
+        clearAllSDFCaches();
+        mesh.geometry.dispose();
         setNativeRpcTransport(null);
         setNativeSolverEnabled(false);
     }

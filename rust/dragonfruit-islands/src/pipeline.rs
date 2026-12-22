@@ -5,12 +5,299 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
 use crate::model::*;
-use crate::scan::scan_layer;
+use crate::scan::{scan_layer, scan_layer_components};
 use crate::tracker::{IslandTracker, SolidBranchTracker};
+
+/// Verification-only mask scan: candidate islands only, no branch tracker and
+/// no per-layer solid-mask clones. Verification only reads the detached
+/// islands, so all the full-mask layer results kept by the general pipeline
+/// are dead weight here.
+///
+/// Layers are merged/scanned in chunks and fed to the sequential tracker as
+/// each chunk completes. This keeps only one chunk of combined masks and
+/// labels alive instead of the whole volume, mirroring the streaming scanner.
+pub fn run_island_scan_from_mask_layers_verification(
+    job: &IslandScanJob,
+    model_masks: &[RleMask],
+    support_masks: Option<&[RleMask]>,
+) -> IslandScanResult {
+    const VERIFICATION_CHUNK_LAYERS: usize = 64;
+    let num_layers = model_masks.len();
+
+    let mut tracker = IslandTracker::with_candidate_reach(
+        job.px_mm,
+        job.min_overlap_px,
+        job.overlap_neighborhood_px,
+        job.cantilever_overlap_neighborhood_px(),
+        job.connectivity,
+    )
+    .with_plate_z(job.bbox_min_z, job.plate_z);
+    let mut prev_island_labels: Option<RleLabels> = None;
+    // Combined mask of the last layer of the previous chunk, only present when
+    // a support mask actually changed that layer. Otherwise the previous
+    // layer's model mask is used directly without cloning it.
+    let mut prev_combined_last: Option<RleMask> = None;
+    let mut chunk_start = 0usize;
+
+    while chunk_start < num_layers {
+        let chunk_end = (chunk_start + VERIFICATION_CHUNK_LAYERS).min(num_layers);
+        let mut combined: Vec<Option<RleMask>> = match support_masks {
+            Some(support) => (chunk_start..chunk_end)
+                .into_par_iter()
+                .map(|l| match support.get(l) {
+                    Some(mask) if !mask.is_blank() => Some(model_masks[l].union(mask)),
+                    _ => None,
+                })
+                .collect(),
+            None => vec![None; chunk_end - chunk_start],
+        };
+
+        let layer_results: Vec<(RleLabels, Vec<ComponentInfo>)> = {
+            let prev_ref: Option<&RleMask> = if chunk_start == 0 {
+                None
+            } else {
+                Some(match &prev_combined_last {
+                    Some(mask) => mask,
+                    None => &model_masks[chunk_start - 1],
+                })
+            };
+            (chunk_start..chunk_end)
+                .into_par_iter()
+                .map(|l| {
+                    let idx = l - chunk_start;
+                    let current = combined[idx].as_ref().unwrap_or(&model_masks[l]);
+                    let prev = if idx > 0 {
+                        Some(combined[idx - 1].as_ref().unwrap_or(&model_masks[l - 1]))
+                    } else {
+                        prev_ref
+                    };
+                    scan_layer_components(
+                        current,
+                        prev,
+                        job.px_mm,
+                        job.support_buffer_mm,
+                        job.connectivity,
+                    )
+                })
+                .collect()
+        };
+
+        for (idx, (labels, components)) in layer_results.iter().enumerate() {
+            let l = chunk_start + idx;
+            let current = combined[idx].as_ref().unwrap_or(&model_masks[l]);
+            let island_labels = tracker.process_layer(
+                l as u32,
+                labels,
+                components,
+                prev_island_labels.as_ref(),
+                current,
+                job.candidate_only,
+            );
+            prev_island_labels = Some(island_labels);
+        }
+
+        prev_combined_last = if chunk_end < num_layers {
+            combined.pop().flatten()
+        } else {
+            None
+        };
+        chunk_start = chunk_end;
+    }
+
+    tracker.finalize_islands(num_layers.saturating_sub(1) as u32);
+    let mut result = postprocess_with_mode(
+        job.grid.clone(),
+        tracker.get_islands(),
+        Vec::new(),
+        job.layer_height_mm,
+        job.min_island_area_mm2,
+        job.candidate_only,
+    );
+    result.sub_volume_branches = Vec::new();
+    result
+}
+
+/// Per-layer connected-component scan output kept by verification caches so a
+/// small support patch only re-scans the layers whose combined masks changed.
+pub type VerificationLayerResult = (RleLabels, Vec<ComponentInfo>);
+
+/// Re-scan verification layers while reusing every cached layer whose inputs
+/// are unchanged.
+///
+/// `dirty_layers[l]` must be true whenever the combined mask of layer `l` OR
+/// layer `l - 1` changed, because `scan_layer_components` reads both masks.
+/// Layers with false keep the exact cached labels/components. When `cached` is
+/// `None` (or has the wrong length), every layer is scanned.
+pub fn rescan_verification_layers(
+    job: &IslandScanJob,
+    model_masks: &[RleMask],
+    support_masks: Option<&[RleMask]>,
+    cached: Option<&Arc<Vec<Arc<VerificationLayerResult>>>>,
+    dirty_layers: &[bool],
+) -> Arc<Vec<Arc<VerificationLayerResult>>> {
+    rescan_verification_layers_impl(job, model_masks, support_masks, cached, dirty_layers)
+}
+
+/// Same as `rescan_verification_layers`, accepting `Arc<RleMask>` layers so
+/// incremental patch merges can share unchanged masks without cloning.
+pub fn rescan_verification_layers_shared(
+    job: &IslandScanJob,
+    model_masks: &[RleMask],
+    support_masks: Option<&[Arc<RleMask>]>,
+    cached: Option<&Arc<Vec<Arc<VerificationLayerResult>>>>,
+    dirty_layers: &[bool],
+) -> Arc<Vec<Arc<VerificationLayerResult>>> {
+    rescan_verification_layers_impl(job, model_masks, support_masks, cached, dirty_layers)
+}
+
+fn rescan_verification_layers_impl<S: AsRef<RleMask> + Sync>(
+    job: &IslandScanJob,
+    model_masks: &[RleMask],
+    support_masks: Option<&[S]>,
+    cached: Option<&Arc<Vec<Arc<VerificationLayerResult>>>>,
+    dirty_layers: &[bool],
+) -> Arc<Vec<Arc<VerificationLayerResult>>> {
+    const VERIFICATION_CHUNK_LAYERS: usize = 64;
+    let num_layers = model_masks.len();
+    let cached = cached.filter(|cached| cached.len() == num_layers);
+    let mut slots: Vec<Option<Arc<VerificationLayerResult>>> = vec![None; num_layers];
+    if let Some(cached) = cached {
+        for (l, slot) in slots.iter_mut().enumerate() {
+            if !dirty_layers.get(l).copied().unwrap_or(true) {
+                *slot = Some(cached[l].clone());
+            }
+        }
+    }
+    let dirty_indices: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| slot.is_none())
+        .map(|(l, _)| l)
+        .collect();
+    let mut cursor = 0usize;
+    while cursor < dirty_indices.len() {
+        let chunk_first = dirty_indices[cursor];
+        let chunk_bound = chunk_first + VERIFICATION_CHUNK_LAYERS;
+        let mut chunk_end = cursor;
+        while chunk_end < dirty_indices.len() && dirty_indices[chunk_end] < chunk_bound {
+            chunk_end += 1;
+        }
+        let chunk_indices = &dirty_indices[cursor..chunk_end];
+
+        let mut needed: Vec<usize> = Vec::with_capacity(chunk_indices.len() * 2);
+        for &l in chunk_indices {
+            if l > 0 {
+                needed.push(l - 1);
+            }
+            needed.push(l);
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        let combined: Vec<Option<RleMask>> = needed
+            .par_iter()
+            .map(|&l| match support_masks {
+                Some(support) => match support.get(l).map(|m| m.as_ref()) {
+                    Some(mask) if !mask.is_blank() => Some(model_masks[l].union(mask)),
+                    _ => None,
+                },
+                None => None,
+            })
+            .collect();
+
+        let scanned: Vec<VerificationLayerResult> = chunk_indices
+            .par_iter()
+            .map(|&l| {
+                let current = match needed.binary_search(&l) {
+                    Ok(idx) => combined[idx].as_ref().unwrap_or(&model_masks[l]),
+                    Err(_) => &model_masks[l],
+                };
+                let prev = if l > 0 {
+                    Some(match needed.binary_search(&(l - 1)) {
+                        Ok(idx) => combined[idx].as_ref().unwrap_or(&model_masks[l - 1]),
+                        Err(_) => &model_masks[l - 1],
+                    })
+                } else {
+                    None
+                };
+                scan_layer_components(
+                    current,
+                    prev,
+                    job.px_mm,
+                    job.support_buffer_mm,
+                    job.connectivity,
+                )
+            })
+            .collect();
+
+        for (&l, result) in chunk_indices.iter().zip(scanned) {
+            slots[l] = Some(Arc::new(result));
+        }
+        cursor = chunk_end;
+    }
+    Arc::new(
+        slots
+            .into_iter()
+            .map(|slot| slot.expect("every verification layer is cached or scanned"))
+            .collect(),
+    )
+}
+
+/// Track islands over precomputed candidate-only verification layer results.
+///
+/// `scan_layer_components` results depend only on the current and previous
+/// combined masks, so callers can reuse unchanged layers and still replay the
+/// sequential tracker over the exact same `(labels, components)` sequence as
+/// `run_island_scan_from_mask_layers_verification`.
+pub fn run_island_scan_from_verification_layer_results(
+    job: &IslandScanJob,
+    layer_results: &[Arc<VerificationLayerResult>],
+) -> IslandScanResult {
+    assert!(
+        job.candidate_only,
+        "precomputed verification layer results require candidate_only jobs"
+    );
+    let num_layers = layer_results.len();
+    let mut tracker = IslandTracker::with_candidate_reach(
+        job.px_mm,
+        job.min_overlap_px,
+        job.overlap_neighborhood_px,
+        job.cantilever_overlap_neighborhood_px(),
+        job.connectivity,
+    )
+    .with_plate_z(job.bbox_min_z, job.plate_z);
+    let mut prev_island_labels: Option<RleLabels> = None;
+    // Candidate-only tracking does not read the solid mask; pass one reusable
+    // blank mask instead of materializing combined masks for unchanged layers.
+    let solid_mask = RleMask::empty(job.grid.width, job.grid.height);
+    for (l, result) in layer_results.iter().enumerate() {
+        let (labels, components) = result.as_ref();
+        let island_labels = tracker.process_layer(
+            l as u32,
+            labels,
+            components,
+            prev_island_labels.as_ref(),
+            &solid_mask,
+            job.candidate_only,
+        );
+        prev_island_labels = Some(island_labels);
+    }
+    tracker.finalize_islands(num_layers.saturating_sub(1) as u32);
+    let mut result = postprocess_with_mode(
+        job.grid.clone(),
+        tracker.get_islands(),
+        Vec::new(),
+        job.layer_height_mm,
+        job.min_island_area_mm2,
+        job.candidate_only,
+    );
+    result.sub_volume_branches = Vec::new();
+    result
+}
 
 /// Run the full island detection pipeline.
 ///
@@ -206,42 +493,31 @@ pub fn postprocess_with_mode(
     min_island_area_mm2: f64,
     candidate_only: bool,
 ) -> IslandScanResult {
-    // Volume: Σ per-layer area × layer height
+    let mut placeholder_to_parent: HashMap<IslandId, IslandId> = HashMap::new();
     for island in &mut islands {
         let mut volume = 0.0;
+        let mut max_area = 0.0_f64;
         for &area_mm2 in island.per_layer_area_mm2.values() {
             volume += area_mm2 * layer_height_mm;
-        }
-        island.volume_mm3 = Some(volume);
-    }
-
-    // Max area (overwrites the incremental max with the true per-layer max)
-    for island in &mut islands {
-        let mut max_area = 0.0_f64;
-        for &area in island.per_layer_area_mm2.values() {
-            if area > max_area {
-                max_area = area;
+            if area_mm2 > max_area {
+                max_area = area_mm2;
             }
         }
+        island.volume_mm3 = Some(volume);
         island.max_area_mm2 = Some(max_area);
+        if island.is_merged_placeholder {
+            if let Some(pid) = island.parent_id {
+                placeholder_to_parent.insert(island.id, pid);
+            }
+        }
     }
 
-    // Filter placeholders and small islands
-    let real_islands: Vec<&Island> = islands
-        .iter()
-        .filter(|i| !i.is_merged_placeholder)
-        .collect();
-
-    // Build placeholder-to-parent map
-    let placeholder_to_parent: HashMap<IslandId, IslandId> = islands
-        .iter()
-        .filter(|i| i.is_merged_placeholder && i.parent_id.is_some())
-        .map(|i| (i.id, i.parent_id.unwrap()))
-        .collect();
-
-    let filtered_islands: Vec<Island> = real_islands
-        .iter()
+    let filtered_islands: Vec<Island> = islands
+        .into_iter()
         .filter(|i| {
+            if i.is_merged_placeholder {
+                return false;
+            }
             let effective_area = if candidate_only {
                 i.pre_merge_max_area_mm2.or(i.max_area_mm2)
             } else {
@@ -251,30 +527,29 @@ pub fn postprocess_with_mode(
             (candidate_only && i.is_detached && i.max_area_mm2.unwrap_or(0.0) > 0.0)
                 || effective_area >= min_island_area_mm2
         })
-        .cloned()
-        .cloned()
         .collect();
 
-    let filtered_ids: HashSet<IslandId> = filtered_islands.iter().map(|i| i.id).collect();
-
-    // Reassign placeholder pixels and filter small island pixels (parallel per layer)
-    island_labels_per_layer
-        .par_iter_mut()
-        .for_each(|layer_labels| {
-            for row in &mut layer_labels.rows {
-                for run in row.iter_mut() {
-                    if run.id > 0 {
-                        let island_id = IslandId(run.id as u32);
-                        if placeholder_to_parent.contains_key(&island_id) {
-                            let resolved = resolve_true_parent(island_id, &placeholder_to_parent);
-                            run.id = resolved.0 as i32;
-                        } else if !filtered_ids.contains(&island_id) {
-                            run.id = 0;
+    if !island_labels_per_layer.is_empty() {
+        let filtered_ids: HashSet<IslandId> = filtered_islands.iter().map(|i| i.id).collect();
+        island_labels_per_layer
+            .par_iter_mut()
+            .for_each(|layer_labels| {
+                for row in &mut layer_labels.rows {
+                    for run in row.iter_mut() {
+                        if run.id > 0 {
+                            let island_id = IslandId(run.id as u32);
+                            if placeholder_to_parent.contains_key(&island_id) {
+                                let resolved =
+                                    resolve_true_parent(island_id, &placeholder_to_parent);
+                                run.id = resolved.0 as i32;
+                            } else if !filtered_ids.contains(&island_id) {
+                                run.id = 0;
+                            }
                         }
                     }
                 }
-            }
-        });
+            });
+    }
 
     IslandScanResult {
         grid,
@@ -290,13 +565,17 @@ fn resolve_true_parent(
     placeholder_to_parent: &HashMap<IslandId, IslandId>,
 ) -> IslandId {
     let mut current = island_id;
+    for _ in 0..16 {
+        match placeholder_to_parent.get(&current) {
+            Some(&parent) => current = parent,
+            None => return current,
+        }
+    }
     let mut visited = HashSet::new();
-
     while let Some(&parent) = placeholder_to_parent.get(&current) {
-        if visited.contains(&current) {
+        if !visited.insert(current) {
             break;
         }
-        visited.insert(current);
         current = parent;
     }
     current
@@ -1056,5 +1335,234 @@ mod tests {
         let b = &res.sub_volume_branches[0];
         assert!((b.z_birth_mm - (25.05 + 1e-6)).abs() < 1e-4);
         assert!((b.z_merge_mm - (25.0 + 100.0 * 0.05 + 1e-6)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn verification_mask_scan_matches_general_pipeline() {
+        let w = 7;
+        let h = 5;
+        let mut left = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 0..2usize {
+                left[y * w as usize + x] = 1;
+            }
+        }
+        let mut overhang = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 5..7usize {
+                overhang[y * w as usize + x] = 1;
+            }
+        }
+        let mut support = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 2..5usize {
+                support[y * w as usize + x] = if y % 2 == 0 { 1 } else { 0 };
+            }
+        }
+        let model_masks = vec![rle_encode(&left, w, h), rle_encode(&overhang, w, h)];
+        let support_masks = vec![rle_encode(&support, w, h), rle_encode(&support, w, h)];
+        let mut job = make_job(w, h, 2);
+        job.candidate_only = true;
+        let general = run_island_scan_from_mask_layers(&job, &model_masks, Some(&support_masks));
+        let verification =
+            run_island_scan_from_mask_layers_verification(&job, &model_masks, Some(&support_masks));
+        let summarize = |islands: &[Island]| {
+            islands
+                .iter()
+                .map(|i| {
+                    (
+                        i.id,
+                        i.first_layer,
+                        i.last_layer,
+                        i.is_detached,
+                        i.total_area_mm2,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            summarize(&general.islands),
+            summarize(&verification.islands)
+        );
+        assert_eq!(general.islands.len(), verification.islands.len());
+    }
+
+    #[test]
+    fn verification_chunking_preserves_previous_mixed_support_mask_across_boundary() {
+        let w = 12_i32;
+        let h = 6_i32;
+        let num_layers = 130_usize;
+        let mut model_masks = Vec::with_capacity(num_layers);
+        let mut support_masks = Vec::with_capacity(num_layers);
+        for l in 0..num_layers {
+            let mut data = vec![0u8; (w * h) as usize];
+            for y in 0..h as usize {
+                for x in 1..3usize {
+                    data[y * w as usize + x] = 1;
+                }
+            }
+            // Detached block appearing at the first layer of chunk 1 (layer 64)
+            // and the second chunk's last boundary (layer 128).
+            if l == 64 || l == 128 {
+                for y in 0..h as usize {
+                    for x in 8..10usize {
+                        data[y * w as usize + x] = 1;
+                    }
+                }
+            }
+            model_masks.push(rle_encode(&data, w, h));
+
+            let mut support = vec![0u8; (w * h) as usize];
+            // Support directly under the block sits on the last layer of the
+            // previous chunk, so the next chunk must carry the combined mask
+            // across the chunk boundary.
+            if l == 63 || l == 127 {
+                for y in 0..h as usize {
+                    for x in 8..10usize {
+                        support[y * w as usize + x] = 1;
+                    }
+                }
+            }
+            support_masks.push(rle_encode(&support, w, h));
+        }
+        let mut job = make_job(w, h, num_layers as u32);
+        job.candidate_only = true;
+        let general = run_island_scan_from_mask_layers(&job, &model_masks, Some(&support_masks));
+        let verification =
+            run_island_scan_from_mask_layers_verification(&job, &model_masks, Some(&support_masks));
+        let summarize = |islands: &[Island]| {
+            islands
+                .iter()
+                .map(|i| {
+                    (
+                        i.id,
+                        i.first_layer,
+                        i.last_layer,
+                        i.is_detached,
+                        i.total_area_mm2,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut general_summary = summarize(&general.islands);
+        let mut verification_summary = summarize(&verification.islands);
+        general_summary.sort_by_key(|row| row.0 .0);
+        verification_summary.sort_by_key(|row| row.0 .0);
+        assert_eq!(general_summary, verification_summary);
+        assert_eq!(general.islands.len(), verification.islands.len());
+    }
+
+    #[test]
+    fn incremental_verification_rescan_matches_full_and_reuses_clean_layers() {
+        let w = 12_i32;
+        let h = 4_i32;
+        let num_layers = 10_usize;
+        let mut model_masks = Vec::with_capacity(num_layers);
+        for l in 0..num_layers {
+            let mut data = vec![0u8; (w * h) as usize];
+            for y in 0..h as usize {
+                for x in 1..3usize {
+                    data[y * w as usize + x] = 1;
+                }
+            }
+            if l == 6 {
+                for y in 0..h as usize {
+                    for x in 8..10usize {
+                        data[y * w as usize + x] = 1;
+                    }
+                }
+            }
+            model_masks.push(rle_encode(&data, w, h));
+        }
+        let blank = rle_encode(&vec![0u8; (w * h) as usize], w, h);
+        let mut base_support = vec![blank.clone(); num_layers];
+        let mut data = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            data[y * w as usize + 1] = 1;
+        }
+        base_support[2] = rle_encode(&data, w, h);
+
+        let mut job = make_job(w, h, num_layers as u32);
+        job.candidate_only = true;
+        let summarize = |islands: &[Island]| {
+            let mut rows = islands
+                .iter()
+                .map(|i| {
+                    (
+                        i.id,
+                        i.first_layer,
+                        i.last_layer,
+                        i.is_detached,
+                        i.total_area_mm2,
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by_key(|row| row.0 .0);
+            rows
+        };
+
+        let initial_layers =
+            rescan_verification_layers(&job, &model_masks, Some(&base_support), None, &[]);
+        let initial = run_island_scan_from_verification_layer_results(&job, &initial_layers);
+        let expected_initial =
+            run_island_scan_from_mask_layers_verification(&job, &model_masks, Some(&base_support));
+        assert_eq!(
+            summarize(&initial.islands),
+            summarize(&expected_initial.islands)
+        );
+
+        // Patch support at layer 5, directly beneath the detached block that
+        // starts on layer 6. Its buffer reaches the block, so both layer 5
+        // (changed current mask) and layer 6 (changed previous-layer coupling)
+        // must be rescanned.
+        let mut patched_support = base_support.clone();
+        let mut patch = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 5..8usize {
+                patch[y * w as usize + x] = 1;
+            }
+        }
+        let patch_mask = rle_encode(&patch, w, h);
+        patched_support[5] = patch_mask.clone();
+        let mut dirty = vec![false; num_layers];
+        dirty[5] = true;
+        dirty[6] = true;
+
+        let updated_layers = rescan_verification_layers(
+            &job,
+            &model_masks,
+            Some(&patched_support),
+            Some(&initial_layers),
+            &dirty,
+        );
+        for l in 0..num_layers {
+            if l == 5 || l == 6 {
+                assert!(
+                    !Arc::ptr_eq(&initial_layers[l], &updated_layers[l]),
+                    "affected layer {l} must be rescanned"
+                );
+            } else {
+                assert!(
+                    Arc::ptr_eq(&initial_layers[l], &updated_layers[l]),
+                    "unchanged layer {l} must reuse the cached scan result"
+                );
+            }
+        }
+        assert_ne!(
+            initial_layers[6].as_ref(),
+            updated_layers[6].as_ref(),
+            "neighbor-layer coupling must change the layer 6 scan result"
+        );
+
+        let updated = run_island_scan_from_verification_layer_results(&job, &updated_layers);
+        let expected_updated = run_island_scan_from_mask_layers_verification(
+            &job,
+            &model_masks,
+            Some(&patched_support),
+        );
+        assert_eq!(
+            summarize(&updated.islands),
+            summarize(&expected_updated.islands)
+        );
     }
 }

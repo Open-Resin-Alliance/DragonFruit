@@ -85,19 +85,17 @@ export interface ConeFrustumClearOptions {
  * the tangent tip window that sweep skips stays outside the model, so a thin
  * spike crossing the first tenths of a millimetre is caught too.
  */
-export function isConeFrustumClear(
+export function isTipWindowAxisClear(
     sdf: ContactConeSdf,
     cone: ContactConeSweep,
-    options?: ConeFrustumClearOptions,
+    minClear = 0,
 ): boolean {
-    if (isContactConeBlocked(sdf, cone)) return false;
     const dx = cone.end.x - cone.start.x;
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
     const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (length <= 1e-6) return true;
     const windowLen = Math.min(length, contactConeTipIgnoreMm(cone.startRadius));
-    const minClear = options?.tipAxisClearanceMm ?? 0;
     const reqClear = Math.max(0, minClear) + 1e-4;
     const cs = sdf.cellSize;
     const hasGrid = typeof sdf.distanceAt === 'function' && cs > 0;
@@ -150,6 +148,15 @@ export function isConeFrustumClear(
     return true;
 }
 
+export function isConeFrustumClear(
+    sdf: ContactConeSdf,
+    cone: ContactConeSweep,
+    options?: ConeFrustumClearOptions,
+): boolean {
+    if (isContactConeBlocked(sdf, cone)) return false;
+    return isTipWindowAxisClear(sdf, cone, options?.tipAxisClearanceMm ?? 0);
+}
+
 type ConeGeometry = Pick<ContactCone, 'pos' | 'normal' | 'surfaceNormal' | 'profile' | 'diskLengthOverride'>;
 
 /** The built cone as a sweep: disk-offset start to its socket (or `socketPos`). */
@@ -167,7 +174,12 @@ export function contactConeSweepOf(cone: ConeGeometry, socketPos?: Vec3): Contac
 }
 
 /** `isConeFrustumClear` for a built cone on a mesh; null when the mesh has no BVH/SDF. */
-export function isContactConeFrustumClearOnMesh(cone: ConeGeometry, mesh: THREE.Mesh, socketPos?: Vec3): boolean | null {
-    const sdf = getOrCreateCollisionSdf(mesh);
+export function isContactConeFrustumClearOnMesh(
+    cone: ConeGeometry,
+    mesh: THREE.Mesh,
+    socketPos?: Vec3,
+    precomputedSdf?: ContactConeSdf | null,
+): boolean | null {
+    const sdf = precomputedSdf !== undefined ? precomputedSdf : getOrCreateCollisionSdf(mesh);
     return sdf ? isConeFrustumClear(sdf, contactConeSweepOf(cone, socketPos)) : null;
 }

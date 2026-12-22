@@ -4,7 +4,7 @@ import type { ContactCone } from '../ContactCone/types';
 import type { ContactDisk, Vec3 } from '../../types';
 import { calculateDiskThickness } from './contactDiskUtils';
 import { getFinalSocketPosition } from '../ContactCone/contactConeUtils';
-import { calculateSafeOffset } from '../../PlacementLogic/CollisionAvoidance';
+import { calculateSafeOffsetDetailed } from '../../PlacementLogic/CollisionAvoidance';
 import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { hasWarmSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 
@@ -12,6 +12,12 @@ export interface RecomputeContactConeOptions {
     allowColdCollision?: boolean;
     cornerMeta?: { thetaSpreadRad: number; isConcave: boolean };
     edgeSafeguards?: boolean;
+    skipCache?: boolean;
+}
+
+export interface RecomputeContactConeWithStatusResult {
+    cone: ContactCone;
+    exactConeBlocked?: boolean;
 }
 
 const LEGACY_MAX_STANDOFF_MM = 1.5;
@@ -57,8 +63,8 @@ const _uncollidedAxisScratch: Vec3 = { x: 0, y: 0, z: 0 };
 function resolveCollisionAwareDiskThickness(
     cone: ContactCone,
     contactPos: Vec3,
-    surfaceNormal: THREE.Vector3,
-    socketTarget: THREE.Vector3,
+    surfaceNormal: Vec3,
+    socketTarget: Vec3,
     collisionMesh: THREE.Mesh | undefined,
     uncollidedThickness: number,
     effectiveMinThickness: number,
@@ -66,9 +72,10 @@ function resolveCollisionAwareDiskThickness(
     edgeSafeguards = false,
     effectiveCornerMeta?: { thetaSpreadRad: number; isConcave: boolean },
     hasFixedSocket = false,
-): number {
+    skipCache = false,
+): { thickness: number; exactConeBlocked?: boolean } {
     if (!collisionMesh || cone.profile.type !== 'disk') {
-        return effectiveMinThickness;
+        return { thickness: effectiveMinThickness };
     }
 
     const bodyRadius = cone.profile.bodyDiameterMm / 2;
@@ -84,47 +91,49 @@ function resolveCollisionAwareDiskThickness(
     const effectiveMaxStandoff = baseMaxStandoff * maxOffsetScale;
 
     if (effectiveMaxStandoff <= effectiveMinThickness + 1e-6) {
-        return effectiveMinThickness;
+        return { thickness: effectiveMinThickness };
     }
 
-    // The world matrix and geometry are part of the thickness: the same mesh
-    // object is reused when the model is moved or its geometry is replaced.
-    // Key by quantized unit cone axis direction (independent of socket stretch length).
-    const meshKey = `${collisionMesh.uuid}:v${getMeshMatrixStampVersion(collisionMesh)}|${collisionMesh.geometry?.uuid ?? ''}`;
-    const dirX = socketTarget.x - contactPos.x;
-    const dirY = socketTarget.y - contactPos.y;
-    const dirZ = socketTarget.z - contactPos.z;
-    const dirLen = Math.hypot(dirX, dirY, dirZ);
-    const ux = dirLen > 1e-9 ? dirX / dirLen : surfaceNormal.x;
-    const uy = dirLen > 1e-9 ? dirY / dirLen : surfaceNormal.y;
-    const uz = dirLen > 1e-9 ? dirZ / dirLen : surfaceNormal.z;
-    const qx = Math.round(ux * 1e4);
-    const qy = Math.round(uy * 1e4);
-    const qz = Math.round(uz * 1e4);
-    const qLen = Math.round(dirLen * 100);
-    const baseCacheKey = `${meshKey}`
-        + `|${contactPos.x},${contactPos.y},${contactPos.z}`
-        + `|${surfaceNormal.x},${surfaceNormal.y},${surfaceNormal.z}`
-        + `|${qx},${qy},${qz}|${qLen}`
-        + `|${cone.profile.contactDiameterMm},${cone.profile.bodyDiameterMm}`
-        + `|${baseMaxStandoff},${uncollidedThickness}`;
-    const cacheKey = edgeSafeguards
-        ? `${baseCacheKey}|es:${useCornerExactSweep ? 1 : 0}|sh:${shiftTargetRigidly ? 1 : 0}|ms:${effectiveMaxStandoff}|em:${effectiveMinThickness}`
-        : baseCacheKey;
-    let cache = diskThicknessCache.get(collisionMesh);
-    const cached = cache?.get(cacheKey);
-    if (cached !== undefined) return cached;
+    let cache: Map<string, number> | undefined;
+    let cacheKey = '';
+    if (!skipCache) {
+        // The world matrix and geometry are part of the thickness: the same mesh
+        // object is reused when the model is moved or its geometry is replaced.
+        // Key by quantized unit cone axis direction (independent of socket stretch length).
+        const meshKey = `${collisionMesh.uuid}:v${getMeshMatrixStampVersion(collisionMesh)}|${collisionMesh.geometry?.uuid ?? ''}`;
+        const dirX = socketTarget.x - contactPos.x;
+        const dirY = socketTarget.y - contactPos.y;
+        const dirZ = socketTarget.z - contactPos.z;
+        const dirLen = Math.hypot(dirX, dirY, dirZ);
+        const ux = dirLen > 1e-9 ? dirX / dirLen : surfaceNormal.x;
+        const uy = dirLen > 1e-9 ? dirY / dirLen : surfaceNormal.y;
+        const uz = dirLen > 1e-9 ? dirZ / dirLen : surfaceNormal.z;
+        const qx = Math.round(ux * 1e4);
+        const qy = Math.round(uy * 1e4);
+        const qz = Math.round(uz * 1e4);
+        const qLen = Math.round(dirLen * 100);
+        const baseCacheKey = `${meshKey}`
+            + `|${contactPos.x},${contactPos.y},${contactPos.z}`
+            + `|${surfaceNormal.x},${surfaceNormal.y},${surfaceNormal.z}`
+            + `|${qx},${qy},${qz}|${qLen}`
+            + `|${cone.profile.contactDiameterMm},${cone.profile.bodyDiameterMm}`
+            + `|${baseMaxStandoff},${uncollidedThickness}`;
+        cacheKey = edgeSafeguards
+            ? `${baseCacheKey}|es:${useCornerExactSweep ? 1 : 0}|sh:${shiftTargetRigidly ? 1 : 0}|ms:${effectiveMaxStandoff}|em:${effectiveMinThickness}`
+            : baseCacheKey;
+        cache = diskThicknessCache.get(collisionMesh);
+        const cached = cache?.get(cacheKey);
+        if (cached !== undefined) return { thickness: cached };
+    }
 
     if (!allowColdCollision && !hasWarmSDFCache(collisionMesh)) {
-        return effectiveMinThickness;
+        return { thickness: effectiveMinThickness };
     }
 
-    const surfaceNormalObj = { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z };
-    const socketTargetObj = { x: socketTarget.x, y: socketTarget.y, z: socketTarget.z };
-    const thickness = calculateSafeOffset(
+    const detailed = calculateSafeOffsetDetailed(
         contactPos,
-        surfaceNormalObj,
-        socketTargetObj,
+        surfaceNormal,
+        socketTarget,
         bodyRadius,
         collisionMesh,
         effectiveMinThickness,
@@ -141,12 +150,14 @@ function resolveCollisionAwareDiskThickness(
             maxOffsetScale,
         },
     );
-    if (!cache) {
-        cache = new Map<string, number>();
-        diskThicknessCache.set(collisionMesh, cache);
+    if (!skipCache) {
+        if (!cache) {
+            cache = new Map<string, number>();
+            diskThicknessCache.set(collisionMesh, cache);
+        }
+        cache.set(cacheKey, detailed.offset);
     }
-    cache.set(cacheKey, thickness);
-    return thickness;
+    return { thickness: detailed.offset, exactConeBlocked: detailed.exactConeBlocked };
 }
 
 
@@ -158,6 +169,24 @@ export function recomputeContactConeForMovedDisk(
     collisionMesh?: THREE.Mesh,
     options?: RecomputeContactConeOptions,
 ): ContactCone {
+    return recomputeContactConeWithStatus(
+        cone,
+        nextContactPos,
+        nextSurfaceNormal,
+        fixedSocketPos,
+        collisionMesh,
+        options,
+    ).cone;
+}
+
+export function recomputeContactConeWithStatus(
+    cone: ContactCone,
+    nextContactPos: Vec3,
+    nextSurfaceNormal: Vec3,
+    fixedSocketPos?: Vec3,
+    collisionMesh?: THREE.Mesh,
+    options?: RecomputeContactConeOptions,
+): RecomputeContactConeWithStatusResult {
     // This runs for every trunk/branch/leaf the placement builds, so the axis
     // math is scalar and only the vectors the thickness resolver takes are
     // materialised. The arithmetic is the same `sub`/`normalize` sequence the
@@ -307,16 +336,17 @@ export function recomputeContactConeForMovedDisk(
     const baseShift = shiftTargetRigidly && effectiveMinThickness > uncollidedThickness + 1e-6
         ? effectiveMinThickness - uncollidedThickness
         : 0;
-    const socketTarget = new THREE.Vector3(
-        socketX + nx * baseShift,
-        socketY + ny * baseShift,
-        socketZ + nz * baseShift,
-    );
-    const thickness = resolveCollisionAwareDiskThickness(
+    const socketTargetVec: Vec3 = {
+        x: socketX + nx * baseShift,
+        y: socketY + ny * baseShift,
+        z: socketZ + nz * baseShift,
+    };
+    const surfaceNormalVec: Vec3 = { x: nx, y: ny, z: nz };
+    const { thickness, exactConeBlocked } = resolveCollisionAwareDiskThickness(
         cone,
         nextContactPos,
-        surfaceNormal,
-        socketTarget,
+        surfaceNormalVec,
+        socketTargetVec,
         collisionMesh,
         uncollidedThickness,
         effectiveMinThickness,
@@ -324,6 +354,7 @@ export function recomputeContactConeForMovedDisk(
         edgeSafeguards,
         effectiveCornerMeta,
         fixedSocketPos !== undefined,
+        options?.skipCache ?? false,
     );
 
     // Cone body starts after the disk offset along surface normal
@@ -367,13 +398,16 @@ export function recomputeContactConeForMovedDisk(
     }
 
     return {
-        ...cone,
-        pos: nextContactPos,
-        surfaceNormal: nextSurfaceNormal,
-        capAnchor: keepCapAnchor ? cone.capAnchor : undefined,
-        normal: { x: fx, y: fy, z: fz },
-        profile: nextProfile,
-        diskLengthOverride: thickness > uncollidedThickness + 1e-6 ? thickness : undefined,
+        cone: {
+            ...cone,
+            pos: nextContactPos,
+            surfaceNormal: nextSurfaceNormal,
+            capAnchor: keepCapAnchor ? cone.capAnchor : undefined,
+            normal: { x: fx, y: fy, z: fz },
+            profile: nextProfile,
+            diskLengthOverride: thickness > uncollidedThickness + 1e-6 ? thickness : undefined,
+        },
+        exactConeBlocked,
     };
 }
 

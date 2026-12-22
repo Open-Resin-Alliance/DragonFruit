@@ -16,6 +16,11 @@ export interface NativeRunDiagnosticsSnapshot {
     frameNativeCalls: number;
     frameJsFallbacks: number;
     frameNativeSolveMs: number;
+    coverageNativeCalls: number;
+    coverageNativeBatchCalls: number;
+    coverageNativeSingleCalls: number;
+    coverageJsFallbacks: number;
+    coverageNativeMs: number;
 }
 
 function freshDiagnostics(): NativeRunDiagnosticsSnapshot {
@@ -26,6 +31,11 @@ function freshDiagnostics(): NativeRunDiagnosticsSnapshot {
         frameNativeCalls: 0,
         frameJsFallbacks: 0,
         frameNativeSolveMs: 0,
+        coverageNativeCalls: 0,
+        coverageNativeBatchCalls: 0,
+        coverageNativeSingleCalls: 0,
+        coverageJsFallbacks: 0,
+        coverageNativeMs: 0,
     };
 }
 
@@ -57,6 +67,17 @@ export function noteNativeFrameSolve(usedNative: boolean, solveMs = 0): void {
         current.frameNativeSolveMs += solveMs;
     } else {
         current.frameJsFallbacks += 1;
+    }
+}
+
+export function noteNativeCoverage(usedNative: boolean, elapsedMs = 0, batch = false): void {
+    if (usedNative) {
+        current.coverageNativeCalls += 1;
+        if (batch) current.coverageNativeBatchCalls += 1;
+        else current.coverageNativeSingleCalls += 1;
+        current.coverageNativeMs += elapsedMs;
+    } else {
+        current.coverageJsFallbacks += 1;
     }
 }
 

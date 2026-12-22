@@ -142,7 +142,7 @@ async function computeNativePrecompute(
     const { meshId, bounds: cachedBounds } = await ensureCachedWorldMesh(core, modelId, mesh, 'precompute');
     const cellSizeMm = options.cellSizeMm ?? 0.5;
     const marginCells = options.marginCells ?? 2;
-    const maxSdfCells = options.maxSdfCells ?? 2_000_000;
+    const maxSdfCells = options.maxSdfCells ?? 12_000_000;
     const cacheKey = [
         'auto-support-native-v1',
         modelId,
