@@ -41,6 +41,10 @@ import { PerformanceSettingsTab, type SlicingThumbnailRenderSettings } from '@/c
 import { AlertTriangle, Check, CloudDownload, Edit3, ExternalLink, FlaskConical, Gamepad2, Github, HardDrive, Info, Keyboard, MonitorCog, Palette, Plug, RotateCcw, Save, Settings2, Trash2, X, Camera, Grid3x3, ArchiveRestore, ScrollText, SquareStack } from 'lucide-react';
 import type { MatcapVariant, MeshShaderType } from '@/features/shaders/mesh';
 import {
+  getMeshAppearanceSnapshot,
+  saveMeshAppearance,
+} from '@/components/settings/meshAppearancePreferences';
+import {
   applyThemeCustomColors,
   applyThemePreference,
   createCustomThemeProfile,
@@ -190,36 +194,6 @@ const DEFAULT_SLICING_THUMBNAIL_RENDER_SETTINGS: SlicingThumbnailRenderSettings 
 type SettingsModalProps = {
   isOpen: boolean;
   onClose: () => void;
-  meshColor: string;
-  onMeshColorChange: (color: string) => void;
-  /** The type the Mesh tab is configuring. Does not change what the viewport renders. */
-  configuredShaderType: MeshShaderType;
-  onConfiguredShaderTypeChange: (shaderType: MeshShaderType) => void;
-  matcapVariant: MatcapVariant;
-  onMatcapVariantChange: (variant: MatcapVariant) => void;
-  flatUseVertexColors: boolean;
-  onFlatUseVertexColorsChange: (value: boolean) => void;
-  ambientIntensity: number;
-  onAmbientIntensityChange: (value: number) => void;
-  directionalIntensity: number;
-  onDirectionalIntensityChange: (value: number) => void;
-  materialRoughness: number;
-  /** Multiplier on the baked occlusion's strength; 0 means the bake is off. */
-  bakedAoIntensity: number;
-  onMaterialRoughnessChange: (value: number) => void;
-  onBakedAoIntensityChange: (value: number) => void;
-  xrayOpacity: number;
-  heatmapMinAngle: number;
-  heatmapMaxAngle: number;
-  onXrayOpacityChange: (value: number) => void;
-  onHeatmapMinAngleChange: (value: number) => void;
-  onHeatmapMaxAngleChange: (value: number) => void;
-  heatmapColors: string[];
-  onHeatmapColorChange: (index: number, color: string) => void;
-  hoverTintStrength: number;
-  onHoverTintStrengthChange: (value: number) => void;
-  selectedTintStrength: number;
-  onSelectedTintStrengthChange: (value: number) => void;
   view3dSettings: View3DSettings;
   onView3dSettingsChange: (settings: View3DSettings) => void;
   slicingThumbnailRenderSettings: SlicingThumbnailRenderSettings;
@@ -362,34 +336,6 @@ function TabDescription({ text }: { text: string }) {
 export function SettingsModal({
   isOpen,
   onClose,
-  meshColor,
-  onMeshColorChange,
-  configuredShaderType,
-  onConfiguredShaderTypeChange,
-  matcapVariant,
-  onMatcapVariantChange,
-  flatUseVertexColors,
-  onFlatUseVertexColorsChange,
-  ambientIntensity,
-  onAmbientIntensityChange,
-  directionalIntensity,
-  onDirectionalIntensityChange,
-  materialRoughness,
-  bakedAoIntensity,
-  onBakedAoIntensityChange,
-  onMaterialRoughnessChange,
-  xrayOpacity,
-  heatmapMinAngle,
-  heatmapMaxAngle,
-  onXrayOpacityChange,
-  onHeatmapMinAngleChange,
-  onHeatmapMaxAngleChange,
-  heatmapColors,
-  onHeatmapColorChange,
-  hoverTintStrength,
-  onHoverTintStrengthChange,
-  selectedTintStrength,
-  onSelectedTintStrengthChange,
   view3dSettings,
   onView3dSettingsChange,
   slicingThumbnailRenderSettings,
@@ -455,20 +401,20 @@ export function SettingsModal({
   const { locale: activeLocale, setLocale: applyLocale } = useLocale();
   const [draftLocale, setDraftLocale] = useState(activeLocale);
 
-  const [draftMeshColor, setDraftMeshColor] = useState(meshColor);
-  const [draftShaderType, setDraftShaderType] = useState(configuredShaderType);
-  const [draftMatcapVariant, setDraftMatcapVariant] = useState(matcapVariant);
-  const [draftFlatUseVertexColors, setDraftFlatUseVertexColors] = useState(flatUseVertexColors);
-  const [draftAmbientIntensity, setDraftAmbientIntensity] = useState(ambientIntensity);
-  const [draftDirectionalIntensity, setDraftDirectionalIntensity] = useState(directionalIntensity);
-  const [draftMaterialRoughness, setDraftMaterialRoughness] = useState(materialRoughness);
-  const [draftBakedAoIntensity, setDraftBakedAoIntensity] = useState(bakedAoIntensity);
-  const [draftXrayOpacity, setDraftXrayOpacity] = useState(xrayOpacity);
-  const [draftHeatmapMinAngle, setDraftHeatmapMinAngle] = useState(heatmapMinAngle);
-  const [draftHeatmapMaxAngle, setDraftHeatmapMaxAngle] = useState(heatmapMaxAngle);
-  const [draftHeatmapColors, setDraftHeatmapColors] = useState(heatmapColors);
-  const [draftHoverTintStrength, setDraftHoverTintStrength] = useState(hoverTintStrength);
-  const [draftSelectedTintStrength, setDraftSelectedTintStrength] = useState(selectedTintStrength);
+  const [draftMeshColor, setDraftMeshColor] = useState(() => getMeshAppearanceSnapshot().meshColor);
+  const [draftShaderType, setDraftShaderType] = useState(() => getMeshAppearanceSnapshot().configuredShaderType);
+  const [draftMatcapVariant, setDraftMatcapVariant] = useState(() => getMeshAppearanceSnapshot().matcapVariant);
+  const [draftFlatUseVertexColors, setDraftFlatUseVertexColors] = useState(() => getMeshAppearanceSnapshot().flatUseVertexColors);
+  const [draftAmbientIntensity, setDraftAmbientIntensity] = useState(() => getMeshAppearanceSnapshot().ambientIntensity);
+  const [draftDirectionalIntensity, setDraftDirectionalIntensity] = useState(() => getMeshAppearanceSnapshot().directionalIntensity);
+  const [draftMaterialRoughness, setDraftMaterialRoughness] = useState(() => getMeshAppearanceSnapshot().materialRoughness);
+  const [draftBakedAoIntensity, setDraftBakedAoIntensity] = useState(() => getMeshAppearanceSnapshot().bakedAoIntensity);
+  const [draftXrayOpacity, setDraftXrayOpacity] = useState(() => getMeshAppearanceSnapshot().xrayOpacity);
+  const [draftHeatmapMinAngle, setDraftHeatmapMinAngle] = useState(() => getMeshAppearanceSnapshot().heatmapMinAngle);
+  const [draftHeatmapMaxAngle, setDraftHeatmapMaxAngle] = useState(() => getMeshAppearanceSnapshot().heatmapMaxAngle);
+  const [draftHeatmapColors, setDraftHeatmapColors] = useState(() => getMeshAppearanceSnapshot().heatmapColors);
+  const [draftHoverTintStrength, setDraftHoverTintStrength] = useState(() => getMeshAppearanceSnapshot().hoverTintStrength);
+  const [draftSelectedTintStrength, setDraftSelectedTintStrength] = useState(() => getMeshAppearanceSnapshot().selectedTintStrength);
   const [draftCameraProjectionMode, setDraftCameraProjectionMode] = useState<CameraProjectionMode>(() => getSavedCameraProjectionSettings().mode);
   const [draftCameraFeelPreset, setDraftCameraFeelPreset] = useState<CameraFeelPreset>(() => getSavedCameraFeelSettings().preset);
   const [draftCameraOrbitPivot, setDraftCameraOrbitPivot] = useState<CameraOrbitPivot>(() => getSavedCameraOrbitPivotSettings().pivot);
@@ -565,20 +511,21 @@ export function SettingsModal({
     const savedThemePreset = getSavedThemePreset();
     const savedThemeProfile = getThemeProfile(savedThemePreset, savedThemeProfiles);
 
-    setDraftMeshColor(meshColor);
-    setDraftShaderType(configuredShaderType);
-    setDraftMatcapVariant(matcapVariant);
-    setDraftFlatUseVertexColors(flatUseVertexColors);
-    setDraftAmbientIntensity(ambientIntensity);
-    setDraftDirectionalIntensity(directionalIntensity);
-    setDraftMaterialRoughness(materialRoughness);
-    setDraftBakedAoIntensity(bakedAoIntensity);
-    setDraftXrayOpacity(xrayOpacity);
-    setDraftHeatmapMinAngle(heatmapMinAngle);
-    setDraftHeatmapMaxAngle(heatmapMaxAngle);
-    setDraftHeatmapColors(heatmapColors);
-    setDraftHoverTintStrength(hoverTintStrength);
-    setDraftSelectedTintStrength(selectedTintStrength);
+    const meshAppearance = getMeshAppearanceSnapshot();
+    setDraftMeshColor(meshAppearance.meshColor);
+    setDraftShaderType(meshAppearance.configuredShaderType);
+    setDraftMatcapVariant(meshAppearance.matcapVariant);
+    setDraftFlatUseVertexColors(meshAppearance.flatUseVertexColors);
+    setDraftAmbientIntensity(meshAppearance.ambientIntensity);
+    setDraftDirectionalIntensity(meshAppearance.directionalIntensity);
+    setDraftMaterialRoughness(meshAppearance.materialRoughness);
+    setDraftBakedAoIntensity(meshAppearance.bakedAoIntensity);
+    setDraftXrayOpacity(meshAppearance.xrayOpacity);
+    setDraftHeatmapMinAngle(meshAppearance.heatmapMinAngle);
+    setDraftHeatmapMaxAngle(meshAppearance.heatmapMaxAngle);
+    setDraftHeatmapColors(meshAppearance.heatmapColors);
+    setDraftHoverTintStrength(meshAppearance.hoverTintStrength);
+    setDraftSelectedTintStrength(meshAppearance.selectedTintStrength);
     setDraftCameraProjectionMode(getSavedCameraProjectionSettings().mode);
     setDraftCameraFeelPreset(getSavedCameraFeelSettings().preset);
     setDraftCameraOrbitPivot(getSavedCameraOrbitPivotSettings().pivot);
@@ -608,22 +555,8 @@ export function SettingsModal({
     setDraftLocale(activeLocale);
   }, [
     activeLocale,
-    ambientIntensity,
-    directionalIntensity,
-    flatUseVertexColors,
-    meshColor,
-    matcapVariant,
-    materialRoughness,
-    bakedAoIntensity,
-    heatmapColors,
-    hoverTintStrength,
-    selectedTintStrength,
     view3dSettings,
     slicingThumbnailRenderSettings,
-    configuredShaderType,
-    xrayOpacity,
-    heatmapMinAngle,
-    heatmapMaxAngle,
   ]);
 
   const handleThemeColorChange = React.useCallback((key: keyof ThemeCustomColors, value: string) => {
@@ -988,20 +921,22 @@ export function SettingsModal({
 
   const handleApply = React.useCallback(() => {
     applyLocale(draftLocale);
-    onMeshColorChange(draftMeshColor);
-    onConfiguredShaderTypeChange(draftShaderType);
-    onMatcapVariantChange(draftMatcapVariant);
-    onFlatUseVertexColorsChange(draftFlatUseVertexColors);
-    onAmbientIntensityChange(draftAmbientIntensity);
-    onDirectionalIntensityChange(draftDirectionalIntensity);
-    onMaterialRoughnessChange(draftMaterialRoughness);
-    onBakedAoIntensityChange(draftBakedAoIntensity);
-    onXrayOpacityChange(draftXrayOpacity);
-    onHeatmapMinAngleChange(draftHeatmapMinAngle);
-    onHeatmapMaxAngleChange(draftHeatmapMaxAngle);
-    draftHeatmapColors.forEach((color, i) => onHeatmapColorChange(i, color));
-    onHoverTintStrengthChange(draftHoverTintStrength);
-    onSelectedTintStrengthChange(draftSelectedTintStrength);
+    saveMeshAppearance({
+      meshColor: draftMeshColor,
+      configuredShaderType: draftShaderType,
+      matcapVariant: draftMatcapVariant,
+      flatUseVertexColors: draftFlatUseVertexColors,
+      ambientIntensity: draftAmbientIntensity,
+      directionalIntensity: draftDirectionalIntensity,
+      materialRoughness: draftMaterialRoughness,
+      bakedAoIntensity: draftBakedAoIntensity,
+      xrayOpacity: draftXrayOpacity,
+      heatmapMinAngle: draftHeatmapMinAngle,
+      heatmapMaxAngle: draftHeatmapMaxAngle,
+      heatmapColors: draftHeatmapColors,
+      hoverTintStrength: draftHoverTintStrength,
+      selectedTintStrength: draftSelectedTintStrength,
+    });
     applyThemePreference(draftThemePreference);
     applyThemeCustomColors(draftThemeColors);
     setFloatingLayoutPersistenceEnabled(draftFloatingLayoutPersistence);
@@ -1087,24 +1022,10 @@ export function SettingsModal({
     draftHeatmapMaxAngle,
     draftHeatmapColors,
     draftLogLevel,
-    onAmbientIntensityChange,
-    onBakedAoIntensityChange,
     onClose,
     requestClose,
-    onDirectionalIntensityChange,
-    onFlatUseVertexColorsChange,
-    onMatcapVariantChange,
-    onMaterialRoughnessChange,
-    onMeshColorChange,
-    onHoverTintStrengthChange,
-    onSelectedTintStrengthChange,
     onSlicingThumbnailRenderSettingsChange,
     onView3dSettingsChange,
-    onConfiguredShaderTypeChange,
-    onXrayOpacityChange,
-    onHeatmapMinAngleChange,
-    onHeatmapMaxAngleChange,
-    onHeatmapColorChange,
   ]);
 
   const handleResetFloatingLayout = React.useCallback(() => {

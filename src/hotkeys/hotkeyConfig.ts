@@ -105,7 +105,7 @@ export const DEFAULT_KEYBINDINGS: HotkeyConfig = {
         SELECT_ALL: {
             key: 'a',
             modifier: 'ctrl',
-            description: 'Select all visible models'
+            description: 'Select all visible models, or in Support mode every support on the selected model'
         },
         COPY: {
             key: 'c',
