@@ -10,7 +10,7 @@ import { detectIsIOS } from '@/hooks/usePlatform';
 import { useUiScale } from '@/hooks/useUiScale';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
-import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, LayoutGrid, Loader2, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, LayoutGrid, Loader2, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { SceneCanvas } from '@/components/scene/SceneCanvas';
 import { SceneOverlays } from '@/components/organisms/scene/SceneOverlays';
 import { FloatingPanelStack } from '@/components/layout/FloatingPanelStack';
@@ -11295,6 +11295,7 @@ export default function Home() {
           zIndexClassName="z-[122]"
           onCancel={islandsPoc.scanning ? undefined : () => { cancelAutoSupportRun(); }}
           cancelLabel={_(msg`Cancel Generation`)}
+          cancelIcon={<Square className="h-3 w-3 fill-current" aria-hidden="true" />}
         >
           <ScanProgressBar progress={autoSupportRunProgress} />
         </BlockingOverlay>

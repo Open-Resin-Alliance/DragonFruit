@@ -1,11 +1,12 @@
 import React from 'react';
+import { Button } from './Button';
 import { ProgressBar } from './ProgressBar';
 
 interface BlockingOverlayProps {
   title: React.ReactNode;
   /** Body lines under the title. */
   details?: React.ReactNode[];
-  /** Highlighted second line, e.g. an elapsed time. */
+  /** Highlighted pill in the header, e.g. an elapsed time. */
   elapsed?: React.ReactNode;
   /** Dimmed footnote, e.g. "Processing 1 model". */
   footnote?: React.ReactNode;
@@ -22,9 +23,10 @@ interface BlockingOverlayProps {
   /** Optional user-initiated cancel for cancellable operations. */
   onCancel?: () => void;
   cancelLabel?: React.ReactNode;
-  /** Panel width. Defaults to the 520px sheet most copies used. */
+  cancelIcon?: React.ReactNode;
+  /** Panel width. Defaults to the 480px sheet most copies used. */
   widthClassName?: string;
-  /** Backdrop tint. Defaults to `bg-black/45 backdrop-blur-[1px]`. */
+  /** Backdrop tint. Defaults to the dialog scrim. */
   backdropClassName?: string;
   position?: 'absolute' | 'fixed';
   className?: string;
@@ -51,59 +53,78 @@ export function BlockingOverlay({
   children,
   onCancel,
   cancelLabel,
+  cancelIcon,
   zIndexClassName = 'z-[120]',
-  widthClassName = 'w-[min(520px,92vw)]',
-  backdropClassName = 'bg-black/45 backdrop-blur-[1px]',
+  widthClassName = 'w-[min(480px,92vw)]',
+  backdropClassName = 'bg-black/55 backdrop-blur-sm',
   position = 'absolute',
   className,
 }: BlockingOverlayProps) {
+  const hasProgress = progress !== undefined || children !== undefined;
+  const hasFooter = footnote !== undefined || onCancel !== undefined;
+
   return (
-    <div className={`${position} inset-0 ${zIndexClassName} flex items-center justify-center ${backdropClassName}`}>
+    <div className={`${position} inset-0 ${zIndexClassName} flex items-center justify-center px-3 ${backdropClassName}`}>
       <div
-        className={`${widthClassName} rounded-xl border px-5 py-4 shadow-xl ${className ?? ''}`}
-        style={{ background: 'color-mix(in srgb, var(--surface-0), black 10%)', borderColor: 'var(--border-subtle)' }}
+        className={`${widthClassName} overflow-hidden rounded-xl border shadow-2xl ${className ?? ''}`}
+        style={{
+          background: 'var(--surface-0)',
+          borderColor: 'var(--border-subtle)',
+          boxShadow: '0 24px 46px rgba(0,0,0,0.42)',
+        }}
         role="status"
         aria-live="polite"
         aria-busy="true"
       >
-        <div className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>
-          {title}
+        <div className="px-5 py-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+            <div className="min-w-0 text-base font-semibold leading-tight" style={{ color: 'var(--text-strong)' }}>
+              {title}
+            </div>
+            {elapsed ? (
+              <span
+                className="shrink-0 rounded-full border px-2 py-1 text-[10px] font-semibold leading-none tabular-nums"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--accent), var(--border-subtle) 45%)',
+                  background: 'color-mix(in srgb, var(--accent), var(--surface-1) 88%)',
+                  color: 'var(--accent)',
+                }}
+              >
+                {elapsed}
+              </span>
+            ) : null}
+          </div>
+          {details && details.length > 0 ? (
+            <div className="mt-1 space-y-0.5 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              {details.map((line, index) => (
+                <p key={index}>{line}</p>
+              ))}
+            </div>
+          ) : null}
+          {hasProgress ? (
+            <div className="mt-3.5 space-y-3">
+              {progress !== undefined ? (
+                <ProgressBar value={progress ?? 0} indeterminate={progress === null} ariaLabel={progressLabel} />
+              ) : null}
+              {children !== undefined ? children : null}
+            </div>
+          ) : null}
+          {hasFooter ? (
+            <div className="mt-4 flex items-center justify-between gap-3">
+              {footnote ? (
+                <div className="min-w-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {footnote}
+                </div>
+              ) : <span />}
+              {onCancel ? (
+                <Button variant="secondary" size="sm" onClick={onCancel} className="shrink-0 gap-1.5">
+                  {cancelIcon}
+                  <span>{cancelLabel ?? 'Cancel'}</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-        {details && details.length > 0 ? (
-          <div className="mt-1 space-y-0.5 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            {details.map((line, index) => (
-              <p key={index}>{line}</p>
-            ))}
-          </div>
-        ) : null}
-        {elapsed ? (
-          <div className="mt-2 text-[11px] font-medium tracking-wide" style={{ color: 'var(--accent)' }}>
-            {elapsed}
-          </div>
-        ) : null}
-        {footnote ? (
-          <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {footnote}
-          </div>
-        ) : null}
-        {progress !== undefined ? (
-          <div className="mt-3">
-            <ProgressBar value={progress ?? 0} indeterminate={progress === null} ariaLabel={progressLabel} />
-          </div>
-        ) : null}
-        {children}
-        {onCancel && (
-          <div className="mt-3 flex justify-end">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded-md border px-3 py-1.5 text-xs font-medium"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)', color: 'var(--text-strong)' }}
-            >
-              {cancelLabel ?? 'Cancel'}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

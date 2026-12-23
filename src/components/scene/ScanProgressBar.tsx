@@ -43,10 +43,10 @@ export function ScanProgressBar({ progress }: { progress: ScanProgress | null })
     : fraction * 100;
 
   return (
-    <div className="mt-3 space-y-1">
-      <div className="flex items-baseline justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
         <span>{translateScanPhase(progress?.phase, _)}</span>
-        <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <span style={{ color: 'var(--text-strong)', fontVariantNumeric: 'tabular-nums' }}>
           {total > 0 ? fmt.quantity(percent, 0, 'percent') : ''}
         </span>
       </div>
