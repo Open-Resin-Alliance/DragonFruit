@@ -476,6 +476,13 @@ impl IslandTracker {
         width: i32,
         height: i32,
     ) -> RleLabels {
+        if current_components.is_empty() {
+            return RleLabels {
+                rows: Vec::new(),
+                width,
+                height,
+            };
+        }
         let mut comp_to_island: HashMap<i32, IslandId> =
             HashMap::with_capacity(current_components.len());
         let mut continuations: Vec<(IslandId, f64, &ComponentInfo)> = Vec::new();
@@ -866,7 +873,9 @@ impl IslandTracker {
         if components.is_empty()
             || neighborhood < 0
             || solid_labels.height <= 0
+            || solid_labels.rows.is_empty()
             || prev_island_labels.height <= 0
+            || prev_island_labels.rows.is_empty()
         {
             return per_comp;
         }
@@ -1077,6 +1086,13 @@ impl IslandTracker {
         width: i32,
         height: i32,
     ) -> RleLabels {
+        if comp_to_island.is_empty() || source_labels.rows.is_empty() {
+            return RleLabels {
+                rows: Vec::new(),
+                width,
+                height,
+            };
+        }
         let max_id = comp_to_island
             .keys()
             .copied()
@@ -1097,8 +1113,9 @@ impl IslandTracker {
             Vec::new()
         };
 
-        let mut rows = Vec::with_capacity(height as usize);
-        for y in 0..height as usize {
+        let row_limit = (height.max(0) as usize).min(source_labels.rows.len());
+        let mut rows = Vec::with_capacity(row_limit);
+        for y in 0..row_limit {
             let row = &source_labels.rows[y];
             if row.is_empty() {
                 rows.push(Vec::new());

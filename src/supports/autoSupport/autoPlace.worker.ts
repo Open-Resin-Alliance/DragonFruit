@@ -71,7 +71,12 @@ self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
                 ? {
                     type: 'result',
                     requestId: msg.requestId,
-                    plan: runAutoPlaceRequest(msg.payload, reportProgress),
+                    // The main thread already holds the pre-run snapshot; it
+                    // reattaches it so no second state copy crosses the wire.
+                    plan: (() => {
+                        const plan = runAutoPlaceRequest(msg.payload, reportProgress);
+                        return plan ? { ...plan, before: undefined as never } : null;
+                    })(),
                 }
                 : {
                     type: 'analysis',

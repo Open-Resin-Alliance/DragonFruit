@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub mod cone_search;
+pub mod contact_tip_cap;
 pub mod coverage;
 pub mod frame_solver;
 pub mod router_search;

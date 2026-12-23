@@ -2838,4 +2838,170 @@ mod tests {
         assert!(!rle_labels_near_mask(&lbls, &far, 2));
         assert!(rle_labels_near_mask(&lbls, &near, 2));
     }
+
+    #[test]
+    fn sparse_touch_and_lateral_bridge_bfs_are_exact() {
+        let w = 20;
+        let h = 12;
+        let mut cur_data = vec![0u8; (w * h) as usize];
+        let mut prev_data = vec![0u8; (w * h) as usize];
+        // Detached seed at x=2..4, y=3..5; lateral bridge x=4..10, y=4; prev pillar at x=10..12, y=4..6.
+        for y in 3..5 {
+            for x in 2..4 {
+                cur_data[(y * w + x) as usize] = 1;
+            }
+        }
+        for x in 4..10 {
+            cur_data[(4 * w + x) as usize] = 1;
+        }
+        for y in 4..6 {
+            for x in 10..12 {
+                prev_data[(y * w + x) as usize] = 1;
+            }
+        }
+        let cur = rle_encode(&cur_data, w, h);
+        let prev = rle_encode(&prev_data, w, h);
+        let seed_runs = vec![(3, 2, 2), (4, 2, 2)];
+
+        let sparse_prev: Vec<(i32, Vec<RleRun>)> = prev
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(y, r)| (y as i32, r.clone()))
+            .collect();
+        assert!(!runs_touch_sparse_mask_chebyshev1(&seed_runs, &sparse_prev));
+        assert!(component_runs_bridge_prev_bfs(
+            &seed_runs,
+            &cur,
+            &prev,
+            Connectivity::Eight
+        ));
+
+        // Break the lateral bridge at x=6 -> seed becomes disconnected from prev.
+        cur_data[(4 * w + 6) as usize] = 0;
+        let broken = rle_encode(&cur_data, w, h);
+        assert!(!component_runs_bridge_prev_bfs(
+            &seed_runs,
+            &broken,
+            &prev,
+            Connectivity::Eight
+        ));
+    }
+}
+
+/// True if any run `(y, start, length)` has a Chebyshev-1 neighbor in `sparse`
+/// (sorted by ascending row index `y`).
+pub fn runs_touch_sparse_mask_chebyshev1(
+    runs: &[(i32, i32, i32)],
+    sparse: &[(i32, Vec<RleRun>)],
+) -> bool {
+    if runs.is_empty() || sparse.is_empty() {
+        return false;
+    }
+    for &(y, start, length) in runs {
+        let s0 = start.saturating_sub(1);
+        let s1 = start.saturating_add(length).saturating_add(1);
+        let mut idx = sparse.partition_point(|(ry, _)| *ry < y.saturating_sub(1));
+        while idx < sparse.len() && sparse[idx].0 <= y.saturating_add(1) {
+            let row = &sparse[idx].1;
+            for r in row {
+                if r.start >= s1 {
+                    break;
+                }
+                if r.start + r.length > s0 {
+                    return true;
+                }
+            }
+            idx += 1;
+        }
+    }
+    false
+}
+
+/// Exact BFS from `seed_runs` inside `current` checking whether the connected
+/// component containing `seed_runs` has any Chebyshev-1 overlap with `prev`.
+pub fn component_runs_bridge_prev_bfs(
+    seed_runs: &[(i32, i32, i32)],
+    current: &RleMask,
+    prev: &RleMask,
+    connectivity: Connectivity,
+) -> bool {
+    let height = current.height.min(current.rows.len() as i32);
+    let prev_height = prev.height.min(prev.rows.len() as i32);
+    if height <= 0 || prev_height <= 0 || seed_runs.is_empty() {
+        return false;
+    }
+    let expand = if connectivity == Connectivity::Eight {
+        1
+    } else {
+        0
+    };
+
+    let mut visited: std::collections::HashSet<(i32, usize)> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<(i32, usize)> = std::collections::VecDeque::new();
+
+    // Seed with every run in `current` overlapping any seed run.
+    for &(y, start, length) in seed_runs {
+        if y < 0 || y >= height {
+            continue;
+        }
+        let end = start + length;
+        let row = &current.rows[y as usize];
+        let mut ri = row.partition_point(|r| r.start + r.length <= start);
+        while ri < row.len() && row[ri].start < end {
+            if visited.insert((y, ri)) {
+                queue.push_back((y, ri));
+            }
+            ri += 1;
+        }
+    }
+
+    while let Some((y, ri)) = queue.pop_front() {
+        let run = &current.rows[y as usize][ri];
+        let s0 = run.start.saturating_sub(1);
+        let s1 = run.start.saturating_add(run.length).saturating_add(1);
+
+        // Chebyshev-1 bridge check against `prev`.
+        let py_lo = (y - 1).max(0);
+        let py_hi = (y + 1).min(prev_height - 1);
+        for py in py_lo..=py_hi {
+            let p_row = &prev.rows[py as usize];
+            if p_row.is_empty() {
+                continue;
+            }
+            let pi = p_row.partition_point(|r| r.start + r.length <= s0);
+            if pi < p_row.len() && p_row[pi].start < s1 {
+                return true;
+            }
+        }
+
+        // Expand within `current` to adjacent rows.
+        let n0 = run.start.saturating_sub(expand);
+        let n1 = run.start.saturating_add(run.length).saturating_add(expand);
+        if y > 0 {
+            let ny = y - 1;
+            let n_row = &current.rows[ny as usize];
+            let mut ni = n_row.partition_point(|r| r.start + r.length <= n0);
+            while ni < n_row.len() && n_row[ni].start < n1 {
+                if visited.insert((ny, ni)) {
+                    queue.push_back((ny, ni));
+                }
+                ni += 1;
+            }
+        }
+        if y + 1 < height {
+            let ny = y + 1;
+            let n_row = &current.rows[ny as usize];
+            let mut ni = n_row.partition_point(|r| r.start + r.length <= n0);
+            while ni < n_row.len() && n_row[ni].start < n1 {
+                if visited.insert((ny, ni)) {
+                    queue.push_back((ny, ni));
+                }
+                ni += 1;
+            }
+        }
+    }
+
+    false
 }

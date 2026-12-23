@@ -16,8 +16,25 @@ export function meshGeometryContentKey(mesh: THREE.Mesh): string {
     return `${geometry.uuid}|${part(position)}|${part(index ?? undefined)}`;
 }
 
+const poseKeyCache = new WeakMap<object, { contentKey: string; elements: number[]; key: string }>();
+
 /** World-pose + geometry identity for caches invalidated by moving or editing a mesh. */
 export function meshGeometryPoseKey(mesh: THREE.Mesh): string {
     mesh.updateMatrixWorld();
-    return `${meshGeometryContentKey(mesh)}|${mesh.matrixWorld.elements.join(',')}`;
+    const contentKey = meshGeometryContentKey(mesh);
+    const elements = mesh.matrixWorld.elements;
+    const cached = poseKeyCache.get(mesh);
+    if (cached && cached.contentKey === contentKey) {
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+            if (cached.elements[i] !== elements[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return cached.key;
+    }
+    const key = `${contentKey}|${elements.join(',')}`;
+    poseKeyCache.set(mesh, { contentKey, elements: Array.from(elements), key });
+    return key;
 }

@@ -263,6 +263,23 @@ pub async fn auto_support_branch_cone_raw(request: Request<'_>) -> Result<Respon
 }
 
 #[tauri::command]
+pub async fn auto_support_contact_tip_cap_raw(request: Request<'_>) -> Result<Response, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(_) => {
+            return Err("auto_support_contact_tip_cap_raw expects a raw binary body".into())
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok::<Response, String>(Response::new(
+            dragonfruit_auto_support::contact_tip_cap::handle_request_bytes(&bytes),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Auto-support contact tip cap task panicked: {e}"))?
+}
+
+#[tauri::command]
 pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),

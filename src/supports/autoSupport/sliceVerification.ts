@@ -16,7 +16,14 @@ import {
     type TriangleSoupBounds,
 } from '@/utils/modelTriangleSoup';
 import type { SupportState } from '../types';
-import { closeResidualSliceIslands, forestReportSnapshotSummary, type ClosureTimingBreakdown } from './autoPlace';
+import { getSettings } from '../Settings/state';
+import { prefetchBranchConePlacementsAsync } from '../SupportTypes/Branch/branchBuilder';
+import {
+    closeResidualSliceIslands,
+    collectResidualClosureConeQueries,
+    forestReportSnapshotSummary,
+    type ClosureTimingBreakdown,
+} from './autoPlace';
 import { canonicalSupportStateKey, copySupportInteractionState } from './supportCacheKey';
 import {
     buildSupportPrimitiveDelta,
@@ -874,6 +881,20 @@ export async function verifyAndCloseSliceIslands(
         unresolved = residualIslands;
         const closeStartedAt = performance.now();
         const closureTiming: ClosureTimingBreakdown = {};
+        if (residualIslands.length >= 2) {
+            const prefetchStartedAt = performance.now();
+            const coneQueries = collectResidualClosureConeQueries(
+                residualIslands,
+                mesh,
+                options?.settingsOverride,
+            );
+            await prefetchBranchConePlacementsAsync(core, {
+                mesh,
+                settings: getSettings(),
+                queries: coneQueries,
+            });
+            closureTiming.fanMs = (closureTiming.fanMs ?? 0) + (performance.now() - prefetchStartedAt);
+        }
         const closed = closeResidualSliceIslands(
             plan,
             residualIslands,

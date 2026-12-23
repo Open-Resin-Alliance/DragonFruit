@@ -213,14 +213,31 @@ function tipLandsOnStartBirthSurface(
     return false;
 }
 
+type BirthSurfaceLandingCache = Map<object, boolean>;
+
+function tipLandsWithCache(
+    island: DetectedIsland,
+    tip: { x: number; y: number; z: number },
+    mesh: THREE.Mesh | undefined,
+    cache?: BirthSurfaceLandingCache,
+): boolean {
+    if (!cache) return tipLandsOnStartBirthSurface(island, tip, mesh);
+    const cached = cache.get(tip);
+    if (cached !== undefined) return cached;
+    const landed = tipLandsOnStartBirthSurface(island, tip, mesh);
+    cache.set(tip, landed);
+    return landed;
+}
+
 /** Project verified same-slice snaps onto the birth Z for counting/coverage. */
 export function normalizeStartAssessmentTips(
     island: DetectedIsland,
     tips: ReadonlyArray<{ x: number; y: number; z: number }>,
     mesh?: THREE.Mesh,
+    landingCache?: BirthSurfaceLandingCache,
 ): Array<{ x: number; y: number; z: number }> {
     return tips.map((tip) =>
-        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, mesh)
+        tip.z !== island.baseZ && tipLandsWithCache(island, tip, mesh, landingCache)
             ? { ...tip, z: island.baseZ }
             : tip);
 }
@@ -569,13 +586,20 @@ export function startAssessmentCoverageQuery(
     island: DetectedIsland,
     tips: ReadonlyArray<{ x: number; y: number; z: number }>,
     mesh?: unknown,
+    sameLayerRaw?: Array<{ x: number; y: number; z: number }>,
+    landingCache?: BirthSurfaceLandingCache,
 ): { tips: Array<{ x: number; y: number; z: number }>; radiusMm: number; zOffsetMm: number } {
     const recipe = startRecipeForArea(startFootprintAreaMm2(island));
-    const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
-    const snappedTip = sameLayerRaw.find((tip) =>
-        tip.z !== island.baseZ && tipLandsOnStartBirthSurface(island, tip, mesh as THREE.Mesh | undefined));
+    const layerTips = sameLayerRaw ?? sameLayerStartTips(tips, island.baseZ);
+    let snappedTip: { x: number; y: number; z: number } | undefined;
+    for (const tip of layerTips) {
+        if (tip.z !== island.baseZ && tipLandsWithCache(island, tip, mesh as THREE.Mesh | undefined, landingCache)) {
+            snappedTip = tip;
+            break;
+        }
+    }
     return {
-        tips: sameLayerRaw,
+        tips: layerTips,
         radiusMm: recipe.coverageRadiusMm,
         zOffsetMm: snappedTip ? snappedTip.z - island.baseZ : 0,
     };
@@ -595,10 +619,11 @@ export function assessStartSupport(
         : recipe.minContacts;
     const typedMesh = mesh as THREE.Mesh | undefined;
     const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
-    const sameLayer = normalizeStartAssessmentTips(island, sameLayerRaw, typedMesh);
+    const landingCache: BirthSurfaceLandingCache = new Map();
+    const sameLayer = normalizeStartAssessmentTips(island, sameLayerRaw, typedMesh, landingCache);
     const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, typedMesh);
     const voxels = island.contactVoxels;
-    const coverageQuery = startAssessmentCoverageQuery(island, tips, typedMesh);
+    const coverageQuery = startAssessmentCoverageQuery(island, tips, typedMesh, sameLayerRaw, landingCache);
     const coverage = voxels && voxels.count > 0
         ? computeRegionCoverage(
             island,

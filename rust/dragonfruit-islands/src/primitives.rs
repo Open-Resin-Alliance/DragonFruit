@@ -903,6 +903,333 @@ pub fn rasterize_support_primitives_for_island_scan(
     Ok(masks)
 }
 
+/// Sparse per-layer RLE rows sorted by ascending row index `y`.
+pub type SparseLayerMask = Vec<(i32, Vec<RleRun>)>;
+
+/// Conservative world-space AABB `[min_x, max_x, min_y, max_y, min_z, max_z]`
+/// computed directly from primitive parameters without trig or vertex expansion.
+fn primitive_world_aabb(prim: &ParsedPrimitive) -> [f64; 6] {
+    let m = &prim.matrix;
+    if m[3].abs() > 1e-12 || m[7].abs() > 1e-12 || m[11].abs() > 1e-12 || (m[15] - 1.0).abs() > 1e-9
+    {
+        return [
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+        ];
+    }
+    let (rx, ry, rz) = match prim.kind {
+        PrimitiveKind::Cylinder {
+            radius_top,
+            radius_bottom,
+            height,
+            ..
+        } => {
+            let r = radius_top.max(radius_bottom);
+            (r, height * 0.5, r)
+        }
+        PrimitiveKind::Sphere { radius, .. } => (radius, radius, radius),
+    };
+    const MARGIN: f64 = 1e-3;
+    let ex = m[0].abs() * rx + m[4].abs() * ry + m[8].abs() * rz + MARGIN;
+    let ey = m[1].abs() * rx + m[5].abs() * ry + m[9].abs() * rz + MARGIN;
+    let ez = m[2].abs() * rx + m[6].abs() * ry + m[10].abs() * rz + MARGIN;
+    [
+        m[12] - ex,
+        m[12] + ex,
+        m[13] - ey,
+        m[13] + ey,
+        m[14] - ez,
+        m[14] + ez,
+    ]
+}
+
+/// Rasterize only the support primitives whose 3D AABB overlaps at least one
+/// requested `(layer, [min_x, max_x, min_y, max_y])` ROI.
+///
+/// `layer_rois` must be sorted by ascending `layer` index with unique layers.
+/// Returns sparse rows for each requested layer in the same order as `layer_rois`.
+pub fn rasterize_support_primitives_for_layer_rois(
+    bytes: &[u8],
+    job: &IslandScanJob,
+    bbox_min_z: f64,
+    layer_rois: &[(usize, Vec<[f64; 4]>)],
+) -> Result<Vec<(usize, SparseLayerMask)>, String> {
+    let primitives = parse_support_primitives(bytes)?;
+    let w = job.grid.width;
+    let h = job.grid.height;
+    if layer_rois.is_empty() || w <= 0 || h <= 0 || primitives.is_empty() {
+        return Ok(layer_rois.iter().map(|&(l, _)| (l, Vec::new())).collect());
+    }
+
+    const Z_TOL: f64 = 3.0e-5;
+    let layer_zs: Vec<f64> = layer_rois
+        .iter()
+        .map(|&(l, _)| bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6 + 1e-5)
+        .collect();
+    let layer_union_xy: Vec<[f64; 4]> = layer_rois
+        .iter()
+        .map(|(_, rois)| {
+            let mut u = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            for r in rois {
+                u[0] = u[0].min(r[0]);
+                u[1] = u[1].max(r[1]);
+                u[2] = u[2].min(r[2]);
+                u[3] = u[3].max(r[3]);
+            }
+            u
+        })
+        .collect();
+    let global_min_z = layer_zs[0];
+    let global_max_z = *layer_zs.last().unwrap();
+
+    // Cull primitives by AABB against the requested layer Zs and XY ROIs before
+    // paying for any trig or vertex matrix transforms.
+    let mut layer_buckets: Vec<Vec<u32>> = vec![Vec::new(); layer_rois.len()];
+    let mut active_prim_indices: Vec<usize> = Vec::new();
+    for (pi, prim) in primitives.iter().enumerate() {
+        let aabb = primitive_world_aabb(prim);
+        if aabb[5] + Z_TOL < global_min_z || aabb[4] - Z_TOL > global_max_z {
+            continue;
+        }
+        let lo = layer_zs.partition_point(|&z| z < aabb[4] - Z_TOL);
+        let hi = layer_zs.partition_point(|&z| z <= aabb[5] + Z_TOL);
+        if lo >= hi {
+            continue;
+        }
+        let mut active_id: Option<u32> = None;
+        for li in lo..hi {
+            let u = &layer_union_xy[li];
+            if aabb[1] < u[0] || aabb[0] > u[1] || aabb[3] < u[2] || aabb[2] > u[3] {
+                continue;
+            }
+            let hits_roi = layer_rois[li]
+                .1
+                .iter()
+                .any(|r| !(aabb[1] < r[0] || aabb[0] > r[1] || aabb[3] < r[2] || aabb[2] > r[3]));
+            if !hits_roi {
+                continue;
+            }
+            let id = *active_id.get_or_insert_with(|| {
+                let next = active_prim_indices.len() as u32;
+                active_prim_indices.push(pi);
+                next
+            });
+            layer_buckets[li].push(id);
+        }
+    }
+
+    if active_prim_indices.is_empty() {
+        return Ok(layer_rois.iter().map(|&(l, _)| (l, Vec::new())).collect());
+    }
+
+    let active_prims: Vec<&ParsedPrimitive> = active_prim_indices
+        .iter()
+        .map(|&pi| &primitives[pi])
+        .collect();
+    let trig = {
+        let mut need_two_pi = [false; MAX_SEGMENTS as usize + 1];
+        let mut need_pi = [false; MAX_SEGMENTS as usize + 1];
+        for p in &active_prims {
+            match p.kind {
+                PrimitiveKind::Cylinder {
+                    radial_segments, ..
+                } => need_two_pi[radial_segments] = true,
+                PrimitiveKind::Sphere {
+                    width_segments,
+                    height_segments,
+                    ..
+                } => {
+                    need_two_pi[width_segments] = true;
+                    need_pi[height_segments] = true;
+                }
+            }
+        }
+        let mut sin_cos_two_pi = vec![Vec::new(); MAX_SEGMENTS as usize + 1];
+        for (n, &needed) in need_two_pi.iter().enumerate() {
+            if !needed || n == 0 {
+                continue;
+            }
+            let two_pi = std::f64::consts::PI * 2.0;
+            sin_cos_two_pi[n] = (0..=n)
+                .map(|i| {
+                    let theta = (i as f64 / n as f64) * two_pi;
+                    (theta.sin(), theta.cos())
+                })
+                .collect();
+        }
+        let mut sin_cos_pi = vec![Vec::new(); MAX_SEGMENTS as usize + 1];
+        for (n, &needed) in need_pi.iter().enumerate() {
+            if !needed || n == 0 {
+                continue;
+            }
+            let pi = std::f64::consts::PI;
+            sin_cos_pi[n] = (0..=n)
+                .map(|i| {
+                    let theta = (i as f64 / n as f64) * pi;
+                    (theta.sin(), theta.cos())
+                })
+                .collect();
+        }
+        TrigTable {
+            sin_cos_two_pi,
+            sin_cos_pi,
+        }
+    };
+    let prepared: Vec<PreparedPrimitive> = active_prims
+        .par_iter()
+        .map(|prim| prepare_primitive(prim, &trig))
+        .collect();
+
+    let inv_px = 1.0 / job.px_mm;
+    let out: Vec<(usize, SparseLayerMask)> = (0..layer_rois.len())
+        .into_par_iter()
+        .map_init(Vec::<RasterSegment2d>::new, |segments, li| {
+            let l = layer_rois[li].0;
+            let bucket = &layer_buckets[li];
+            if bucket.is_empty() {
+                return (l, Vec::new());
+            }
+            let z_slice = layer_zs[li];
+            segments.clear();
+            for &aid in bucket {
+                let prim = &prepared[aid as usize];
+                if z_slice < prim.z_min || z_slice >= prim.z_max {
+                    continue;
+                }
+                slice_prepared_primitive(
+                    prim,
+                    z_slice,
+                    job.grid.origin_x,
+                    job.grid.origin_z,
+                    inv_px,
+                    segments,
+                );
+            }
+            let mut sparse: SparseLayerMask = Vec::new();
+            if !segments.is_empty() {
+                rasterize_segments_nonzero_spans(segments, w as usize, h as usize, |row, spans| {
+                    let mut row_runs = Vec::with_capacity(spans.len());
+                    for &(start, end) in spans {
+                        row_runs.push(RleRun {
+                            start: start as i32,
+                            length: (end - start + 1) as i32,
+                        });
+                    }
+                    sparse.push((row as i32, row_runs));
+                });
+            }
+            (l, sparse)
+        })
+        .collect();
+
+    Ok(out)
+}
+
+/// Rasterize all support primitives intersecting only the requested sorted layer
+/// indices into full `RleMask`s (used by the rare lateral-bridge exact fallback).
+pub fn rasterize_support_primitives_for_layers(
+    bytes: &[u8],
+    job: &IslandScanJob,
+    bbox_min_z: f64,
+    layers: &[usize],
+) -> Result<Vec<(usize, RleMask)>, String> {
+    let primitives = parse_support_primitives(bytes)?;
+    let w = job.grid.width;
+    let h = job.grid.height;
+    if layers.is_empty() || w <= 0 || h <= 0 || primitives.is_empty() {
+        return Ok(layers.iter().map(|&l| (l, RleMask::empty(w, h))).collect());
+    }
+
+    const Z_TOL: f64 = 3.0e-5;
+    let layer_zs: Vec<f64> = layers
+        .iter()
+        .map(|&l| bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6 + 1e-5)
+        .collect();
+    let global_min_z = layer_zs[0];
+    let global_max_z = *layer_zs.last().unwrap();
+
+    let mut layer_buckets: Vec<Vec<u32>> = vec![Vec::new(); layers.len()];
+    let mut active_prim_indices: Vec<usize> = Vec::new();
+    for (pi, prim) in primitives.iter().enumerate() {
+        let aabb = primitive_world_aabb(prim);
+        if aabb[5] + Z_TOL < global_min_z || aabb[4] - Z_TOL > global_max_z {
+            continue;
+        }
+        let lo = layer_zs.partition_point(|&z| z < aabb[4] - Z_TOL);
+        let hi = layer_zs.partition_point(|&z| z <= aabb[5] + Z_TOL);
+        if lo >= hi {
+            continue;
+        }
+        let aid = active_prim_indices.len() as u32;
+        active_prim_indices.push(pi);
+        for bucket in layer_buckets.iter_mut().take(hi).skip(lo) {
+            bucket.push(aid);
+        }
+    }
+
+    if active_prim_indices.is_empty() {
+        return Ok(layers.iter().map(|&l| (l, RleMask::empty(w, h))).collect());
+    }
+
+    let active_prims: Vec<&ParsedPrimitive> = active_prim_indices
+        .iter()
+        .map(|&pi| &primitives[pi])
+        .collect();
+    let trig = TrigTable::build(&primitives);
+    let prepared: Vec<PreparedPrimitive> = active_prims
+        .par_iter()
+        .map(|prim| prepare_primitive(prim, &trig))
+        .collect();
+
+    let inv_px = 1.0 / job.px_mm;
+    let out: Vec<(usize, RleMask)> = (0..layers.len())
+        .into_par_iter()
+        .map_init(Vec::<RasterSegment2d>::new, |segments, li| {
+            let l = layers[li];
+            let bucket = &layer_buckets[li];
+            if bucket.is_empty() {
+                return (l, RleMask::empty(w, h));
+            }
+            let z_slice = layer_zs[li];
+            segments.clear();
+            for &aid in bucket {
+                let prim = &prepared[aid as usize];
+                if z_slice < prim.z_min || z_slice >= prim.z_max {
+                    continue;
+                }
+                slice_prepared_primitive(
+                    prim,
+                    z_slice,
+                    job.grid.origin_x,
+                    job.grid.origin_z,
+                    inv_px,
+                    segments,
+                );
+            }
+            let mut mask = RleMask::empty(w, h);
+            if !segments.is_empty() {
+                rasterize_segments_nonzero_spans(segments, w as usize, h as usize, |row, spans| {
+                    let row_runs = &mut mask.rows[row];
+                    row_runs.reserve(spans.len());
+                    for &(start, end) in spans {
+                        row_runs.push(RleRun {
+                            start: start as i32,
+                            length: (end - start + 1) as i32,
+                        });
+                    }
+                });
+            }
+            (l, mask)
+        })
+        .collect();
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1200,6 +1527,34 @@ mod tests {
             .expect("direct succeeds");
         assert!(actual.iter().any(|m| !m.is_blank()));
         assert_eq!(actual, expected);
+
+        let target_layers: Vec<usize> = (0..actual.len())
+            .filter(|&l| !actual[l].is_blank())
+            .step_by(7)
+            .collect();
+        let by_layer =
+            rasterize_support_primitives_for_layers(&bytes, &job, -1.0, &target_layers)
+                .expect("layers succeeds");
+        for (l, mask) in &by_layer {
+            assert_eq!(mask, &actual[*l], "layer {l} mismatch");
+        }
+
+        let rois: Vec<(usize, Vec<[f64; 4]>)> = target_layers
+            .iter()
+            .map(|&l| (l, vec![[-5.0, 5.0, -5.0, 5.0]]))
+            .collect();
+        let by_roi = rasterize_support_primitives_for_layer_rois(&bytes, &job, -1.0, &rois)
+            .expect("roi succeeds");
+        for (l, sparse) in &by_roi {
+            let expected_sparse: SparseLayerMask = actual[*l]
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.is_empty())
+                .map(|(y, r)| (y as i32, r.clone()))
+                .collect();
+            assert_eq!(sparse, &expected_sparse, "sparse roi layer {l} mismatch");
+        }
     }
 
     #[test]

@@ -74,7 +74,7 @@ import {
 } from './poseStability';
 import { getRaftSettingsForModel } from '../Rafts/Crenelated/RaftState';
 import { perfEndFrame, perfMark, perfMeasure, type PerfFrame } from '../PlacementLogic/Pathfinding/pathfindingPerf';
-import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { COLUMN_MAP_CELL_MM, columnClearanceMm, getRouterStats, resetRouterStats } from '../PlacementLogicV3/SmartPlacementV3';
 import {
     MAX_GAP_FILL_PASSES,
@@ -201,7 +201,7 @@ import { getCachedRepresentativeLayers } from './frameStressState';
 import { createCavityTester, crossesCavityBoundary, type CavityTester } from '../interiorSupportGeometry';
 import { closestSurfaceNormal } from './closestSurfaceNormal';
 import { computeForestDiameterProfile, memberDiameterOf } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
-import { buildBranchData, resolveBranchConePlacement, type BranchConePlacementResult } from '../SupportTypes/Branch/branchBuilder';
+import { buildBranchData, prefetchBranchConePlacements, resolveBranchConePlacement, type BranchConePlacementResult } from '../SupportTypes/Branch/branchBuilder';
 import type { BranchBuildInput, BranchBuildResult } from '../SupportTypes/Branch/branchBuilder';
 import type { SupportSettings } from '../Settings/types';
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
@@ -645,17 +645,45 @@ function bvhGeometryOf(mesh: THREE.Mesh): THREE.BufferGeometry {
 
 const surfaceNormalResolveCache = new WeakMap<THREE.Mesh, Map<string, ReturnType<typeof resolveSurfaceNormalUncached>>>();
 
+function synthesisOptionsCacheKey(opts?: PlacementNormalSynthesisOptions): string {
+    if (!opts) return '';
+    const pn = opts.prevNormal;
+    const pp = opts.prevPoint;
+    return [
+        opts.mode,
+        opts.contactRadiusMm,
+        pn ? `${pn.x},${pn.y},${pn.z}` : '',
+        pp ? `${pp.x},${pp.y},${pp.z}` : '',
+        opts.isDiskHudDrag ? 1 : 0,
+        opts.maxDragStepDeg ?? '',
+        opts.sampleRadiusScale ?? '',
+        opts.flatThresholdDeg ?? '',
+        opts.creaseThresholdDeg ?? '',
+        opts.deadbandScale ?? '',
+    ].join('|');
+}
+
+type ResolvedSurfaceNormal = {
+    point: { x: number; y: number; z: number };
+    normal: { x: number; y: number; z: number };
+    rawNormal?: { x: number; y: number; z: number };
+    synthesisRegime?: PlacementNormalRegime;
+    hit: boolean;
+    capAnchor?: LeafCapAnchor;
+    faceIndex?: number;
+};
+
 function resolveSurfaceNormal(
     tipPos: CandidatePoint['tipPos'],
     mesh: THREE.Mesh | undefined,
     synthesisOptions?: PlacementNormalSynthesisOptions,
     capOptions?: { extractCap?: boolean; leafRimSlackDeg?: number; anchorAtRadiusZero?: boolean },
-): ReturnType<typeof resolveSurfaceNormalUncached> {
+): ResolvedSurfaceNormal {
     if (!mesh) return resolveSurfaceNormalUncached(tipPos, mesh, synthesisOptions, capOptions);
     const key = [
         meshGeometryPoseKey(mesh),
         tipPos.x, tipPos.y, tipPos.z,
-        synthesisOptions ? JSON.stringify(synthesisOptions) : '',
+        synthesisOptionsCacheKey(synthesisOptions),
         capOptions?.extractCap ? 1 : 0,
         capOptions?.leafRimSlackDeg ?? '',
         capOptions?.anchorAtRadiusZero ? 1 : 0,
@@ -664,7 +692,7 @@ function resolveSurfaceNormal(
     const cached = bucket?.get(key);
     if (cached) return cached;
     const result = resolveSurfaceNormalUncached(tipPos, mesh, synthesisOptions, capOptions);
-    if (!bucket || bucket.size >= 4096) {
+    if (!bucket || bucket.size >= 16384) {
         bucket = new Map();
         surfaceNormalResolveCache.set(mesh, bucket);
     }
@@ -677,7 +705,7 @@ function resolveSurfaceNormalUncached(
     mesh: THREE.Mesh | undefined,
     synthesisOptions?: PlacementNormalSynthesisOptions,
     capOptions?: { extractCap?: boolean; leafRimSlackDeg?: number; anchorAtRadiusZero?: boolean },
-): { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; rawNormal?: { x: number; y: number; z: number }; synthesisRegime?: PlacementNormalRegime; hit: boolean; capAnchor?: LeafCapAnchor; faceIndex?: number } {
+): ResolvedSurfaceNormal {
     if (!mesh) {
         return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
     }
@@ -1097,7 +1125,36 @@ const _leafRaycaster = new THREE.Raycaster();
 (_leafRaycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
 const _leafRayDir = new THREE.Vector3();
 const _leafRayOrigin = new THREE.Vector3();
+const _leafRayEnd = new THREE.Vector3();
+const _leafLocalRay = new THREE.Ray();
+const _leafInvMatrixCache = new WeakMap<
+    THREE.Mesh,
+    { elements: Float64Array; invMatrix: THREE.Matrix4 }
+>();
 const LEAF_CONE_RAY_OFFSETS = [0, 0.25, -0.25] as const;
+
+function getCachedLeafInvMatrix(mesh: THREE.Mesh): THREE.Matrix4 {
+    mesh.updateMatrixWorld();
+    const mw = mesh.matrixWorld.elements;
+    const cached = _leafInvMatrixCache.get(mesh);
+    if (cached) {
+        let same = true;
+        for (let i = 0; i < 16; i += 1) {
+            if (cached.elements[i] !== mw[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return cached.invMatrix;
+        cached.elements.set(mw);
+        cached.invMatrix.copy(mesh.matrixWorld).invert();
+        return cached.invMatrix;
+    }
+    const elements = Float64Array.from(mw);
+    const invMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+    _leafInvMatrixCache.set(mesh, { elements, invMatrix });
+    return invMatrix;
+}
 
 /** Check whether a leaf cone from `knotPos` to `cone` intersects the model.
  *  A built cone (one carrying its profile) is checked as its exact frustum,
@@ -1127,24 +1184,77 @@ function contactConeCollides(
     const dy = cone.pos.y - knotPos.y;
     const dz = cone.pos.z - knotPos.z;
     const totalDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (totalDist < 0.01) return false;
-    const dir = _leafRayDir.set(dx / totalDist, dy / totalDist, dz / totalDist);
+    const maxHitDist = totalDist - 0.5;
+    if (totalDist < 0.01 || maxHitDist <= 0) return false;
+    const invTotal = 1 / totalDist;
+    const dirX = dx * invTotal;
+    const dirY = dy * invTotal;
+    const dirZ = dz * invTotal;
+
+    // Exact 1-Lipschitz sphere-trace against the native SDF grid: if the whole
+    // [0, maxHitDist] span stays farther than 0.25mm from every triangle, none
+    // of the 3 offset rays can hit before `totalDist - 0.5`.
+    if (hasWarmSDFCache(mesh)) {
+        const sdf = getOrCreateSDFCache(mesh);
+        sdf.refreshMatrix();
+        if (sdf.hasNativeDistanceGrid()) {
+            const clearance = 0.25 + 1e-4;
+            let t = 0;
+            let steps = 0;
+            while (steps < 32) {
+                const lb = sdf.nativeUnsignedDistanceLowerBound(
+                    knotPos.x + dirX * t,
+                    knotPos.y + dirY * t,
+                    knotPos.z + dirZ * t,
+                );
+                if (!(lb > clearance)) break;
+                const step = lb - clearance;
+                if (t + step >= maxHitDist) return false;
+                t += step;
+                steps += 1;
+            }
+        }
+    }
+
+    const dir = _leafRayDir.set(dirX, dirY, dirZ);
 
     // Cast two offset rays to account for cone thickness (~0.25mm).
     const n = cone.surfaceNormal ?? cone.normal;
-    const perpX = dir.y * n.z - dir.z * n.y;
-    const perpY = dir.z * n.x - dir.x * n.z;
-    const perpZ = dir.x * n.y - dir.y * n.x;
+    const perpX = dirY * n.z - dirZ * n.y;
+    const perpY = dirZ * n.x - dirX * n.z;
+    const perpZ = dirX * n.y - dirY * n.x;
     const perpLen = Math.sqrt(perpX * perpX + perpY * perpY + perpZ * perpZ);
     const offsetCount = perpLen > 0.001 ? LEAF_CONE_RAY_OFFSETS.length : 1;
+    const bvh = (mesh.geometry as THREE.BufferGeometry & {
+        boundsTree?: { raycastFirst?: (ray: THREE.Ray, side: THREE.Side) => { distance: number } | null };
+    }).boundsTree;
+    const canUseDirectBvh = Boolean(bvh?.raycastFirst && !Array.isArray(mesh.material));
+    const invMatrix = canUseDirectBvh ? getCachedLeafInvMatrix(mesh) : null;
+    const raySide: THREE.Side = canUseDirectBvh
+        ? ((mesh.material as THREE.Material | undefined)?.side ?? THREE.FrontSide)
+        : THREE.FrontSide;
     for (let oi = 0; oi < offsetCount; oi++) {
         const off = LEAF_CONE_RAY_OFFSETS[oi];
-        const sx = knotPos.x + (perpX / perpLen) * off;
-        const sy = knotPos.y + (perpY / perpLen) * off;
-        const sz = knotPos.z + (perpZ / perpLen) * off;
+        const sx = perpLen > 0.001 ? knotPos.x + (perpX / perpLen) * off : knotPos.x;
+        const sy = perpLen > 0.001 ? knotPos.y + (perpY / perpLen) * off : knotPos.y;
+        const sz = perpLen > 0.001 ? knotPos.z + (perpZ / perpLen) * off : knotPos.z;
+        if (canUseDirectBvh && invMatrix && bvh?.raycastFirst) {
+            _leafRayOrigin.set(sx, sy, sz);
+            _leafRayEnd.set(sx + dirX * maxHitDist, sy + dirY * maxHitDist, sz + dirZ * maxHitDist);
+            _leafLocalRay.origin.copy(_leafRayOrigin).applyMatrix4(invMatrix);
+            _leafRayEnd.applyMatrix4(invMatrix);
+            _leafLocalRay.direction.subVectors(_leafRayEnd, _leafLocalRay.origin);
+            const localLen = _leafLocalRay.direction.length();
+            if (localLen > 1e-12) {
+                _leafLocalRay.direction.divideScalar(localLen);
+                const hit = bvh.raycastFirst(_leafLocalRay, raySide);
+                if (hit !== null && hit.distance >= 0 && hit.distance < localLen) return true;
+            }
+            continue;
+        }
         _leafRaycaster.set(_leafRayOrigin.set(sx, sy, sz), dir);
         const hits = _leafRaycaster.intersectObject(mesh, false);
-        if (hits.length > 0 && hits[0].distance < totalDist - 0.5) return true;
+        if (hits.length > 0 && hits[0].distance < maxHitDist) return true;
     }
     return false;
 }
@@ -2285,6 +2395,182 @@ interface HostedBranchCacheContext {
     coneByBodyDia: Map<number, BranchConePlacementResult>;
     hexByShaftDia: Map<number, string>;
     tipBlocked?: boolean;
+    /** Set when `bandShaftMm >= settings.tip.bodyDiameterMm` and that cone is blocked:
+     *  every larger host shaft clamps to the same body diameter and also fails. */
+    allBranchesBlocked?: boolean;
+}
+
+function prefetchBranchConesForTips(
+    mesh: THREE.Mesh | undefined,
+    autoSettings: Partial<AutoSupportSettings>,
+    items: ReadonlyArray<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number; preResolvedTip?: boolean }>,
+    options?: { resolveForFan?: boolean },
+): void {
+    if (!mesh || items.length < 4) return;
+    const band = activeSizingBand(autoSettings);
+    const settings = getSettings();
+    const resolveForFan = options?.resolveForFan === true;
+    const effective = resolveForFan
+        ? resolveEffectiveAutoNormalSynthesis(autoSettings ?? settings.autoSupport, {
+            enabled: settings.devToolsEnabled,
+            leafRimSlackDeg: settings.devTools?.leafRimSlackDeg,
+        })
+        : null;
+    const fanSynthesisOpts = effective
+        ? buildPlacementNormalSynthesisOptions(effective.mode, band.tipContactDiameterMm)
+        : undefined;
+    const extraBodyDia = settings.tip.bodyDiameterMm > band.shaftDiameterMm + 1e-6
+        ? settings.tip.bodyDiameterMm
+        : null;
+    const queries: Array<{
+        tipPos: Vec3;
+        tipNormal: Vec3;
+        shaftDiameterMm: number;
+        tipContactDiameterMm: number;
+        tipLengthMm: number;
+        tipPenetrationMm: number;
+        manual: false;
+    }> = [];
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        let tipPos = item.tipPos;
+        let tipNormal = item.tipNormal;
+        if (resolveForFan && effective) {
+            const skipRaycast = Boolean(item.preResolvedTip && Math.abs(item.tipNormal.z) < 0.25);
+            if (!skipRaycast) {
+                const resolved = resolveSurfaceNormal(
+                    item.tipPos,
+                    mesh,
+                    fanSynthesisOpts,
+                    {
+                        extractCap: effective.leafCapOrbit,
+                        leafRimSlackDeg: effective.leafRimSlackDeg,
+                        ...(item.preResolvedTip ? { anchorAtRadiusZero: true } : {}),
+                    },
+                );
+                if (!item.preResolvedTip || (resolved.hit && Math.abs(resolved.point.z - item.tipPos.z) <= 0.35)) {
+                    tipPos = resolved.point;
+                    tipNormal = resolved.hit ? resolved.normal : item.tipNormal;
+                }
+            }
+        }
+        const cappedTip = item.tipDiameterMm !== undefined
+            ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, item.tipDiameterMm)
+            : band.tipContactDiameterMm;
+        queries.push({
+            tipPos,
+            tipNormal,
+            shaftDiameterMm: band.shaftDiameterMm,
+            tipContactDiameterMm: cappedTip,
+            tipLengthMm: band.tipLengthMm,
+            tipPenetrationMm: band.tipPenetrationMm,
+            manual: false,
+        });
+        if (extraBodyDia !== null) {
+            queries.push({
+                tipPos,
+                tipNormal,
+                shaftDiameterMm: extraBodyDia,
+                tipContactDiameterMm: cappedTip,
+                tipLengthMm: band.tipLengthMm,
+                tipPenetrationMm: band.tipPenetrationMm,
+                manual: false,
+            });
+        }
+    }
+    prefetchBranchConePlacements({ mesh, settings, queries });
+}
+
+/**
+ * Predict the tip a candidate going through `placeOneCandidate` will hand to
+ * `fanLeafToHost`: the candidate is normal-resolved first, possibly anchored,
+ * then the fan resolves that placed tip once more before looking up its branch
+ * cone. Prefetching that exact point lands the cache entry the fan reads.
+ */
+function predictionFanTipsForCandidates(
+    candidates: ReadonlyArray<CandidatePoint>,
+    mesh: THREE.Mesh,
+    autoSettings: Partial<AutoSupportSettings>,
+    synthesisOptions: PlacementNormalSynthesisOptions | undefined,
+    preResolvedCandidates?: WeakSet<CandidatePoint>,
+): Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> {
+    const supportSettings = getSettings();
+    const effective = resolveEffectiveAutoNormalSynthesis(autoSettings, {
+        enabled: supportSettings.devToolsEnabled,
+        leafRimSlackDeg: supportSettings.devTools?.leafRimSlackDeg,
+    });
+    const band = activeSizingBand(autoSettings);
+    const fanSynthesisOpts = buildPlacementNormalSynthesisOptions(
+        effective.mode,
+        band.tipContactDiameterMm,
+    );
+    const sdf = getOrCreateSDFCache(mesh);
+    const out: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> = [];
+    for (const candidate of candidates) {
+        if (candidate.interior) continue;
+        const preResolved = Boolean(preResolvedCandidates?.has(candidate));
+        const resolved = preResolved
+            ? { point: candidate.tipPos, normal: candidate.tipNormal, hit: true }
+            : resolveSurfaceNormal(
+                candidate.tipPos,
+                mesh,
+                synthesisOptions,
+                (candidate.source === 'minima' || candidate.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
+            );
+        const keepDiscreteAnchor = !preResolved
+            && candidate.source !== 'overhang'
+            && !candidate.gridPoint
+            && resolved.hit
+            && (
+                Math.hypot(resolved.point.x - candidate.tipPos.x, resolved.point.y - candidate.tipPos.y) > 0.22
+                || Math.abs(resolved.point.z - candidate.tipPos.z) > 0.10
+            );
+        const tipPos = keepDiscreteAnchor ? candidate.tipPos : resolved.point;
+        const tipNormal = resolved.normal;
+        let tipDiameterMm = candidate.tipDiameterMm;
+        if (
+            !preResolved
+            && resolved.hit
+            && (
+                Math.hypot(tipPos.x - candidate.tipPos.x, tipPos.y - candidate.tipPos.y) > 0.01
+                || Math.abs(tipPos.z - candidate.tipPos.z) > 0.01
+            )
+        ) {
+            const capped = { ...candidate, tipPos, tipNormal };
+            applyContactTipCap(capped, sdf, autoSettings.tipContactMarginScale, autoSettings);
+            if (capped.tipDiameterMm !== undefined
+                && (tipDiameterMm === undefined || capped.tipDiameterMm < tipDiameterMm)) {
+                tipDiameterMm = capped.tipDiameterMm;
+            }
+        }
+        const fanResolved = resolveSurfaceNormal(
+            tipPos,
+            mesh,
+            fanSynthesisOpts,
+            {
+                extractCap: effective.leafCapOrbit,
+                leafRimSlackDeg: effective.leafRimSlackDeg,
+            },
+        );
+        const diameterPart = tipDiameterMm !== undefined ? { tipDiameterMm } : {};
+        // Merge-branch paths build at the placed tip; island fans resolve once
+        // more before building. Seed both keys in the same batch.
+        out.push({ tipPos, tipNormal, ...diameterPart });
+        out.push({ tipPos: fanResolved.point, tipNormal: fanResolved.normal, ...diameterPart });
+    }
+    return out;
+}
+
+function prefetchPlacementCandidateCones(
+    mesh: THREE.Mesh | undefined,
+    autoSettings: Partial<AutoSupportSettings>,
+    candidates: ReadonlyArray<CandidatePoint>,
+    synthesisOptions: PlacementNormalSynthesisOptions | undefined,
+    preResolvedCandidates?: WeakSet<CandidatePoint>,
+): void {
+    if (!mesh || candidates.length < 4) return;
+    const items = predictionFanTipsForCandidates(candidates, mesh, autoSettings, synthesisOptions, preResolvedCandidates);
+    if (items.length > 0) prefetchBranchConesForTips(mesh, autoSettings, items);
 }
 
 type HostedBranchPrecheck = (candidate: {
@@ -2317,9 +2603,8 @@ function buildHostedBranch(
         ?? AUTO_SUPPORT_CONSTRAINTS.memberHostShaftRatio.defaultValue;
     const flooredShaftMm = memberShaftDiameterMm(bandShaftMm, hostDiameterMm, hostRatio);
 
-    const resolveCachedForShaft = (shaftMm: number): {
+    const resolveCachedConeForShaft = (shaftMm: number): {
         conePlacement?: BranchConePlacementResult;
-        settingsCodeHex?: string;
         settings?: SupportSettings;
     } => {
         if (!cache) return {};
@@ -2348,9 +2633,14 @@ function buildHostedBranch(
             });
             cache.coneByBodyDia.set(effBodyDia, conePlacement);
         }
+        return { conePlacement, settings: s };
+    };
+
+    const resolveSettingsHexForShaft = (shaftMm: number): string | undefined => {
+        if (!cache) return undefined;
         let settingsCodeHex = cache.hexByShaftDia.get(shaftMm);
         if (settingsCodeHex === undefined) {
-            settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(s, {
+            settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(cache.settings, {
                 shaftDiameterMm: shaftMm,
                 tipContactDiameterMm: input.tipContactDiameterMm,
                 tipLengthMm: input.tipLengthMm,
@@ -2359,16 +2649,20 @@ function buildHostedBranch(
             }));
             cache.hexByShaftDia.set(shaftMm, settingsCodeHex);
         }
-        return { conePlacement, settingsCodeHex, settings: s };
+        return settingsCodeHex;
     };
 
     const tryBuildForShaft = (shaftMm: number): { built: BranchBuildResult | null; terminal: boolean } => {
-        const ctx = resolveCachedForShaft(shaftMm);
+        const ctx = resolveCachedConeForShaft(shaftMm);
         const conePlacement = ctx.conePlacement;
         if (conePlacement) {
             if (conePlacement.blocked || trunkContactConeRejectionKind(conePlacement.cone) !== null) {
+                const allBlocked = Boolean(cache && bandShaftMm >= cache.settings.tip.bodyDiameterMm);
+                if (allBlocked && cache) {
+                    cache.allBranchesBlocked = true;
+                }
                 onRejectReason?.('blocked');
-                return { built: null, terminal: false };
+                return { built: null, terminal: allBlocked };
             }
             const contactDia = input.tipProfile?.contactDiameterMm
                 ?? input.tipContactDiameterMm
@@ -2393,12 +2687,13 @@ function buildHostedBranch(
                 }
             }
         }
+        const settingsCodeHex = resolveSettingsHexForShaft(shaftMm);
         const built = buildBranchData({
             ...input,
             manual: false,
             shaftDiameterMm: shaftMm,
             ...(ctx.settings ? { settings: ctx.settings } : {}),
-            ...(ctx.settingsCodeHex ? { settingsCodeHex: ctx.settingsCodeHex } : {}),
+            ...(settingsCodeHex ? { settingsCodeHex } : {}),
             ...(conePlacement ? { precomputedConePlacement: conePlacement } : {}),
         });
         if (rejected(built)) {
@@ -2810,7 +3105,7 @@ function collectTimings(frame: PerfFrame | null): AutoPlaceTimings | null {
         }
         const entry = detailTotals.get(phase.label) ?? { durationMs: 0, calls: 0 };
         entry.durationMs += phase.durationMs;
-        entry.calls += 1;
+        entry.calls += phase.calls ?? 1;
         detailTotals.set(phase.label, entry);
     }
 
@@ -7374,7 +7669,10 @@ function computeCoverageAnalyticsSnapshot(
             .map((i) => i.id),
     );
     prefetchCoverageBatch(islands
-        .filter((island) => island.contactVoxels && island.contactVoxels.count > 0)
+        .filter((island) =>
+            island.contactVoxels
+            && island.contactVoxels.count > 0
+            && !(placementPolicy && isPolicyProtectedIsland(island, placementPolicy) && island.source !== 'overhang'))
         .map((island) => {
             const tipsForIsland = (island.source === 'overhang' || island.coveredByOverhangId !== undefined || island.startIsland === true)
                 ? nonSpikeTwigAnalyticsTips
@@ -7704,7 +8002,6 @@ export function fanLeafToHost(
         tipOptions?.skipSurfaceRaycast ||
         (tipOptions?.preResolvedTip && tipOptions?.preResolvedNormal && Math.abs(tipOptions.preResolvedNormal.z) < 0.25),
     );
-    type ResolvedSurfaceNormal = ReturnType<typeof resolveSurfaceNormal>;
     let cachedSurfaceNormal: ResolvedSurfaceNormal | null = null;
     const getResolvedSurfaceNormal = (): ResolvedSurfaceNormal => {
         if (!cachedSurfaceNormal) {
@@ -8011,7 +8308,11 @@ export function fanLeafToHost(
             }
         }
     }
-    const fanCollisionCache = new Map<string, boolean>();
+    // 0 = not evaluated, 1 = clear, 2 = blocked. The pool is fixed for this
+    // fan call and a pool entry's branch/leaf collision inputs are constant
+    // across the primary and fallback tiers, so slot-indexed bytes replace a
+    // formatted string key per check (54k checks on a large model).
+    const fanCollisionCache = new Uint8Array(pool.length * 2);
     const fanSettings = getSettings();
     const fanBranchCache: HostedBranchCacheContext = {
         settings: fanSettings,
@@ -8083,6 +8384,10 @@ export function fanLeafToHost(
                 lastBlockedReason = recordFailure(poolIndex, 'angle');
                 continue;
             }
+            if (isBranchAttempt && (fanBranchCache.tipBlocked || fanBranchCache.allBranchesBlocked)) {
+                lastBlockedReason = recordFailure(poolIndex, 'blocked');
+                continue;
+            }
             const leafSurfaceNormal = !isBranchAttempt && effective.leafCapOrbit && resolved.capAnchor
                 ? orbitLeafCapAnchorTowardKnot(resolved.point, sp.pos, resolved.capAnchor)
                 : resolved.normal;
@@ -8103,12 +8408,10 @@ export function fanLeafToHost(
                 // Tip target, resolved normal and mesh are fixed for this fan
                 // call, and the leaf normal is derived from sp.pos alone, so
                 // the host point and test kind are the full collision input.
-                const collisionKey = isBranchAttempt
-                    ? `s${sp.pos.x},${sp.pos.y},${sp.pos.z}`
-                    : `c${sp.pos.x},${sp.pos.y},${sp.pos.z}`;
-                let blocked = fanCollisionCache.get(collisionKey);
-                if (blocked === undefined) {
-                    blocked = isBranchAttempt
+                const collisionSlot = poolIndex * 2 + (isBranchAttempt ? 0 : 1);
+                let blockedState = fanCollisionCache[collisionSlot];
+                if (blockedState === 0) {
+                    const blocked = isBranchAttempt
                         ? isShaftBlocked(sp.pos, shortOfTip, 0.2, mesh)
                         : contactConeCollides(
                             sp.pos,
@@ -8119,8 +8422,10 @@ export function fanLeafToHost(
                             },
                             mesh,
                         );
-                    fanCollisionCache.set(collisionKey, blocked);
+                    blockedState = blocked ? 2 : 1;
+                    fanCollisionCache[collisionSlot] = blockedState;
                 }
+                const blocked = blockedState === 2;
                 perfMeasure('fan:tip-collision', 'fan:tip-collision');
                 if (blocked) {
                     lastBlockedReason = recordFailure(poolIndex, 'blocked');
@@ -8695,7 +9000,28 @@ export function mergeNearbyTrunkRoots(
         return count;
     };
     const spansByTrunkId = new Map<string, Array<{ start: { x: number; y: number; z: number }; end: { x: number; y: number; z: number } }>>();
-    for (const t of current) spansByTrunkId.set(t.id, trunkSpans(t));
+    const boundsByTrunkId = new Map<string, { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }>();
+    const maxShaftDiameterById = new Map<string, number>();
+    for (const t of current) {
+        const spans = trunkSpans(t);
+        spansByTrunkId.set(t.id, spans);
+        maxShaftDiameterById.set(t.id, maxShaftDiameterOf(t));
+        if (spans.length > 0) {
+            let minX = Infinity, minY = Infinity, minZ = Infinity;
+            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            for (const span of spans) {
+                for (const p of [span.start, span.end]) {
+                    if (p.x < minX) minX = p.x;
+                    if (p.x > maxX) maxX = p.x;
+                    if (p.y < minY) minY = p.y;
+                    if (p.y > maxY) maxY = p.y;
+                    if (p.z < minZ) minZ = p.z;
+                    if (p.z > maxZ) maxZ = p.z;
+                }
+            }
+            boundsByTrunkId.set(t.id, { minX, minY, minZ, maxX, maxY, maxZ });
+        }
+    }
 
     for (let i = 0; i < current.length; i++) {
         const a = current[i];
@@ -8727,6 +9053,26 @@ export function mergeNearbyTrunkRoots(
             const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
             let minDist = rootDist;
             if (rootDist > maxRootDistanceMm || distinctWorldLatticePair) {
+                // The centerline floor assumed thin placement shafts; two
+                // post-placement shafts of ~1.7 mm overlap at 1.6 mm and
+                // 'almost touch' well past it. Add both radii plus a small
+                // surface clearance so a fat near-touching pair is a candidate.
+                const radiusA = (maxShaftDiameterById.get(a.id) ?? 0) / 2;
+                const radiusB = (maxShaftDiameterById.get(b.id) ?? 0) / 2;
+                const physicalOverlapMm = radiusA + radiusB + 0.15;
+                const shaftLimitMm = Math.max(
+                    maxShaftDistanceMm,
+                    radiusA + radiusB + MID_SHAFT_MERGE_CLEARANCE_MM,
+                );
+                const pairLimitMm = distinctWorldLatticePair ? physicalOverlapMm : shaftLimitMm;
+                const boxA = boundsByTrunkId.get(a.id);
+                const boxB = boundsByTrunkId.get(b.id);
+                if (boxA && boxB) {
+                    const dx = Math.max(0, boxA.minX - boxB.maxX, boxB.minX - boxA.maxX);
+                    const dy = Math.max(0, boxA.minY - boxB.maxY, boxB.minY - boxA.maxY);
+                    const dz = Math.max(0, boxA.minZ - boxB.maxZ, boxB.minZ - boxA.maxZ);
+                    if (dx * dx + dy * dy + dz * dz > pairLimitMm * pairLimitMm) continue;
+                }
                 const spansB = spansByTrunkId.get(b.id) ?? [];
                 let bestShaftSq = Infinity;
                 for (const sa of spansA) {
@@ -8735,22 +9081,9 @@ export function mergeNearbyTrunkRoots(
                         if (d2 < bestShaftSq) bestShaftSq = d2;
                     }
                 }
-                // The centerline floor assumed thin placement shafts; two
-                // post-placement shafts of ~1.7 mm overlap at 1.6 mm and
-                // 'almost touch' well past it. Add both radii plus a small
-                // surface clearance so a fat near-touching pair is a candidate.
-                const radiusA = maxShaftDiameterOf(a) / 2;
-                const radiusB = maxShaftDiameterOf(b) / 2;
                 if (distinctWorldLatticePair) {
-                    const physicalOverlapMm = radiusA + radiusB + 0.15;
                     if (bestShaftSq > physicalOverlapMm * physicalOverlapMm) continue;
-                } else {
-                    const shaftLimitMm = Math.max(
-                        maxShaftDistanceMm,
-                        radiusA + radiusB + MID_SHAFT_MERGE_CLEARANCE_MM,
-                    );
-                    if (bestShaftSq > shaftLimitMm * shaftLimitMm) continue;
-                }
+                } else if (bestShaftSq > shaftLimitMm * shaftLimitMm) continue;
                 minDist = Math.sqrt(bestShaftSq);
             }
             // Prefer standing world-lattice columns over off-lattice fallback trunks,
@@ -8785,63 +9118,208 @@ export function mergeNearbyTrunkRoots(
         || y.survivorTipZ - x.survivorTipZ
         || x.survivorId.localeCompare(y.survivorId));
 
+    // Pre-index knots and hosted members per draft version so rejected merge
+    // pairs (typically 80%+) avoid rescanning every knot/leaf/branch in draft.
+    type RootMergeGraphIndex = {
+        knotsByShaft: Map<string, string[]>;
+        membersByKnot: Map<string, Array<{
+            id: string;
+            typeId: SupportTypeId;
+            origin?: SupportOrigin;
+            segments?: Segment[];
+            tip?: { x: number; y: number; z: number };
+            tipDiameterMm?: number;
+        }>>;
+        bracedKnotIds: Set<string>;
+        kickstandKnotIds: Set<string>;
+        kickstandShaftIds: Set<string>;
+        kickstandRootIds: Set<string>;
+    };
+    const buildRootMergeIndex = (state: SupportState): RootMergeGraphIndex => {
+        const knotsByShaft = new Map<string, string[]>();
+        for (const knot of Object.values(state.knots)) {
+            const list = knotsByShaft.get(knot.parentShaftId);
+            if (list) list.push(knot.id);
+            else knotsByShaft.set(knot.parentShaftId, [knot.id]);
+        }
+        const membersByKnot = new Map<string, Array<{
+            id: string;
+            typeId: SupportTypeId;
+            origin?: SupportOrigin;
+            segments?: Segment[];
+            tip?: { x: number; y: number; z: number };
+            tipDiameterMm?: number;
+        }>>();
+        for (const memberType of SHAFT_HOSTED_MEMBER_TYPES) {
+            const collection = state[memberType.collectionKey] as unknown as
+                | Record<string, { id: string; modelId?: string; origin?: SupportOrigin; segments?: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { maxContactDiameterMm?: number } } }>
+                | undefined;
+            for (const member of Object.values(collection ?? {})) {
+                if (member.modelId !== modelId) continue;
+                const knotId = (member as unknown as Record<string, string | undefined>)[memberType.knotField];
+                if (!knotId) continue;
+                const entry = {
+                    id: member.id,
+                    typeId: memberType.typeId as SupportTypeId,
+                    origin: member.origin,
+                    segments: member.segments,
+                    tip: member.contactCone?.pos,
+                    tipDiameterMm: member.contactCone?.profile?.maxContactDiameterMm,
+                };
+                const list = membersByKnot.get(knotId);
+                if (list) list.push(entry);
+                else membersByKnot.set(knotId, [entry]);
+            }
+        }
+        const bracedKnotIds = new Set<string>();
+        for (const brace of Object.values(state.braces ?? {})) {
+            if (brace.modelId === undefined || brace.modelId === modelId) {
+                bracedKnotIds.add(brace.startKnotId);
+                bracedKnotIds.add(brace.endKnotId);
+            }
+        }
+        const kickstandKnotIds = new Set<string>();
+        const kickstandShaftIds = new Set<string>();
+        const kickstandRootIds = new Set<string>();
+        for (const ks of Object.values(state.kickstands ?? {})) {
+            if (ks.modelId === undefined || ks.modelId === modelId) {
+                if (ks.hostKnotId) kickstandKnotIds.add(ks.hostKnotId);
+                if (ks.hostSegmentId) kickstandShaftIds.add(ks.hostSegmentId);
+                if (ks.rootId) kickstandRootIds.add(ks.rootId);
+            }
+        }
+        return { knotsByShaft, membersByKnot, bracedKnotIds, kickstandKnotIds, kickstandShaftIds, kickstandRootIds };
+    };
+    let mergeIndex: RootMergeGraphIndex | null = pairs.length > 0 ? buildRootMergeIndex(draft) : null;
+    let mergeIndexVersion = draftVersion(draft);
+    const preExistingKnotIds = new Set<string>(Object.keys(draft.knots));
+
+    if (options.mesh && pairs.length >= 2) {
+        const seenVictimIds = new Set<string>();
+        const prefetchTips: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> = [];
+        const prefetchIndex = mergeIndex ?? buildRootMergeIndex(draft);
+        const pushConeTip = (cone: { pos: Vec3; surfaceNormal?: Vec3; normal?: Vec3; profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number } } | undefined): void => {
+            if (!cone?.pos) return;
+            prefetchTips.push({
+                tipPos: cone.pos,
+                tipNormal: cone.surfaceNormal ?? cone.normal ?? { x: 0, y: 0, z: -1 },
+                tipDiameterMm: cone.profile?.maxContactDiameterMm ?? cone.profile?.contactDiameterMm,
+            });
+        };
+        for (const pair of pairs) {
+            if (seenVictimIds.has(pair.victimId)) continue;
+            seenVictimIds.add(pair.victimId);
+            const victim = draft.trunks[pair.victimId];
+            if (!victim) continue;
+            pushConeTip(victim.contactCone);
+            // Owned hosted members are fanned in the merge loop too; prefetch
+            // their cones alongside the victim's own tip.
+            const seenShafts = new Set<string>([victim.id, ...victim.segments.map((segment) => segment.id)]);
+            const pendingShafts = [...seenShafts];
+            const seenKnots = new Set<string>();
+            const seenMembers = new Set<string>();
+            for (let cursor = 0; cursor < pendingShafts.length; cursor++) {
+                const knotIds = prefetchIndex.knotsByShaft.get(pendingShafts[cursor]);
+                if (!knotIds) continue;
+                for (const kid of knotIds) {
+                    if (seenKnots.has(kid)) continue;
+                    seenKnots.add(kid);
+                    const hosted = prefetchIndex.membersByKnot.get(kid);
+                    if (!hosted) continue;
+                    for (const member of hosted) {
+                        if (seenMembers.has(member.id)) continue;
+                        seenMembers.add(member.id);
+                        if (member.tip) {
+                            prefetchTips.push({
+                                tipPos: member.tip,
+                                tipNormal: { x: 0, y: 0, z: -1 },
+                                tipDiameterMm: member.tipDiameterMm,
+                            });
+                        }
+                        if (member.typeId === 'branch') {
+                            for (const shaftId of [member.id, ...(member.segments ?? []).map((segment) => segment.id)]) {
+                                if (!seenShafts.has(shaftId)) {
+                                    seenShafts.add(shaftId);
+                                    pendingShafts.push(shaftId);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        prefetchBranchConesForTips(options.mesh, options.autoSettings ?? {}, prefetchTips, { resolveForFan: true });
+    }
+
     for (const pair of pairs) {
         if (consumed.has(pair.survivorId) || consumed.has(pair.victimId)) continue;
         const survivor = draft.trunks[pair.survivorId];
         const victim = draft.trunks[pair.victimId];
         if (!survivor || !victim) continue;
+        if (!mergeIndex || mergeIndexVersion !== draftVersion(draft)) {
+            mergeIndex = buildRootMergeIndex(draft);
+            mergeIndexVersion = draftVersion(draft);
+        }
 
         const victimSegmentIds = new Set(victim.segments.map((segment) => segment.id));
         victimSegmentIds.add(victim.id);
+        const pendingShafts: string[] = [...victimSegmentIds];
         const victimKnotIds = new Set<string>();
         const ownedMemberSet = new Set<string>();
         const ownedMembers: Array<{ id: string; typeId: SupportTypeId }> = [];
         const contacts: Array<{ tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number }> = [];
 
-        // Propagate to fixpoint so 2-level child leaves hosted on a victim's branch
-        // segments are also collected and never left as orphaned members.
-        let expanded = true;
-        while (expanded) {
-            expanded = false;
-            for (const knot of Object.values(draft.knots)) {
-                if (victimSegmentIds.has(knot.parentShaftId) && !victimKnotIds.has(knot.id)) {
-                    victimKnotIds.add(knot.id);
-                    expanded = true;
-                }
-            }
-            for (const memberType of SHAFT_HOSTED_MEMBER_TYPES) {
-                const collection = draft[memberType.collectionKey] as unknown as
-                    | Record<string, { id: string; modelId?: string; origin?: SupportOrigin; segments?: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { maxContactDiameterMm?: number } } }>
-                    | undefined;
-                for (const member of Object.values(collection ?? {})) {
-                    if (member.modelId !== modelId || ownedMemberSet.has(member.id)) continue;
-                    const knotId = (member as unknown as Record<string, string | undefined>)[memberType.knotField];
-                    if (!knotId || !victimKnotIds.has(knotId)) continue;
+        // Propagate to fixpoint via indexed shaft→knot→member edges.
+        let shaftCursor = 0;
+        while (shaftCursor < pendingShafts.length) {
+            const shaftId = pendingShafts[shaftCursor++];
+            const knotIds = mergeIndex.knotsByShaft.get(shaftId);
+            if (!knotIds) continue;
+            for (const kid of knotIds) {
+                if (victimKnotIds.has(kid)) continue;
+                victimKnotIds.add(kid);
+                const hosted = mergeIndex.membersByKnot.get(kid);
+                if (!hosted) continue;
+                for (const member of hosted) {
+                    if (ownedMemberSet.has(member.id)) continue;
                     ownedMemberSet.add(member.id);
-                    ownedMembers.push({ id: member.id, typeId: memberType.typeId as SupportTypeId });
-                    const tip = member.contactCone?.pos;
-                    if (tip) {
-                        contacts.push({ tip, origin: member.origin, tipDiameterMm: member.contactCone?.profile?.maxContactDiameterMm });
+                    ownedMembers.push({ id: member.id, typeId: member.typeId });
+                    if (member.tip) {
+                        contacts.push({ tip: member.tip, origin: member.origin, tipDiameterMm: member.tipDiameterMm });
                     }
-                    if (memberType.typeId === 'branch') {
-                        victimSegmentIds.add(member.id);
-                        for (const seg of member.segments ?? []) {
-                            victimSegmentIds.add(seg.id);
+                    if (member.typeId === 'branch') {
+                        if (!victimSegmentIds.has(member.id)) {
+                            victimSegmentIds.add(member.id);
+                            pendingShafts.push(member.id);
                         }
-                        expanded = true;
+                        for (const seg of member.segments ?? []) {
+                            if (!victimSegmentIds.has(seg.id)) {
+                                victimSegmentIds.add(seg.id);
+                                pendingShafts.push(seg.id);
+                            }
+                        }
                     }
                 }
             }
         }
         const victimKnots = Array.from(victimKnotIds, (kid) => draft.knots[kid]).filter((k): k is NonNullable<typeof k> => Boolean(k));
-        const hasHostedDependency = Object.values(draft.braces ?? {}).some((brace) =>
-            (brace.modelId === undefined || brace.modelId === modelId)
-            && (victimKnotIds.has(brace.startKnotId) || victimKnotIds.has(brace.endKnotId)))
-            || Object.values(draft.kickstands ?? {}).some((kickstand) =>
-                (kickstand.modelId === undefined || kickstand.modelId === modelId)
-                && (victimKnotIds.has(kickstand.hostKnotId)
-                    || victimSegmentIds.has(kickstand.hostSegmentId)
-                    || kickstand.rootId === victim.rootId));
+        let hasHostedDependency = Boolean(victim.rootId && mergeIndex.kickstandRootIds.has(victim.rootId));
+        if (!hasHostedDependency) {
+            for (const kid of victimKnotIds) {
+                if (mergeIndex.bracedKnotIds.has(kid) || mergeIndex.kickstandKnotIds.has(kid)) {
+                    hasHostedDependency = true;
+                    break;
+                }
+            }
+        }
+        if (!hasHostedDependency) {
+            for (const sid of victimSegmentIds) {
+                if (mergeIndex.kickstandShaftIds.has(sid)) {
+                    hasHostedDependency = true;
+                    break;
+                }
+            }
+        }
         if (hasHostedDependency) {
             refusals.hostedDependency = (refusals.hostedDependency ?? 0) + 1;
             continue;
@@ -8882,7 +9360,6 @@ export function mergeNearbyTrunkRoots(
                 for (const s of draft.branches?.[m.id]?.segments ?? []) excluded.add(s.id);
             }
         }
-        const preExistingKnotIds = new Set(Object.keys(draft.knots));
         const leafMergeRadiusMm = Math.min(options.fanRadiusMm, MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
         const allModelHostIds = new Set<string>();
         for (const sample of allModelTrunkSamples) allModelHostIds.add(sample.hostId);
@@ -9116,6 +9593,8 @@ export function mergeNearbyTrunkRoots(
         const { attempt, refused, created } = passOutcome;
         if (refused) {
             draft = rollbackCreated(attempt, created);
+            // Additions were rolled back, so the index still describes this draft.
+            mergeIndexVersion = draftVersion(draft);
             refusals[refused] = (refusals[refused] ?? 0) + 1;
             continue;
         }
@@ -9148,6 +9627,10 @@ export function mergeNearbyTrunkRoots(
             }
         }
 
+        for (const knot of victimKnots) preExistingKnotIds.delete(knot.id);
+        for (const item of created) {
+            if (item.knotId) preExistingKnotIds.add(item.knotId);
+        }
         draft = next;
         consumed.add(pair.victimId);
         mergedTrunkIds.push(pair.victimId);
@@ -11758,6 +12241,12 @@ export function computeAutoSupportPlan(
     // assigned cluster trunk first before searching the wider skeleton.
     const anchorHostIdByCandidateId = new Map<string, string>();
     perfMark('placement:trunks');
+    prefetchPlacementCandidateCones(
+        resolvedMesh,
+        autoSettings,
+        [...treePlan.nearPlate, ...treePlan.trunkAnchors],
+        synthesisOpts,
+    );
     for (const candidate of treePlan.nearPlate) {
         tickProgress();
         const outcome = placeOne(candidate, Boolean(resolvedMesh && !candidate.interior));
@@ -11906,6 +12395,25 @@ export function computeAutoSupportPlan(
         synthesisMaxAngleDeg,
     );
     const clusterMaxAttachments = Math.min(autoSettings.maxAttachmentsPerTrunk, dynamicGridMaxChunk);
+    if (resolvedMesh && treePlan.clusteredMembers.length >= 4) {
+        const clusteredConeTips: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> = [];
+        for (const { candidate } of treePlan.clusteredMembers) {
+            if (!candidate.interior) {
+                clusteredConeTips.push({
+                    tipPos: candidate.tipPos,
+                    tipNormal: candidate.tipNormal,
+                    tipDiameterMm: candidate.tipDiameterMm,
+                });
+            }
+        }
+        prefetchBranchConesForTips(resolvedMesh, autoSettings, clusteredConeTips, { resolveForFan: true });
+    }
+    prefetchPlacementCandidateCones(
+        resolvedMesh,
+        autoSettings,
+        treePlan.clusteredMembers.map(({ candidate }) => candidate),
+        synthesisOpts,
+    );
     for (const { candidate, preferredAnchorId } of treePlan.clusteredMembers) {
         tickProgress();
         const anchorsMayAttach = candidate.source !== 'stabilization'
@@ -11990,6 +12498,21 @@ export function computeAutoSupportPlan(
     // fans close sibling contacts (<=4.5mm) as slim 2nd-level Leaves off that
     // branch's upper shaft — avoiding parallel vertical flagpoles across the model.
     if (treePlan.upperClusters.length > 0) {
+        if (resolvedMesh) {
+            prefetchBranchConesForTips(
+                resolvedMesh,
+                autoSettings,
+                treePlan.upperClusters
+                    .map((group) => group.anchor)
+                    .filter((anchor) => !anchor.interior)
+                    .map((anchor) => ({
+                        tipPos: anchor.tipPos,
+                        tipNormal: anchor.tipNormal,
+                        tipDiameterMm: anchor.tipDiameterMm,
+                    })),
+                { resolveForFan: true },
+            );
+        }
         for (const group of treePlan.upperClusters) {
             tickProgress();
             const anchorCand = group.anchor;
@@ -12261,13 +12784,50 @@ export function computeAutoSupportPlan(
         return true;
     };
 
+    const rescuePreResolutions = new Map<CandidatePoint, ResolvedSurfaceNormal>();
+    if (resolvedMesh) {
+        for (const c of occludedRescueQueue) {
+            if (c.interior || preResolvedCandidates.has(c)) continue;
+            rescuePreResolutions.set(
+                c,
+                resolveSurfaceNormal(
+                    c.tipPos,
+                    resolvedMesh,
+                    synthesisOpts,
+                    (c.source === 'minima' || c.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
+                ),
+            );
+        }
+    }
+    if (resolvedMesh && occludedRescueQueue.length >= 4) {
+        const rescueConeTips: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> = [];
+        for (const c of occludedRescueQueue) {
+            if (c.interior) continue;
+            const res = rescuePreResolutions.get(c);
+            if (res?.hit) {
+                rescueConeTips.push({
+                    tipPos: c.gridPoint ? c.tipPos : res.point,
+                    tipNormal: res.normal,
+                    tipDiameterMm: c.tipDiameterMm,
+                });
+            } else if (!res) {
+                rescueConeTips.push({
+                    tipPos: c.tipPos,
+                    tipNormal: c.tipNormal,
+                    tipDiameterMm: c.tipDiameterMm,
+                });
+            }
+        }
+        prefetchBranchConesForTips(resolvedMesh, autoSettings, rescueConeTips, { resolveForFan: true });
+    }
+
     for (const candidate of occludedRescueQueue) {
         tickProgress();
         const preset = presetForArea(candidate.islandAreaMm2);
 
         let skipUnresolvedBuriedRescue = false;
         if (resolvedMesh && !candidate.interior && !preResolvedCandidates.has(candidate)) {
-            const res = resolveSurfaceNormal(
+            const res = rescuePreResolutions.get(candidate) ?? resolveSurfaceNormal(
                 candidate.tipPos,
                 resolvedMesh,
                 synthesisOpts,
@@ -12655,6 +13215,7 @@ export function computeAutoSupportPlan(
             .map((c): CandidatePoint => ({ ...c, modelId }));
         if (gapCandidates.length === 0) break;
         applyContactTipCaps(gapCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
+        prefetchPlacementCandidateCones(resolvedMesh, autoSettings, gapCandidates, synthesisOpts);
         let placedThisPass = 0;
         for (const c of gapCandidates) {
             const kind = placeOne(c) as PlacementOutcomeKind;
@@ -12692,6 +13253,19 @@ export function computeAutoSupportPlan(
                 || isPolicyProtectedIsland(island, placementPolicy)))
         : [];
     let closureContactsAdded = 0;
+    const closureStartZOffsets = new WeakMap<object, WeakMap<object, { length: number; zOffset: number }>>();
+    const closureStartZOffset = (region: DetectedIsland, tipsForOffset: Array<{ x: number; y: number; z: number }>): number => {
+        let byRegion = closureStartZOffsets.get(tipsForOffset);
+        if (!byRegion) {
+            byRegion = new WeakMap();
+            closureStartZOffsets.set(tipsForOffset, byRegion);
+        }
+        const cached = byRegion.get(region);
+        if (cached && (cached.zOffset !== 0 || tipsForOffset.length <= cached.length)) return cached.zOffset;
+        const zOffset = Math.max(0, startAssessmentCoverageQuery(region, tipsForOffset, resolvedMesh).zOffsetMm);
+        byRegion.set(region, { length: tipsForOffset.length, zOffset });
+        return zOffset;
+    };
     perfMark('gap-fill:closure');
     if (closureIslands.length > 0) {
         for (let pass = 0; pass < START_SUPPORT_CONSTANTS.maxPasses; pass++) {
@@ -12701,7 +13275,10 @@ export function computeAutoSupportPlan(
                 : collectSupportTips(draft, modelId);
             const prefetchClosureCoverage = (regions: DetectedIsland[]): void => {
                 prefetchCoverageBatch(regions
-                    .filter((island) => island.contactVoxels && island.contactVoxels.count > 0)
+                    .filter((island) =>
+                        island.contactVoxels
+                        && island.contactVoxels.count > 0
+                        && !(island.startIsland !== true && island.source !== 'overhang' && isPolicyProtectedIsland(island, placementPolicy)))
                     .map((island) => {
                         const isStart = island.startIsland === true;
                         if (isStart) {
@@ -12772,7 +13349,7 @@ export function computeAutoSupportPlan(
                         || nonSpikeTwigClosureTips.length < batchedNonSpikeTipCount;
                     const activeDelta = usesNonSpikeTips ? addedNonSpike : addedAll;
                     const checkZOffset = isStart
-                        ? Math.max(0, startAssessmentCoverageQuery(island, nonSpikeTwigClosureTips, resolvedMesh).zOffsetMm)
+                        ? closureStartZOffset(island, nonSpikeTwigClosureTips)
                         : 0;
                     if (shrunk || (activeDelta.length > 0 && anyTipNearRegionBounds(island, activeDelta, radius, checkZOffset))) {
                         const touched = shrunk
@@ -12790,7 +13367,7 @@ export function computeAutoSupportPlan(
                                         ? coverageRadiusForRegion(region)
                                         : TIP_COVERAGE_RADIUS_MM;
                                 const rZOffset = region.startIsland === true
-                                    ? Math.max(0, startAssessmentCoverageQuery(region, nonSpikeTwigClosureTips, resolvedMesh).zOffsetMm)
+                                    ? closureStartZOffset(region, nonSpikeTwigClosureTips)
                                     : 0;
                                 return anyTipNearRegionBounds(region, rDelta, rRadius, rZOffset);
                             });
@@ -12983,6 +13560,7 @@ export function computeAutoSupportPlan(
                     }
                 }
                 applyContactTipCaps(candidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
+                prefetchPlacementCandidateCones(resolvedMesh, autoSettings, candidates, synthesisOpts, preResolvedCandidates);
                 for (let candIdx = 0; candIdx < candidates.length; candIdx++) {
                     const candidate = candidates[candIdx];
                     const beforePlaceVer = draftVersion(draft);
@@ -14224,6 +14802,7 @@ export function computeAutoSupportPlan(
     let rootMergeStats: { merged: number; refusals: Partial<Record<string, number>> } | undefined;
 
     if (changed) {
+        perfMark('root-merge');
         try {
             const mergeResult = mergeNearbyTrunkRoots(draft, modelId, {
                 mesh: resolvedMesh ?? undefined,
@@ -14255,6 +14834,7 @@ export function computeAutoSupportPlan(
             console.warn(LOG_PREFIX,
                 `Root merge failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
         }
+        perfMeasure('root-merge', 'root-merge');
     }
 
     reportPhase('Resizing supports', 0, 1);
@@ -14337,6 +14917,27 @@ export function computeAutoSupportPlan(
             if (rehosted !== draft || draftVersion(rehosted) !== rehostPreVer) {
                 draft = rehosted;
                 console.log(LOG_PREFIX, 'Legacy knot rehost: entity id → segment id');
+            }
+            if (resolvedMesh) {
+                const rehostConeTips: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number; preResolvedTip: true }> = [];
+                for (const leaf of Object.values(draft.leaves ?? {})) {
+                    if (leaf.modelId !== modelId || !leaf.generatedBy) continue;
+                    const tipPos = leaf.contactCone?.pos;
+                    const knot = leaf.parentKnotId ? draft.knots[leaf.parentKnotId] : undefined;
+                    if (!tipPos || !knot) continue;
+                    if (Math.hypot(tipPos.x - knot.pos.x, tipPos.y - knot.pos.y, tipPos.z - knot.pos.z) <= 3.2) continue;
+                    const tipNormal = leaf.contactCone?.capAnchor?.baseNormal
+                        ?? leaf.contactCone?.surfaceNormal
+                        ?? leaf.contactCone?.normal
+                        ?? { x: 0, y: 0, z: -1 };
+                    rehostConeTips.push({
+                        tipPos,
+                        tipNormal,
+                        tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
+                        preResolvedTip: true,
+                    });
+                }
+                prefetchBranchConesForTips(resolvedMesh, autoSettings, rehostConeTips, { resolveForFan: true });
             }
             const closerLeafRehost = runCloserLeafRehost(draft);
             if (closerLeafRehost.rehostedCount > 0) {
@@ -14931,7 +15532,27 @@ export function computeAutoSupportPlan(
                                 },
                             });
                         };
+                        if (resolvedMesh && crossOrphans.length >= 4) {
+                            const crossConeTips: Array<{ tipPos: Vec3; tipNormal: Vec3; tipDiameterMm?: number }> = [];
+                            for (const o of crossOrphans) {
+                                const coll = draft[getSupportTypeDescriptor(o.kind).location.key] as unknown as
+                                    | Record<string, { contactCone?: ContactCone }>
+                                    | undefined;
+                                const cone = coll?.[o.id]?.contactCone;
+                                if (!cone?.pos) continue;
+                                const n = cone.capAnchor?.baseNormal ?? cone.surfaceNormal ?? cone.normal;
+                                if (!n) continue;
+                                crossConeTips.push({
+                                    tipPos: cone.pos,
+                                    tipNormal: n,
+                                    tipDiameterMm: cone.profile?.maxContactDiameterMm ?? cone.profile?.contactDiameterMm,
+                                });
+                            }
+                            prefetchBranchConesForTips(resolvedMesh, autoSettings, crossConeTips, { resolveForFan: true });
+                        }
+                        perfMark('cross-repair:pass1');
                         const crossResult = runCrossRepairPass(draft, crossOrphans);
+                        perfMeasure('cross-repair:pass1', 'cross-repair:pass1');
                         let resolvedTotal = crossResult.resolvedCount;
                         let culledTotal = crossResult.culledCount;
                         let trunkTotal = crossResult.standaloneTrunkCount;
@@ -14939,12 +15560,16 @@ export function computeAutoSupportPlan(
                         const culledAllIds = new Set(crossResult.culledIds);
                         if (crossResult.resolvedCount > 0 || crossResult.culledCount > 0) {
                             draft = crossResult.draft;
+                            perfMark('cross-repair:validate');
                             let postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                             draft = postCrossCheck.draft;
                             unregisterCulledOrphans(tipIndex, draft, postCrossCheck.orphans);
+                            perfMeasure('cross-repair:validate', 'cross-repair:validate');
                             const remainingCross = postCrossCheck.orphans.filter((o) => o.reason === 'cross');
                             if (remainingCross.length > 0) {
+                                perfMark('cross-repair:pass2');
                                 const pass2 = runCrossRepairPass(draft, remainingCross);
+                                perfMeasure('cross-repair:pass2', 'cross-repair:pass2');
                                 resolvedTotal += pass2.resolvedCount;
                                 culledTotal += pass2.culledCount;
                                 trunkTotal += pass2.standaloneTrunkCount;
@@ -14952,18 +15577,23 @@ export function computeAutoSupportPlan(
                                 for (const id of pass2.culledIds) culledAllIds.add(id);
                                 if (pass2.resolvedCount > 0 || pass2.culledCount > 0) {
                                     draft = pass2.draft;
+                                    perfMark('cross-repair:validate');
                                     postCrossCheck = validateAndCullOrphans(draft, resolvedMesh ?? undefined, modelId, cavityTester, { preserveManual: true });
                                     draft = postCrossCheck.draft;
                                     unregisterCulledOrphans(tipIndex, draft, postCrossCheck.orphans);
+                                    perfMeasure('cross-repair:validate', 'cross-repair:validate');
                                 }
                             }
                             if (resolvedTotal > 0) {
+                                perfMark('cross-repair:rehost');
                                 const postCrossCloser = runCloserLeafRehost(draft);
                                 if (postCrossCloser.rehostedCount > 0) {
                                     draft = postCrossCloser.draft;
                                 }
+                                perfMeasure('cross-repair:rehost', 'cross-repair:rehost');
                             }
                             if (culledTotal > 0 && resolvedMesh) {
+                                perfMark('cross-repair:postcull');
                                 const tryPlacePostCullCandidate = (rc: CandidatePoint, displaySuffix: string, preResolvedTip = true): boolean => {
                                     const isProtectedRc = isPolicyProtectedCandidate(rc, placementPolicy);
                                     const tryOnce = (cand: CandidatePoint, isPreResolved: boolean): boolean => {
@@ -15109,26 +15739,8 @@ export function computeAutoSupportPlan(
                                             || isPolicyProtectedIsland(isl, placementPolicy)
                                         ),
                                 );
-                                const postCullInitialAllTips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
-                                const postCullNonStartPrefetch = postCullNonStarts
-                                    .filter((isl) => isl.contactVoxels && isl.contactVoxels.count > 0
-                                        && !(isPolicyProtectedIsland(isl, placementPolicy) && isl.source !== 'overhang'))
-                                    .map((isl) => {
-                                        const islandTips = (isl.source === 'overhang' || isl.coveredByOverhangId !== undefined)
-                                            ? postCullStartTips
-                                            : postCullInitialAllTips;
-                                        return {
-                                            region: isl,
-                                            tips: islandTips,
-                                            radiusMm: isl.source === 'overhang'
-                                                ? coverageRadiusForRegion(isl)
-                                                : TIP_COVERAGE_RADIUS_MM,
-                                            mesh: resolvedMesh,
-                                            needUncoveredCells: isl.source === 'overhang',
-                                        };
-                                    });
-                                prefetchCoverageBatch([
-                                    ...postCullStarts
+                                prefetchCoverageBatch(
+                                    postCullStarts
                                         .filter((island) => island.contactVoxels && island.contactVoxels.count > 0)
                                         .map((island) => {
                                             const coverageQuery = startAssessmentCoverageQuery(
@@ -15147,8 +15759,7 @@ export function computeAutoSupportPlan(
                                                     : {}),
                                             };
                                         }),
-                                    ...postCullNonStartPrefetch,
-                                ]);
+                                );
                                 for (const island of postCullStarts) {
                                     const status = assessStartSupport(
                                         island,
@@ -15198,12 +15809,16 @@ export function computeAutoSupportPlan(
                                     const radius = isl.source === 'overhang' ? coverageRadiusForRegion(isl) : TIP_COVERAGE_RADIUS_MM;
                                     const target = isl.source === 'overhang' ? POST_CULL_REGION_COVERAGE_TARGET : 0.90;
                                     if (isPolicyProtectedIsland(isl, placementPolicy) && isl.source !== 'overhang') {
+                                        const activeIdx = isl.coveredByOverhangId !== undefined
+                                            ? cachedNonSpikeIndex
+                                            : cachedAllIndex;
                                         return {
                                             covered: isProtectedDiscreteIslandCoveredByTips(
                                                 isl,
                                                 islandTips,
                                                 placementPolicy.tipContactDiameterMm,
                                                 resolvedMesh,
+                                                activeIdx,
                                             ),
                                             eligible: islandTips,
                                             radius,
@@ -15243,14 +15858,72 @@ export function computeAutoSupportPlan(
                                     return { covered: bridged, eligible, radius, target };
                                 };
 
-                                // Non-start coverage was prefetched in the same batch as
-                                // post-cull starts above. Any start rescue that changes
-                                // the draft invalidates only the touched regions.
                                 let cachedAllTips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
                                 let cachedNonSpikeTwigTips = collectSupportTips(draft, modelId, phase4SpikeTwigExclude);
                                 let cachedAllIndex = new TipIndex(cachedAllTips, TIP_COVERAGE_RADIUS_MM);
                                 let cachedNonSpikeIndex = new TipIndex(cachedNonSpikeTwigTips, TIP_COVERAGE_RADIUS_MM);
-                                for (const isl of postCullNonStarts) {
+                                const prefetchPostCullNonStartCoverage = (regions: DetectedIsland[]): void => {
+                                    prefetchCoverageBatch(
+                                        regions
+                                            .filter((region) => region.contactVoxels && region.contactVoxels.count > 0
+                                                && !(isPolicyProtectedIsland(region, placementPolicy) && region.source !== 'overhang'))
+                                            .map((region) => {
+                                                const regionTips = (region.source === 'overhang' || region.coveredByOverhangId !== undefined)
+                                                    ? cachedNonSpikeTwigTips
+                                                    : cachedAllTips;
+                                                return {
+                                                    region,
+                                                    tips: regionTips,
+                                                    radiusMm: region.source === 'overhang'
+                                                        ? coverageRadiusForRegion(region)
+                                                        : TIP_COVERAGE_RADIUS_MM,
+                                                    mesh: resolvedMesh,
+                                                    needUncoveredCells: region.source === 'overhang',
+                                                };
+                                            }),
+                                    );
+                                };
+                                prefetchPostCullNonStartCoverage(postCullNonStarts);
+                                let postCullBatchedAllTipCount = cachedAllTips.length;
+                                let postCullBatchedNonSpikeTipCount = cachedNonSpikeTwigTips.length;
+                                let postCullForceRebatch = false;
+                                for (let islIdx = 0; islIdx < postCullNonStarts.length; islIdx++) {
+                                    const isl = postCullNonStarts[islIdx];
+                                    if (
+                                        isl.contactVoxels
+                                        && isl.contactVoxels.count > 0
+                                        && !(isPolicyProtectedIsland(isl, placementPolicy) && isl.source !== 'overhang')
+                                    ) {
+                                        const usesNonSpike = isl.source === 'overhang' || isl.coveredByOverhangId !== undefined;
+                                        const addedAll = postCullForceRebatch || cachedAllTips.length <= postCullBatchedAllTipCount
+                                            ? []
+                                            : cachedAllTips.slice(postCullBatchedAllTipCount);
+                                        const addedNonSpike = postCullForceRebatch || cachedNonSpikeTwigTips.length <= postCullBatchedNonSpikeTipCount
+                                            ? []
+                                            : cachedNonSpikeTwigTips.slice(postCullBatchedNonSpikeTipCount);
+                                        const shrunk = postCullForceRebatch
+                                            || cachedAllTips.length < postCullBatchedAllTipCount
+                                            || cachedNonSpikeTwigTips.length < postCullBatchedNonSpikeTipCount;
+                                        const activeDelta = usesNonSpike ? addedNonSpike : addedAll;
+                                        const islRadius = isl.source === 'overhang' ? coverageRadiusForRegion(isl) : TIP_COVERAGE_RADIUS_MM;
+                                        if (shrunk || (activeDelta.length > 0 && anyTipNearRegionBounds(isl, activeDelta, islRadius, 0))) {
+                                            const touched = shrunk
+                                                ? postCullNonStarts.slice(islIdx)
+                                                : postCullNonStarts.slice(islIdx).filter((region) => {
+                                                    if (!region.contactVoxels || region.contactVoxels.count === 0) return false;
+                                                    if (isPolicyProtectedIsland(region, placementPolicy) && region.source !== 'overhang') return false;
+                                                    const rNonSpike = region.source === 'overhang' || region.coveredByOverhangId !== undefined;
+                                                    const rDelta = rNonSpike ? addedNonSpike : addedAll;
+                                                    if (rDelta.length === 0) return false;
+                                                    const rRadius = region.source === 'overhang' ? coverageRadiusForRegion(region) : TIP_COVERAGE_RADIUS_MM;
+                                                    return anyTipNearRegionBounds(region, rDelta, rRadius, 0);
+                                                });
+                                            prefetchPostCullNonStartCoverage(touched);
+                                            postCullBatchedAllTipCount = cachedAllTips.length;
+                                            postCullBatchedNonSpikeTipCount = cachedNonSpikeTwigTips.length;
+                                            postCullForceRebatch = false;
+                                        }
+                                    }
                                     const initialCov = isNonStartCovered(isl, cachedAllTips, cachedNonSpikeTwigTips);
                                     if (initialCov.covered) continue;
 
@@ -15339,10 +16012,13 @@ export function computeAutoSupportPlan(
                                         rc.preResolved = snapped;
                                     }
                                     applyContactTipCaps(recovCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
+                                    prefetchBranchConesForTips(resolvedMesh, autoSettings, recovCandidates);
                                     for (let rcIdx = 0; rcIdx < recovCandidates.length; rcIdx++) {
                                         const rc = recovCandidates[rcIdx];
                                         const beforeRecovVer = draftVersion(draft);
                                         if (!tryPlacePostCullCandidate(rc, 'postcull', Boolean(rc.preResolved))) continue;
+                                        const prevAllLen = cachedAllTips.length;
+                                        const prevNonSpikeLen = cachedNonSpikeTwigTips.length;
                                         const recovOps = draftMutationsSince(draft, beforeRecovVer);
                                         let recovIncOk = Boolean(recovOps);
                                         if (recovOps) {
@@ -15363,8 +16039,10 @@ export function computeAutoSupportPlan(
                                                     const pos = (entity[contact.field] as { pos?: { x: number; y: number; z: number } } | undefined)?.pos;
                                                     if (!pos) continue;
                                                     cachedAllTips.push(pos);
+                                                    cachedAllIndex.add(pos);
                                                     if (!isNonBridgingTwig && !isSpikeTwigExcluded) {
                                                         cachedNonSpikeTwigTips.push(pos);
+                                                        cachedNonSpikeIndex.add(pos);
                                                     }
                                                 }
                                             }
@@ -15372,12 +16050,16 @@ export function computeAutoSupportPlan(
                                         if (!recovIncOk) {
                                             cachedAllTips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
                                             cachedNonSpikeTwigTips = collectSupportTips(draft, modelId, phase4SpikeTwigExclude);
+                                            cachedAllIndex = new TipIndex(cachedAllTips, TIP_COVERAGE_RADIUS_MM);
+                                            cachedNonSpikeIndex = new TipIndex(cachedNonSpikeTwigTips, TIP_COVERAGE_RADIUS_MM);
                                         }
-                                        cachedAllIndex = new TipIndex(cachedAllTips, TIP_COVERAGE_RADIUS_MM);
-                                        cachedNonSpikeIndex = new TipIndex(cachedNonSpikeTwigTips, TIP_COVERAGE_RADIUS_MM);
+                                        if (cachedAllTips.length < prevAllLen || cachedNonSpikeTwigTips.length < prevNonSpikeLen) {
+                                            postCullForceRebatch = true;
+                                        }
                                         if (rcIdx < recovCandidates.length - 1 && isNonStartCovered(isl, cachedAllTips, cachedNonSpikeTwigTips).covered) break;
                                     }
                                 }
+                                perfMeasure('cross-repair:postcull', 'cross-repair:postcull');
                             }
                             console.log(
                                 LOG_PREFIX,
@@ -16763,6 +17445,87 @@ export interface ClosureTimingBreakdown {
     bridgeMs?: number;
 }
 
+export function collectResidualClosureConeQueries(
+    residualIslands: ReadonlyArray<DetectedIsland>,
+    mesh: THREE.Mesh,
+    settingsOverride?: Partial<AutoSupportSettings>,
+): Array<{
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    shaftDiameterMm: number;
+    tipContactDiameterMm: number;
+    tipLengthMm: number;
+    tipPenetrationMm: number;
+    manual: false;
+}> {
+    if (residualIslands.length === 0) return [];
+    mesh.updateMatrixWorld();
+    const definedOverrides = settingsOverride
+        ? Object.fromEntries(Object.entries(settingsOverride).filter(([, v]) => v !== undefined))
+        : {};
+    const appSettings = getSettings();
+    const autoSettings: AutoSupportSettings = normalizeAutoSupportSettings({
+        ...(appSettings.autoSupport ?? {}),
+        ...definedOverrides,
+    });
+    const effective = resolveEffectiveAutoNormalSynthesis(autoSettings, {
+        enabled: appSettings.devToolsEnabled,
+        leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
+    });
+    const band = activeSizingBand(autoSettings);
+    const synthesisOpts = buildPlacementNormalSynthesisOptions(
+        effective.mode,
+        band.tipContactDiameterMm,
+    );
+    const tipDiamForClosure = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+    const extraBodyDia = appSettings.tip.bodyDiameterMm > band.shaftDiameterMm + 1e-6
+        ? appSettings.tip.bodyDiameterMm
+        : null;
+    const queries: Array<{
+        tipPos: Vec3;
+        tipNormal: Vec3;
+        shaftDiameterMm: number;
+        tipContactDiameterMm: number;
+        tipLengthMm: number;
+        tipPenetrationMm: number;
+        manual: false;
+    }> = [];
+    for (const island of residualIslands) {
+        if (island.interior || island.grounded) continue;
+        const resolved = resolveSurfaceNormal(island.contact, mesh, synthesisOpts);
+        const keepDiscreteAnchor = resolved.hit
+            && (
+                Math.hypot(resolved.point.x - island.contact.x, resolved.point.y - island.contact.y) > 0.22
+                || Math.abs(resolved.point.z - island.contact.z) > 0.10
+            );
+        const primaryPos: Vec3 = keepDiscreteAnchor
+            ? { x: island.contact.x, y: island.contact.y, z: island.contact.z }
+            : resolved.point;
+        const tipNormal = resolved.normal;
+        queries.push({
+            tipPos: primaryPos,
+            tipNormal,
+            shaftDiameterMm: band.shaftDiameterMm,
+            tipContactDiameterMm: tipDiamForClosure,
+            tipLengthMm: band.tipLengthMm,
+            tipPenetrationMm: band.tipPenetrationMm,
+            manual: false,
+        });
+        if (extraBodyDia !== null) {
+            queries.push({
+                tipPos: primaryPos,
+                tipNormal,
+                shaftDiameterMm: extraBodyDia,
+                tipContactDiameterMm: tipDiamForClosure,
+                tipLengthMm: band.tipLengthMm,
+                tipPenetrationMm: band.tipPenetrationMm,
+                manual: false,
+            });
+        }
+    }
+    return queries;
+}
+
 export function closeResidualSliceIslands(
     plan: AutoSupportPlan,
     residualIslands: DetectedIsland[],
@@ -16935,6 +17698,13 @@ export function closeResidualSliceIslands(
         [0, -0.08],
     ];
 
+    const tipDiamForClosure = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+    const resolvedClosures: Array<{
+        island: DetectedIsland;
+        resolved: ReturnType<typeof resolveSurfaceNormal>;
+        keepDiscreteAnchor: boolean;
+        primaryPos: Vec3;
+    }> = [];
     for (const island of residualIslands) {
         if (island.interior || island.grounded) continue;
         const normalStartedAt = performance.now();
@@ -16948,7 +17718,24 @@ export function closeResidualSliceIslands(
         const primaryPos: Vec3 = keepDiscreteAnchor
             ? { x: island.contact.x, y: island.contact.y, z: island.contact.z }
             : resolved.point;
-        const tipDiam = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+        resolvedClosures.push({ island, resolved, keepDiscreteAnchor, primaryPos });
+    }
+    if (resolvedClosures.length >= 4) {
+        const fanStartedAt = performance.now();
+        prefetchBranchConesForTips(
+            mesh,
+            autoSettings,
+            resolvedClosures.map((c) => ({
+                tipPos: c.primaryPos,
+                tipNormal: c.resolved.normal,
+                tipDiameterMm: tipDiamForClosure,
+            })),
+        );
+        addTiming('fanMs', fanStartedAt);
+    }
+
+    for (const { island, resolved, keepDiscreteAnchor, primaryPos } of resolvedClosures) {
+        const tipDiam = tipDiamForClosure;
 
         if (tryAttachPoint(island, primaryPos, resolved.normal, tipDiam, '', resolved.hit && !keepDiscreteAnchor)) {
             continue;

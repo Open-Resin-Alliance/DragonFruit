@@ -1896,6 +1896,25 @@ fn same_support_mask_state(
     }
 }
 
+struct CachedModelDetachedStart {
+    first_layer: usize,
+    runs: Vec<(i32, i32, i32)>,
+    world_roi: [f64; 4],
+    template: VoxelIsland,
+}
+
+struct CachedModelDetachedStarts {
+    starts: Vec<CachedModelDetachedStart>,
+}
+
+struct DetachedStartVerifyCache {
+    scan_key: VerificationScanKey,
+    base_support_id: String,
+    /// `(start_idx, had_lateral_touch_on_base)` for each still-detached start.
+    surviving: Vec<(usize, bool)>,
+    accumulated_primitives: Vec<u8>,
+}
+
 pub(crate) struct VerifyModelEntry {
     model_mesh: Arc<IndexedMesh>,
     model_triangles: Vec<Triangle>,
@@ -1908,6 +1927,8 @@ pub(crate) struct VerifyModelEntry {
     support_masks: Mutex<Option<(String, VerificationMaskKey, Arc<Vec<Arc<RleMask>>>)>>,
     verification_layers: Mutex<Option<VerificationLayerCache>>,
     model_only_layers: Mutex<Option<(VerificationScanKey, Arc<Vec<Arc<VerificationLayerResult>>>)>>,
+    model_detached_starts: Mutex<Option<(VerificationScanKey, Arc<CachedModelDetachedStarts>)>>,
+    detached_verify_cache: Mutex<Option<DetachedStartVerifyCache>>,
     #[cfg(test)]
     verification_layer_reuses: std::sync::atomic::AtomicUsize,
 }
@@ -1964,6 +1985,8 @@ pub(crate) fn get_or_cache_verify_model(
         support_masks: Mutex::new(None),
         verification_layers: Mutex::new(None),
         model_only_layers: Mutex::new(None),
+        model_detached_starts: Mutex::new(None),
+        detached_verify_cache: Mutex::new(None),
         #[cfg(test)]
         verification_layer_reuses: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -2025,8 +2048,13 @@ impl VerifyModelEntry {
         mesh_id: &str,
         masks: &Arc<Vec<Arc<RleMask>>>,
     ) {
-        if let Ok(mut guard) = self.support_masks.lock() {
-            *guard = Some((mesh_id.to_string(), key.clone(), masks.clone()));
+        let old = self
+            .support_masks
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.replace((mesh_id.to_string(), key.clone(), masks.clone())));
+        if let Some(old) = old {
+            std::thread::spawn(move || drop(old));
         }
     }
 
@@ -2085,14 +2113,199 @@ impl VerifyModelEntry {
         support_masks: Option<Arc<Vec<Arc<RleMask>>>>,
         layers: Arc<Vec<Arc<VerificationLayerResult>>>,
     ) {
-        if let Ok(mut guard) = self.verification_layers.lock() {
-            *guard = Some(VerificationLayerCache {
+        let old = self.verification_layers.lock().ok().and_then(|mut guard| {
+            guard.replace(VerificationLayerCache {
                 key,
                 support_masks,
                 layers,
-            });
+            })
+        });
+        if let Some(old) = old {
+            std::thread::spawn(move || drop(old));
         }
     }
+
+    fn model_detached_starts_for(
+        &self,
+        job: &IslandScanJob,
+        scan_key: &VerificationScanKey,
+        model_masks: &[RleMask],
+        scan_z_min: f64,
+        layer_height_mm: f64,
+        px_mm: f64,
+    ) -> (Arc<CachedModelDetachedStarts>, bool) {
+        if let Ok(guard) = self.model_detached_starts.lock() {
+            if let Some((cached_key, starts)) = guard.as_ref() {
+                if cached_key == scan_key {
+                    return (starts.clone(), true);
+                }
+            }
+        }
+        let model_layers = self.model_only_layers_for(job, scan_key, model_masks);
+        let built = Arc::new(build_cached_model_detached_starts(
+            self,
+            job,
+            &model_layers,
+            scan_z_min,
+            layer_height_mm,
+            px_mm,
+        ));
+        if let Ok(mut guard) = self.model_detached_starts.lock() {
+            *guard = Some((scan_key.clone(), built.clone()));
+        }
+        (built, false)
+    }
+}
+
+fn build_cached_model_detached_starts(
+    entry: &VerifyModelEntry,
+    job: &IslandScanJob,
+    model_layers: &[Arc<VerificationLayerResult>],
+    scan_z_min: f64,
+    layer_height_mm: f64,
+    px_mm: f64,
+) -> CachedModelDetachedStarts {
+    let Some(bvh) = entry.bvh.as_deref() else {
+        return CachedModelDetachedStarts { starts: Vec::new() };
+    };
+    let model_mesh = entry.model_mesh.as_ref();
+    let bbox = model_mesh.bbox();
+    let scan_result = run_island_scan_from_verification_layer_results(job, model_layers);
+    if scan_result.islands.is_empty() {
+        return CachedModelDetachedStarts { starts: Vec::new() };
+    }
+
+    let epsilon = (layer_height_mm * 1.5) as f32;
+    let max_snap_dist = (px_mm * 3.0 + layer_height_mm * 2.5) as f32;
+    let max_snap_dist_sq = max_snap_dist * max_snap_dist;
+    let plate_grounded_limit = layer_height_mm + 1e-4;
+    let model_min_z_guard = (bbox.min.z as f64) - layer_height_mm * 0.5;
+    let lh = (layer_height_mm as f32).max(0.01);
+
+    // Match each reachable detached island back to its birth-layer component id.
+    let mut matched: Vec<(usize, i32, VoxelIsland)> = Vec::new();
+    let mut layer_comp_ids: HashMap<usize, Vec<i32>> = HashMap::new();
+    for (idx, island) in scan_result.islands.iter().enumerate() {
+        if !island.is_detached {
+            continue;
+        }
+        if island.first_layer == 0
+            && scan_z_min <= plate_grounded_limit
+            && (bbox.min.z as f64) <= plate_grounded_limit
+        {
+            continue;
+        }
+        let raw_base_z = scan_z_min + (island.first_layer as f64 + 1.0) * layer_height_mm;
+        if raw_base_z < model_min_z_guard {
+            continue;
+        }
+        let Some(seed) = island.seed_voxel.or(island.centroid) else {
+            continue;
+        };
+        let (contact_x, contact_y) = scan_result.grid.pixel_center_to_world_xy(seed.x, seed.y);
+        let rx = contact_x as f32;
+        let ry = contact_y as f32;
+        let rz = raw_base_z as f32;
+        let Some((d2, _)) = bvh.nearest_triangle(model_mesh, Vec3::new(rx, ry, rz)) else {
+            continue;
+        };
+        if d2 > max_snap_dist_sq {
+            continue;
+        }
+        let contact = snap_to_surface(
+            rx,
+            ry,
+            rz,
+            epsilon,
+            &entry.z_buckets,
+            entry.z_min,
+            entry.z_range,
+            128,
+            model_mesh,
+        );
+        let snap_dist =
+            ((contact.x - rx).powi(2) + (contact.y - ry).powi(2) + (contact.z - rz).powi(2)).sqrt();
+        if snap_dist > max_snap_dist {
+            continue;
+        }
+        if !contact_is_reachable(bvh, model_mesh, &entry.normals, contact, lh) {
+            continue;
+        }
+        let fl = island.first_layer as usize;
+        let Some(layer_res) = model_layers.get(fl) else {
+            continue;
+        };
+        let best_comp_id = layer_res
+            .1
+            .iter()
+            .filter(|c| c.is_detached && c.size > 0)
+            .min_by(|a, b| {
+                let da = (a.centroid_sum_x / a.size as f64 - seed.x).powi(2)
+                    + (a.centroid_sum_y / a.size as f64 - seed.y).powi(2);
+                let db = (b.centroid_sum_x / b.size as f64 - seed.x).powi(2)
+                    + (b.centroid_sum_y / b.size as f64 - seed.y).powi(2);
+                da.total_cmp(&db)
+            })
+            .map(|c| c.id);
+        let Some(comp_id) = best_comp_id else {
+            continue;
+        };
+        let template = build_voxel_island_from_scan(idx, island, contact, raw_base_z, Vec::new());
+        layer_comp_ids.entry(fl).or_default().push(comp_id);
+        matched.push((fl, comp_id, template));
+    }
+
+    // Extract exact pixel runs per (layer, comp_id) in one pass over each active layer.
+    let mut runs_by_key: HashMap<(usize, i32), Vec<(i32, i32, i32)>> = HashMap::new();
+    for (fl, comp_ids) in &layer_comp_ids {
+        let wanted: HashSet<i32> = comp_ids.iter().copied().collect();
+        let (labels, _) = model_layers[*fl].as_ref();
+        for (y, row) in labels.rows.iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            for run in row {
+                if wanted.contains(&run.id) {
+                    runs_by_key
+                        .entry((*fl, run.id))
+                        .or_default()
+                        .push((y as i32, run.start, run.length));
+                }
+            }
+        }
+    }
+
+    let pad = job.px_mm * 2.0;
+    let mut starts = Vec::with_capacity(matched.len());
+    for (fl, comp_id, template) in matched {
+        let Some(runs) = runs_by_key.remove(&(fl, comp_id)) else {
+            continue;
+        };
+        if runs.is_empty() {
+            continue;
+        }
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for &(y, s, len) in &runs {
+            min_x = min_x.min(s);
+            max_x = max_x.max(s + len - 1);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let world_min_x = job.grid.origin_x + min_x as f64 * job.px_mm - pad;
+        let world_max_x = job.grid.origin_x + (max_x + 1) as f64 * job.px_mm + pad;
+        let world_max_y = -(job.grid.origin_z + min_y as f64 * job.px_mm) + pad;
+        let world_min_y = -(job.grid.origin_z + (max_y + 1) as f64 * job.px_mm) - pad;
+        starts.push(CachedModelDetachedStart {
+            first_layer: fl,
+            runs,
+            world_roi: [world_min_x, world_max_x, world_min_y, world_max_y],
+            template,
+        });
+    }
+    CachedModelDetachedStarts { starts }
 }
 
 /// Build and cache model-side verification masks while idle, keyed by the
@@ -2120,7 +2333,14 @@ pub(crate) fn warm_verification_model_masks(
     let key = VerificationMaskKey::new(&job, scan_z_min, max_z);
     let model_masks = entry.masks_for(&job, scan_z_min, max_z, &key);
     let scan_key = VerificationScanKey::new(&job, scan_z_min, max_z);
-    let _ = entry.model_only_layers_for(&job, &scan_key, &model_masks);
+    let _ = entry.model_detached_starts_for(
+        &job,
+        &scan_key,
+        &model_masks,
+        scan_z_min,
+        layer_height_mm,
+        px_mm,
+    );
     Ok(())
 }
 
@@ -2270,6 +2490,7 @@ fn finish_verify_scan(
 
 enum SupportGeometryInput<'a> {
     Soup(&'a [f32]),
+    #[cfg_attr(not(test), allow(dead_code))]
     Primitives(&'a [u8]),
 }
 
@@ -2761,6 +2982,322 @@ pub async fn verify_supports_slice_islands_reusable(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn verify_model_detached_starts_cached(
+    entry: &VerifyModelEntry,
+    support_id: Option<&str>,
+    support_bytes: &[u8],
+    patch_id: Option<&str>,
+    patch_bytes: &[u8],
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    grid_origin_x_mm: Option<f64>,
+    grid_origin_z_mm: Option<f64>,
+) -> Result<Vec<VoxelIsland>, String> {
+    let model_mesh = entry.model_mesh.as_ref();
+    let Some((job, scan_z_min, max_z)) = verification_scan_job(
+        model_mesh,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        grid_origin_x_mm,
+        grid_origin_z_mm,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mask_key = VerificationMaskKey::new(&job, scan_z_min, max_z);
+    let scan_key = VerificationScanKey::new(&job, scan_z_min, max_z);
+    let started = std::time::Instant::now();
+    let model_masks = entry.masks_for(&job, scan_z_min, max_z, &mask_key);
+    let (cached_starts, starts_hit) = entry.model_detached_starts_for(
+        &job,
+        &scan_key,
+        &model_masks,
+        scan_z_min,
+        layer_height_mm,
+        px_mm,
+    );
+    let model_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    if cached_starts.starts.is_empty() {
+        record_slice_verify_timing(SliceVerifyTimingDetail {
+            patch: patch_id.is_some(),
+            layers: model_masks.len(),
+            dirty_layers: 0,
+            model_only_hit: starts_hit,
+            model_masks_ms: model_ms,
+            support_raster_ms: 0.0,
+            merge_ms: 0.0,
+            dirty_ms: 0.0,
+            rescan_ms: 0.0,
+            tracker_ms: 0.0,
+            finish_ms: 0.0,
+            islands: 0,
+        });
+        return Ok(Vec::new());
+    }
+
+    // Check if we can incrementally narrow the surviving detached starts from
+    // the base pass (adding support geometry is monotonic).
+    let cached_patch_state: Option<(Vec<(usize, bool)>, Vec<u8>)> =
+        if let (Some(base_id), true) = (support_id, patch_id.is_some()) {
+            entry.detached_verify_cache.lock().ok().and_then(|guard| {
+                let c = guard.as_ref()?;
+                if c.scan_key == scan_key && c.base_support_id == base_id {
+                    Some((c.surviving.clone(), c.accumulated_primitives.clone()))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+    let (active_entries, raster_bytes_owned, is_incremental_patch): (
+        Vec<(usize, bool)>,
+        Option<Vec<u8>>,
+        bool,
+    ) = if let Some((surviving, _)) = &cached_patch_state {
+        (surviving.clone(), None, true)
+    } else if !patch_bytes.is_empty() && !support_bytes.is_empty() {
+        let mut combined = Vec::with_capacity(support_bytes.len() + patch_bytes.len());
+        combined.extend_from_slice(support_bytes);
+        combined.extend_from_slice(patch_bytes);
+        (
+            (0..cached_starts.starts.len()).map(|i| (i, false)).collect(),
+            Some(combined),
+            false,
+        )
+    } else {
+        (
+            (0..cached_starts.starts.len()).map(|i| (i, false)).collect(),
+            None,
+            false,
+        )
+    };
+
+    let raster_bytes: &[u8] = if is_incremental_patch {
+        patch_bytes
+    } else if let Some(ref combined) = raster_bytes_owned {
+        combined.as_slice()
+    } else if !support_bytes.is_empty() {
+        support_bytes
+    } else {
+        patch_bytes
+    };
+
+    if active_entries.is_empty() || raster_bytes.is_empty() {
+        let mut out = Vec::with_capacity(active_entries.len());
+        for &(start_idx, _) in &active_entries {
+            let mut item = cached_starts.starts[start_idx].template.clone();
+            item.id = format!("rv{}", out.len());
+            out.push(item);
+        }
+        record_slice_verify_timing(SliceVerifyTimingDetail {
+            patch: patch_id.is_some(),
+            layers: model_masks.len(),
+            dirty_layers: 0,
+            model_only_hit: starts_hit,
+            model_masks_ms: model_ms,
+            support_raster_ms: 0.0,
+            merge_ms: 0.0,
+            dirty_ms: 0.0,
+            rescan_ms: 0.0,
+            tracker_ms: 0.0,
+            finish_ms: 0.0,
+            islands: out.len(),
+        });
+        return Ok(out);
+    }
+
+    // Build sorted unique `(layer, rois)` covering `fl - 1` and `fl` for every active start.
+    let mut rois_by_layer: std::collections::BTreeMap<usize, Vec<[f64; 4]>> =
+        std::collections::BTreeMap::new();
+    for &(start_idx, _) in &active_entries {
+        let start = &cached_starts.starts[start_idx];
+        if start.first_layer > 0 {
+            rois_by_layer
+                .entry(start.first_layer - 1)
+                .or_default()
+                .push(start.world_roi);
+            rois_by_layer
+                .entry(start.first_layer)
+                .or_default()
+                .push(start.world_roi);
+        }
+    }
+    let layer_rois: Vec<(usize, Vec<[f64; 4]>)> = rois_by_layer.into_iter().collect();
+    let queried_layers = layer_rois.len();
+
+    let rast_started = std::time::Instant::now();
+    let sparse_layers =
+        dragonfruit_islands::primitives::rasterize_support_primitives_for_layer_rois(
+            raster_bytes,
+            &job,
+            scan_z_min,
+            &layer_rois,
+        )?;
+    let rast_ms = rast_started.elapsed().as_secs_f64() * 1000.0;
+
+    let check_started = std::time::Instant::now();
+    let sparse_map: HashMap<usize, dragonfruit_islands::primitives::SparseLayerMask> =
+        sparse_layers.into_iter().collect();
+
+    enum StartOutcome {
+        Supported,
+        Detached(usize, bool),
+        LateralFallback(usize, usize),
+    }
+
+    let outcomes: Vec<StartOutcome> = active_entries
+        .par_iter()
+        .map(|&(start_idx, prev_had_lateral)| {
+            let start = &cached_starts.starts[start_idx];
+            let fl = start.first_layer;
+            if fl == 0 {
+                return StartOutcome::Detached(start_idx, false);
+            }
+            if sparse_map.get(&(fl - 1)).is_some_and(|m| {
+                dragonfruit_islands::rle::runs_touch_sparse_mask_chebyshev1(&start.runs, m)
+            }) {
+                return StartOutcome::Supported;
+            }
+            let touches_cur = sparse_map.get(&fl).is_some_and(|m| {
+                dragonfruit_islands::rle::runs_touch_sparse_mask_chebyshev1(&start.runs, m)
+            });
+            if touches_cur || prev_had_lateral {
+                StartOutcome::LateralFallback(start_idx, fl)
+            } else {
+                StartOutcome::Detached(start_idx, false)
+            }
+        })
+        .collect();
+
+    let mut surviving: Vec<(usize, bool)> = Vec::new();
+    let mut lateral_fallback: Vec<(usize, usize)> = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            StartOutcome::Supported => {}
+            StartOutcome::Detached(idx, lat) => surviving.push((idx, lat)),
+            StartOutcome::LateralFallback(idx, fl) => lateral_fallback.push((idx, fl)),
+        }
+    }
+    let check_ms = check_started.elapsed().as_secs_f64() * 1000.0;
+
+    let fallback_started = std::time::Instant::now();
+    if !lateral_fallback.is_empty() {
+        let mut needed_layers: Vec<usize> = Vec::with_capacity(lateral_fallback.len() * 2);
+        for &(_, fl) in &lateral_fallback {
+            if fl > 0 {
+                needed_layers.push(fl - 1);
+            }
+            needed_layers.push(fl);
+        }
+        needed_layers.sort_unstable();
+        needed_layers.dedup();
+
+        let full_bytes_owned: Option<Vec<u8>> = if let Some((_, ref acc)) = cached_patch_state {
+            let mut v = Vec::with_capacity(acc.len() + patch_bytes.len());
+            v.extend_from_slice(acc);
+            v.extend_from_slice(patch_bytes);
+            Some(v)
+        } else {
+            None
+        };
+        let full_bytes: &[u8] = full_bytes_owned.as_deref().unwrap_or(raster_bytes);
+        let full_masks: HashMap<usize, RleMask> =
+            dragonfruit_islands::primitives::rasterize_support_primitives_for_layers(
+                full_bytes,
+                &job,
+                scan_z_min,
+                &needed_layers,
+            )?
+            .into_iter()
+            .collect();
+
+        // Build combined masks once per unique needed layer.
+        let combined_masks: HashMap<usize, RleMask> = needed_layers
+            .par_iter()
+            .map(|&l| {
+                let combined = match full_masks.get(&l) {
+                    Some(sup) if !sup.is_blank() => model_masks[l].union(sup),
+                    _ => model_masks[l].clone(),
+                };
+                (l, combined)
+            })
+            .collect();
+
+        let fallback_surviving: Vec<(usize, bool)> = lateral_fallback
+            .par_iter()
+            .filter_map(|&(start_idx, fl)| {
+                let start = &cached_starts.starts[start_idx];
+                let cur = combined_masks.get(&fl)?;
+                let prev = combined_masks.get(&(fl - 1))?;
+                if dragonfruit_islands::rle::component_runs_bridge_prev_bfs(
+                    &start.runs,
+                    cur,
+                    prev,
+                    job.connectivity,
+                ) {
+                    None
+                } else {
+                    Some((start_idx, true))
+                }
+            })
+            .collect();
+        surviving.extend(fallback_surviving);
+    }
+    let fallback_ms = fallback_started.elapsed().as_secs_f64() * 1000.0;
+
+    surviving.sort_unstable_by_key(|&(idx, _)| idx);
+
+    let finish_started = std::time::Instant::now();
+    if let Some(base_id) = support_id {
+        let next_accumulated = if let Some((_, mut acc)) = cached_patch_state {
+            acc.extend_from_slice(patch_bytes);
+            acc
+        } else {
+            raster_bytes.to_vec()
+        };
+        let old = entry.detached_verify_cache.lock().ok().and_then(|mut guard| {
+            guard.replace(DetachedStartVerifyCache {
+                scan_key,
+                base_support_id: base_id.to_string(),
+                surviving: surviving.clone(),
+                accumulated_primitives: next_accumulated,
+            })
+        });
+        if let Some(old) = old {
+            std::thread::spawn(move || drop(old));
+        }
+    }
+
+    let mut out = Vec::with_capacity(surviving.len());
+    for &(start_idx, _) in &surviving {
+        let mut item = cached_starts.starts[start_idx].template.clone();
+        item.id = format!("rv{}", out.len());
+        out.push(item);
+    }
+    let finish_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
+
+    record_slice_verify_timing(SliceVerifyTimingDetail {
+        patch: patch_id.is_some(),
+        layers: model_masks.len(),
+        dirty_layers: queried_layers,
+        model_only_hit: starts_hit,
+        model_masks_ms: model_ms,
+        support_raster_ms: rast_ms,
+        merge_ms: 0.0,
+        dirty_ms: check_ms,
+        rescan_ms: fallback_ms,
+        tracker_ms: 0.0,
+        finish_ms,
+        islands: out.len(),
+    });
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_verify_supports_slice_islands_cached(
     model_entry: Arc<VerifyModelEntry>,
     support_id: Option<String>,
@@ -2778,26 +3315,33 @@ async fn run_verify_supports_slice_islands_cached(
     let buf = support_buffer_mm.unwrap_or_else(|| (px_mm * 1.5).clamp(0.05, 0.15));
 
     tauri::async_runtime::spawn_blocking(move || {
-        let support_input = match support_primitives.as_deref() {
-            Some(bytes) => SupportGeometryInput::Primitives(bytes),
-            None => SupportGeometryInput::Soup(&support_soup),
+        let residuals = if support_primitives.is_some() || patch_primitives.is_some() {
+            verify_model_detached_starts_cached(
+                &model_entry,
+                support_id.as_deref(),
+                support_primitives.as_deref().unwrap_or(&[]),
+                patch_id.as_deref(),
+                patch_primitives.as_deref().unwrap_or(&[]),
+                layer_height_mm,
+                px_mm,
+                buf,
+                grid_origin_x_mm,
+                grid_origin_z_mm,
+            )?
+        } else {
+            verify_combined_slice_islands_cached_inputs(
+                &model_entry,
+                support_id.as_deref(),
+                SupportGeometryInput::Soup(&support_soup),
+                patch_id.as_deref(),
+                SupportGeometryInput::Soup(&patch_soup),
+                layer_height_mm,
+                px_mm,
+                buf,
+                grid_origin_x_mm,
+                grid_origin_z_mm,
+            )?
         };
-        let patch_input = match patch_primitives.as_deref() {
-            Some(bytes) => SupportGeometryInput::Primitives(bytes),
-            None => SupportGeometryInput::Soup(&patch_soup),
-        };
-        let residuals = verify_combined_slice_islands_cached_inputs(
-            &model_entry,
-            support_id.as_deref(),
-            support_input,
-            patch_id.as_deref(),
-            patch_input,
-            layer_height_mm,
-            px_mm,
-            buf,
-            grid_origin_x_mm,
-            grid_origin_z_mm,
-        )?;
         log::info!(
             "[slice-verify-cached] {} residual detached island(s) at lh={} px={}",
             residuals.len(),

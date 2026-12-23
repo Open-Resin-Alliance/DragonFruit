@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../types';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { getAllMeshEntriesForAutoBrace } from './meshGeometryStore';
 
 /**
@@ -169,16 +170,17 @@ export function linePassesMeshClearance(
 
     let frameInitialized = false;
     let eps = 0;
+    let segLength = 0;
 
     const ensureRayFrame = (): void => {
         if (frameInitialized) return;
         frameInitialized = true;
-        const length = Math.sqrt(lengthSq);
+        segLength = Math.sqrt(lengthSq);
         scratchStart.set(posA.x, posA.y, posA.z);
-        scratchDir.set(dx / length, dy / length, dz / length);
-        eps = Math.min(RAY_ORIGIN_EPS_MM, Math.max(0, length * 0.1));
+        scratchDir.set(dx / segLength, dy / segLength, dz / segLength);
+        eps = Math.min(RAY_ORIGIN_EPS_MM, Math.max(0, segLength * 0.1));
         scratchRaycaster.near = 0;
-        scratchRaycaster.far = Math.max(0, length - eps);
+        scratchRaycaster.far = Math.max(0, segLength - eps);
         const arbitrary = Math.abs(scratchDir.dot(WORLD_UP)) > 0.9 ? WORLD_RIGHT : WORLD_UP;
         scratchPerp1.crossVectors(scratchDir, arbitrary).normalize();
         scratchPerp2.crossVectors(scratchDir, scratchPerp1).normalize();
@@ -200,6 +202,44 @@ export function linePassesMeshClearance(
         }
 
         ensureRayFrame();
+
+        // Exact 1-Lipschitz sphere-trace lower bound against the precomputed
+        // native SDF grid + mesh AABB: if every point along the segment stays
+        // strictly farther than `radius` from every mesh triangle, none of the
+        // 9 parallel rays can intersect the mesh.
+        if (hasWarmSDFCache(mesh)) {
+            const sdf = getOrCreateSDFCache(mesh);
+            sdf.refreshMatrix();
+            if (sdf.hasNativeDistanceGrid()) {
+                const clearance = radius + 1e-4;
+                let t = eps;
+                let steps = 0;
+                const dirX = scratchDir.x;
+                const dirY = scratchDir.y;
+                const dirZ = scratchDir.z;
+                const ax = posA.x;
+                const ay = posA.y;
+                const az = posA.z;
+                while (steps < 64) {
+                    const px = ax + dirX * t;
+                    const py = ay + dirY * t;
+                    const pz = az + dirZ * t;
+                    let lb = sdf.nativeUnsignedDistanceLowerBound(px, py, pz);
+                    if (worldBox) {
+                        const bx = px < worldBox.min.x ? worldBox.min.x - px : px > worldBox.max.x ? px - worldBox.max.x : 0;
+                        const by = py < worldBox.min.y ? worldBox.min.y - py : py > worldBox.max.y ? py - worldBox.max.y : 0;
+                        const bz = pz < worldBox.min.z ? worldBox.min.z - pz : pz > worldBox.max.z ? pz - worldBox.max.z : 0;
+                        const boxDist = Math.hypot(bx, by, bz);
+                        if (boxDist > lb) lb = boxDist;
+                    }
+                    if (!(lb > clearance)) break;
+                    const step = lb - clearance;
+                    if (t + step >= segLength) return true;
+                    t += step;
+                    steps += 1;
+                }
+            }
+        }
 
         const bvh = (mesh.geometry as BoundsTreeRaycastFirst).boundsTree;
         const canUseDirectBvh = Boolean(

@@ -29,6 +29,13 @@ import {
     isTipWindowAxisClear,
 } from '../../PlacementLogic/contactConeInvariant';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
+import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
+import {
+    solveNativeBranchConePlacementBatch,
+    solveNativeBranchConePlacementBatchAsync,
+    type NativeBranchConePlacementResult,
+    type NativeBranchConeQuery,
+} from '../../autoSupport/nativeConeSearch';
 
 const BRANCH_CONE_COLLISION_SAFETY_MM = 0.3;
 // Branch socket search: polar angles from surface normal.  Capped at 30°
@@ -238,12 +245,199 @@ export function resolveBranchConePlacement(args: {
     return result;
 }
 
-const BRANCH_CONE_CACHE_MAX_ENTRIES = 4096;
+const BRANCH_CONE_CACHE_MAX_ENTRIES = 16384;
 
 const _branchConePlacementCache = new WeakMap<
     THREE.BufferGeometry,
     { elements: Float64Array; version: number; entries: Map<string, BranchConePlacementResult> }
 >();
+
+function getOrResetBranchConeCacheBucket(mesh: THREE.Mesh): Map<string, BranchConePlacementResult> {
+    mesh.updateMatrixWorld();
+    const m = mesh.matrixWorld.elements;
+    const posAttr = mesh.geometry.getAttribute('position');
+    const version = posAttr && 'version' in posAttr ? posAttr.version : 0;
+    let bucket = _branchConePlacementCache.get(mesh.geometry);
+    if (!bucket || bucket.version !== version) {
+        bucket = {
+            elements: Float64Array.from(m),
+            version,
+            entries: new Map(),
+        };
+        _branchConePlacementCache.set(mesh.geometry, bucket);
+    } else {
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+            if (bucket.elements[i] !== m[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (!same) {
+            bucket.elements.set(m);
+            bucket.entries.clear();
+        }
+    }
+    return bucket.entries;
+}
+
+export interface BranchConePrefetchQuery {
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    shaftDiameterMm?: number;
+    tipContactDiameterMm?: number;
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
+    tipProfile?: SupportTipProfile;
+    manual?: boolean;
+}
+
+function prepareBranchConePrefetch(
+    mesh: THREE.Mesh,
+    settings: SupportSettings,
+    queries: ReadonlyArray<BranchConePrefetchQuery>,
+): {
+    entries: Map<string, BranchConePlacementResult>;
+    pendingKeys: string[];
+    pendingProfiles: SupportTipProfile[];
+    pendingNative: NativeBranchConeQuery[];
+} {
+    const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
+    const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
+    const entries = getOrResetBranchConeCacheBucket(mesh);
+
+    const pendingKeys: string[] = [];
+    const pendingProfiles: SupportTipProfile[] = [];
+    const pendingNative: NativeBranchConeQuery[] = [];
+    const seen = new Set<string>();
+
+    for (let i = 0; i < queries.length; i += 1) {
+        const q = queries[i];
+        const isManual = q.manual ?? (q.tipContactDiameterMm === undefined);
+        if (isManual) continue;
+        const { coneAxis } = resolveConeAxisPolicy({
+            surfaceNormal: q.tipNormal,
+            coneAngleMode,
+            adaptiveConeAngleOffsetDeg,
+        });
+        const effectiveConeAxis = coneAxis ?? q.tipNormal;
+        const rawTipProfile: SupportTipProfile = q.tipProfile ?? {
+            type: 'disk',
+            contactDiameterMm: q.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
+            bodyDiameterMm: settings.tip.bodyDiameterMm,
+            lengthMm: q.tipLengthMm ?? settings.tip.lengthMm,
+            penetrationMm: q.tipPenetrationMm ?? settings.tip.penetrationMm,
+            diskThicknessMm: 0.1,
+            maxStandoffMm: 1.5,
+            standoffAngleThreshold: Math.PI / 4,
+        };
+        const rawShaftDiameter = q.shaftDiameterMm ?? settings.shaft.diameterMm;
+        const shaftDiameter = Math.max(rawTipProfile.contactDiameterMm, rawShaftDiameter);
+        const tipProfile: SupportTipProfile = {
+            ...rawTipProfile,
+            bodyDiameterMm: Math.max(
+                rawTipProfile.contactDiameterMm,
+                Math.min(rawTipProfile.bodyDiameterMm, shaftDiameter),
+            ),
+        };
+        const cacheKey = buildBranchConeCacheKey(
+            q.tipPos,
+            q.tipNormal,
+            effectiveConeAxis,
+            tipProfile,
+            false,
+            false,
+        );
+        if (entries.has(cacheKey) || seen.has(cacheKey)) continue;
+        seen.add(cacheKey);
+        pendingKeys.push(cacheKey);
+        pendingProfiles.push(tipProfile);
+        pendingNative.push({
+            tipPos: q.tipPos,
+            tipNormal: q.tipNormal,
+            effectiveConeAxis,
+            tipProfile,
+            manual: false,
+        });
+    }
+    return { entries, pendingKeys, pendingProfiles, pendingNative };
+}
+
+function storeBranchConePrefetchResults(
+    entries: Map<string, BranchConePlacementResult>,
+    pendingKeys: readonly string[],
+    pendingProfiles: readonly SupportTipProfile[],
+    solved: readonly NativeBranchConePlacementResult[],
+): void {
+    if (entries.size + solved.length >= BRANCH_CONE_CACHE_MAX_ENTRIES) {
+        entries.clear();
+    }
+    for (let i = 0; i < solved.length; i += 1) {
+        const res = solved[i];
+        const profile = pendingProfiles[i];
+        entries.set(pendingKeys[i], {
+            cone: {
+                id: 'preview-branch-cone',
+                pos: res.pos,
+                normal: res.normal,
+                surfaceNormal: res.surfaceNormal,
+                profile: { ...profile, lengthMm: res.lengthMm },
+                ...(res.diskLengthOverride !== undefined ? { diskLengthOverride: res.diskLengthOverride } : {}),
+            },
+            socketPos: res.socketPos,
+            rerouted: res.rerouted,
+            blocked: res.blocked,
+        });
+    }
+}
+
+/**
+ * Batch-resolve branch contact-cone placements in native Rust (Rayon-parallel)
+ * and seed `_branchConePlacementCache` so subsequent fan loops hit in O(1).
+ */
+export function prefetchBranchConePlacements(args: {
+    mesh?: THREE.Mesh;
+    settings?: SupportSettings;
+    queries: ReadonlyArray<BranchConePrefetchQuery>;
+}): void {
+    const { mesh, queries } = args;
+    if (!mesh?.geometry || queries.length < 4) return;
+    const settings = args.settings ?? getSettings();
+    const { entries, pendingKeys, pendingProfiles, pendingNative } = prepareBranchConePrefetch(
+        mesh,
+        settings,
+        queries,
+    );
+    if (pendingNative.length < 4) return;
+    perfMark('branch:cone-search');
+    const solved = solveNativeBranchConePlacementBatch(mesh, pendingNative);
+    perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
+    if (!solved) return;
+    storeBranchConePrefetchResults(entries, pendingKeys, pendingProfiles, solved);
+}
+
+/** Main-thread async batch prefetch for slice-verification closure. */
+export async function prefetchBranchConePlacementsAsync(
+    core: TauriCoreModule,
+    args: {
+        mesh?: THREE.Mesh;
+        settings?: SupportSettings;
+        queries: ReadonlyArray<BranchConePrefetchQuery>;
+    },
+): Promise<void> {
+    const { mesh, queries } = args;
+    if (!mesh?.geometry || queries.length === 0) return;
+    const settings = args.settings ?? getSettings();
+    const { entries, pendingKeys, pendingProfiles, pendingNative } = prepareBranchConePrefetch(
+        mesh,
+        settings,
+        queries,
+    );
+    if (pendingNative.length === 0) return;
+    const solved = await solveNativeBranchConePlacementBatchAsync(core, mesh, pendingNative);
+    if (!solved) return;
+    storeBranchConePrefetchResults(entries, pendingKeys, pendingProfiles, solved);
+}
 
 function cloneConePlacementResult(res: BranchConePlacementResult): BranchConePlacementResult {
     return {
@@ -309,37 +503,13 @@ function findBestBranchConePlacement(args: {
     let cacheEntries: Map<string, BranchConePlacementResult> | null = null;
     let cacheKey = '';
     if (mesh?.geometry) {
-        mesh.updateMatrixWorld(true);
-        const m = mesh.matrixWorld.elements;
-        const posAttr = mesh.geometry.getAttribute('position');
-        const version = posAttr && 'version' in posAttr ? posAttr.version : 0;
-        let bucket = _branchConePlacementCache.get(mesh.geometry);
-        if (!bucket || bucket.version !== version) {
-            bucket = {
-                elements: Float64Array.from(m),
-                version,
-                entries: new Map(),
-            };
-            _branchConePlacementCache.set(mesh.geometry, bucket);
-        } else {
-            let same = true;
-            for (let i = 0; i < 16; i++) {
-                if (bucket.elements[i] !== m[i]) {
-                    same = false;
-                    break;
-                }
-            }
-            if (!same) {
-                bucket.elements.set(m);
-                bucket.entries.clear();
-            }
-        }
+        const entries = getOrResetBranchConeCacheBucket(mesh);
         cacheKey = buildBranchConeCacheKey(tipPos, tipNormal, effectiveConeAxis, tipProfile, edgeSafeguards, manual);
-        const hit = bucket.entries.get(cacheKey);
+        const hit = entries.get(cacheKey);
         if (hit) {
             return cloneConePlacementResult(hit);
         }
-        cacheEntries = bucket.entries;
+        cacheEntries = entries;
     }
 
     const storeAndReturn = (result: BranchConePlacementResult): BranchConePlacementResult => {

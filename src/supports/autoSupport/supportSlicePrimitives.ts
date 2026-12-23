@@ -11,12 +11,17 @@
 import * as THREE from 'three';
 import { extractScopedSupportPayload } from '@/features/export/logic/supportExportReconstruction';
 import { buildSupportExportGroup } from '@/supports/exportGeometry/seam';
+import { globalPenetrationMm } from '@/supports/exportGeometry/helpers';
 import { SupportGeometryGenerator } from '@/supports/exportGeometry/SupportGeometryGenerator';
+import { getConeQuaternion } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
+import { clampContactPenetration, type ContactCone } from '@/supports/SupportPrimitives/ContactCone/types';
+import { calculateDiskThickness, getDiskCenter, getDiskRotation } from '@/supports/SupportPrimitives/ContactDisk/contactDiskUtils';
+import { braceSpanDiameters } from '@/supports/SupportTypes/Brace/braceSpanDiameters';
 import { getModelIdForSupportEntityId } from '@/supports/state';
 import { SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
 import { openNativeMeshClient } from '@/utils/nativeMeshStore';
 import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
-import type { SupportState } from '../types';
+import type { Brace, Knot, Leaf, SupportState } from '../types';
 
 /** Bytes per primitive record; mirrors `SUPPORT_PRIMITIVE_RECORD_BYTES` in Rust. */
 export const SUPPORT_PRIMITIVE_RECORD_BYTES = 168;
@@ -44,6 +49,7 @@ export interface SupportPrimitiveChunk {
 
 export type SupportPrimitiveSessionCache = Map<object, {
     signature: string;
+    deps?: readonly unknown[];
     primitives: Uint8Array;
     count: number;
 }>;
@@ -232,6 +238,215 @@ export function entitySoupSignature(entity: unknown, deps: readonly unknown[]): 
     }
 }
 
+const _braceStart = new THREE.Vector3();
+const _braceEnd = new THREE.Vector3();
+const _braceMid = new THREE.Vector3();
+const _braceDir = new THREE.Vector3();
+const _braceUp = new THREE.Vector3(0, 1, 0);
+const _braceQuat = new THREE.Quaternion();
+const _braceScale = new THREE.Vector3(1, 1, 1);
+const _braceMat = new THREE.Matrix4();
+const _leafPos = new THREE.Vector3();
+const _leafLocalPos = new THREE.Vector3();
+const _leafParentMat = new THREE.Matrix4();
+const _leafLocalMat = new THREE.Matrix4();
+const _leafIdentityQuat = new THREE.Quaternion();
+const _EMPTY_BYTES = new Uint8Array(0);
+
+function writePrimitiveRecord(
+    view: DataView,
+    offset: number,
+    kind: number,
+    segA: number,
+    segB: number,
+    p0: number,
+    p1: number,
+    p2: number,
+    elements: ArrayLike<number>,
+): boolean {
+    if (!Number.isFinite(p0) || !Number.isFinite(p1) || !Number.isFinite(p2) || p0 < 0 || p1 < 0 || p2 < 0) {
+        return false;
+    }
+    for (let i = 0; i < 16; i += 1) {
+        if (!Number.isFinite(elements[i])) return false;
+    }
+    view.setUint32(offset, kind, true);
+    view.setUint32(offset + 4, segA, true);
+    view.setUint32(offset + 8, segB, true);
+    view.setUint32(offset + 12, 0, true);
+    view.setFloat64(offset + 16, p0, true);
+    view.setFloat64(offset + 24, p1, true);
+    view.setFloat64(offset + 32, p2, true);
+    for (let i = 0; i < 16; i += 1) {
+        view.setFloat64(offset + 40 + i * 8, elements[i], true);
+    }
+    return true;
+}
+
+/** Direct primitive encoding for a ContactCone + optional ContactDisk (mirrors SupportGeometryGenerator). */
+function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array | null {
+    const coneData: ContactCone | undefined = leaf.contactCone;
+    if (!coneData) return _EMPTY_BYTES;
+    const profile = coneData.profile ?? {
+        type: 'cone' as const,
+        contactDiameterMm: 0.6,
+        bodyDiameterMm: 1.5,
+        lengthMm: 3.0,
+        penetrationMm: 0,
+    };
+    const pen = clampContactPenetration(basePenetrationMm, profile.maxSafePenetrationMm);
+    const isDisk = profile.type === 'disk';
+    const recordCount = isDisk ? 4 : 2;
+    const bytes = new Uint8Array(recordCount * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(bytes.buffer);
+
+    const contactRadius = profile.contactDiameterMm / 2;
+    const bodyRadius = profile.bodyDiameterMm / 2;
+    const length = profile.lengthMm;
+    const effectiveSurfaceNormal = coneData.surfaceNormal ?? coneData.normal;
+    const primitiveThickness = isDisk
+        ? (coneData.diskLengthOverride ?? calculateDiskThickness(effectiveSurfaceNormal, coneData.normal, profile))
+        : 0;
+    const coneStartX = coneData.pos.x + effectiveSurfaceNormal.x * primitiveThickness - effectiveSurfaceNormal.x * pen;
+    const coneStartY = coneData.pos.y + effectiveSurfaceNormal.y * primitiveThickness - effectiveSurfaceNormal.y * pen;
+    const coneStartZ = coneData.pos.z + effectiveSurfaceNormal.z * primitiveThickness - effectiveSurfaceNormal.z * pen;
+    const centerX = coneStartX + coneData.normal.x * (length / 2);
+    const centerY = coneStartY + coneData.normal.y * (length / 2);
+    const centerZ = coneStartZ + coneData.normal.z * (length / 2);
+    const coneQuat = getConeQuaternion(coneData.normal);
+
+    _leafPos.set(centerX, centerY, centerZ);
+    _braceMat.compose(_leafPos, coneQuat, _braceScale);
+    if (!writePrimitiveRecord(
+        view, 0, PRIMITIVE_KIND_CYLINDER, 16, 1, contactRadius, bodyRadius, length, _braceMat.elements,
+    )) {
+        return null;
+    }
+
+    _leafPos.set(coneStartX, coneStartY, coneStartZ);
+    _braceMat.compose(_leafPos, _leafIdentityQuat, _braceScale);
+    if (!writePrimitiveRecord(
+        view, SUPPORT_PRIMITIVE_RECORD_BYTES, PRIMITIVE_KIND_SPHERE, 16, 12, contactRadius, 0, 0, _braceMat.elements,
+    )) {
+        return null;
+    }
+
+    if (isDisk) {
+        const contactDiameterMm = (coneData as ContactCone & { contactDiameterMm?: number }).contactDiameterMm
+            ?? profile.contactDiameterMm;
+        const thickness = coneData.diskLengthOverride !== undefined
+            ? coneData.diskLengthOverride
+            : calculateDiskThickness(effectiveSurfaceNormal, coneData.normal, profile);
+        const diskCenter = getDiskCenter(coneData.pos, effectiveSurfaceNormal, thickness);
+        const diskRot = getDiskRotation(effectiveSurfaceNormal);
+        const diskRadius = contactDiameterMm / 2;
+
+        _leafPos.set(diskCenter.x, diskCenter.y, diskCenter.z);
+        _leafParentMat.compose(_leafPos, diskRot, _braceScale);
+
+        if (pen !== 0) {
+            _leafLocalPos.set(0, -pen / 2, 0);
+            _leafLocalMat.compose(_leafLocalPos, _leafIdentityQuat, _braceScale);
+            _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
+        }
+        const shaftElements = pen !== 0 ? _braceMat.elements : _leafParentMat.elements;
+        if (!writePrimitiveRecord(
+            view,
+            SUPPORT_PRIMITIVE_RECORD_BYTES * 2,
+            PRIMITIVE_KIND_CYLINDER,
+            16,
+            1,
+            diskRadius,
+            diskRadius,
+            thickness + pen,
+            shaftElements,
+        )) {
+            return null;
+        }
+
+        _leafLocalPos.set(0, thickness / 2, 0);
+        _leafLocalMat.compose(_leafLocalPos, _leafIdentityQuat, _braceScale);
+        _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
+        if (!writePrimitiveRecord(
+            view,
+            SUPPORT_PRIMITIVE_RECORD_BYTES * 3,
+            PRIMITIVE_KIND_SPHERE,
+            16,
+            16,
+            diskRadius,
+            0,
+            0,
+            _braceMat.elements,
+        )) {
+            return null;
+        }
+    }
+
+    return bytes;
+}
+
+function sameDepsShallow(a: readonly unknown[] | undefined, b: readonly unknown[]): boolean {
+    if (!a || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function encodeStraightBracePrimitive(
+    brace: Brace,
+    startKnot: Knot | undefined,
+    endKnot: Knot | undefined,
+): Uint8Array {
+    if (!startKnot || !endKnot) return _EMPTY_BYTES;
+    _braceStart.set(startKnot.pos.x, startKnot.pos.y, startKnot.pos.z);
+    _braceEnd.set(endKnot.pos.x, endKnot.pos.y, endKnot.pos.z);
+    const length = _braceStart.distanceTo(_braceEnd);
+    if (length < 0.001 || !Number.isFinite(length)) return _EMPTY_BYTES;
+
+    const { startDiameterMm, endDiameterMm } = braceSpanDiameters(brace, startKnot, endKnot);
+    const radiusBottom = startDiameterMm / 2;
+    const radiusTop = Math.max(0.0005, endDiameterMm / 2);
+    if (!Number.isFinite(radiusBottom) || !Number.isFinite(radiusTop) || radiusBottom < 0 || radiusTop < 0) {
+        return _EMPTY_BYTES;
+    }
+
+    _braceMid.addVectors(_braceStart, _braceEnd).multiplyScalar(0.5);
+    _braceDir.subVectors(_braceEnd, _braceStart).normalize();
+    _braceQuat.setFromUnitVectors(_braceUp, _braceDir);
+    _braceMat.compose(_braceMid, _braceQuat, _braceScale);
+    const elements = _braceMat.elements;
+    for (let i = 0; i < 16; i += 1) {
+        if (!Number.isFinite(elements[i])) return _EMPTY_BYTES;
+    }
+
+    const bytes = new Uint8Array(SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, PRIMITIVE_KIND_CYLINDER, true);
+    view.setUint32(4, 8, true);
+    view.setUint32(8, 1, true);
+    view.setUint32(12, 0, true);
+    view.setFloat64(16, radiusTop, true);
+    view.setFloat64(24, radiusBottom, true);
+    view.setFloat64(32, length, true);
+    for (let i = 0; i < 16; i += 1) {
+        view.setFloat64(40 + i * 8, elements[i], true);
+    }
+    return bytes;
+}
+
+function hashPrimitiveBytes(bytes: Uint8Array): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const len = bytes.byteLength;
+    for (let i = 0; i < len; i += 1) {
+        const b = bytes[i];
+        h1 = Math.imul(h1 ^ b, 0x01000193);
+        h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b);
+    }
+    return `p:${len}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 export function collectSupportPrimitiveChunks(
     state: SupportState,
     modelId: string,
@@ -242,23 +457,48 @@ export function collectSupportPrimitiveChunks(
         supportState: state,
         modelIdOf: getModelIdForSupportEntityId,
     };
+    const basePenetrationMm = globalPenetrationMm();
     const chunks: SupportPrimitiveChunk[] = [];
     for (const descriptor of SUPPORT_TYPES) {
         const rows = payload[descriptor.location.key] ?? [];
+        const isBraceType = descriptor.id === 'brace';
+        const isLeafType = descriptor.id === 'leaf';
         for (const entity of rows) {
             const deps = entityExportDependencies(state, descriptor.id, entity);
-            const signature = entitySoupSignature(entity, deps);
             const cached = sessionCache.get(entity);
-            if (cached && signature !== null && cached.signature === signature) {
+            if (cached && sameDepsShallow(cached.deps, deps)) {
                 chunks.push({
                     entity: entity as object,
-                    signature,
+                    signature: cached.signature,
                     primitives: cached.primitives,
                     count: cached.count,
                 });
                 continue;
             }
-            let primitives: Uint8Array = new Uint8Array(0);
+            if (isBraceType) {
+                const brace = entity as unknown as Brace;
+                if (brace.curve?.type !== 'bezier') {
+                    const sk = deps[0] as Knot | undefined;
+                    const ek = deps[1] as Knot | undefined;
+                    const primitives = encodeStraightBracePrimitive(brace, sk, ek);
+                    const count = primitives.byteLength / SUPPORT_PRIMITIVE_RECORD_BYTES;
+                    const signature = hashPrimitiveBytes(primitives);
+                    sessionCache.set(entity, { signature, deps, primitives, count });
+                    chunks.push({ entity: entity as object, signature, primitives, count });
+                    continue;
+                }
+            }
+            if (isLeafType) {
+                const encodedLeaf = encodeLeafPrimitives(entity as unknown as Leaf, basePenetrationMm);
+                if (encodedLeaf !== null) {
+                    const count = encodedLeaf.byteLength / SUPPORT_PRIMITIVE_RECORD_BYTES;
+                    const signature = hashPrimitiveBytes(encodedLeaf);
+                    sessionCache.set(entity, { signature, deps, primitives: encodedLeaf, count });
+                    chunks.push({ entity: entity as object, signature, primitives: encodedLeaf, count });
+                    continue;
+                }
+            }
+            let primitives: Uint8Array = _EMPTY_BYTES;
             let count = 0;
             const built = SupportGeometryGenerator.withDescriptorOnlyMode(
                 () => buildSupportExportGroup(descriptor.id, entity as never, context),
@@ -269,9 +509,8 @@ export function collectSupportPrimitiveChunks(
                 primitives = encoded;
                 count = encoded.byteLength / SUPPORT_PRIMITIVE_RECORD_BYTES;
             }
-            if (signature !== null) {
-                sessionCache.set(entity, { signature, primitives, count });
-            }
+            const signature = hashPrimitiveBytes(primitives);
+            sessionCache.set(entity, { signature, deps, primitives, count });
             chunks.push({ entity: entity as object, signature, primitives, count });
         }
     }

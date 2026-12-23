@@ -32,6 +32,7 @@ import {
     autoSupportNativePrecomputeOptions,
     prepareNativeAutoSupportPrecompute,
 } from './nativePrecompute';
+import { worldMeshKey } from '@/utils/modelTriangleSoup';
 import { installNativePrecomputeOnMesh } from './nativePrecomputeApply';
 import { resetNativeRunDiagnostics } from './nativeDiagnostics';
 import { setNativeSolverEnabled } from './nativeRpcClient';
@@ -104,6 +105,7 @@ const confirmedMeshKeys = new Map<string, string>();
 const confirmedGeometryKeys = new Map<string, string>();
 const confirmedCavityMeshKeys = new Map<string, string>();
 const confirmedIslandsKeys = new Map<string, string>();
+const confirmedNativePrecomputeKeys = new Map<string, string>();
 const islandsArrayIdentityIds = new WeakMap<readonly DetectedIsland[], number>();
 let nextIslandsArrayIdentityId = 1;
 
@@ -112,6 +114,7 @@ const clearWorkerSessionCaches = (): void => {
     confirmedGeometryKeys.clear();
     confirmedCavityMeshKeys.clear();
     confirmedIslandsKeys.clear();
+    confirmedNativePrecomputeKeys.clear();
 };
 
 /** Buffers created by serializeModelMesh for this request. The renderer's
@@ -834,6 +837,7 @@ export async function runAutoPlaceInWorker(
     }
 
     let plan: AutoSupportPlan | null;
+    let beforeState: SupportState | undefined;
     try {
         const nativeMesh = getModelMesh(modelId) ?? getModelSourceMesh(modelId);
         const nativePrecomputePromise = nativeMesh && isTauriRuntime()
@@ -850,9 +854,32 @@ export async function runAutoPlaceInWorker(
             cavityGeometry,
             subVolumeBranches,
         );
+        beforeState = payload.baseState;
         if (nativePrecomputePromise) {
             const nativePrecompute = await raceWithCancel(nativePrecomputePromise, token);
-            if (nativePrecompute) payload.nativePrecompute = nativePrecompute;
+            if (nativePrecompute) {
+                const precomputeKey = nativePrecompute.cacheKey;
+                if (confirmedNativePrecomputeKeys.get(modelId) === precomputeKey) {
+                    payload.nativePrecomputeKey = precomputeKey;
+                } else {
+                    payload.nativePrecompute = nativePrecompute;
+                    payload.nativePrecomputeKey = precomputeKey;
+                    confirmedNativePrecomputeKeys.set(modelId, precomputeKey);
+                }
+                // Keep the main-thread mesh SDF/column maps warm too so
+                // post-plan slice-verification closure doesn't rebuild them
+                // cold on the main thread.
+                const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
+                if (verifyMesh && nativeMesh) {
+                    installNativePrecomputeOnMesh(nativeMesh, nativePrecompute);
+                    if (
+                        verifyMesh !== nativeMesh
+                        && worldMeshKey(modelId, verifyMesh) === worldMeshKey(modelId, nativeMesh)
+                    ) {
+                        installNativePrecomputeOnMesh(verifyMesh, nativePrecompute);
+                    }
+                }
+            }
         }
         plan = await raceWithCancel(requestPlan(target, payload, onProgress), token);
     } catch (error) {
@@ -880,6 +907,7 @@ export async function runAutoPlaceInWorker(
         );
     }
 
+    if (plan && beforeState) plan.before = beforeState;
     // The worker's own logs do not reach `dragonfruit.log`, and the run's
     // timing breakdown is the whole point of having it: log it here, where the
     // log bridge can see it.

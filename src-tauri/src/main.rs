@@ -4297,6 +4297,7 @@ fn main() {
             auto_support_native::auto_support_frame_solve_raw,
             auto_support_native::auto_support_coverage_raw,
             auto_support_native::auto_support_branch_cone_raw,
+            auto_support_native::auto_support_contact_tip_cap_raw,
             auto_support_native::auto_support_escape_joint_raw,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,

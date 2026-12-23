@@ -212,9 +212,11 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
     // Spatial hash + exact tolerance check to merge coincident joints/knots cleanly.
     const cellSize = 0.5;
     const tolSq = NODE_MERGE_TOL_MM * NODE_MERGE_TOL_MM;
-    const buckets = new Map<string, number[]>();
+    const buckets = new Map<number, number[]>();
 
-    const bucketKey = (ix: number, iy: number, iz: number) => `${ix},${iy},${iz}`;
+    // Pack signed 16-bit cell coords (covers ±16,384 mm at 0.5mm cells) into an exact 48-bit JS integer.
+    const bucketKey = (ix: number, iy: number, iz: number) =>
+        ((ix + 32768) * 65536 + (iy + 32768)) * 65536 + (iz + 32768);
 
     const internNode = (
         pos: Vec3,
@@ -1734,7 +1736,7 @@ export function solveSupportFrameStress(
         }
     }
 
-    const dofCount = freeNodeCount * 6;
+    const dofCount = solverMode === 'frame3d' ? freeNodeCount * 6 : 0;
     const rhs = new Float64Array(dofCount);
     const u = new Float64Array(dofCount);
     const r = new Float64Array(dofCount);

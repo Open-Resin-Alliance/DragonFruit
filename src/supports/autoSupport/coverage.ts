@@ -135,11 +135,15 @@ export class TipIndex {
     constructor(tips: ReadonlyArray<TipPos>, radiusMm: number) {
         this.cell = Math.max(0.5, radiusMm + MAX_INFLUENCE_GROWTH_MM);
         for (const tip of tips) {
-            const key = cellKey(Math.floor(tip.x / this.cell), Math.floor(tip.y / this.cell));
-            const bucket = this.buckets.get(key);
-            if (bucket) bucket.push(tip);
-            else this.buckets.set(key, [tip]);
+            this.add(tip);
         }
+    }
+
+    add(tip: TipPos): void {
+        const key = cellKey(Math.floor(tip.x / this.cell), Math.floor(tip.y / this.cell));
+        const bucket = this.buckets.get(key);
+        if (bucket) bucket.push(tip);
+        else this.buckets.set(key, [tip]);
     }
 
     /** Visit tips that could reach (x, y); stops as soon as `visit` returns true. */
@@ -779,6 +783,10 @@ interface CoverageCacheEntry {
     zOffsetMm: number;
     tipCount: number;
     tips: Float64Array;
+    /** Live array the snapshot was taken from; tips arrays only grow by push
+     *  during a pass (never edited in place at equal length), so identity plus
+     *  length settles the compare in O(1). */
+    tipsRef?: ReadonlyArray<{ x: number; y: number; z: number }>;
     coverage: number;
     uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
 }
@@ -810,6 +818,7 @@ function findCoverageEntry(
     for (const entry of list) {
         if (entry.radiusMm !== radiusMm || entry.mesh !== mesh || entry.zOffsetMm !== zOffsetMm
             || entry.tipCount !== tips.length) continue;
+        if (entry.tipsRef === tips) return entry;
         let same = true;
         for (let i = 0; i < tips.length; i++) {
             const tip = tips[i];
@@ -839,8 +848,19 @@ function snapshotCoverageTips(tips: ReadonlyArray<{ x: number; y: number; z: num
     return out;
 }
 
-function coverageTipKey(x: number, y: number, z: number): string {
-    return `${x}|${y}|${z}`;
+const tipHashView = new DataView(new ArrayBuffer(24));
+
+function coverageTipHash(x: number, y: number, z: number): number {
+    // `-0` and `0` must share a key, as they did under string formatting.
+    tipHashView.setFloat64(0, x === 0 ? 0 : x);
+    tipHashView.setFloat64(8, y === 0 ? 0 : y);
+    tipHashView.setFloat64(16, z === 0 ? 0 : z);
+    let h = 2166136261;
+    for (let i = 0; i < 24; i += 4) {
+        h ^= tipHashView.getUint32(i, true);
+        h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
 }
 
 interface TipDiffResult {
@@ -899,29 +919,48 @@ function diffCoverageTips(
             };
         }
     }
-    const previousRemaining = new Map<string, number>();
-    const previousByKey = new Map<string, { x: number; y: number; z: number }>();
+    const previousByHash = new Map<number, Array<{ x: number; y: number; z: number; remaining: number }>>();
     for (let i = 0; i < previousTipCount; i++) {
         const o = i * 3;
         const x = previousTips[o];
         const y = previousTips[o + 1];
         const z = previousTips[o + 2];
-        const key = coverageTipKey(x, y, z);
-        previousRemaining.set(key, (previousRemaining.get(key) ?? 0) + 1);
-        if (!previousByKey.has(key)) previousByKey.set(key, { x, y, z });
+        const hash = coverageTipHash(x, y, z);
+        let bucket = previousByHash.get(hash);
+        if (!bucket) {
+            bucket = [];
+            previousByHash.set(hash, bucket);
+        }
+        let match: { x: number; y: number; z: number; remaining: number } | null = null;
+        for (const entry of bucket) {
+            if (entry.x === x && entry.y === y && entry.z === z) {
+                match = entry;
+                break;
+            }
+        }
+        if (match) match.remaining++;
+        else bucket.push({ x, y, z, remaining: 1 });
     }
     const added: Array<{ x: number; y: number; z: number }> = [];
     for (const tip of tips) {
-        const key = coverageTipKey(tip.x, tip.y, tip.z);
-        const left = previousRemaining.get(key) ?? 0;
-        if (left > 0) previousRemaining.set(key, left - 1);
-        else added.push(tip);
+        const hash = coverageTipHash(tip.x, tip.y, tip.z);
+        const bucket = previousByHash.get(hash);
+        let consumed = false;
+        if (bucket) {
+            for (const entry of bucket) {
+                if (entry.remaining > 0 && entry.x === tip.x && entry.y === tip.y && entry.z === tip.z) {
+                    entry.remaining--;
+                    consumed = true;
+                    break;
+                }
+            }
+        }
+        if (!consumed) added.push(tip);
     }
     const removed: Array<{ x: number; y: number; z: number }> = [];
-    for (const [key, left] of previousRemaining) {
-        if (left > 0) {
-            const tip = previousByKey.get(key);
-            if (tip) removed.push(tip);
+    for (const bucket of previousByHash.values()) {
+        for (const entry of bucket) {
+            if (entry.remaining > 0) removed.push({ x: entry.x, y: entry.y, z: entry.z });
         }
     }
     return { added, removed };
@@ -1045,6 +1084,7 @@ function storeCoverageResult(
     coverage: number,
     uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined,
     precomputedSnapshot?: Float64Array,
+    knownExisting?: CoverageCacheEntry | null,
 ): void {
     const cache = activeCoverageCache();
     const cacheKey = region.contactVoxels as object | undefined;
@@ -1054,16 +1094,21 @@ function storeCoverageResult(
         list = [];
         cache.set(cacheKey, list);
     }
-    const existing = findCoverageEntry(list, tips, radiusMm, mesh, zOffsetMm);
+    const existing = knownExisting === undefined
+        ? findCoverageEntry(list, tips, radiusMm, mesh, zOffsetMm)
+        : knownExisting ?? undefined;
     if (existing) {
         existing.coverage = coverage;
         if (uncoveredCells) existing.uncoveredCells = uncoveredCells;
+        existing.tipCount = tips.length;
+        existing.tipsRef = tips;
     } else {
         list.push({
             radiusMm,
             mesh,
             zOffsetMm,
             tipCount: tips.length,
+            tipsRef: tips,
             tips: precomputedSnapshot ?? snapshotCoverageTips(tips),
             coverage,
             ...(uncoveredCells ? { uncoveredCells } : {}),
@@ -1091,7 +1136,7 @@ function computeJsCoverage(
  * `computeRegionCoverage`, gap-fill) then hit the cache without issuing one
  * synchronous worker→main RPC per island.
  */
-const NATIVE_SINGLE_COVERAGE_MIN_VOXELS = 2500;
+const NATIVE_SINGLE_COVERAGE_MIN_VOXELS = 128;
 
 export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>): void {
     if (entries.length === 0) return;
@@ -1102,6 +1147,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
         ReadonlyArray<{ x: number; y: number; z: number }>,
         WeakMap<Float64Array, TipDiffResult>
     >();
+    const knownExistingEntries = new Map<CoverageBatchEntry, CoverageCacheEntry | null>();
     const snapshotForTips = (tips: ReadonlyArray<{ x: number; y: number; z: number }>): Float64Array => {
         let snap = batchTipSnapshots.get(tips);
         if (!snap) {
@@ -1120,6 +1166,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
             result.coverage,
             result.uncoveredCells,
             snapshotForTips(entry.tips),
+            knownExistingEntries.has(entry) ? knownExistingEntries.get(entry) : undefined,
         );
     };
     for (const entry of entries) {
@@ -1129,6 +1176,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
         if (cache) {
             const list = cache.get(voxels as object);
             const existing = list ? findCoverageEntry(list, entry.tips, entry.radiusMm, entry.mesh, zOffsetMm) : undefined;
+            knownExistingEntries.set(entry, existing ?? null);
             if (existing && (!entry.needUncoveredCells || existing.uncoveredCells)) continue;
             if (list) {
                 let diffByPrev = batchDiffsByPrevTips.get(entry.tips);
@@ -1156,6 +1204,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
                 if (reusable) {
                     reusable.tips = snapshotForTips(entry.tips);
                     reusable.tipCount = entry.tips.length;
+                    reusable.tipsRef = entry.tips;
                     continue;
                 }
             }
@@ -1222,6 +1271,7 @@ function coverageResultFor(
             return { coverage: existing.coverage, uncoveredCells: existing.uncoveredCells };
         }
     } else if (list) {
+        const diffByPrev = new WeakMap<Float64Array, TipDiffResult>();
         const reusable = findReusableCoverageEntry(
             region,
             list,
@@ -1230,10 +1280,19 @@ function coverageResultFor(
             mesh,
             zOffsetMm,
             needUncoveredCells,
+            (prevEntry) => {
+                let diff = diffByPrev.get(prevEntry.tips);
+                if (!diff) {
+                    diff = diffCoverageTips(prevEntry.tips, prevEntry.tipCount, tips);
+                    diffByPrev.set(prevEntry.tips, diff);
+                }
+                return diff;
+            },
         );
         if (reusable) {
             reusable.tips = snapshotCoverageTips(tips);
             reusable.tipCount = tips.length;
+            reusable.tipsRef = tips;
             return { coverage: reusable.coverage, uncoveredCells: reusable.uncoveredCells };
         }
     }

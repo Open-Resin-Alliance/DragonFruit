@@ -130,6 +130,8 @@ export type AutoPlaceWorkerPayload = {
      * the model; the worker then uses its JS geometry path unchanged.
      */
     nativePrecompute?: NativeAutoSupportPrecompute;
+    /** `nativePrecompute.cacheKey` for a precompute the worker already holds. */
+    nativePrecomputeKey?: string;
     /** True when the worker may call the sync main-thread native RPC bridge. */
     nativeSolver?: boolean;
     /** Support-analysis inputs that the auto-place run itself does not use. */
@@ -278,11 +280,13 @@ type CachedWorkerMeshEntry = {
 const cachedModelMeshes = new Map<string, CachedWorkerMeshEntry>();
 const cachedCavityMeshes = new Map<string, CachedWorkerMeshEntry>();
 const cachedIslands = new Map<string, { islandsKey: string; islands: SerializedIsland[] }>();
+const cachedNativePrecomputes = new Map<string, NativeAutoSupportPrecompute>();
 
 export function resetAutoPlaceWorkerCache(): void {
     cachedModelMeshes.clear();
     cachedCavityMeshes.clear();
     cachedIslands.clear();
+    cachedNativePrecomputes.clear();
     lastPlans.clear();
 }
 
@@ -390,6 +394,16 @@ export function seedAutoPlaceEnvironment(
     if (requireBvh) {
         initializeBVH();
     }
+    if (payload.nativePrecompute) {
+        cachedNativePrecomputes.set(payload.nativePrecompute.cacheKey, payload.nativePrecompute);
+    }
+    const nativePrecompute = payload.nativePrecompute
+        ?? (payload.nativePrecomputeKey
+            ? cachedNativePrecomputes.get(payload.nativePrecomputeKey)
+            : undefined);
+    if (payload.nativePrecomputeKey && !nativePrecompute) {
+        throw new Error(`Auto-place worker native precompute cache miss for key "${payload.nativePrecomputeKey}"`);
+    }
     setSettings(payload.appSettings);
     setSnapshot(payload.baseState);
     seedRaftStateSnapshot(
@@ -435,8 +449,8 @@ export function seedAutoPlaceEnvironment(
         if (requireBvh) {
             registerMeshForAutoBrace(payload.modelId, mesh.geometry as THREE.BufferGeometry, mesh.matrixWorld);
             activeMeshModelIds.add(payload.modelId);
-            if (payload.nativePrecompute) {
-                installNativePrecomputeOnMesh(mesh, payload.nativePrecompute);
+            if (nativePrecompute) {
+                installNativePrecomputeOnMesh(mesh, nativePrecompute);
             }
         }
     } else {
@@ -489,15 +503,10 @@ function hashString(value: string): string {
 function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | null {
     if (!payload.meshKey) return null;
     try {
-        let islandsForHash: readonly SerializedIsland[] | undefined = payload.islands;
-        if (!islandsForHash && payload.islandsKey) {
-            const cached = cachedIslands.get(payload.modelId);
-            if (cached && cached.islandsKey === payload.islandsKey) islandsForHash = cached.islands;
-        }
-        const islandsPart = islandsForHash
-            ? `islands:${hashString(JSON.stringify(islandsForHash))}`
-            : payload.islandsKey
-                ? `islandsKey:${payload.islandsKey}`
+        const islandsPart = payload.islandsKey
+            ? `islandsKey:${payload.islandsKey}`
+            : payload.islands
+                ? `islands:${hashString(JSON.stringify(payload.islands))}`
                 : 'islands:none';
         const materialPart = [
             payload.layerHeightMm ?? '',
@@ -519,7 +528,7 @@ function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | nul
             JSON.stringify(payload.siblingMeshes?.map((s) => ({ id: s.modelId, key: s.meshKey, hasMesh: Boolean(s.mesh) })) ?? []),
             JSON.stringify(payload.blockedTriangleIndices ?? null),
             JSON.stringify(payload.subVolumeBranches ?? null),
-            payload.nativePrecompute?.cacheKey ?? '',
+            payload.nativePrecompute?.cacheKey ?? payload.nativePrecomputeKey ?? '',
         ].join('|');
         return hashString([extraPart, materialPart, islandsPart, statePart].join('||'));
     } catch {

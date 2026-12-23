@@ -235,6 +235,58 @@ test('buildSupportTriangleSoup extracts world-space triangles from placed suppor
     );
 });
 
+test('collectSupportPrimitiveChunks direct leaf encoder matches Three.js export group byte-for-byte', () => {
+    const leafState = {
+        trunks: {},
+        branches: {},
+        leaves: {
+            'l-1': {
+                id: 'l-1',
+                modelId: 'model-leaf',
+                parentKnotId: 'k-1',
+                contactCone: {
+                    id: 'cone-leaf-1',
+                    pos: { x: 1.5, y: -2.3, z: 12.4 },
+                    normal: { x: 0.2, y: -0.3, z: -0.9327379053088815 },
+                    surfaceNormal: { x: 0.1, y: -0.1, z: -0.9899494936611666 },
+                    profile: {
+                        type: 'disk',
+                        contactDiameterMm: 0.28,
+                        bodyDiameterMm: 1.0,
+                        lengthMm: 2.5,
+                        penetrationMm: 0.05,
+                        diskThicknessMm: 0.1,
+                        maxStandoffMm: 1.5,
+                        standoffAngleThreshold: Math.PI / 4,
+                    },
+                },
+            },
+        },
+        braces: {},
+        twigs: {},
+        sticks: {},
+        stumps: {},
+        kickstands: {},
+        roots: {},
+        knots: {},
+    } as unknown as SupportState;
+
+    const primitiveChunks = collectSupportPrimitiveChunks(leafState, 'model-leaf', new Map());
+    assert.ok(primitiveChunks && primitiveChunks.length === 1);
+    const builtGroup = buildSupportExportGroup('leaf', leafState.leaves['l-1'] as never, {
+        supportState: leafState,
+        modelIdOf: () => 'model-leaf',
+    });
+    assert.ok(builtGroup);
+    const fullPrimitives = extractSupportPrimitivesFromGroup(builtGroup);
+    assert.ok(fullPrimitives);
+    assert.deepEqual(
+        Array.from(primitiveChunks[0].primitives),
+        Array.from(fullPrimitives),
+        'direct leaf primitive encoder must match SupportGeometryGenerator byte-for-byte',
+    );
+});
+
 test('extractSupportPrimitivesFromGroup encodes cylinders/spheres and rejects unsupported geometry', () => {
     const group = new THREE.Group();
     const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.55, 3.0, 8));

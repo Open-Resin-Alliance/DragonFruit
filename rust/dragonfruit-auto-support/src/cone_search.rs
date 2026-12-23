@@ -857,6 +857,31 @@ pub(crate) fn find_best_branch_cone_placement(
                     q.manual,
                     q.body_diameter_mm,
                 );
+                if let Some(pref) = best_preferred {
+                    if pref.score <= 1e-9 {
+                        let rerouted = (pref.cone.socket_pos.x - direct_cone.socket_pos.x).abs() > 0.0001
+                            || (pref.cone.socket_pos.y - direct_cone.socket_pos.y).abs() > 0.0001
+                            || (pref.cone.socket_pos.z - direct_cone.socket_pos.z).abs() > 0.0001;
+                        return BranchConeOutput {
+                            pos: [pref.cone.pos.x, pref.cone.pos.y, pref.cone.pos.z],
+                            normal: [pref.cone.normal.x, pref.cone.normal.y, pref.cone.normal.z],
+                            surface_normal: [
+                                pref.cone.surface_normal.x,
+                                pref.cone.surface_normal.y,
+                                pref.cone.surface_normal.z,
+                            ],
+                            socket_pos: [
+                                pref.cone.socket_pos.x,
+                                pref.cone.socket_pos.y,
+                                pref.cone.socket_pos.z,
+                            ],
+                            length_mm: pref.cone.length_mm,
+                            disk_length_override: pref.cone.disk_length_override,
+                            rerouted,
+                            blocked: false,
+                        };
+                    }
+                }
             }
         }
     }
