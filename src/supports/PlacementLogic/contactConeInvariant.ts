@@ -94,8 +94,9 @@ export function isTipWindowAxisClear(
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
     const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (length <= 1e-6) return true;
+    if (!(length > 1e-6)) return true;
     const windowLen = Math.min(length, contactConeTipIgnoreMm(cone.startRadius));
+    if (!Number.isFinite(windowLen)) return true;
     const reqClear = Math.max(0, minClear) + 1e-4;
     const cs = sdf.cellSize;
     const hasGrid = typeof sdf.distanceAt === 'function' && cs > 0;

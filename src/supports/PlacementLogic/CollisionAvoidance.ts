@@ -212,7 +212,7 @@ export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
     const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (length <= 0.000001) {
+    if (!(length > 0.000001)) {
         return false;
     }
 
@@ -222,6 +222,7 @@ export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep
     );
     const tipIgnore = contactConeTipIgnoreMm(cone.startRadius);
     const startT = Math.min(1, tipIgnore / length);
+    if (!Number.isFinite(startT)) return false;
     // Sphere-trace the axis instead of stepping it at a fixed 0.1 mm.
     //
     // This gate cannot use the quantized cell cache (its margins are smaller

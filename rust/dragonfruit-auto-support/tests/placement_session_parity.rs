@@ -1,0 +1,547 @@
+//! JS-vs-native parity checks for the persistent placement session.
+//!
+//! Fixtures are exported by `scripts/export-placement-session-fixture.ts` from
+//! the JS planner (same mesh soup, draft snapshot, job/options and expected
+//! normalized delta). This test prepares the mesh through the real native
+//! precompute cache, runs the session ops over JSON, and compares outcomes and
+//! normalized geometry deltas.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use dragonfruit_auto_support::placement_session::handle_bytes;
+use dragonfruit_auto_support::{get_or_prepare, ClearanceRequest};
+use serde_json::{json, Value};
+
+const TYPE_BY_COLLECTION: &[(&str, &str)] = &[
+    ("leaves", "leaf"),
+    ("branches", "branch"),
+    ("trunks", "trunk"),
+    ("sticks", "stick"),
+    ("twigs", "twig"),
+    ("braces", "brace"),
+    ("kickstands", "kickstand"),
+];
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn load_fixture(name: &str) -> Value {
+    let path = fixture_path(name);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).expect("fixture JSON")
+}
+
+fn call(request: Value) -> Value {
+    let bytes = serde_json::to_vec(&request).expect("encode request");
+    let response = handle_bytes(&bytes);
+    serde_json::from_slice(&response).expect("decode response JSON")
+}
+
+fn prepare_mesh(mesh: &Value) {
+    let cache_key = mesh["cacheKey"].as_str().expect("cacheKey");
+    let soup: Vec<f32> = mesh["soup"]
+        .as_array()
+        .expect("soup")
+        .iter()
+        .map(|v| v.as_f64().expect("soup number") as f32)
+        .collect();
+    let clearances: Vec<ClearanceRequest> = mesh["clearances"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| ClearanceRequest {
+                    clearance_mm: entry["clearanceMm"].as_f64().unwrap_or(0.98) as f32,
+                    cell_mm: entry["cellMm"].as_f64().unwrap_or(0.2) as f32,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ = get_or_prepare(
+        cache_key,
+        cache_key,
+        &soup,
+        mesh["cellSizeMm"].as_f64().unwrap_or(0.5) as f32,
+        mesh["marginCells"].as_i64().unwrap_or(2) as i32,
+        mesh["maxSdfCells"].as_u64().unwrap_or(200_000) as usize,
+        mesh["determinantSign"].as_f64().unwrap_or(1.0) as f32,
+        &clearances,
+    );
+}
+
+fn compare_json(expected: &Value, actual: &Value, path: &str) {
+    match (expected, actual) {
+        (Value::Number(expected_number), Value::Number(actual_number)) => {
+            let expected = expected_number.as_f64().expect("number");
+            let actual = actual_number.as_f64().expect("number");
+            assert!(
+                (expected - actual).abs() <= 1e-9,
+                "{path}: expected {expected}, got {actual} (diff {})",
+                (expected - actual).abs()
+            );
+        }
+        (Value::Object(expected_object), Value::Object(actual_object)) => {
+            let expected_keys: BTreeSet<&String> = expected_object.keys().collect();
+            let actual_keys: BTreeSet<&String> = actual_object.keys().collect();
+            assert_eq!(
+                expected_keys, actual_keys,
+                "{path}: object keys differ (expected {expected_keys:?}, got {actual_keys:?})"
+            );
+            for key in expected_keys {
+                compare_json(
+                    &expected_object[key],
+                    &actual_object[key],
+                    &format!("{path}.{key}"),
+                );
+            }
+        }
+        (Value::Array(expected_items), Value::Array(actual_items)) => {
+            assert_eq!(
+                expected_items.len(),
+                actual_items.len(),
+                "{path}: array length (expected {}, got {})",
+                expected_items.len(),
+                actual_items.len()
+            );
+            for (index, (expected, actual)) in
+                expected_items.iter().zip(actual_items).enumerate()
+            {
+                compare_json(expected, actual, &format!("{path}[{index}]"));
+            }
+        }
+        (Value::String(expected), Value::String(actual)) => {
+            assert_eq!(expected, actual, "{path}: string");
+        }
+        (Value::Bool(expected), Value::Bool(actual)) => {
+            assert_eq!(expected, actual, "{path}: bool");
+        }
+        (Value::Null, Value::Null) => {}
+        _ => panic!("{path}: expected {expected}, got {actual}"),
+    }
+}
+
+/// Normalize one native entity's random UUID ids to the same stable labels the
+/// fixture exporter assigned (`op<index>:<typeId>` and role-based descendants).
+fn normalize_entity(entity: &mut Value, label: &str) {
+    let Some(object) = entity.as_object_mut() else {
+        return;
+    };
+    object.insert("id".into(), json!(label));
+    object.remove("settingsCodeHex");
+
+    let mut joint_labels: HashMap<String, String> = HashMap::new();
+    if let Some(segments) = object.get_mut("segments").and_then(Value::as_array_mut) {
+        for (index, segment) in segments.iter_mut().enumerate() {
+            let Some(segment_object) = segment.as_object_mut() else {
+                continue;
+            };
+            segment_object.insert("id".into(), json!(format!("{label}:seg:{index}")));
+            for field in ["bottomJoint", "topJoint"] {
+                let Some(joint) = segment_object.get_mut(field).and_then(Value::as_object_mut)
+                else {
+                    continue;
+                };
+                let Some(raw_id) = joint.get("id").and_then(Value::as_str).map(str::to_string)
+                else {
+                    continue;
+                };
+                let joint_label = if let Some(existing) = joint_labels.get(&raw_id) {
+                    existing.clone()
+                } else {
+                    let next_label = format!("{label}:joint:{}", joint_labels.len());
+                    joint_labels.insert(raw_id, next_label.clone());
+                    next_label
+                };
+                joint.insert("id".into(), json!(joint_label));
+            }
+        }
+    }
+
+    if let Some(cone) = object.get_mut("contactCone").and_then(Value::as_object_mut) {
+        if cone.contains_key("id") {
+            cone.insert("id".into(), json!(format!("{label}:cone")));
+        }
+        if let Some(raw_socket) = cone
+            .get("socketJointId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            let mapped = joint_labels
+                .get(&raw_socket)
+                .cloned()
+                .unwrap_or_else(|| format!("{label}:socketJoint"));
+            cone.insert("socketJointId".into(), json!(mapped));
+        }
+    }
+}
+
+struct NormalizedDelta {
+    ops: Vec<Value>,
+    entity_labels: HashMap<String, String>,
+}
+
+fn normalize_actual_ops(raw_ops: &[Value]) -> NormalizedDelta {
+    let mut ops = Vec::new();
+    let mut entity_labels: HashMap<String, String> = HashMap::new();
+    for (index, op) in raw_ops.iter().enumerate() {
+        let kind = op["kind"].as_str().expect("op kind");
+        let collection = op["collectionKey"].as_str().unwrap_or("");
+        let type_id = match kind {
+            "addEntity" | "replaceEntity" | "removeEntity" => Some(
+                op["typeId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("op {index} ({kind}:{collection}) missing typeId")),
+            ),
+            _ => TYPE_BY_COLLECTION
+                .iter()
+                .find(|(key, _)| *key == collection)
+                .map(|(_, type_id)| *type_id),
+        };
+        match kind {
+            "addEntity" | "replaceEntity" => {
+                let label = format!("op{index}:{}", type_id.unwrap_or(collection));
+                let raw_id = op["id"].as_str().expect("entity op id").to_string();
+                if kind == "addEntity" {
+                    entity_labels.insert(raw_id, label.clone());
+                }
+                if collection == "leaves" || collection == "branches" {
+                    assert!(
+                        op.get("settingsOverride")
+                            .is_some_and(|override_value| override_value.is_object()),
+                        "op {index} ({kind}:{collection}) must carry settingsOverride"
+                    );
+                }
+                let mut entity = op["entity"].clone();
+                normalize_entity(&mut entity, &label);
+                ops.push(json!({
+                    "kind": kind,
+                    "collectionKey": collection,
+                    "id": label,
+                    "typeId": type_id,
+                    "entity": entity,
+                }));
+            }
+            "removeEntity" => {
+                let raw_id = op["id"].as_str().expect("removeEntity id");
+                let id = entity_labels
+                    .get(raw_id)
+                    .cloned()
+                    .unwrap_or_else(|| raw_id.to_string());
+                ops.push(json!({
+                    "kind": kind,
+                    "collectionKey": collection,
+                    "id": id,
+                    "typeId": type_id,
+                }));
+            }
+            "addPrimitive" | "replacePrimitive" => {
+                let mut entity = op["entity"].clone();
+                if let Some(object) = entity.as_object_mut() {
+                    object.remove("settingsCodeHex");
+                }
+                ops.push(json!({
+                    "kind": kind,
+                    "collectionKey": collection,
+                    "id": op["id"],
+                    "entity": entity,
+                }));
+            }
+            "removePrimitive" => {
+                ops.push(json!({
+                    "kind": kind,
+                    "collectionKey": collection,
+                    "id": op["id"],
+                }));
+            }
+            other => panic!("unexpected native delta op kind '{other}' at op {index}"),
+        }
+    }
+    NormalizedDelta {
+        ops,
+        entity_labels,
+    }
+}
+
+fn normalize_actual_results(results: &Value, labels: &HashMap<String, String>) -> Vec<Value> {
+    let Some(items) = results.as_array() else {
+        panic!("results must be an array");
+    };
+    items
+        .iter()
+        .map(|result| {
+            let mut normalized = result.clone();
+            if normalized["ok"] == Value::Bool(true) {
+                if let Some(raw_id) = normalized["entityId"].as_str().map(str::to_string) {
+                    let mapped = labels.get(&raw_id).cloned().unwrap_or(raw_id);
+                    normalized["entityId"] = json!(mapped);
+                }
+            }
+            normalized
+        })
+        .collect()
+}
+
+fn create_session(cache_key: &str, model_id: &str, settings: &Value, draft: &Value, version: u64) -> u64 {
+    let response = call(json!({
+        "op": "create",
+        "cacheKey": cache_key,
+        "modelId": model_id,
+        "settings": settings,
+        "gridHostIds": [],
+        "draft": draft,
+        "version": version,
+    }));
+    assert_eq!(
+        response["status"], 0,
+        "create should succeed: {response}"
+    );
+    response["sessionId"].as_u64().expect("sessionId")
+}
+
+fn destroy_session(session_id: u64) {
+    let response = call(json!({"op": "destroy", "sessionId": session_id}));
+    assert_eq!(response["status"], 0, "destroy should succeed: {response}");
+}
+
+fn is_uuid_like(value: &str) -> bool {
+    value.len() == 36
+        && value.chars().filter(|&c| c == '-').count() == 4
+        && value
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_hexdigit())
+}
+
+fn assert_unique_generated_ids(ops: &[Value], case_name: &str) {
+    let mut all = BTreeSet::new();
+    for op in ops {
+        if op["kind"] != "addEntity" {
+            continue;
+        }
+        let entity = &op["entity"];
+        let mut ids = Vec::new();
+        if let Some(id) = entity["id"].as_str() {
+            ids.push(id.to_string());
+        }
+        if let Some(id) = entity.pointer("/contactCone/id").and_then(Value::as_str) {
+            ids.push(id.to_string());
+        }
+        let mut joints = BTreeSet::new();
+        if let Some(segments) = entity["segments"].as_array() {
+            for segment in segments {
+                if let Some(id) = segment["id"].as_str() {
+                    ids.push(id.to_string());
+                }
+                for field in ["bottomJoint", "topJoint"] {
+                    if let Some(id) = segment[field]["id"].as_str() {
+                        joints.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        ids.extend(joints);
+        for id in ids {
+            assert!(
+                is_uuid_like(&id),
+                "case {case_name}: expected a fresh UUID id, got {id}"
+            );
+            assert!(
+                all.insert(id.clone()),
+                "case {case_name}: duplicate generated id {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fan_place_parity_matches_js_fixture() {
+    let fixture = load_fixture("fan_parity.json");
+    let default_settings = &fixture["settings"];
+    let model_id = fixture["modelId"].as_str().expect("modelId");
+    let meshes = fixture["meshes"].as_object().expect("meshes");
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert!(!cases.is_empty(), "fixture must contain fan cases");
+
+    for (key, mesh) in meshes {
+        prepare_mesh(mesh);
+        assert!(
+            mesh["cacheKey"].is_string(),
+            "mesh {key} missing cacheKey"
+        );
+    }
+
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let mesh_key = case["mesh"].as_str().expect("case mesh key");
+        let mesh = meshes
+            .get(mesh_key)
+            .unwrap_or_else(|| panic!("case {name} references unknown mesh {mesh_key}"));
+        let cache_key = mesh["cacheKey"].as_str().expect("mesh cacheKey");
+        let settings = case.get("settings").unwrap_or(default_settings);
+        let version = case["version"].as_u64().unwrap_or(0);
+        let session_id = create_session(
+            cache_key,
+            model_id,
+            settings,
+            &case["draft"],
+            version,
+        );
+        let jobs: Vec<Value> = match case.get("jobs") {
+            Some(value) => value.as_array().expect("jobs array").clone(),
+            None => vec![case["job"].clone()],
+        };
+        let response = call(json!({
+            "op": "fan_place_batch",
+            "sessionId": session_id,
+            "jobs": jobs,
+        }));
+        assert_eq!(response["status"], 0, "case {name}: fan_place_batch failed: {response}");
+        let raw_ops = response["delta"]["ops"].as_array().expect("delta ops");
+        let normalized = normalize_actual_ops(raw_ops);
+        let expected_ops = case["expected"]["ops"].as_array().expect("expected ops");
+        assert_eq!(
+            normalized.ops.len(),
+            expected_ops.len(),
+            "case {name}: delta op count"
+        );
+        for (index, (expected, actual)) in expected_ops
+            .iter()
+            .zip(&normalized.ops)
+            .enumerate()
+        {
+            compare_json(expected, actual, &format!("{name}: delta op {index}"));
+        }
+        let expected_version = version + raw_ops.len() as u64;
+        assert_eq!(
+            response["version"].as_u64(),
+            Some(expected_version),
+            "case {name}: delta version"
+        );
+        assert_unique_generated_ids(raw_ops, name);
+        let actual_results = normalize_actual_results(&response["results"], &normalized.entity_labels);
+        let expected_results = case["expected"]["results"].as_array().expect("expected results");
+        assert_eq!(
+            actual_results.len(),
+            expected_results.len(),
+            "case {name}: result count"
+        );
+        for (index, (expected, actual)) in expected_results
+            .iter()
+            .zip(&actual_results)
+            .enumerate()
+        {
+            compare_json(expected, actual, &format!("{name}: result {index}"));
+        }
+        destroy_session(session_id);
+    }
+}
+
+#[test]
+fn root_merge_parity_matches_js_fixture() {
+    let fixture = load_fixture("root_merge_parity.json");
+    let default_settings = &fixture["settings"];
+    let model_id = fixture["modelId"].as_str().expect("modelId");
+    let meshes = fixture["meshes"].as_object().expect("meshes");
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert!(!cases.is_empty(), "fixture must contain root merge cases");
+
+    for (key, mesh) in meshes {
+        prepare_mesh(mesh);
+        assert!(
+            mesh["cacheKey"].is_string(),
+            "mesh {key} missing cacheKey"
+        );
+    }
+
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let mesh_key = case["meshKey"].as_str().expect("case mesh key");
+        let mesh = meshes
+            .get(mesh_key)
+            .unwrap_or_else(|| panic!("case {name} references unknown mesh {mesh_key}"));
+        let cache_key = mesh["cacheKey"].as_str().expect("mesh cacheKey");
+        let settings = case.get("settings").unwrap_or(default_settings);
+        let version = case["version"].as_u64().unwrap_or(0);
+        let session_id = create_session(
+            cache_key,
+            model_id,
+            settings,
+            &case["draft"],
+            version,
+        );
+        let response = call(json!({
+            "op": "root_merge",
+            "sessionId": session_id,
+            "options": case["options"],
+        }));
+        assert_eq!(response["status"], 0, "case {name}: root_merge failed: {response}");
+        let expected = &case["expected"];
+        assert_eq!(
+            response["merged"].as_u64(),
+            expected["merged"].as_u64(),
+            "case {name}: merged count"
+        );
+        compare_json(
+            &expected["mergedTrunkIds"],
+            &response["mergedTrunkIds"],
+            &format!("{name}: mergedTrunkIds"),
+        );
+        compare_json(
+            &expected["refusals"],
+            &response["refusals"],
+            &format!("{name}: refusals"),
+        );
+        let raw_ops = response["delta"]["ops"].as_array().expect("delta ops");
+        let normalized = normalize_actual_ops(raw_ops);
+        let expected_ops = expected["ops"].as_array().expect("expected ops");
+        if response["merged"].as_u64() == Some(0) && name == "multi_contact_partial_refusal_rollback" {
+            assert_eq!(
+                normalized.ops.len(),
+                0,
+                "case {name}: refused merge must not emit rolled-back delta ops"
+            );
+            assert_eq!(response["version"].as_u64(), Some(version));
+            continue;
+        }
+        assert_eq!(
+            normalized.ops.len(),
+            expected_ops.len(),
+            "case {name}: delta op count"
+        );
+        for (index, (expected_op, actual_op)) in expected_ops
+            .iter()
+            .zip(&normalized.ops)
+            .enumerate()
+        {
+            compare_json(
+                expected_op,
+                actual_op,
+                &format!("{name}: delta op {index}"),
+            );
+        }
+        assert_eq!(
+            response["version"].as_u64(),
+            Some(version + raw_ops.len() as u64),
+            "case {name}: delta version"
+        );
+        destroy_session(session_id);
+    }
+}
+
+#[test]
+fn malformed_and_unknown_requests_return_json_status_two() {
+    let malformed: Value = serde_json::from_slice(&handle_bytes(b"{not json")).unwrap();
+    assert_eq!(malformed["status"], 2);
+    assert!(malformed["error"].is_string());
+    let unknown = call(json!({"op": "no_such_op"}));
+    assert_eq!(unknown["status"], 2);
+    assert!(unknown["error"].is_string());
+    let missing = call(json!({"op": "sync", "sessionId": 999_999, "fromVersion": 0, "toVersion": 1, "ops": []}));
+    assert_eq!(missing["status"], 1);
+    assert!(missing["error"].is_string());
+}

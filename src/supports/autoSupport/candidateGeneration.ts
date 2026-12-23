@@ -396,6 +396,9 @@ const _standoffPt = new THREE.Vector3();
  * depths below `pt.z` (`[max(2*h, 0.10), 0.75, 1.40] mm`).
  * Returns `Infinity` when no solid vertical core backs the contact within 1.25 mm.
  */
+const STANDOFF_CACHE_LIMIT = 50_000;
+const standoffCacheByMesh = new WeakMap<THREE.Mesh, Map<string, number>>();
+
 export function measureCandidateCantileverStandoffMm(
     pt: Vec3,
     normal: Vec3,
@@ -403,8 +406,20 @@ export function measureCandidateCantileverStandoffMm(
     layerHeightMm?: number,
 ): number {
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) === 0) return Infinity;
-    const sdf = getOrCreateSDFCache(mesh);
     const effLayerH = layerHeightMm && layerHeightMm > 0 ? layerHeightMm : 0.05;
+    let cache = standoffCacheByMesh.get(mesh);
+    if (!cache) {
+        cache = new Map();
+        standoffCacheByMesh.set(mesh, cache);
+    }
+    const cacheKey = `${pt.x}|${pt.y}|${pt.z}|${normal.x}|${normal.y}|${normal.z}|${effLayerH}`;
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const finish = (value: number): number => {
+        if (cache!.size < STANDOFF_CACHE_LIMIT) cache!.set(cacheKey, value);
+        return value;
+    };
+    const sdf = getOrCreateSDFCache(mesh);
     const zNear = pt.z - Math.max(2 * effLayerH, 0.10);
     const zMidCol = pt.z - 0.75;
     const zDeep = pt.z - 1.40;
@@ -446,10 +461,10 @@ export function measureCandidateCantileverStandoffMm(
             }
         }
         if (Number.isFinite(bestAtStep)) {
-            return bestAtStep;
+            return finish(bestAtStep);
         }
     }
-    return Infinity;
+    return finish(Infinity);
 }
 
 /**

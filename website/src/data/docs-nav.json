@@ -355,6 +355,10 @@
               "slug": "dev/native-mesh-store"
             },
             {
+              "label": "Native Placement Session",
+              "slug": "dev/native-placement-session"
+            },
+            {
               "label": "Hotkeys",
               "slug": "dev/hotkeys"
             },

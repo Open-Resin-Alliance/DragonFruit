@@ -30,7 +30,7 @@ try {
                     responseBuffer,
                 });
                 const waited = Atomics.wait(header, 0, 0, 15_000);
-                if (waited !== 'ok' || Atomics.load(header, 0) !== 0) return null;
+                if (waited === 'timed-out' || Atomics.load(header, 0) !== 1) return null;
                 const length = Atomics.load(header, 1);
                 if (length <= 0 || length > responseBytes) return null;
                 return new Uint8Array(responseBuffer, 8, length).slice();

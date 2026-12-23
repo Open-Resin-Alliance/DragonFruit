@@ -2314,6 +2314,54 @@ export interface RehostLongLeavesOptions<TPoolSample extends FanShaftSampleLike 
     preserveManual?: boolean;
 }
 
+/**
+ * Conservative lower-bound test for whether any shaft sample/segment in a
+ * closer-host fan pool can shorten a leaf to `maxSpanMm`. Segment samples
+ * cover their hosted span, so their AABB contains every continuous or knot
+ * attachment point; a pool whose lower bound still exceeds the target span
+ * cannot yield a shorter rehost and skips the fan build entirely.
+ */
+function poolMayShortenSpan<TPoolSample extends FanShaftSampleLike>(
+    pool: readonly TPoolSample[],
+    tipPos: Vec3,
+    maxSpanMm: number,
+): boolean {
+    const limitSq = maxSpanMm * maxSpanMm;
+    const boxes = new Map<string, {
+        minX: number; minY: number; minZ: number;
+        maxX: number; maxY: number; maxZ: number;
+    }>();
+    for (const sp of pool) {
+        const p = sp.pos;
+        if (!sp.segmentId) {
+            const dx = p.x - tipPos.x;
+            const dy = p.y - tipPos.y;
+            const dz = p.z - tipPos.z;
+            if (dx * dx + dy * dy + dz * dz <= limitSq) return true;
+            continue;
+        }
+        const key = `${sp.hostTypeId}\0${sp.hostId}\0${sp.segmentId}`;
+        const box = boxes.get(key);
+        if (box) {
+            if (p.x < box.minX) box.minX = p.x;
+            if (p.y < box.minY) box.minY = p.y;
+            if (p.z < box.minZ) box.minZ = p.z;
+            if (p.x > box.maxX) box.maxX = p.x;
+            if (p.y > box.maxY) box.maxY = p.y;
+            if (p.z > box.maxZ) box.maxZ = p.z;
+        } else {
+            boxes.set(key, { minX: p.x, minY: p.y, minZ: p.z, maxX: p.x, maxY: p.y, maxZ: p.z });
+        }
+    }
+    for (const box of boxes.values()) {
+        const dx = tipPos.x < box.minX ? box.minX - tipPos.x : tipPos.x > box.maxX ? tipPos.x - box.maxX : 0;
+        const dy = tipPos.y < box.minY ? box.minY - tipPos.y : tipPos.y > box.maxY ? tipPos.y - box.maxY : 0;
+        const dz = tipPos.z < box.minZ ? box.minZ - tipPos.z : tipPos.z > box.maxZ ? tipPos.z - box.maxZ : 0;
+        if (dx * dx + dy * dy + dz * dz <= limitSq) return true;
+    }
+    return false;
+}
+
 function immutableScratchDraft(draft: SupportState): SupportState {
     if (!isOwnedDraft(draft)) return draft;
     // Strip OWNED_DRAFT symbol via plain shallow clone so speculative scratch
@@ -2423,6 +2471,9 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
             Math.min(options.rehostRadiusMm, Math.max(0.5, oldSpanMm - minSpanReductionMm)),
         );
         if (pool.length === 0) continue;
+        // Fan resolution may shift the effective target by up to 0.5 mm in Z;
+        // apply the same margin to this conservative span lower bound.
+        if (!poolMayShortenSpan(pool, tipPos, oldSpanMm - minSpanReductionMm + 0.5)) continue;
 
         const prevExcluded = activeRehostExcludedMemberId;
         activeRehostExcludedMemberId = leafId;

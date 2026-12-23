@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const COVERAGE_MAGIC: u32 = 0x5643_5341; // "ASCV"
 const COVERAGE_BATCH_MAGIC: u32 = 0x4256_4341; // "ACVB"
@@ -402,35 +402,40 @@ impl TipBuckets {
 struct PreparedTips {
     min_tip_z: f32,
     buckets: TipBuckets,
-    ceiling_cache: Vec<Option<f32>>,
+    ceiling_max_voxel_z: Option<f32>,
+    ceiling_cache: Vec<OnceLock<Option<f32>>>,
 }
 
 impl PreparedTips {
     fn build(
-        geom: &PreparedGeometry,
+        _geom: &PreparedGeometry,
         tips: &[Vec3],
         min_tip_z: f32,
         cell: f64,
         ceiling_max_voxel_z: Option<f32>,
     ) -> Self {
         let buckets = TipBuckets::build(tips, cell);
-        let ceiling_cache = match ceiling_max_voxel_z {
-            Some(max_voxel_z) => tips
-                .par_iter()
-                .map(|tip| {
-                    let tip_z = tip.z as f64;
-                    let z_start = (tip_z + 0.05) as f32;
-                    let far = (0.1f64).max(max_voxel_z as f64 - tip_z + 0.05) as f32;
-                    vertical_ray_z(geom, tip.x, tip.y, z_start, true, far)
-                })
-                .collect(),
-            None => Vec::new(),
+        let ceiling_cache = if ceiling_max_voxel_z.is_some() {
+            (0..tips.len()).map(|_| OnceLock::new()).collect()
+        } else {
+            Vec::new()
         };
         Self {
             min_tip_z,
             buckets,
+            ceiling_max_voxel_z,
             ceiling_cache,
         }
+    }
+
+    fn ceiling_z(&self, geom: &PreparedGeometry, ti: usize, tip: &Vec3) -> Option<f32> {
+        let max_voxel_z = self.ceiling_max_voxel_z?;
+        *self.ceiling_cache[ti].get_or_init(|| {
+            let tip_z = tip.z as f64;
+            let z_start = (tip_z + 0.05) as f32;
+            let far = (0.1f64).max(max_voxel_z as f64 - tip_z + 0.05) as f32;
+            vertical_ray_z(geom, tip.x, tip.y, z_start, true, far)
+        })
     }
 }
 
@@ -590,7 +595,6 @@ fn evaluate_coverage_prepared(
     }
     let min_tip_z = prepared.min_tip_z;
     let check_mesh = query_check_mesh(max_voxel_z, min_tip_z);
-    let ceiling_cache = &prepared.ceiling_cache;
     // Mirror the JS TipIndex: no tip's disc reaches beyond
     // radius + MAX_INFLUENCE_GROWTH_MM, so each voxel only visits its own
     // cell and the eight neighbors. The bucket grid is shared per tip group.
@@ -602,8 +606,12 @@ fn evaluate_coverage_prepared(
             let dy = vy - tip.y as f64;
             let tip_z = tip.z as f64;
             if let Some(vz_val) = vz {
-                let ceiling_z = if check_mesh && flat_region && vz_val - tip_z > 1.0 {
-                    ceiling_cache[ti]
+                let ceiling_z = if check_mesh
+                    && flat_region
+                    && vz_val - tip_z > 1.0
+                    && tip_z < query.base_z as f64 - 0.25
+                {
+                    prepared.ceiling_z(geom, ti, tip)
                 } else {
                     None
                 };
@@ -1517,7 +1525,6 @@ mod tests {
         }
         let min_tip_z = prepared.min_tip_z;
         let check_mesh = query_check_mesh(max_voxel_z, min_tip_z);
-        let ceiling_cache = &prepared.ceiling_cache;
         let cell = prepared.buckets.cell;
         let tip_covers =
             |ti: usize, vx: f64, vy: f64, vz: Option<f64>, floor_cache: &mut Option<f64>| -> bool {
@@ -1541,7 +1548,7 @@ mod tests {
                                 return false;
                             }
                             if check_mesh {
-                                if let Some(ceil_z) = ceiling_cache[ti] {
+                                if let Some(ceil_z) = prepared.ceiling_z(geom, ti, tip) {
                                     if (ceil_z as f64) < vz_val - 0.05 {
                                         return false;
                                     }

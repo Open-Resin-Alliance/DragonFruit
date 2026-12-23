@@ -138,12 +138,27 @@ export function linePassesMeshClearance(
     modelId: string,
     diameterMm: number,
     allowedModelIds?: ReadonlySet<string>,
+    cache?: Map<string, boolean>,
 ): boolean {
     const dx = posB.x - posA.x;
     const dy = posB.y - posA.y;
     const dz = posB.z - posA.z;
     const lengthSq = dx * dx + dy * dy + dz * dz;
     if (lengthSq < 0.01) return true; // degenerate segment (< 0.1mm) → allow
+
+    // The cache is scoped by the caller to one allowed-model context; include
+    // the model and diameter so callers can share it across a whole pass.
+    const cacheKey = cache
+        ? `${modelId}|${diameterMm}|${posA.x},${posA.y},${posA.z}|${posB.x},${posB.y},${posB.z}`
+        : undefined;
+    if (cacheKey) {
+        const hit = cache!.get(cacheKey);
+        if (hit !== undefined) return hit;
+    }
+    const remember = (value: boolean): boolean => {
+        if (cacheKey) cache!.set(cacheKey, value);
+        return value;
+    };
 
     const meshEntries = getAllMeshEntriesForAutoBrace();
     const effectiveAllowed = allowedModelIds ?? scopedAllowedModelIds;
@@ -157,7 +172,7 @@ export function linePassesMeshClearance(
                 `[AutoBrace] No mesh registered for model '${modelId}'; skipping mesh clearance check for its braces.`,
             );
         }
-        if (!effectiveAllowed) return true;
+        if (!effectiveAllowed) return remember(true);
     }
 
     const radius = diameterMm / 2;
@@ -286,7 +301,7 @@ export function linePassesMeshClearance(
     };
 
     if (primaryEntry && !passesSingleMesh(primaryEntry.mesh)) {
-        return false;
+        return remember(false);
     }
 
     if (effectiveAllowed) {
@@ -294,10 +309,10 @@ export function linePassesMeshClearance(
             if (candidateModelId === modelId) continue;
             const siblingEntry = meshEntries.get(candidateModelId);
             if (siblingEntry && !passesSingleMesh(siblingEntry.mesh)) {
-                return false;
+                return remember(false);
             }
         }
     }
 
-    return true;
+    return remember(true);
 }

@@ -309,7 +309,11 @@ export function longestFreeSpanCell(
         const y = footprintY(voxels, i);
         const z = footprintZ(voxels, i) ?? fallbackZ;
         const spanMm = index.nearestBelow(x, y, z, mesh);
-        if (!best || spanMm > best.spanMm) best = { cell: { x, y, z }, spanMm };
+        if (!best || spanMm > best.spanMm) {
+            best = { cell: { x, y, z }, spanMm };
+            // nearestBelow caps at MAX_FREE_SPAN_MM; no later cell can beat it.
+            if (spanMm >= MAX_FREE_SPAN_MM) return best;
+        }
     }
     return best;
 }

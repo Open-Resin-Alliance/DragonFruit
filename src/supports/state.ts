@@ -1415,6 +1415,21 @@ export function cloneSupportState(source: SupportState): SupportState {
     } as SupportState));
 }
 
+/**
+ * Fork only the collections a caller is about to edit, sharing every other
+ * collection by reference. The normaliser pins already-stamped views, so this
+ * avoids deep-cloning a whole plate when a pass only adds braces/knots.
+ */
+export function forkSupportStateCollections(
+    source: SupportState,
+    overrides: Partial<Pick<SupportState, 'braces' | 'knots'>>,
+): SupportState {
+    return normaliseSupportState({
+        ...source,
+        ...overrides,
+    } as SupportState);
+}
+
 /** Every support entity by id, whatever its type. */
 export function getSupports(): Record<string, SupportEntityAny> {
     return state.supports ?? {};

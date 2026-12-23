@@ -271,6 +271,29 @@ export function draftAddPrimitive<K extends 'roots' | 'knots'>(
 }
 
 /**
+ * Replace an existing primitive (or insert one) in place on an owned draft,
+ * appending the matching `replacePrimitive` / `addPrimitive` mutation log.
+ */
+export function draftReplacePrimitive<K extends 'roots' | 'knots'>(
+    draft: SupportState,
+    key: K,
+    primitive: { id: string },
+): SupportState {
+    const collection = writableCollection(draft, key);
+    if (!collection) return { ...draft, [key]: { ...draft[key], [primitive.id]: primitive } };
+    const replacing = Object.prototype.hasOwnProperty.call(collection, primitive.id);
+    collection[primitive.id] = primitive;
+    const version = bumpOwnedVersion(draft);
+    appendMutationLog(
+        draft,
+        replacing
+            ? { version, kind: 'replacePrimitive', collectionKey: key, id: primitive.id }
+            : { version, kind: 'addPrimitive', collectionKey: key, id: primitive.id },
+    );
+    return draft;
+}
+
+/**
  * Remove one entity from a draft. The owned path mutates; an immutable draft
  * gets the same copy-on-write its adders do.
  */

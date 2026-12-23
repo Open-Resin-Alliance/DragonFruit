@@ -4,6 +4,9 @@ Automatic support placement: given the island-analysis output for a model, decid
 
 Always available: the `auto-supports` experiment that used to gate it was retired once the panel, the worker and the stress report shipped together — the gate only hid a finished feature, and Support Studio's Automatic half is now the default the panel opens on.
 
+On desktop the heavy fan-placement and root-merge kernels also run behind a
+persistent native session with JS fallback; see [Native Placement Session](native-placement-session.md).
+
 ## The seam that matters: plan, then commit
 
 `computeAutoSupportPlan(islands, modelId, settingsOverride?, baseState?, mesh?)` is pure with respect to the stores: it clones the current snapshot, works on drafts, and returns an `AutoSupportPlan` holding `before`, the new `support` state (kickstands included), `analytics` and `result`. It commits nothing.

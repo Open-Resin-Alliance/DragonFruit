@@ -42,12 +42,12 @@ export async function handleWorkerNativeRpcRequest(message: WorkerNativeRpcReque
         }
         new Uint8Array(message.responseBuffer, CONTROL_BYTES, bytes.byteLength).set(bytes);
         Atomics.store(control, 1, bytes.byteLength);
-        Atomics.store(control, 0, 0);
+        Atomics.store(control, 0, 1);
         Atomics.notify(control, 0);
     } catch (error) {
         console.warn('[AutoSupport] Native RPC failed; worker falls back to JS:', error);
         Atomics.store(control, 1, 0);
-        Atomics.store(control, 0, 1);
+        Atomics.store(control, 0, 2);
         Atomics.notify(control, 0);
     }
 }

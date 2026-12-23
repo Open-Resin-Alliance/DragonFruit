@@ -345,6 +345,18 @@ export interface ForestReport {
         rootMerges?: {
             merged: number;
             refusals: Partial<Record<string, number>>;
+            nativeTimings?: {
+                pairs: number;
+                discoverMs: number;
+                prefetchMs: number;
+                loopMs: number;
+                poolMs: number;
+                passMs: number;
+                dissolveMs: number;
+                totalMs: number;
+                collisionQueries: number;
+                collisionHits: number;
+            };
         };
     };
 }

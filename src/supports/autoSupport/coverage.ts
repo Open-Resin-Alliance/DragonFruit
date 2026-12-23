@@ -162,6 +162,32 @@ export class TipIndex {
     }
 }
 
+const planTipIndexCache = new WeakMap<
+    ReadonlyArray<TipPos>,
+    { length: number; radiusMm: number; index: TipIndex }
+>();
+
+function cachedPlanTipIndex(tips: ReadonlyArray<TipPos>, radiusMm: number): TipIndex {
+    const cached = planTipIndexCache.get(tips);
+    if (cached && cached.length === tips.length && cached.radiusMm === radiusMm) return cached.index;
+    const index = new TipIndex(tips, radiusMm);
+    planTipIndexCache.set(tips, { length: tips.length, radiusMm, index });
+    return index;
+}
+
+const holdingTipIndexCache = new WeakMap<
+    ReadonlyArray<{ x: number; y: number; z: number }>,
+    { length: number; index: HoldingTipIndex }
+>();
+
+function cachedHoldingTipIndex(tips: ReadonlyArray<{ x: number; y: number; z: number }>): HoldingTipIndex {
+    const cached = holdingTipIndexCache.get(tips);
+    if (cached && cached.length === tips.length) return cached.index;
+    const index = new HoldingTipIndex(tips);
+    holdingTipIndexCache.set(tips, { length: tips.length, index });
+    return index;
+}
+
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const _coverageRaycaster = new THREE.Raycaster();
 const _rayOrigin = new THREE.Vector3();
@@ -1583,10 +1609,11 @@ function isPlanPointCovered(
     radiusMm: number,
     angleDeg: number,
     mesh?: THREE.Mesh,
+    tipIndex?: TipIndex,
 ): boolean {
     const scale = upwardGrowthScale(angleDeg);
-    for (const tip of tips) {
-        if (tip.z - point.z > 1.0) continue;
+    const covers = (tip: { x: number; y: number; z: number }): boolean => {
+        if (tip.z - point.z > 1.0) return false;
         const growth = scale === 0
             ? 0
             : scale * Math.min(1.5, Math.max(0, influenceRadiusMm(point.z - tip.z) - TIP_COVERAGE_RADIUS_MM));
@@ -1594,11 +1621,23 @@ function isPlanPointCovered(
         const dx = point.x - tip.x;
         const dy = point.y - tip.y;
         const xySq = dx * dx + dy * dy;
-        if (xySq > reach * reach) continue;
+        if (xySq > reach * reach) return false;
         if (mesh && (xySq > 0.35 * 0.35 || Math.abs(point.z - tip.z) > 0.25)) {
-            if (!hasSolidSurfaceBridge(mesh, point, tip)) continue;
+            if (!hasSolidSurfaceBridge(mesh, point, tip)) return false;
         }
         return true;
+    };
+    if (tipIndex) {
+        let covered = false;
+        tipIndex.forEachNear(point.x, point.y, (tip) => {
+            if (!covers(tip)) return false;
+            covered = true;
+            return true;
+        });
+        return covered;
+    }
+    for (const tip of tips) {
+        if (covers(tip)) return true;
     }
     return false;
 }
@@ -1622,6 +1661,12 @@ export interface GapFillOptions {
     microAttractors?: readonly DetectedIsland[];
     /** Shared claimed micro-attractor ID set across gap-fill passes. */
     claimedMicroIds?: Set<string>;
+    /** Per-region last longest-free-span result; tips only accumulate across
+     *  convergence passes, so a span already below the leverage floor stays
+     *  below it and need not be rescanned. */
+    spanCache?: Map<DetectedIsland, { tipCount: number; cell: { x: number; y: number; z: number }; spanMm: number } | null>;
+    /** Called once per region that emitted at least one candidate. */
+    onRegionEmitted?: (region: DetectedIsland) => void;
 }
 
 export function buildGapFillCandidates(
@@ -1648,7 +1693,16 @@ export function buildGapFillCandidates(
         )
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
-    const sharedSpanIndex = mesh ? new HoldingTipIndex(tips) : null;
+    const sharedSpanIndex = mesh ? cachedHoldingTipIndex(tips) : null;
+    let sharedPlanTipIndex: TipIndex | null = null;
+    if (mesh) {
+        let maxRadiusMm = TIP_COVERAGE_RADIUS_MM;
+        for (const region of overhangIslands) {
+            const radius = options.radiusMm ?? coverageRadiusForRegion(region);
+            if (radius > maxRadiusMm) maxRadiusMm = radius;
+        }
+        sharedPlanTipIndex = cachedPlanTipIndex(tips, maxRadiusMm);
+    }
     prefetchCoverageBatch(overhangIslands
         .filter((region) =>
             (region.source === 'overhang' || options.includeNonOverhang)
@@ -1727,7 +1781,7 @@ export function buildGapFillCandidates(
                         if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== region.id) continue;
                         if (Math.hypot(m.contact.x - c.x, m.contact.y - c.y) > snapReach) continue;
                         if (m.contact.z > c.z + 0.25) continue;
-                        if (isPlanPointCovered(m.contact, regionTips, radius, regionAngleDeg, mesh)) continue;
+                        if (isPlanPointCovered(m.contact, regionTips, radius, regionAngleDeg, mesh, sharedPlanTipIndex ?? undefined)) continue;
                         if (emitted.some((other) => Math.hypot(other.x - m.contact.x, other.y - m.contact.y) < 0.75)) continue;
                         if (mesh && !hasSolidSurfaceBridge(mesh, c, m.contact)) continue;
                         claimedMicros.add(m.id);
@@ -1760,12 +1814,20 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanCell = longestFreeSpanCell(
-            region,
-            sharedSpanIndex ?? new HoldingTipIndex(regionTips),
-            region.baseZ,
-            mesh,
-        );
+        const spanIndex = sharedSpanIndex ?? cachedHoldingTipIndex(regionTips);
+        let spanCell: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
+        const hasCachedSpan = options.spanCache?.has(region) ?? false;
+        const cachedSpan = hasCachedSpan ? options.spanCache!.get(region) ?? null : null;
+        if (hasCachedSpan && (!cachedSpan || cachedSpan.spanMm < HIGH_LEVERAGE_SPAN_MM)) {
+            spanCell = null;
+        } else if (hasCachedSpan && cachedSpan && cachedSpan.tipCount === tips.length) {
+            spanCell = { cell: cachedSpan.cell, spanMm: cachedSpan.spanMm };
+        } else {
+            spanCell = longestFreeSpanCell(region, spanIndex, region.baseZ, mesh);
+            options.spanCache?.set(region, spanCell
+                ? { tipCount: tips.length, cell: spanCell.cell, spanMm: spanCell.spanMm }
+                : null);
+        }
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
             const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);
@@ -1821,7 +1883,7 @@ export function buildGapFillCandidates(
                 for (const point of sampleLoopByArc(loop, spacingMm)) {
                     if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
                     const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
-                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, regionAngle, mesh)) continue;
+                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, regionAngle, mesh, sharedPlanTipIndex ?? undefined)) continue;
                     if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;
                     if (isWallBackedPoint(point)) continue;
                     addPoint(point, 'perim');
@@ -1844,6 +1906,7 @@ export function buildGapFillCandidates(
                 addPoint({ x, y, z }, 'recipe');
             }
         }
+        if (out.length > outStart) options.onRegionEmitted?.(region);
     }
     return out;
 }

@@ -263,6 +263,28 @@ pub async fn auto_support_branch_cone_raw(request: Request<'_>) -> Result<Respon
 }
 
 #[tauri::command]
+pub async fn auto_support_placement_session_raw(request: Request<'_>) -> Result<Response, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(_) => {
+            return Err("auto_support_placement_session_raw expects a raw binary body".into())
+        }
+    };
+    let request_len = bytes.len();
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = dragonfruit_auto_support::placement_session::handle_bytes(&bytes);
+        log::debug!(
+            "[AutoSupport] placement session raw request={}B response={}B",
+            request_len,
+            response.len()
+        );
+        Ok::<Response, String>(Response::new(response))
+    })
+    .await
+    .map_err(|e| format!("Auto-support placement session task panicked: {e}"))?
+}
+
+#[tauri::command]
 pub async fn auto_support_contact_tip_cap_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),

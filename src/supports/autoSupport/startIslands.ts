@@ -215,17 +215,45 @@ function tipLandsOnStartBirthSurface(
 
 type BirthSurfaceLandingCache = Map<object, boolean>;
 
+const startBirthLandingCache = new WeakMap<DetectedIsland, WeakMap<THREE.Mesh, Map<string, boolean>>>();
+
+function tipLandsOnStartBirthSurfaceCached(
+    island: DetectedIsland,
+    tip: { x: number; y: number; z: number },
+    mesh: THREE.Mesh,
+): boolean {
+    if (Math.abs(tip.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm) return false;
+    let byMesh = startBirthLandingCache.get(island);
+    if (!byMesh) {
+        byMesh = new WeakMap();
+        startBirthLandingCache.set(island, byMesh);
+    }
+    let map = byMesh.get(mesh);
+    if (!map) {
+        map = new Map();
+        byMesh.set(mesh, map);
+    }
+    const key = `${tip.x}|${tip.y}|${tip.z}`;
+    const cached = map.get(key);
+    if (cached !== undefined) return cached;
+    const landed = tipLandsOnStartBirthSurface(island, tip, mesh);
+    map.set(key, landed);
+    return landed;
+}
+
 function tipLandsWithCache(
     island: DetectedIsland,
     tip: { x: number; y: number; z: number },
     mesh: THREE.Mesh | undefined,
     cache?: BirthSurfaceLandingCache,
 ): boolean {
-    if (!cache) return tipLandsOnStartBirthSurface(island, tip, mesh);
-    const cached = cache.get(tip);
-    if (cached !== undefined) return cached;
-    const landed = tipLandsOnStartBirthSurface(island, tip, mesh);
-    cache.set(tip, landed);
+    if (!mesh) return false;
+    if (cache) {
+        const cached = cache.get(tip);
+        if (cached !== undefined) return cached;
+    }
+    const landed = tipLandsOnStartBirthSurfaceCached(island, tip, mesh);
+    cache?.set(tip, landed);
     return landed;
 }
 
@@ -377,12 +405,34 @@ export function computeFootprintMajorAxis(island: DetectedIsland): { x: number; 
     return { x: ax, y: ay };
 }
 
+const startContactWidthPolicyCache = new WeakMap<
+    DetectedIsland,
+    Array<{ mesh: THREE.Mesh | undefined; tipDiameterMm: number; policy: StartContactWidthPolicy }>
+>();
+
 /**
  * Physically-based 3D PCA + tangent-plane SDF cross-section policy for small starts (`minContacts === 2`).
  * Trusts unsaturated BVH SDF width on diagonal thin fins, prevents C-ring/rim width bloat,
  * and guarantees tip spacing >= max(0.28, 1.25 * D_tip) / cosProj against self-collision.
  */
 export function resolveStartContactWidthPolicy(
+    island: DetectedIsland,
+    tipDiameterMm: number,
+    mesh?: THREE.Mesh,
+): StartContactWidthPolicy {
+    const cached = startContactWidthPolicyCache.get(island);
+    if (cached) {
+        for (const entry of cached) {
+            if (entry.mesh === mesh && entry.tipDiameterMm === tipDiameterMm) return entry.policy;
+        }
+    }
+    const policy = resolveStartContactWidthPolicyUncached(island, tipDiameterMm, mesh);
+    if (cached) cached.push({ mesh, tipDiameterMm, policy });
+    else startContactWidthPolicyCache.set(island, [{ mesh, tipDiameterMm, policy }]);
+    return policy;
+}
+
+function resolveStartContactWidthPolicyUncached(
     island: DetectedIsland,
     tipDiameterMm: number,
     mesh?: THREE.Mesh,
@@ -577,6 +627,101 @@ export interface StartSupportStatus {
     pancakeRisk: boolean;
 }
 
+type StartTipPos = { x: number; y: number; z: number };
+
+interface StartTipView {
+    tipCount: number;
+    mesh: THREE.Mesh | undefined;
+    contacts: number;
+    coverageQuery: { tips: Array<StartTipPos>; radiusMm: number; zOffsetMm: number };
+    landingCache: BirthSurfaceLandingCache;
+    directNormalized?: Array<StartTipPos>;
+}
+
+const startTipViewCache = new WeakMap<ReadonlyArray<StartTipPos>, Map<DetectedIsland, StartTipView>>();
+
+function buildStartAssessmentCoverageQuery(
+    island: DetectedIsland,
+    layerTips: Array<StartTipPos>,
+    mesh: THREE.Mesh | undefined,
+    landingCache: BirthSurfaceLandingCache,
+): { tips: Array<StartTipPos>; radiusMm: number; zOffsetMm: number } {
+    const recipe = startRecipeForArea(startFootprintAreaMm2(island));
+    let snappedTip: StartTipPos | undefined;
+    for (const tip of layerTips) {
+        if (tip.z !== island.baseZ && tipLandsWithCache(island, tip, mesh, landingCache)) {
+            snappedTip = tip;
+            break;
+        }
+    }
+    return {
+        tips: layerTips,
+        radiusMm: recipe.coverageRadiusMm,
+        zOffsetMm: snappedTip ? snappedTip.z - island.baseZ : 0,
+    };
+}
+
+function getStartTipView(
+    island: DetectedIsland,
+    tips: ReadonlyArray<StartTipPos>,
+    mesh: THREE.Mesh | undefined,
+): StartTipView {
+    let byIsland = startTipViewCache.get(tips);
+    const cached = byIsland?.get(island);
+    if (cached && cached.mesh === mesh && cached.tipCount <= tips.length) {
+        if (cached.tipCount === tips.length) return cached;
+        // Closure grows the same tips array by push. A new same-layer tip too
+        // far from the footprint to reach its coverage/contact discs cannot
+        // change this view; skip rebuilding the per-tip landing and query.
+        const bounds = island.contactVoxels ? footprintBounds(island.contactVoxels) : null;
+        const farMarginMm = 12;
+        let affected = false;
+        for (let i = cached.tipCount; i < tips.length; i++) {
+            const tip = tips[i];
+            if (Math.abs(tip.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm) continue;
+            // buildStartAssessmentCoverageQuery picks the first non-base-layer
+            // tip that lands; without one cached yet, any same-layer tip can
+            // change the query's zOffset.
+            if (cached.coverageQuery.zOffsetMm === 0 && tip.z !== island.baseZ) {
+                affected = true;
+                break;
+            }
+            if (bounds) {
+                if (tip.x >= bounds.minX - farMarginMm && tip.x <= bounds.maxX + farMarginMm
+                    && tip.y >= bounds.minY - farMarginMm && tip.y <= bounds.maxY + farMarginMm) {
+                    affected = true;
+                    break;
+                }
+            } else if (Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y) <= farMarginMm) {
+                affected = true;
+                break;
+            }
+        }
+        if (!affected) {
+            cached.tipCount = tips.length;
+            return cached;
+        }
+    }
+    const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
+    const landingCache: BirthSurfaceLandingCache = new Map();
+    const normalized = normalizeStartAssessmentTips(island, sameLayerRaw, mesh, landingCache);
+    const recipe = startRecipeForArea(startFootprintAreaMm2(island));
+    const contacts = countIslandContacts(island, normalized, recipe.coverageRadiusMm, mesh);
+    const view: StartTipView = {
+        tipCount: tips.length,
+        mesh,
+        contacts,
+        coverageQuery: buildStartAssessmentCoverageQuery(island, sameLayerRaw, mesh, landingCache),
+        landingCache,
+    };
+    if (!byIsland) {
+        byIsland = new Map();
+        startTipViewCache.set(tips, byIsland);
+    }
+    byIsland.set(island, view);
+    return view;
+}
+
 /**
  * Exact coverage request `assessStartSupport` will make for one start.
  * Prefetchers must use this helper (including the snapped-birth-surface
@@ -589,20 +734,31 @@ export function startAssessmentCoverageQuery(
     sameLayerRaw?: Array<{ x: number; y: number; z: number }>,
     landingCache?: BirthSurfaceLandingCache,
 ): { tips: Array<{ x: number; y: number; z: number }>; radiusMm: number; zOffsetMm: number } {
-    const recipe = startRecipeForArea(startFootprintAreaMm2(island));
-    const layerTips = sameLayerRaw ?? sameLayerStartTips(tips, island.baseZ);
-    let snappedTip: { x: number; y: number; z: number } | undefined;
-    for (const tip of layerTips) {
-        if (tip.z !== island.baseZ && tipLandsWithCache(island, tip, mesh as THREE.Mesh | undefined, landingCache)) {
-            snappedTip = tip;
-            break;
-        }
+    const typedMesh = mesh as THREE.Mesh | undefined;
+    if (sameLayerRaw === undefined && landingCache === undefined) {
+        return getStartTipView(island, tips as ReadonlyArray<StartTipPos>, typedMesh).coverageQuery;
     }
-    return {
-        tips: layerTips,
-        radiusMm: recipe.coverageRadiusMm,
-        zOffsetMm: snappedTip ? snappedTip.z - island.baseZ : 0,
-    };
+    const layerTips = sameLayerRaw ?? sameLayerStartTips(tips, island.baseZ);
+    return buildStartAssessmentCoverageQuery(
+        island,
+        layerTips,
+        typedMesh,
+        landingCache ?? new Map(),
+    );
+}
+
+/** Normalized tips `isDiscreteIslandHit` checks directly for one start, cached on the start view. */
+export function startDirectAssessmentTips(
+    island: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    mesh?: unknown,
+): Array<{ x: number; y: number; z: number }> {
+    const typedMesh = mesh as THREE.Mesh | undefined;
+    const view = getStartTipView(island, tips as ReadonlyArray<StartTipPos>, typedMesh);
+    if (!view.directNormalized) {
+        view.directNormalized = normalizeStartAssessmentTips(island, tips, typedMesh, view.landingCache);
+    }
+    return view.directNormalized;
 }
 
 /** Recipe compliance for one start at the current draft. */
@@ -614,16 +770,13 @@ export function assessStartSupport(
 ): StartSupportStatus {
     const areaMm2 = startFootprintAreaMm2(island);
     const recipe = startRecipeForArea(areaMm2);
-    const minContacts = options?.tipDiameterMm !== undefined
-        ? resolveStartContactWidthPolicy(island, options.tipDiameterMm, mesh as THREE.Mesh | undefined).minContacts
-        : recipe.minContacts;
     const typedMesh = mesh as THREE.Mesh | undefined;
-    const sameLayerRaw = sameLayerStartTips(tips, island.baseZ);
-    const landingCache: BirthSurfaceLandingCache = new Map();
-    const sameLayer = normalizeStartAssessmentTips(island, sameLayerRaw, typedMesh, landingCache);
-    const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, typedMesh);
+    const view = getStartTipView(island, tips as ReadonlyArray<StartTipPos>, typedMesh);
+    const minContacts = options?.tipDiameterMm !== undefined
+        ? resolveStartContactWidthPolicy(island, options.tipDiameterMm, typedMesh).minContacts
+        : recipe.minContacts;
     const voxels = island.contactVoxels;
-    const coverageQuery = startAssessmentCoverageQuery(island, tips, typedMesh, sameLayerRaw, landingCache);
+    const coverageQuery = view.coverageQuery;
     const coverage = voxels && voxels.count > 0
         ? computeRegionCoverage(
             island,
@@ -632,13 +785,13 @@ export function assessStartSupport(
             typedMesh,
             coverageQuery.zOffsetMm !== 0 ? { voxelZOffsetMm: coverageQuery.zOffsetMm } : undefined,
         )
-        : contacts > 0 ? 1 : 0;
+        : view.contacts > 0 ? 1 : 0;
     return {
         areaMm2,
-        contacts,
+        contacts: view.contacts,
         coverage,
         uncoveredAreaMm2: areaMm2 * Math.max(0, 1 - coverage),
         minContacts,
-        pancakeRisk: contacts < minContacts || coverage < recipe.coverageTarget,
+        pancakeRisk: view.contacts < minContacts || coverage < recipe.coverageTarget,
     };
 }

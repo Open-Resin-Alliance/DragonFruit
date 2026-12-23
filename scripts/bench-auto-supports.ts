@@ -70,6 +70,7 @@ import type { InstancedJoint } from '../src/supports/SupportPrimitives/Joint/Ins
 import type { InstancedContactCone } from '../src/supports/SupportPrimitives/ContactCone/InstancedContactConeGroup';
 import { SYNTHETIC_CORPUS, type CorpusEntry } from './bench-auto-support-corpus';
 import { DEFAULT_DETECT_OPTIONS, detectIslands, type DetectOptions } from './bench-island-scan';
+import { createNativeNodeBridge, type NativeNodeBridge } from './native-rpc-node-bridge';
 
 const BASELINE_PATH = 'scripts/bench/auto-support-baseline.json';
 
@@ -221,6 +222,8 @@ export function parseArgs(argv: string[]): {
     detectOptions: DetectOptions;
     stress: boolean;
     failOnOverload: boolean;
+    native: boolean;
+    largeStress: boolean;
 } {
     const options = {
         only: null as string[] | null,
@@ -237,6 +240,8 @@ export function parseArgs(argv: string[]): {
         detectOptions: { ...DEFAULT_DETECT_OPTIONS },
         stress: false,
         failOnOverload: false,
+        native: false,
+        largeStress: false,
     };
     let normalSynthesisMode: PlacementNormalSynthesisMode | undefined;
     let leafCapOrbit: boolean | undefined;
@@ -282,6 +287,8 @@ export function parseArgs(argv: string[]): {
         else if (arg === '--detect') options.detect = true;
         else if (arg === '--stress') options.stress = true;
         else if (arg === '--fail-on-overload') { options.stress = true; options.failOnOverload = true; }
+        else if (arg === '--native') options.native = true;
+        else if (arg === '--large-stress') options.largeStress = true;
         else if (arg === '--px-mm') options.detectOptions.pxMm = Number(value());
         else if (arg === '--layer-height') options.detectOptions.layerHeightMm = Number(value());
         else if (arg === '--help' || arg === '-h') {
@@ -709,7 +716,7 @@ async function resolveIslands(
 /** Runs one corpus entry and reduces it to the numbers the table reports. */
 async function runModel(
     entry: CorpusEntry,
-    options: { settings: Partial<AutoSupportSettings>; repeat: number; grid: boolean; detect: boolean; detectOptions: DetectOptions },
+    options: { settings: Partial<AutoSupportSettings>; repeat: number; grid: boolean; detect: boolean; detectOptions: DetectOptions; nativeBridge?: NativeNodeBridge | null },
 ): Promise<ModelMetrics> {
     const geometry = entry.geometry();
     geometry.computeVertexNormals();
@@ -728,6 +735,9 @@ async function runModel(
     mesh.updateMatrixWorld(true);
     setModelMesh(entry.name, mesh);
 
+    const nativePrecompute = options.nativeBridge
+        ? options.nativeBridge.precomputeMesh(mesh, entry.name, `bench-${entry.name}`)
+        : undefined;
     const payload: AutoPlaceWorkerPayload = {
         modelId: entry.name,
         islands: islands.map(serializeIsland),
@@ -736,6 +746,7 @@ async function runModel(
         baseState: getSnapshot(),
         mesh: serializeModelMesh(mesh),
         meshKey: modelMeshKey(mesh),
+        ...(nativePrecompute ? { nativePrecompute, nativeSolver: true } : {}),
     };
 
     try {
@@ -1115,9 +1126,89 @@ export function formatNormalSynthesisTable(
     return sections.join('\n\n');
 }
 
+function buildLargeStressCorpusEntry(): CorpusEntry {
+    return {
+        name: 'large-stress',
+        exercises: 'procedural multi-tier overhang grid (~120 islands across 4 Z tiers) for native wall-time profiling',
+        geometry: () => {
+            const parts: THREE.BufferGeometry[] = [];
+            const cols = 6;
+            const rows = 5;
+            const tiers = 4;
+            const spacingX = 14;
+            const spacingY = 14;
+            const pedestal = new THREE.BoxGeometry(6, 6, 60).translate(0, 0, 30);
+            parts.push(pedestal);
+            for (let t = 0; t < tiers; t++) {
+                const z = 12 + t * 14;
+                const slab = new THREE.BoxGeometry(cols * spacingX, rows * spacingY, 1.8).translate(0, 0, z + 0.9);
+                parts.push(slab);
+                for (let cx = 0; cx < cols; cx++) {
+                    for (let ry = 0; ry < rows; ry++) {
+                        const x = (cx - (cols - 1) * 0.5) * spacingX;
+                        const y = (ry - (rows - 1) * 0.5) * spacingY;
+                        const bump = new THREE.BoxGeometry(4, 4, 1.2).translate(x, y, z - 0.6);
+                        parts.push(bump);
+                    }
+                }
+            }
+            const merged = new THREE.BufferGeometry();
+            let totalVerts = 0;
+            for (const g of parts) {
+                const ng = g.index ? g.toNonIndexed() : g;
+                totalVerts += ng.getAttribute('position').count;
+            }
+            const positions = new Float32Array(totalVerts * 3);
+            let offset = 0;
+            for (const g of parts) {
+                const ng = g.index ? g.toNonIndexed() : g;
+                const pos = ng.getAttribute('position') as THREE.BufferAttribute;
+                positions.set(pos.array as Float32Array, offset);
+                offset += pos.count * 3;
+                ng.dispose();
+                if (ng !== g) g.dispose();
+            }
+            merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            return merged;
+        },
+        islands: () => {
+            const list: DetectedIsland[] = [];
+            const cols = 6;
+            const rows = 5;
+            const tiers = 4;
+            const spacingX = 14;
+            const spacingY = 14;
+            let idx = 0;
+            for (let t = 0; t < tiers; t++) {
+                const z = 12 + t * 14 - 1.2;
+                for (let cx = 0; cx < cols; cx++) {
+                    for (let ry = 0; ry < rows; ry++) {
+                        const x = (cx - (cols - 1) * 0.5) * spacingX;
+                        const y = (ry - (rows - 1) * 0.5) * spacingY;
+                        list.push({
+                            id: `stress-i-${idx++}`,
+                            source: idx % 3 === 0 ? 'voxel' : 'overhang',
+                            contact: new THREE.Vector3(x, y, z),
+                            baseZ: z,
+                            areaMm2: 16,
+                            overhangAngleDeg: 0,
+                            surfaceNormal: { x: 0, y: 0, z: -1 },
+                        });
+                    }
+                }
+            }
+            return list;
+        },
+    };
+}
+
 async function main(): Promise<void> {
     const options = parseArgs(process.argv.slice(2));
-    const entries = options.corpusDir ? corpusFromDirectory(options.corpusDir) : SYNTHETIC_CORPUS;
+    const entries = options.largeStress
+        ? [buildLargeStressCorpusEntry()]
+        : options.corpusDir
+            ? corpusFromDirectory(options.corpusDir)
+            : SYNTHETIC_CORPUS;
     const selected = options.only ? entries.filter((entry) => options.only!.includes(entry.name)) : entries;
     if (selected.length === 0) throw new Error(`no corpus entries selected (${entries.length} known)`);
 
@@ -1130,19 +1221,25 @@ async function main(): Promise<void> {
         settings: options.settings,
     };
     const metrics: ModelMetrics[] = [];
+    const nativeBridge = options.native ? createNativeNodeBridge() : null;
     if (options.verbose) setAutoSupportVerboseLogging(true);
     const restoreLogs = options.verbose ? null : silencePipelineLogs();
-    for (const entry of selected) {
-        process.stderr.write(`  running ${entry.name}\n`);
-        metrics.push(await runModel(entry, {
-            settings: options.settings,
-            repeat: options.repeat,
-            grid: options.grid,
-            detect: options.detect,
-            detectOptions: options.detectOptions,
-        }));
+    try {
+        for (const entry of selected) {
+            process.stderr.write(`  running ${entry.name}\n`);
+            metrics.push(await runModel(entry, {
+                settings: options.settings,
+                repeat: options.repeat,
+                grid: options.grid,
+                detect: options.detect,
+                detectOptions: options.detectOptions,
+                nativeBridge,
+            }));
+        }
+    } finally {
+        restoreLogs?.();
+        if (nativeBridge) await nativeBridge.dispose();
     }
-    restoreLogs?.();
     // Detection yields through a module-level MessageChannel, which holds the
     // event loop open: without this a `--detect` run prints its table and then
     // hangs until something kills it.
@@ -1173,6 +1270,16 @@ async function main(): Promise<void> {
         }
         console.log(`   corpus: ${options.corpusDir ?? 'synthetic (scripts/bench-auto-support-corpus.ts)'}\n`);
         console.log(formatTable(metrics));
+        if (options.native || options.largeStress) {
+            console.log('\n== Phase timings (ms) ==');
+            for (const row of metrics) {
+                const parts = Object.entries(row.phases)
+                    .filter(([, ms]) => ms > 0)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([k, ms]) => `${k}=${Math.round(ms)}ms`);
+                console.log(`  ${row.name} (${Math.round(row.totalMs)}ms): ${parts.join(' · ')}`);
+            }
+        }
         if (metrics.some((row) => row.normalSynthesis)) {
             const activeRimSlackDeg = resolveEffectiveAutoNormalSynthesis(options.settings).leafRimSlackDeg;
             console.log('\n== Normal synthesis (H1-H4) ==');

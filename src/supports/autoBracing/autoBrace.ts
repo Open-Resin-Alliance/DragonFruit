@@ -6,7 +6,8 @@ import {
     SUPPORT_AUTO_BRACE_REPLACE,
     type SupportReplaceStatePayload,
 } from '../history/actionTypes';
-import { cloneSupportState, getSnapshot, removeSupportEntities, setSnapshot } from '../state';
+import { cloneSupportState, forkSupportStateCollections, getSnapshot, removeSupportEntities, setSnapshot } from '../state';
+import { perfMark, perfMeasure } from '../PlacementLogic/Pathfinding/pathfindingPerf';
 import {
     calculateKnotPositionOnSegmentFromT,
 } from '../SupportPrimitives/Knot/knotUtils';
@@ -638,6 +639,7 @@ export function buildAutoBracedSnapshot(
         : getSettings().grid;
     const maxRun = maxHorizontalRunFromBraceLen(settings.maxBraceLengthMm);
 
+    perfMark('bracing:auto:samples');
     const activePlateModelIds = new Set<string>();
     const segmentOwnerModelId = new Map<string, string>();
     for (const root of Object.values(snapshot.roots ?? {})) {
@@ -662,21 +664,9 @@ export function buildAutoBracedSnapshot(
             }
         }
     }
-    for (const entity of Object.values(snapshot.supports ?? {})) {
-        const entityWithRoot = entity as { modelId?: string; rootId?: string; segments?: Segment[] };
-        const entityModelId = entityWithRoot.modelId
-            ?? (typeof entityWithRoot.rootId === 'string' ? snapshot.roots?.[entityWithRoot.rootId]?.modelId : undefined);
-        if (entityModelId) {
-            activePlateModelIds.add(entityModelId);
-            if (Array.isArray(entityWithRoot.segments)) {
-                for (const seg of entityWithRoot.segments) {
-                    if (!segmentOwnerModelId.has(seg.id)) {
-                        segmentOwnerModelId.set(seg.id, entityModelId);
-                    }
-                }
-            }
-        }
-    }
+    // `snapshot.supports` is a lazily merged view of the collections already
+    // walked above; reading it here materialised the whole plate on every
+    // bracing pass.
     for (const knot of Object.values(snapshot.knots ?? {})) {
         const knotModelId = (knot as { modelId?: string }).modelId;
         if (knotModelId) {
@@ -708,6 +698,7 @@ export function buildAutoBracedSnapshot(
             return entity.generatedBy !== 'autoBracing' || settings.removeExistingBracing;
         });
     });
+    perfMeasure('bracing:auto:samples', 'bracing:auto:samples');
     const hasRemovableAutoBrace = settings.removeExistingBracing
         && Object.values(snapshot.braces ?? {}).some(
             (brace) => (!targetModelId || brace.modelId === targetModelId) && brace.generatedBy === 'autoBracing',
@@ -833,6 +824,7 @@ export function buildAutoBracedSnapshot(
         patternIntervalMm: settings.patternIntervalMm,
         isZigZag: settings.initialPattern === 'zigZag' || settings.repeatingPattern === 'zigZag',
     };
+    const braceClearanceCache = new Map<string, boolean>();
     const dryRunTierMemo = new Map<string, boolean>();
     const dryRunPairHasValidTier = (a: SupportSample, b: SupportSample): boolean => {
         const memoKey = `${a.supportId}|${b.supportId}`;
@@ -867,7 +859,7 @@ export function buildAutoBracedSnapshot(
             const hSpan = Math.hypot(dx, dy);
             const span3d = Math.hypot(dx, dy, dz);
             if (hSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5) continue;
-            if (linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) {
+            if (linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds, braceClearanceCache)) {
                 dryRunTierMemo.set(memoKey, true);
                 return true;
             }
@@ -875,6 +867,7 @@ export function buildAutoBracedSnapshot(
         dryRunTierMemo.set(memoKey, false);
         return false;
     };
+    perfMark('bracing:auto:pairs');
     const modelTrunkPairsByModel = new Map<string, Edge[]>();
     for (const [modelId, modelTrunks] of trunksByModel) {
         const pairs = buildGroupPairs(
@@ -895,6 +888,7 @@ export function buildAutoBracedSnapshot(
         }
     }
 
+    perfMeasure('bracing:auto:pairs', 'bracing:auto:pairs');
     // -- GENERATIVE PHASE --
     // Only generate Kickstands if a tall trunk failed to find 2-axis bracing
     // amongst the existing trunks in the preliminary pass.
@@ -928,6 +922,7 @@ export function buildAutoBracedSnapshot(
         })()
         : (rootsForStabilisers === snapshot.roots ? snapshot : { ...snapshot, roots: rootsForStabilisers });
 
+    perfMark('bracing:auto:stabilisers');
     const generatedStabilisers = withScopedAutoBraceModels(activePlateModelIds, () =>
         lateralStabiliserTypes().flatMap((typeId) =>
             generateLateralStabilisers(typeId, {
@@ -938,6 +933,7 @@ export function buildAutoBracedSnapshot(
                 gridSettings: activeGridSettings,
             }) as KickstandBuildResult[]));
     
+    perfMeasure('bracing:auto:stabilisers', 'bracing:auto:stabilisers');
     let generatedStabiliserCount = 0;
     const generatedStabiliserIds = new Set<string>();
     if (generatedStabilisers.length > 0) {
@@ -980,11 +976,9 @@ export function buildAutoBracedSnapshot(
                 recordSegments(entity.segments);
             }
         }
-        for (const [id, entity] of Object.entries(snapshot.supports ?? {})) {
-            if (snapshot.kickstands?.[id] && !nextStabilisers[id]) continue;
-            occupiedSupportIds.add(id);
-            recordSegments((entity as { segments?: Segment[] }).segments);
-        }
+        // Lateral stabilisers still present are already recorded from
+        // nextStabilisers above; `snapshot.supports` would materialise the
+        // merged union just to repeat the non-lateral collections.
 
         const hasStabiliserCollision = (candidate: KickstandBuildResult): boolean =>
             occupiedSupportIds.has(candidate.kickstand.id) ||
@@ -1516,6 +1510,7 @@ export function buildAutoBracedSnapshot(
         }
     }
 
+    perfMark('bracing:auto:ladder');
     // ── Ladder ─────────────────────────────────────────────────────
     // Runs once per model over the model-wide pairs (shared with the
     // kickstand decisions), so a trunk's braces match what the kickstand
@@ -1585,7 +1580,7 @@ export function buildAutoBracedSnapshot(
                 const span3d = Math.hypot(dx, dy, dz);
                 if (!ignoreMaxDistance && (horizontalSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5)) return;
 
-                if (!linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) return;
+                if (!linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds, braceClearanceCache)) return;
 
                 const dedupeKey = braceDedupeKey(lowAnchor.segmentId, highAnchor.segmentId, lowAnchor.pos.z, highAnchor.pos.z);
                 if (existingBraceKeys.has(dedupeKey)) return;
@@ -1643,6 +1638,7 @@ export function buildAutoBracedSnapshot(
         }
     }
 
+    perfMeasure('bracing:auto:ladder', 'bracing:auto:ladder');
     // ── Post-ladder reconciliation ──────────────────────────────────
     // Kickstands are generated from the PRELIMINARY pairing, before the
     // ladder places real trunk-to-trunk braces. A kickstand whose host trunk
@@ -1856,7 +1852,13 @@ export function addTargetedStressBraces(
     allowedModelIds?: ReadonlySet<string>,
     braceMaxZ?: number,
 ): StressBraceResult {
-    const next = cloneSupportState(snapshot);
+    perfMark('bracing:stress:target-clone');
+    const next = forkSupportStateCollections(snapshot, {
+        braces: { ...(snapshot.braces ?? {}) },
+        knots: { ...(snapshot.knots ?? {}) },
+    });
+    perfMeasure('bracing:stress:target-clone', 'bracing:stress:target-clone');
+    perfMark('bracing:stress:target-samples');
     const samples = buildSupportSamples(next, undefined, braceMaxZ);
     const sampleById = new Map(samples.map((sample) => [sample.supportId, sample]));
     const supportBySegment = new Map<string, string>();
@@ -1864,6 +1866,7 @@ export function addTargetedStressBraces(
         for (const segment of sample.segments) supportBySegment.set(segment.segmentId, sample.supportId);
     }
 
+    perfMeasure('bracing:stress:target-samples', 'bracing:stress:target-samples');
     const braceProfile = buildBraceProfile(settings.braceDiameterMm);
     const braceIds = new Set(Object.keys(next.braces));
     const knotIds = new Set(Object.keys(next.knots));
@@ -1918,7 +1921,9 @@ export function addTargetedStressBraces(
     let added = 0;
     let skipped = 0;
     const bracedEntityIds: string[] = [];
+    const braceClearanceCache = new Map<string, boolean>();
 
+    perfMark('bracing:stress:target-loop');
     for (const request of requests) {
         const aId = resolveSupportId(request.aEntityId);
         const a = aId ? sampleById.get(aId) : undefined;
@@ -1928,6 +1933,7 @@ export function addTargetedStressBraces(
             continue;
         }
         const maxSpanMm = request.maxSpanMm ?? settings.maxBraceLengthMm;
+        const allowed = allowedModelIds ?? new Set([a.modelId]);
 
         const candidates: SupportSample[] = [];
         if (request.bEntityId) {
@@ -2027,8 +2033,7 @@ export function addTargetedStressBraces(
                             sawDuplicate = true;
                             continue;
                         }
-                        const allowed = allowedModelIds ?? new Set([a.modelId]);
-                        if (!linePassesMeshClearance(low.pos, high.pos, a.modelId, settings.braceDiameterMm, allowed)) {
+                        if (!linePassesMeshClearance(low.pos, high.pos, a.modelId, settings.braceDiameterMm, allowed, braceClearanceCache)) {
                             sawBlocked = true;
                             continue;
                         }
@@ -2066,5 +2071,6 @@ export function addTargetedStressBraces(
         }
     }
 
+    perfMeasure('bracing:stress:target-loop', 'bracing:stress:target-loop');
     return { snapshot: next, added, skipped, changed: added > 0, reasons, bracedEntityIds };
 }

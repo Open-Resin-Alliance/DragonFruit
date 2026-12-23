@@ -13,7 +13,7 @@ import { extractScopedSupportPayload } from '@/features/export/logic/supportExpo
 import { buildSupportExportGroup } from '@/supports/exportGeometry/seam';
 import { globalPenetrationMm } from '@/supports/exportGeometry/helpers';
 import { SupportGeometryGenerator } from '@/supports/exportGeometry/SupportGeometryGenerator';
-import { getConeQuaternion } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
+import { getConeQuaternion, getFinalSocketPosition } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
 import { clampContactPenetration, type ContactCone } from '@/supports/SupportPrimitives/ContactCone/types';
 import { calculateDiskThickness, getDiskCenter, getDiskRotation } from '@/supports/SupportPrimitives/ContactDisk/contactDiskUtils';
 import { braceSpanDiameters } from '@/supports/SupportTypes/Brace/braceSpanDiameters';
@@ -21,7 +21,7 @@ import { getModelIdForSupportEntityId } from '@/supports/state';
 import { SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
 import { openNativeMeshClient } from '@/utils/nativeMeshStore';
 import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
-import type { Brace, Knot, Leaf, SupportState } from '../types';
+import type { Brace, Branch, Knot, Leaf, Roots, Segment, SupportState, Trunk } from '../types';
 
 /** Bytes per primitive record; mirrors `SUPPORT_PRIMITIVE_RECORD_BYTES` in Rust. */
 export const SUPPORT_PRIMITIVE_RECORD_BYTES = 168;
@@ -195,7 +195,8 @@ export function extractSupportPrimitivesFromGroup(group: THREE.Group): Uint8Arra
         view.setFloat64(offset + 24, primitive.p1, true);
         view.setFloat64(offset + 32, primitive.p2, true);
         for (let i = 0; i < 16; i += 1) {
-            view.setFloat64(offset + 40 + i * 8, primitive.matrix[i], true);
+            const v = primitive.matrix[i];
+            view.setFloat64(offset + 40 + i * 8, v === 0 ? 0 : v, true);
         }
         offset += SUPPORT_PRIMITIVE_RECORD_BYTES;
     }
@@ -251,6 +252,8 @@ const _leafLocalPos = new THREE.Vector3();
 const _leafParentMat = new THREE.Matrix4();
 const _leafLocalMat = new THREE.Matrix4();
 const _leafIdentityQuat = new THREE.Quaternion();
+const _rootAxisX = new THREE.Vector3(1, 0, 0);
+const _rootQuat = new THREE.Quaternion().setFromAxisAngle(_rootAxisX, Math.PI / 2);
 const _EMPTY_BYTES = new Uint8Array(0);
 
 function writePrimitiveRecord(
@@ -278,15 +281,23 @@ function writePrimitiveRecord(
     view.setFloat64(offset + 24, p1, true);
     view.setFloat64(offset + 32, p2, true);
     for (let i = 0; i < 16; i += 1) {
-        view.setFloat64(offset + 40 + i * 8, elements[i], true);
+        const v = elements[i];
+        view.setFloat64(offset + 40 + i * 8, v === 0 ? 0 : v, true);
     }
     return true;
 }
 
-/** Direct primitive encoding for a ContactCone + optional ContactDisk (mirrors SupportGeometryGenerator). */
-function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array | null {
-    const coneData: ContactCone | undefined = leaf.contactCone;
-    if (!coneData) return _EMPTY_BYTES;
+function contactConeRecordCount(coneData: ContactCone | undefined): number {
+    if (!coneData) return 0;
+    return coneData.profile?.type === 'disk' ? 4 : 2;
+}
+
+function writeContactConePrimitives(
+    view: DataView,
+    offset: number,
+    coneData: ContactCone,
+    pen: number,
+): number | null {
     const profile = coneData.profile ?? {
         type: 'cone' as const,
         contactDiameterMm: 0.6,
@@ -294,12 +305,7 @@ function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array
         lengthMm: 3.0,
         penetrationMm: 0,
     };
-    const pen = clampContactPenetration(basePenetrationMm, profile.maxSafePenetrationMm);
     const isDisk = profile.type === 'disk';
-    const recordCount = isDisk ? 4 : 2;
-    const bytes = new Uint8Array(recordCount * SUPPORT_PRIMITIVE_RECORD_BYTES);
-    const view = new DataView(bytes.buffer);
-
     const contactRadius = profile.contactDiameterMm / 2;
     const bodyRadius = profile.bodyDiameterMm / 2;
     const length = profile.lengthMm;
@@ -318,18 +324,20 @@ function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array
     _leafPos.set(centerX, centerY, centerZ);
     _braceMat.compose(_leafPos, coneQuat, _braceScale);
     if (!writePrimitiveRecord(
-        view, 0, PRIMITIVE_KIND_CYLINDER, 16, 1, contactRadius, bodyRadius, length, _braceMat.elements,
+        view, offset, PRIMITIVE_KIND_CYLINDER, 16, 1, contactRadius, bodyRadius, length, _braceMat.elements,
     )) {
         return null;
     }
+    let nextOffset = offset + SUPPORT_PRIMITIVE_RECORD_BYTES;
 
     _leafPos.set(coneStartX, coneStartY, coneStartZ);
     _braceMat.compose(_leafPos, _leafIdentityQuat, _braceScale);
     if (!writePrimitiveRecord(
-        view, SUPPORT_PRIMITIVE_RECORD_BYTES, PRIMITIVE_KIND_SPHERE, 16, 12, contactRadius, 0, 0, _braceMat.elements,
+        view, nextOffset, PRIMITIVE_KIND_SPHERE, 16, 12, contactRadius, 0, 0, _braceMat.elements,
     )) {
         return null;
     }
+    nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
 
     if (isDisk) {
         const contactDiameterMm = (coneData as ContactCone & { contactDiameterMm?: number }).contactDiameterMm
@@ -352,7 +360,7 @@ function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array
         const shaftElements = pen !== 0 ? _braceMat.elements : _leafParentMat.elements;
         if (!writePrimitiveRecord(
             view,
-            SUPPORT_PRIMITIVE_RECORD_BYTES * 2,
+            nextOffset,
             PRIMITIVE_KIND_CYLINDER,
             16,
             1,
@@ -363,13 +371,14 @@ function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array
         )) {
             return null;
         }
+        nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
 
         _leafLocalPos.set(0, thickness / 2, 0);
         _leafLocalMat.compose(_leafLocalPos, _leafIdentityQuat, _braceScale);
         _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
         if (!writePrimitiveRecord(
             view,
-            SUPPORT_PRIMITIVE_RECORD_BYTES * 3,
+            nextOffset,
             PRIMITIVE_KIND_SPHERE,
             16,
             16,
@@ -380,9 +389,219 @@ function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array
         )) {
             return null;
         }
+        nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
     }
 
-    return bytes;
+    return nextOffset;
+}
+
+/** Direct primitive encoding for a ContactCone + optional ContactDisk (mirrors SupportGeometryGenerator). */
+function encodeLeafPrimitives(leaf: Leaf, basePenetrationMm: number): Uint8Array | null {
+    const coneData: ContactCone | undefined = leaf.contactCone;
+    if (!coneData) return _EMPTY_BYTES;
+    const pen = clampContactPenetration(basePenetrationMm, coneData.profile?.maxSafePenetrationMm);
+    const bytes = new Uint8Array(contactConeRecordCount(coneData) * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(bytes.buffer);
+    return writeContactConePrimitives(view, 0, coneData, pen) === null ? null : bytes;
+}
+
+function writeSegmentsAndJoints(
+    view: DataView,
+    offset: number,
+    segments: readonly Segment[],
+    startX: number,
+    startY: number,
+    startZ: number,
+    contactCone: ContactCone | undefined,
+): number | null {
+    let curX = startX;
+    let curY = startY;
+    let curZ = startZ;
+    let nextOffset = offset;
+    const seenJointIds = new Set<string>();
+
+    for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i];
+        const sx = seg.bottomJoint ? seg.bottomJoint.pos.x : curX;
+        const sy = seg.bottomJoint ? seg.bottomJoint.pos.y : curY;
+        const sz = seg.bottomJoint ? seg.bottomJoint.pos.z : curZ;
+        let ex: number;
+        let ey: number;
+        let ez: number;
+        if (seg.topJoint) {
+            ex = seg.topJoint.pos.x;
+            ey = seg.topJoint.pos.y;
+            ez = seg.topJoint.pos.z;
+        } else if (contactCone) {
+            const socketPos = getFinalSocketPosition(contactCone);
+            ex = socketPos.x;
+            ey = socketPos.y;
+            ez = socketPos.z;
+        } else {
+            ex = curX;
+            ey = curY;
+            ez = curZ + 10;
+        }
+
+        _braceStart.set(sx, sy, sz);
+        _braceEnd.set(ex, ey, ez);
+        const length = _braceStart.distanceTo(_braceEnd);
+        if (length >= 0.001) {
+            const radius = seg.diameter / 2;
+            const radiusEnd = Math.max(0.0005, radius);
+            _braceMid.addVectors(_braceStart, _braceEnd).multiplyScalar(0.5);
+            _braceDir.subVectors(_braceEnd, _braceStart).normalize();
+            _braceQuat.setFromUnitVectors(_braceUp, _braceDir);
+            _braceMat.compose(_braceMid, _braceQuat, _braceScale);
+            if (!writePrimitiveRecord(
+                view, nextOffset, PRIMITIVE_KIND_CYLINDER, 8, 1, radiusEnd, radius, length, _braceMat.elements,
+            )) {
+                return null;
+            }
+            nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+        }
+
+        const bj = seg.bottomJoint;
+        if (bj && !seenJointIds.has(bj.id)) {
+            seenJointIds.add(bj.id);
+            const r = SupportGeometryGenerator.getExportJointDiameter(bj.diameter) / 2;
+            _leafPos.set(bj.pos.x, bj.pos.y, bj.pos.z);
+            _braceMat.compose(_leafPos, _leafIdentityQuat, _braceScale);
+            if (!writePrimitiveRecord(
+                view, nextOffset, PRIMITIVE_KIND_SPHERE, 16, 16, r, 0, 0, _braceMat.elements,
+            )) {
+                return null;
+            }
+            nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+        }
+
+        const tj = seg.topJoint;
+        if (tj && !seenJointIds.has(tj.id)) {
+            seenJointIds.add(tj.id);
+            const r = SupportGeometryGenerator.getExportJointDiameter(tj.diameter) / 2;
+            _leafPos.set(tj.pos.x, tj.pos.y, tj.pos.z);
+            _braceMat.compose(_leafPos, _leafIdentityQuat, _braceScale);
+            if (!writePrimitiveRecord(
+                view, nextOffset, PRIMITIVE_KIND_SPHERE, 16, 16, r, 0, 0, _braceMat.elements,
+            )) {
+                return null;
+            }
+            nextOffset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+        }
+
+        curX = ex;
+        curY = ey;
+        curZ = ez;
+    }
+
+    return nextOffset;
+}
+
+function encodeTrunkPrimitives(trunk: Trunk, root: Roots | undefined): Uint8Array | null {
+    if (!root) return _EMPTY_BYTES;
+    const segments = trunk.segments;
+    for (let i = 0; i < segments.length; i += 1) {
+        if (segments[i].type === 'bezier') return null;
+    }
+    const maxRecords = 3 + segments.length * 3 + contactConeRecordCount(trunk.contactCone);
+    const bytes = new Uint8Array(maxRecords * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(bytes.buffer);
+    let offset = 0;
+
+    const firstSegment = segments[0];
+    const shaftDiameter = firstSegment ? firstSegment.diameter : 1.0;
+    const rx = root.transform.pos.x;
+    const ry = root.transform.pos.y;
+    const rz = root.transform.pos.z;
+    const diskHeight = root.diskHeight;
+    const coneHeight = root.coneHeight;
+    const rootRadius = root.diameter / 2;
+    const topRadius = shaftDiameter / 2;
+
+    _leafPos.set(rx, ry, rz);
+    _leafParentMat.compose(_leafPos, _leafIdentityQuat, _braceScale);
+
+    _leafLocalPos.set(0, 0, diskHeight / 2);
+    _leafLocalMat.compose(_leafLocalPos, _rootQuat, _braceScale);
+    _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
+    if (!writePrimitiveRecord(
+        view, offset, PRIMITIVE_KIND_CYLINDER, 32, 1, rootRadius, rootRadius, diskHeight, _braceMat.elements,
+    )) {
+        return null;
+    }
+    offset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+
+    _leafLocalPos.set(0, 0, diskHeight + coneHeight / 2);
+    _leafLocalMat.compose(_leafLocalPos, _rootQuat, _braceScale);
+    _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
+    if (!writePrimitiveRecord(
+        view, offset, PRIMITIVE_KIND_CYLINDER, 32, 1, topRadius, rootRadius, coneHeight, _braceMat.elements,
+    )) {
+        return null;
+    }
+    offset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+
+    _leafLocalPos.set(0, 0, diskHeight + coneHeight);
+    _leafLocalMat.compose(_leafLocalPos, _leafIdentityQuat, _braceScale);
+    _braceMat.multiplyMatrices(_leafParentMat, _leafLocalMat);
+    if (!writePrimitiveRecord(
+        view, offset, PRIMITIVE_KIND_SPHERE, 16, 12, topRadius, 0, 0, _braceMat.elements,
+    )) {
+        return null;
+    }
+    offset += SUPPORT_PRIMITIVE_RECORD_BYTES;
+
+    const afterSegs = writeSegmentsAndJoints(
+        view,
+        offset,
+        segments,
+        rx,
+        ry,
+        rz + diskHeight + coneHeight,
+        trunk.contactCone,
+    );
+    if (afterSegs === null) return null;
+    offset = afterSegs;
+
+    if (trunk.contactCone) {
+        const afterCone = writeContactConePrimitives(view, offset, trunk.contactCone, 0);
+        if (afterCone === null) return null;
+        offset = afterCone;
+    }
+
+    return offset === bytes.byteLength ? bytes : bytes.subarray(0, offset);
+}
+
+function encodeBranchPrimitives(branch: Branch, parentKnot: Knot | undefined): Uint8Array | null {
+    if (!parentKnot) return _EMPTY_BYTES;
+    const segments = branch.segments;
+    for (let i = 0; i < segments.length; i += 1) {
+        if (segments[i].type === 'bezier') return null;
+    }
+    const maxRecords = segments.length * 3 + contactConeRecordCount(branch.contactCone);
+    const bytes = new Uint8Array(maxRecords * SUPPORT_PRIMITIVE_RECORD_BYTES);
+    const view = new DataView(bytes.buffer);
+    let offset = 0;
+
+    const afterSegs = writeSegmentsAndJoints(
+        view,
+        offset,
+        segments,
+        parentKnot.pos.x,
+        parentKnot.pos.y,
+        parentKnot.pos.z,
+        branch.contactCone,
+    );
+    if (afterSegs === null) return null;
+    offset = afterSegs;
+
+    if (branch.contactCone) {
+        const afterCone = writeContactConePrimitives(view, offset, branch.contactCone, 0);
+        if (afterCone === null) return null;
+        offset = afterCone;
+    }
+
+    return offset === bytes.byteLength ? bytes : bytes.subarray(0, offset);
 }
 
 function sameDepsShallow(a: readonly unknown[] | undefined, b: readonly unknown[]): boolean {
@@ -463,6 +682,8 @@ export function collectSupportPrimitiveChunks(
         const rows = payload[descriptor.location.key] ?? [];
         const isBraceType = descriptor.id === 'brace';
         const isLeafType = descriptor.id === 'leaf';
+        const isTrunkType = descriptor.id === 'trunk';
+        const isBranchType = descriptor.id === 'branch';
         for (const entity of rows) {
             const deps = entityExportDependencies(state, descriptor.id, entity);
             const cached = sessionCache.get(entity);
@@ -495,6 +716,26 @@ export function collectSupportPrimitiveChunks(
                     const signature = hashPrimitiveBytes(encodedLeaf);
                     sessionCache.set(entity, { signature, deps, primitives: encodedLeaf, count });
                     chunks.push({ entity: entity as object, signature, primitives: encodedLeaf, count });
+                    continue;
+                }
+            }
+            if (isTrunkType) {
+                const encodedTrunk = encodeTrunkPrimitives(entity as unknown as Trunk, deps[0] as Roots | undefined);
+                if (encodedTrunk !== null) {
+                    const count = encodedTrunk.byteLength / SUPPORT_PRIMITIVE_RECORD_BYTES;
+                    const signature = hashPrimitiveBytes(encodedTrunk);
+                    sessionCache.set(entity, { signature, deps, primitives: encodedTrunk, count });
+                    chunks.push({ entity: entity as object, signature, primitives: encodedTrunk, count });
+                    continue;
+                }
+            }
+            if (isBranchType) {
+                const encodedBranch = encodeBranchPrimitives(entity as unknown as Branch, deps[0] as Knot | undefined);
+                if (encodedBranch !== null) {
+                    const count = encodedBranch.byteLength / SUPPORT_PRIMITIVE_RECORD_BYTES;
+                    const signature = hashPrimitiveBytes(encodedBranch);
+                    sessionCache.set(entity, { signature, deps, primitives: encodedBranch, count });
+                    chunks.push({ entity: entity as object, signature, primitives: encodedBranch, count });
                     continue;
                 }
             }

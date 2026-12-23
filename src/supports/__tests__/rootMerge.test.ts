@@ -7,6 +7,7 @@ import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { mergeNearbyTrunkRoots, MID_SHAFT_MERGE_DISTANCE_MM, ROOT_MERGE_RADIUS_MM } from '../autoSupport/autoPlace';
 import { createOwnedDraft, draftRemovePrimitive } from '../autoSupport/supportDraft';
+import { isNativePlacementSessionAvailable } from '../autoSupport/nativePlacementSession';
 import type { SupportState } from '../types';
 
 function cone(id: string, x: number, y: number, z: number) {
@@ -346,4 +347,17 @@ test('4R-7: mergeNearbyTrunkRoots preserves distinct 2.0 mm world-lattice column
     const mergedOff = mergeNearbyTrunkRoots(withOffLattice, 'm', twoMmOptions);
     assert.equal(mergedOff.merged, 1, 'off-lattice fallback merges into standing lattice column');
     assert.deepEqual(Object.keys(mergedOff.draft.trunks), ['L'], 'on-lattice trunk survives over taller off-lattice trunk');
+});
+
+test('JS fallback root merge is unchanged when no native placement session is available in Node', () => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    assert.equal(isNativePlacementSessionAvailable(undefined), false);
+    assert.equal(isNativePlacementSessionAvailable(mesh), false);
+
+    const result = mergeNearbyTrunkRoots(snapshot(2), 'm', OPTIONS);
+    assert.equal(result.merged, 1);
+    assert.deepEqual(result.mergedTrunkIds, ['B']);
+    assert.deepEqual(Object.keys(result.draft.trunks), ['A']);
+    assert.equal(result.draft.roots['r-B'], undefined);
+    assert.equal(result.draft.leaves['lB'], undefined);
 });
