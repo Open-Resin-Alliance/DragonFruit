@@ -195,7 +195,7 @@ export function generateDiskCoveringPerturbations(
         );
         if (offsetMm > maxOffsetMm) return;
         if (!hasSolidSurfaceBridge(mesh, originPos, bestPos)) return;
-        if (!isSurfaceContactValid(sdf, bestPos, bestRawNormal)) return;
+        if (!isSurfaceContactValid(sdf, bestPos, bestRawNormal, mesh)) return;
 
         let synthNormal: Vec3 = bestRawNormal;
         let synthesisRegime: PlacementNormalRegime | undefined;

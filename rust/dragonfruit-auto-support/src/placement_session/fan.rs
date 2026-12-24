@@ -2585,7 +2585,7 @@ fn apply_explicit_tip_cap(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_leaf_data(
+pub(crate) fn build_leaf_data(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
     tip_pos: Vec3,
@@ -2821,6 +2821,53 @@ fn build_branch_data(
         settings_code_hex: None,
     };
     BuiltBranchData { branch, blocked }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_branch_for_op(
+    geom: &PreparedGeometry,
+    settings: &SessionSettings,
+    tip_pos: Vec3,
+    tip_normal: Vec3,
+    model_id: &str,
+    parent_knot: KnotEntity,
+    shaft_diameter_mm: f64,
+    tip_contact_diameter_mm: Option<f64>,
+    tip_length_mm: Option<f64>,
+    tip_penetration_mm: Option<f64>,
+    tip_profile: Option<SupportTipProfile>,
+    manual: bool,
+    precomputed: Option<geometry::BranchConePlacementResult>,
+) -> (HostEntity, bool) {
+    let placement = precomputed.unwrap_or_else(|| {
+        geometry::resolve_branch_cone_placement_layered(
+            geom,
+            settings,
+            tip_pos,
+            tip_normal,
+            shaft_diameter_mm,
+            tip_contact_diameter_mm,
+            tip_length_mm,
+            tip_penetration_mm,
+            tip_profile.as_ref(),
+            manual,
+            None,
+            None,
+        )
+    });
+    let input = HostedBranchInput {
+        tip_pos,
+        tip_normal,
+        model_id: model_id.to_string(),
+        parent_knot,
+        tip_contact_diameter_mm,
+        tip_length_mm,
+        tip_penetration_mm,
+        roots_diameter_mm: None,
+        tip_profile,
+    };
+    let built = build_branch_data(geom, settings, &input, shaft_diameter_mm, &placement);
+    (built.branch, built.blocked)
 }
 
 struct HostedBranchPrecheck<'a> {

@@ -8,7 +8,6 @@ import type { LeafCapAnchor } from '../../SupportPrimitives/ContactCone/types';
 import {
     buildLeafCapAnchor,
     extractSphericalCapDescriptor,
-    orbitLeafCapAnchorTowardKnot,
 } from '../PlacementNormalSynthesis';
 import {
     getDefaultSnappedValidity,
@@ -22,6 +21,10 @@ import type { DecideGridPlacementArgs, GridPlacementDecision, GridPlacementRejec
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { calculateKnotPositionOnSegmentFromT } from '../../SupportPrimitives/Knot/knotUtils';
 import { isShaftBlocked } from '../CollisionAvoidance';
+import {
+    checkTrunkBlockedNative,
+    extractLeafCapAnchorNative,
+} from '../../autoSupport/nativePlacementSession';
 import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
@@ -405,6 +408,13 @@ function branchCollidesWithMesh(
     // Check the full knot→socket segment as a single shaft (SDF-based).
     // Splitting into two segments is
     // unnecessary — the SDF's adaptive sphere tracing handles curvature.
+    const nativeBlocked = checkTrunkBlockedNative(
+        mesh,
+        [{ start: knot.pos, end: socketApprox }],
+        shaftDiameterMm,
+        0.25,
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
     return isShaftBlocked(knot.pos, socketApprox, radius, mesh);
 }
 
@@ -441,6 +451,14 @@ function resolveGridLeafCapAnchor(
     if (!effective.leafCapOrbit) {
         return undefined;
     }
+    const nativeCap = extractLeafCapAnchorNative(
+        mesh,
+        tipPos,
+        tipNormal,
+        (settings.tip.contactDiameterMm ?? 0.3) * 0.5,
+        effective.leafRimSlackDeg,
+    );
+    if (nativeCap) return nativeCap.anchor ?? undefined;
     const cap = extractSphericalCapDescriptor(
         mesh,
         tipPos,
@@ -483,20 +501,17 @@ function tryBuildAutoLeafDecision(args: {
     const capAnchor = getCapAnchor
         ? getCapAnchor()
         : resolveGridLeafCapAnchor(mesh, tipPos, tipNormal, settings);
-    const leafSurfaceNormal = capAnchor
-        ? orbitLeafCapAnchorTowardKnot(tipPos, knot.pos, capAnchor)
-        : tipNormal;
 
     const hostDiameterMm = getHostDiameterMmFromKnot(knot, settings);
     const { leaf, supportData } = buildLeafData({
         tipPos,
-        surfaceNormal: leafSurfaceNormal,
+        surfaceNormal: tipNormal,
         modelId,
         parentKnot: knot,
         hostDiameterMm,
         tipContactDiameterMm,
         mesh,
-        ...(capAnchor ? { capAnchor } : {}),
+        ...(capAnchor ? { capAnchor, orbitCapAnchorTowardParentKnot: true } : {}),
     });
     // A leaf is one tapered cone: refuse it when that frustum clips the model.
     if (mesh && isContactConeFrustumClearOnMesh(leaf.contactCone, mesh) === false) return null;
@@ -837,12 +852,25 @@ function trunkCollidesWithMesh(
         maxSegDiameter = Math.max(maxSegDiameter, seg.diameter ?? 0);
     }
     const collisionRadius = maxSegDiameter / 2 + MIN_TRUNK_CLEARANCE_MM;
-
+    const testedSegments: Array<{ start: Vec3; end: Vec3; diameter?: number }> = [];
     for (let segIndex = 0; segIndex < trunk.segments.length; segIndex++) {
         const endpoints = getTrunkSegmentEndpointsWithSettings(trunk, root, segIndex, settings);
         if (!endpoints) continue;
-
-        if (isShaftBlocked(endpoints.start, endpoints.end, collisionRadius, mesh)) {
+        const diameter = trunk.segments[segIndex].diameter;
+        testedSegments.push({
+            start: endpoints.start,
+            end: endpoints.end,
+            ...(diameter !== undefined ? { diameter } : {}),
+        });
+    }
+    const nativeBlocked = checkTrunkBlockedNative(
+        mesh,
+        testedSegments,
+        settings.shaft.diameterMm,
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
+    for (const segment of testedSegments) {
+        if (isShaftBlocked(segment.start, segment.end, collisionRadius, mesh)) {
             return true;
         }
     }

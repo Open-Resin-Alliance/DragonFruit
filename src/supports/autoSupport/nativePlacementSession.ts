@@ -1634,6 +1634,360 @@ export function resolveNativeSurfaceNormalsBatch(
     return response.results as ResolvedNormalDto[];
 }
 
+export interface NativeTrunkBlockedSegmentDto {
+    start: Vec3Tuple | { x: number; y: number; z: number };
+    end: Vec3Tuple | { x: number; y: number; z: number };
+    diameter?: number;
+}
+
+export function checkTrunkBlockedNative(
+    mesh: THREE.Mesh | undefined,
+    segments: readonly NativeTrunkBlockedSegmentDto[],
+    shaftDiameterMm: number,
+    clearanceMm?: number,
+): boolean | null {
+    if (!mesh || segments.length === 0 || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_trunk_blocked',
+        cacheKey,
+        segments: segments.map((segment) => ({
+            start: vec3Tuple(segment.start),
+            end: vec3Tuple(segment.end),
+            ...(segment.diameter !== undefined ? { diameter: segment.diameter } : {}),
+        })),
+        shaftDiameterMm,
+        ...(clearanceMm !== undefined ? { clearanceMm } : {}),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { blocked?: unknown };
+    return typeof result.blocked === 'boolean' ? result.blocked : null;
+}
+
+export interface NativeBuildLeafCapAnchorDto {
+    nMean: { x: number; y: number; z: number };
+    baseNormal: { x: number; y: number; z: number };
+    thetaSpreadRad: number;
+    rimSlackRad: number;
+    thetaCapRad: number;
+    coneAngleLimitRad: number;
+    isConcave: boolean;
+    downwardTriCount: number;
+    tipPos: { x: number; y: number; z: number };
+}
+
+export interface NativeBuildBranchRequest {
+    modelId: string;
+    tipPos: { x: number; y: number; z: number };
+    tipNormal: { x: number; y: number; z: number };
+    parentKnot: { id: string; pos: { x: number; y: number; z: number } };
+    shaftDiameterMm: number;
+    settingsTipContactDiameterMm: number;
+    settingsTipBodyDiameterMm: number;
+    settingsTipLengthMm: number;
+    settingsTipPenetrationMm: number;
+    settingsTipConeAngleMode: string;
+    settingsTipAdaptiveConeAngleOffsetDeg: number;
+    tipContactDiameterMm?: number;
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
+    tipProfile?: {
+        type?: string;
+        contactDiameterMm: number;
+        bodyDiameterMm: number;
+        lengthMm: number;
+        penetrationMm: number;
+        maxContactDiameterMm?: number;
+        maxBodyDiameterMm?: number;
+        maxSafePenetrationMm?: number;
+        diskThicknessMm?: number;
+        maxStandoffMm?: number;
+        standoffAngleThreshold?: number;
+        sphereRadiusRatio?: number;
+    };
+    manual: boolean;
+    precomputedConePlacement?: {
+        cone: unknown;
+        socketPos: { x: number; y: number; z: number };
+        rerouted: boolean;
+        blocked: boolean;
+    };
+}
+
+export function isSupportBlockedContactNative(
+    mesh: THREE.Mesh | undefined,
+    pos: { x: number; y: number; z: number },
+    knownFaceIndex: number | null | undefined,
+    blockedTriangleIndices: readonly number[],
+): boolean | null {
+    if (!mesh || blockedTriangleIndices.length === 0 || !isNativePlacementSessionAvailable(mesh)) {
+        return null;
+    }
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_contact_blocked',
+        cacheKey,
+        pos: vec3Tuple(pos),
+        ...(knownFaceIndex != null ? { knownFaceIndex } : {}),
+        blockedTriangleIndices: [...blockedTriangleIndices],
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { blocked?: unknown };
+    return typeof result.blocked === 'boolean' ? result.blocked : null;
+}
+
+export function isUnresolvedTipInsideNative(
+    mesh: THREE.Mesh | undefined,
+    tipPos: { x: number; y: number; z: number },
+    isMinima: boolean,
+): boolean | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_unresolved_tip',
+        cacheKey,
+        pos: vec3Tuple(tipPos),
+        isMinima,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { inside?: unknown };
+    return typeof result.inside === 'boolean' ? result.inside : null;
+}
+
+export function computeThinWallProbeNative(
+    mesh: THREE.Mesh | undefined,
+    worldPoint: { x: number; y: number; z: number },
+    surfaceNormal: { x: number; y: number; z: number },
+    maxProbeMm: number,
+): { value: number | null } | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'compute_thin_wall_probe',
+        cacheKey,
+        pos: vec3Tuple(worldPoint),
+        normal: vec3Tuple(surfaceNormal),
+        maxProbeMm,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { value?: number | null };
+    if (result.value === undefined) return null;
+    return { value: result.value ?? null };
+}
+
+export function buildNativeBranch(
+    mesh: THREE.Mesh | undefined,
+    request: NativeBuildBranchRequest,
+): { branch: Record<string, unknown>; blocked: boolean } | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'build_branch',
+        cacheKey,
+        modelId: request.modelId,
+        tipPos: vec3Tuple(request.tipPos),
+        tipNormal: vec3Tuple(request.tipNormal),
+        parentKnot: {
+            id: request.parentKnot.id,
+            pos: vec3Tuple(request.parentKnot.pos),
+        },
+        shaftDiameterMm: request.shaftDiameterMm,
+        settingsTipContactDiameterMm: request.settingsTipContactDiameterMm,
+        settingsTipBodyDiameterMm: request.settingsTipBodyDiameterMm,
+        settingsTipLengthMm: request.settingsTipLengthMm,
+        settingsTipPenetrationMm: request.settingsTipPenetrationMm,
+        settingsTipConeAngleMode: request.settingsTipConeAngleMode,
+        settingsTipAdaptiveConeAngleOffsetDeg: request.settingsTipAdaptiveConeAngleOffsetDeg,
+        ...(request.tipContactDiameterMm !== undefined
+            ? { tipContactDiameterMm: request.tipContactDiameterMm }
+            : {}),
+        ...(request.tipLengthMm !== undefined ? { tipLengthMm: request.tipLengthMm } : {}),
+        ...(request.tipPenetrationMm !== undefined
+            ? { tipPenetrationMm: request.tipPenetrationMm }
+            : {}),
+        ...(request.tipProfile ? { tipProfile: toTipProfileDto(request.tipProfile) } : {}),
+        manual: request.manual,
+        ...(request.precomputedConePlacement ? {
+            precomputed: {
+                cone: toContactConeDto(request.precomputedConePlacement.cone),
+                socketPos: vec3Tuple(request.precomputedConePlacement.socketPos),
+                rerouted: request.precomputedConePlacement.rerouted,
+                blocked: request.precomputedConePlacement.blocked,
+            },
+        } : {}),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { branch?: unknown; blocked?: unknown };
+    if (!result.branch || typeof result.branch !== 'object') return null;
+    return {
+        branch: result.branch as Record<string, unknown>,
+        blocked: result.blocked === true,
+    };
+}
+
+export interface NativeBuildLeafRequest {
+    modelId: string;
+    tipPos: { x: number; y: number; z: number };
+    surfaceNormal: { x: number; y: number; z: number };
+    parentKnot: { id: string; pos: { x: number; y: number; z: number } };
+    hostDiameterMm: number;
+    settingsTipContactDiameterMm: number;
+    settingsTipLengthMm: number;
+    settingsTipPenetrationMm: number;
+    tipContactDiameterMm?: number;
+    tipLengthMm?: number;
+    tipPenetrationMm?: number;
+    capAnchor?: NativeBuildLeafCapAnchorDto;
+    orbitCapAnchorTowardParentKnot?: boolean;
+}
+
+export function extractLeafCapAnchorNative(
+    mesh: THREE.Mesh | undefined,
+    tipPos: { x: number; y: number; z: number },
+    normal: { x: number; y: number; z: number },
+    contactRadiusMm: number,
+    leafRimSlackDeg: number,
+): { anchor: NativeBuildLeafCapAnchorDto | null } | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'extract_leaf_cap_anchor',
+        cacheKey,
+        tipPos: vec3Tuple(tipPos),
+        normal: vec3Tuple(normal),
+        contactRadiusMm,
+        leafRimSlackDeg,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { anchor?: NativeBuildLeafCapAnchorDto | null };
+    if (result.anchor === undefined) return null;
+    return { anchor: result.anchor ?? null };
+}
+
+export function buildNativeLeaf(
+    mesh: THREE.Mesh | undefined,
+    request: NativeBuildLeafRequest,
+): Record<string, unknown> | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const cap = request.capAnchor;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'build_leaf',
+        cacheKey,
+        modelId: request.modelId,
+        tipPos: vec3Tuple(request.tipPos),
+        surfaceNormal: vec3Tuple(request.surfaceNormal),
+        parentKnot: {
+            id: request.parentKnot.id,
+            pos: vec3Tuple(request.parentKnot.pos),
+        },
+        hostDiameterMm: request.hostDiameterMm,
+        settingsTipContactDiameterMm: request.settingsTipContactDiameterMm,
+        settingsTipLengthMm: request.settingsTipLengthMm,
+        settingsTipPenetrationMm: request.settingsTipPenetrationMm,
+        ...(request.tipContactDiameterMm !== undefined ? { tipContactDiameterMm: request.tipContactDiameterMm } : {}),
+        ...(request.tipLengthMm !== undefined ? { tipLengthMm: request.tipLengthMm } : {}),
+        ...(request.tipPenetrationMm !== undefined ? { tipPenetrationMm: request.tipPenetrationMm } : {}),
+        ...(cap ? {
+            capAnchor: {
+                nMean: vec3Tuple(cap.nMean),
+                baseNormal: vec3Tuple(cap.baseNormal),
+                thetaSpreadRad: cap.thetaSpreadRad,
+                rimSlackRad: cap.rimSlackRad,
+                thetaCapRad: cap.thetaCapRad,
+                coneAngleLimitRad: cap.coneAngleLimitRad,
+                isConcave: cap.isConcave,
+                downwardTriCount: cap.downwardTriCount,
+                tipPos: vec3Tuple(cap.tipPos),
+            },
+        } : {}),
+        ...(request.orbitCapAnchorTowardParentKnot ? { orbitCapAnchorTowardParent: true } : {}),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const leaf = (response.result as { leaf?: unknown }).leaf;
+    return leaf && typeof leaf === 'object' ? leaf as Record<string, unknown> : null;
+}
+
+export interface NativeConeSweepDto {
+    start: Vec3Tuple | { x: number; y: number; z: number };
+    end: Vec3Tuple | { x: number; y: number; z: number };
+    startRadius: number;
+    endRadius: number;
+}
+
+export function checkSurfaceContactValidNative(
+    mesh: THREE.Mesh | undefined,
+    pos: { x: number; y: number; z: number },
+    normal: { x: number; y: number; z: number },
+): boolean | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_surface_contact',
+        cacheKey,
+        pos: vec3Tuple(pos),
+        normal: vec3Tuple(normal),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { valid?: unknown };
+    return typeof result.valid === 'boolean' ? result.valid : null;
+}
+
+export function checkConeFrustumClearNative(
+    mesh: THREE.Mesh | undefined,
+    sweep: NativeConeSweepDto,
+): boolean | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_cone_frustum',
+        cacheKey,
+        start: vec3Tuple(sweep.start),
+        end: vec3Tuple(sweep.end),
+        startRadiusMm: sweep.startRadius,
+        endRadiusMm: sweep.endRadius,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { clear?: unknown };
+    return typeof result.clear === 'boolean' ? result.clear : null;
+}
+
 export interface NativeTrunkRouteRequestDto {
     tipPos: Vec3Tuple | { x: number; y: number; z: number };
     tipNormal: Vec3Tuple | { x: number; y: number; z: number };

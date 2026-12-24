@@ -295,6 +295,156 @@ struct FilterSupportedCandidatesRequest {
     existing_tips: Vec<protocol::Vec3>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckTrunkBlockedSegmentDto {
+    start: protocol::Vec3,
+    end: protocol::Vec3,
+    #[serde(default)]
+    diameter: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckTrunkBlockedRequest {
+    cache_key: String,
+    segments: Vec<CheckTrunkBlockedSegmentDto>,
+    shaft_diameter_mm: f64,
+    #[serde(default)]
+    clearance_mm: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckConeFrustumRequest {
+    cache_key: String,
+    start: protocol::Vec3,
+    end: protocol::Vec3,
+    start_radius_mm: f64,
+    end_radius_mm: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckSurfaceContactRequest {
+    cache_key: String,
+    pos: protocol::Vec3,
+    normal: protocol::Vec3,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractLeafCapAnchorRequest {
+    cache_key: String,
+    tip_pos: protocol::Vec3,
+    normal: protocol::Vec3,
+    contact_radius_mm: f64,
+    leaf_rim_slack_deg: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComputeThinWallProbeRequest {
+    cache_key: String,
+    pos: protocol::Vec3,
+    normal: protocol::Vec3,
+    max_probe_mm: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckUnresolvedTipRequest {
+    cache_key: String,
+    pos: protocol::Vec3,
+    is_minima: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckContactBlockedRequest {
+    cache_key: String,
+    pos: protocol::Vec3,
+    #[serde(default)]
+    known_face_index: Option<u32>,
+    blocked_triangle_indices: Vec<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildLeafParentKnotDto {
+    id: String,
+    pos: protocol::Vec3,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildLeafRequest {
+    cache_key: String,
+    model_id: String,
+    tip_pos: protocol::Vec3,
+    surface_normal: protocol::Vec3,
+    parent_knot: BuildLeafParentKnotDto,
+    host_diameter_mm: f64,
+    settings_tip_contact_diameter_mm: f64,
+    settings_tip_length_mm: f64,
+    settings_tip_penetration_mm: f64,
+    #[serde(default)]
+    tip_contact_diameter_mm: Option<f64>,
+    #[serde(default)]
+    tip_length_mm: Option<f64>,
+    #[serde(default)]
+    tip_penetration_mm: Option<f64>,
+    #[serde(default)]
+    cap_anchor: Option<protocol::LeafCapAnchorDto>,
+    #[serde(default)]
+    orbit_cap_anchor_toward_parent: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildBranchParentKnotDto {
+    id: String,
+    pos: protocol::Vec3,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildBranchConePlacementDto {
+    cone: protocol::ContactConeEntity,
+    socket_pos: protocol::Vec3,
+    rerouted: bool,
+    blocked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildBranchRequest {
+    cache_key: String,
+    model_id: String,
+    tip_pos: protocol::Vec3,
+    tip_normal: protocol::Vec3,
+    parent_knot: BuildBranchParentKnotDto,
+    shaft_diameter_mm: f64,
+    settings_tip_contact_diameter_mm: f64,
+    settings_tip_body_diameter_mm: f64,
+    settings_tip_length_mm: f64,
+    settings_tip_penetration_mm: f64,
+    settings_tip_cone_angle_mode: String,
+    settings_tip_adaptive_cone_angle_offset_deg: f64,
+    #[serde(default)]
+    tip_contact_diameter_mm: Option<f64>,
+    #[serde(default)]
+    tip_length_mm: Option<f64>,
+    #[serde(default)]
+    tip_penetration_mm: Option<f64>,
+    #[serde(default)]
+    tip_profile: Option<protocol::SupportTipProfile>,
+    #[serde(default)]
+    manual: bool,
+    #[serde(default)]
+    precomputed: Option<BuildBranchConePlacementDto>,
+}
+
 fn error_response(status: u32, message: &str) -> Value {
     json!({ "status": status, "error": message })
 }
@@ -399,6 +549,42 @@ fn handle_request(bytes: &[u8]) -> Value {
         },
         "filter_supported_candidates" => match parse_request::<FilterSupportedCandidatesRequest>(&value) {
             Ok(request) => handle_filter_supported_candidates(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_trunk_blocked" => match parse_request::<CheckTrunkBlockedRequest>(&value) {
+            Ok(request) => handle_check_trunk_blocked(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_cone_frustum" => match parse_request::<CheckConeFrustumRequest>(&value) {
+            Ok(request) => handle_check_cone_frustum(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_surface_contact" => match parse_request::<CheckSurfaceContactRequest>(&value) {
+            Ok(request) => handle_check_surface_contact(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "extract_leaf_cap_anchor" => match parse_request::<ExtractLeafCapAnchorRequest>(&value) {
+            Ok(request) => handle_extract_leaf_cap_anchor(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "compute_thin_wall_probe" => match parse_request::<ComputeThinWallProbeRequest>(&value) {
+            Ok(request) => handle_compute_thin_wall_probe(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_unresolved_tip" => match parse_request::<CheckUnresolvedTipRequest>(&value) {
+            Ok(request) => handle_check_unresolved_tip(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_contact_blocked" => match parse_request::<CheckContactBlockedRequest>(&value) {
+            Ok(request) => handle_check_contact_blocked(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "build_leaf" => match parse_request::<BuildLeafRequest>(&value) {
+            Ok(request) => handle_build_leaf(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "build_branch" => match parse_request::<BuildBranchRequest>(&value) {
+            Ok(request) => handle_build_branch(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
         other => error_response(STATUS_BAD_REQUEST, &format!("unknown op '{other}'")),
@@ -838,6 +1024,208 @@ fn handle_filter_supported_candidates(request: FilterSupportedCandidatesRequest)
         &request.existing_tips,
     );
     json!({ "status": STATUS_OK, "result": result })
+}
+
+fn handle_check_trunk_blocked(request: CheckTrunkBlockedRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for check_trunk_blocked",
+        );
+    };
+    let mut max_diameter = request.shaft_diameter_mm;
+    for segment in &request.segments {
+        if let Some(diameter) = segment.diameter {
+            max_diameter = max_diameter.max(diameter);
+        }
+    }
+    let radius = max_diameter / 2.0 + request.clearance_mm.unwrap_or(0.15);
+    let blocked = request
+        .segments
+        .iter()
+        .any(|segment| geometry::is_shaft_blocked(&geometry, segment.start, segment.end, radius));
+    json!({ "status": STATUS_OK, "result": { "blocked": blocked } })
+}
+
+fn handle_check_cone_frustum(request: CheckConeFrustumRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for check_cone_frustum",
+        );
+    };
+    let clear = geometry::is_cone_sweep_frustum_clear(
+        &geometry,
+        request.start,
+        request.end,
+        request.start_radius_mm,
+        request.end_radius_mm,
+    );
+    json!({ "status": STATUS_OK, "result": { "clear": clear } })
+}
+
+fn handle_check_surface_contact(request: CheckSurfaceContactRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for check_surface_contact",
+        );
+    };
+    let valid = geometry::is_surface_contact_valid(&geometry, request.pos, request.normal);
+    json!({ "status": STATUS_OK, "result": { "valid": valid } })
+}
+
+fn handle_build_leaf(request: BuildLeafRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for build_leaf",
+        );
+    };
+    let mut settings = settings::SessionSettings::default();
+    settings.tip_contact_diameter_mm = request.settings_tip_contact_diameter_mm;
+    settings.tip_length_mm = request.settings_tip_length_mm;
+    settings.tip_penetration_mm = request.settings_tip_penetration_mm;
+    let parent_knot = protocol::KnotEntity {
+        id: request.parent_knot.id,
+        parent_shaft_id: String::new(),
+        t: None,
+        pos: request.parent_knot.pos,
+        diameter: None,
+    };
+    let surface_normal = if request.orbit_cap_anchor_toward_parent {
+        request.cap_anchor.as_ref().map_or(request.surface_normal, |cap| {
+            geometry::orbit_leaf_cap_anchor_toward_knot(
+                request.tip_pos,
+                parent_knot.pos,
+                cap,
+                45.0_f64.to_radians(),
+            )
+        })
+    } else {
+        request.surface_normal
+    };
+    let leaf = fan::build_leaf_data(
+        &geometry,
+        &settings,
+        request.tip_pos,
+        surface_normal,
+        &request.model_id,
+        &parent_knot,
+        request.host_diameter_mm,
+        request.tip_contact_diameter_mm,
+        request.tip_length_mm,
+        request.tip_penetration_mm,
+        request.cap_anchor.as_ref(),
+    );
+    json!({ "status": STATUS_OK, "result": { "leaf": leaf } })
+}
+
+fn handle_extract_leaf_cap_anchor(request: ExtractLeafCapAnchorRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for extract_leaf_cap_anchor",
+        );
+    };
+    let anchor = geometry::extract_leaf_cap_anchor_at(
+        &geometry,
+        request.tip_pos,
+        request.normal,
+        request.contact_radius_mm,
+        request.leaf_rim_slack_deg,
+    );
+    json!({ "status": STATUS_OK, "result": { "anchor": anchor } })
+}
+
+fn handle_build_branch(request: BuildBranchRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for build_branch",
+        );
+    };
+    let mut settings = settings::SessionSettings::default();
+    settings.tip_contact_diameter_mm = request.settings_tip_contact_diameter_mm;
+    settings.tip_body_diameter_mm = request.settings_tip_body_diameter_mm;
+    settings.tip_length_mm = request.settings_tip_length_mm;
+    settings.tip_penetration_mm = request.settings_tip_penetration_mm;
+    settings.tip_cone_angle_mode = request.settings_tip_cone_angle_mode;
+    settings.tip_adaptive_cone_angle_offset_deg = request.settings_tip_adaptive_cone_angle_offset_deg;
+    let parent_knot = protocol::KnotEntity {
+        id: request.parent_knot.id,
+        parent_shaft_id: String::new(),
+        t: None,
+        pos: request.parent_knot.pos,
+        diameter: None,
+    };
+    let precomputed = request.precomputed.map(|placement| geometry::BranchConePlacementResult {
+        cone: placement.cone,
+        socket_pos: placement.socket_pos,
+        rerouted: placement.rerouted,
+        blocked: placement.blocked,
+    });
+    let (branch, blocked) = fan::build_branch_for_op(
+        &geometry,
+        &settings,
+        request.tip_pos,
+        request.tip_normal,
+        &request.model_id,
+        parent_knot,
+        request.shaft_diameter_mm,
+        request.tip_contact_diameter_mm,
+        request.tip_length_mm,
+        request.tip_penetration_mm,
+        request.tip_profile,
+        request.manual,
+        precomputed,
+    );
+    json!({ "status": STATUS_OK, "result": { "branch": branch, "blocked": blocked } })
+}
+
+fn handle_compute_thin_wall_probe(request: ComputeThinWallProbeRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for compute_thin_wall_probe",
+        );
+    };
+    let value = geometry::compute_thin_wall_max_safe_penetration_mm(
+        &geometry,
+        request.pos,
+        request.normal,
+        request.max_probe_mm,
+    );
+    json!({ "status": STATUS_OK, "result": { "value": value } })
+}
+
+fn handle_check_unresolved_tip(request: CheckUnresolvedTipRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for check_unresolved_tip",
+        );
+    };
+    let inside = geometry::is_unresolved_tip_inside_mesh(&geometry, request.pos, request.is_minima);
+    json!({ "status": STATUS_OK, "result": { "inside": inside } })
+}
+
+fn handle_check_contact_blocked(request: CheckContactBlockedRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for check_contact_blocked",
+        );
+    };
+    let mut settings = settings::SessionSettings::default();
+    settings.blocked_triangle_indices = request.blocked_triangle_indices;
+    let blocked = geometry::is_support_blocked_contact_point(
+        &geometry,
+        &settings,
+        request.pos,
+        request.known_face_index,
+    );
+    json!({ "status": STATUS_OK, "result": { "blocked": blocked } })
 }
 
 fn handle_build_trunk(request: BuildTrunkRequest) -> Value {

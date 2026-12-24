@@ -13,6 +13,10 @@ import type { ContactCone } from '../SupportPrimitives/ContactCone/types';
 import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import {
+    checkConeFrustumClearNative,
+    checkSurfaceContactValidNative,
+} from '../autoSupport/nativePlacementSession';
+import {
     contactConeTipIgnoreMm,
     getOrCreateCollisionSdf,
     isContactConeBlocked,
@@ -33,7 +37,16 @@ const TIP_WINDOW_SAMPLE_STEP_MM = 0.025;
  * A contact is on the surface and faces out of it: `|SDF(pos)| <= 0.045` and
  * `SDF(pos + 0.15 n) >= +0.05`.
  */
-export function isSurfaceContactValid(sdf: ContactConeSdf, pos: Vec3, outwardNormal: Vec3): boolean {
+export function isSurfaceContactValid(
+    sdf: ContactConeSdf,
+    pos: Vec3,
+    outwardNormal: Vec3,
+    mesh?: THREE.Mesh,
+): boolean {
+    const nativeValid = mesh
+        ? checkSurfaceContactValidNative(mesh, pos, outwardNormal)
+        : null;
+    if (nativeValid !== null) return nativeValid;
     const len = Math.hypot(outwardNormal.x, outwardNormal.y, outwardNormal.z);
     if (!(len > 1e-9)) return false;
     if (!(Math.abs(sdf.exactSignedDistanceAt(pos.x, pos.y, pos.z)) <= SURFACE_CONTACT_MAX_ABS_SDF_MM)) return false;
@@ -181,6 +194,13 @@ export function isContactConeFrustumClearOnMesh(
     socketPos?: Vec3,
     precomputedSdf?: ContactConeSdf | null,
 ): boolean | null {
+    if (precomputedSdf === undefined) {
+        const nativeClear = checkConeFrustumClearNative(
+            mesh,
+            contactConeSweepOf(cone, socketPos),
+        );
+        if (nativeClear !== null) return nativeClear;
+    }
     const sdf = precomputedSdf !== undefined ? precomputedSdf : getOrCreateCollisionSdf(mesh);
     return sdf ? isConeFrustumClear(sdf, contactConeSweepOf(cone, socketPos)) : null;
 }

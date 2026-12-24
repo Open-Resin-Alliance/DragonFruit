@@ -30,6 +30,7 @@ import {
 } from '../../PlacementLogic/contactConeInvariant';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { buildNativeBranch } from '../../autoSupport/nativePlacementSession';
 import {
     solveNativeBranchConePlacementBatch,
     solveNativeBranchConePlacementBatchAsync,
@@ -858,6 +859,54 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         ?? settings.tip.contactDiameterMm;
     const shaftDiameter = Math.max(contactDiaForFloor, rawShaftDiameter);
     const jointDiameter = getJointDiameter(shaftDiameter);
+
+    if (mesh) {
+        const manual = input.manual ?? (input.tipContactDiameterMm === undefined);
+        const nativeBranch = buildNativeBranch(mesh, {
+            modelId,
+            tipPos,
+            tipNormal,
+            parentKnot: { id: parentKnot.id, pos: parentKnot.pos },
+            shaftDiameterMm: rawShaftDiameter,
+            settingsTipContactDiameterMm: settings.tip.contactDiameterMm,
+            settingsTipBodyDiameterMm: settings.tip.bodyDiameterMm,
+            settingsTipLengthMm: settings.tip.lengthMm,
+            settingsTipPenetrationMm: settings.tip.penetrationMm,
+            settingsTipConeAngleMode: settings.tip.coneAngleMode ?? 'normal',
+            settingsTipAdaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+            ...(input.tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm: input.tipContactDiameterMm }
+                : {}),
+            ...(input.tipLengthMm !== undefined ? { tipLengthMm: input.tipLengthMm } : {}),
+            ...(input.tipPenetrationMm !== undefined
+                ? { tipPenetrationMm: input.tipPenetrationMm }
+                : {}),
+            ...(input.tipProfile ? { tipProfile: input.tipProfile } : {}),
+            manual,
+            ...(input.precomputedConePlacement ? {
+                precomputedConePlacement: {
+                    cone: input.precomputedConePlacement.cone,
+                    socketPos: input.precomputedConePlacement.socketPos,
+                    rerouted: input.precomputedConePlacement.rerouted,
+                    blocked: input.precomputedConePlacement.blocked,
+                },
+            } : {}),
+        });
+        if (nativeBranch) {
+            const branchRecord = { ...nativeBranch.branch, settingsCodeHex } as Record<string, unknown>;
+            delete branchRecord.generatedBy;
+            const branch = branchRecord as unknown as Branch;
+            const supportData: SupportData = {
+                id: branch.id,
+                startPos: parentKnot.pos,
+                knot: parentKnot,
+                segments: branch.segments,
+                contactCone: branch.contactCone,
+                ...(nativeBranch.blocked ? { error: 'COLLISION_WITH_MODEL' as const } : {}),
+            };
+            return { branch, supportData };
+        }
+    }
 
     let conePlacement = input.precomputedConePlacement;
     if (!conePlacement) {

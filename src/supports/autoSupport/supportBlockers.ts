@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isSupportBlockedContactNative } from './nativePlacementSession';
 
 export type SupportBlockerListener = () => void;
 
@@ -258,6 +259,13 @@ export function isSupportBlockedContact(
     const entry = _entries.get(modelId);
     if (!entry || entry.tris.size === 0) return false;
     if (knownFaceIndex != null) return entry.tris.has(knownFaceIndex);
+    const nativeBlocked = isSupportBlockedContactNative(
+        mesh,
+        { x, y, z },
+        knownFaceIndex,
+        [...entry.tris],
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
     mesh.updateMatrixWorld();
     _contactRaycaster.set(_contactOrigin.set(x, y, z - 2), _contactDirection);
     const hits = _contactRaycaster.intersectObject(mesh, false);

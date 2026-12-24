@@ -35,11 +35,20 @@ back or issuing one RPC per candidate.
 | `nativeAddStressBraces` | Runs the targeted stress-brace pass, creating brace knots and braces and returning the draft delta. |
 | `nativeBuildAutoBracedSnapshot` | Runs the full auto-bracing engine (Voronoi groups, ladder/zigzag patterns, kickstand generation, reconciliation) and returns counts plus the draft delta. |
 | `buildNativeTrunk` | Builds a root, trunk segments, contact cone and route from a placement (or runs the native router first), returning the full JS-compatible trunk build result. |
+| `buildNativeLeaf` | Builds a leaf contact cone against the native geometry (optionally orbiting a cap anchor toward the parent knot) and returns the JS-shape leaf entity; `buildLeafData` adds the settings hex and falls back to JS when native geometry is unavailable. |
+| `buildNativeBranch` | Resolves branch cone placement (or consumes a precomputed cone placement/tip profile) and builds the branch/joint/segment chain natively; `buildBranchData` adds the settings hex and falls back to JS when native geometry is unavailable. |
+| `extractLeafCapAnchorNative` | Extracts a leaf cap anchor from native spherical-cap sampling and the downward-normal guard; grid leaf placement falls back to JS cap extraction when native geometry is unavailable. |
+| `computeThinWallProbeNative` | Probes inward from a contact through native BVH raycasts to find thin-wall-safe penetration depth; `computeThinWallMaxSafePenetrationMm` falls back to JS when native geometry is unavailable. |
+| `isUnresolvedTipInsideNative` | Tests unresolved tips for burial with native exact signed distance and the minima thin-rim underside ray guard; placement preflight falls back to JS when native geometry is unavailable. |
+| `isSupportBlockedContactNative` | Resolves support-blocker hits through native ray/face-index queries over the supplied blocked triangle set; JS support-blocker ray/face checks remain the fallback. |
 | `deduplicateCandidatesNative` | Runs candidate deduplication (influence/restack, crowd suppression, bridge checks, floor rays) and returns retained IDs plus field updates. |
 | `generateCandidatesNative` | Runs island pruning, overhang/micro snapping, footprint sampling, pair splitting, standoff/trivial-ledge filters, support-blocker culling and priority scoring in the native session; returns candidates and updated claimed micro ids. Footprints travel as little-endian `Float32` base64 and fall back to JS above the synchronous payload guard. |
 | `filterAlreadySupportedNative` | Buckets existing support contacts on the 6 mm XY grid and filters candidates already covered within 3 mm (using native solid-surface bridge checks); falls back to the JS filter when native geometry is unavailable. |
 | `resolveNativeSurfaceNormalSingle` / `resolveNativeSurfaceNormalsBatch` | Resolves placement surface normals and leaf-cap anchors in Rust; single queries cover placement cache misses, batches prewarm the worker normal cache via Rayon. |
 | `routeNativeTrunksBatch` | Routes a batch of V3 trunks in parallel via Rayon and returns route results for the JS cache; also serves individual `calculateSmartPlacementV3` cache misses when native RPC/precompute is available. |
+| `checkTrunkBlockedNative` | Tests grid-snapped trunk or branch segments against the native shaft-clearance kernel (optional clearance override), falling back to JS `isShaftBlocked` when native geometry is unavailable. |
+| `checkConeFrustumClearNative` | Tests a contact-cone sweep against the native cone/tip-window clearance kernel; `isContactConeFrustumClearOnMesh` falls back to the JS SDF path when native geometry or precomputed SDF is absent. |
+| `checkSurfaceContactValidNative` | Tests whether a contact lies on the surface facing outward using native exact signed distances; `isSurfaceContactValid` falls back to JS SDF when no mesh is supplied. |
 | `applyPlacementDelta` | Applies a native delta to the JS owned draft in op order, keeping the JS `PlacedTipSpatialIndex` and `settingsCodeHex` in lockstep. |
 
 The request/response DTOs are concrete interfaces exported from the same module
@@ -108,11 +117,20 @@ response object:
 | `consolidate_trunks` | `sessionId`, `options` | `version`, `converted`, `failed`, `refusals`, `delta` |
 | `resolve_normals_batch` | `cacheKey`, `settings`, `queries` | `results` |
 | `route_trunks_batch` | `cacheKey`, `requests` | `results` |
+| `check_trunk_blocked` | `cacheKey`, `segments` (`start`, `end`, optional `diameter`), `shaftDiameterMm`, optional `clearanceMm` | `status`, `result` (`blocked`) |
+| `check_cone_frustum` | `cacheKey`, `start`, `end`, `startRadiusMm`, `endRadiusMm` | `status`, `result` (`clear`) |
+| `check_surface_contact` | `cacheKey`, `pos`, `normal` | `status`, `result` (`valid`) |
 | `validate_and_cull_orphans` | `sessionId`, `preserveManual`, `modelId`, `dryRun` | `version`, `orphans`, `delta` |
 | `check_host_shafts_blocked` | `sessionId`, `trunkIds` | `blockedIds` |
 | `add_stress_braces` | `sessionId`, `options` (`requests`, brace diameter/span, allowed models, optional `braceMaxZ`) | `version`, `added`, `skipped`, `changed`, `reasons`, `bracedEntityIds`, `delta` |
 | `build_auto_braced_snapshot` | `sessionId`, `settings` (pattern/distance/interval/seed/span/remove), `options` (`modelId`, `grid`, `braceMaxZ`, kickstand root profile) | `version`, `generatedBraceCount`, `removedBraceCount`, `skippedSupportCount`, `changed`, `autoBraceStatus`, `delta` |
 | `build_trunk` | `cacheKey`, `request` (tip, profile, route or precomputed placement, overrides, settings code) | `status`, `result` (`root`, `trunk`, `route`, optional `error`/`warning`) |
+| `build_leaf` | `cacheKey`, model/tip/knot/cone inputs, resolved default tip settings, optional cap anchor/orbit flag | `status`, `result` (`leaf`) |
+| `extract_leaf_cap_anchor` | `cacheKey`, `tipPos`, `normal`, `contactRadiusMm`, `leafRimSlackDeg` | `status`, `result` (`anchor` or null) |
+| `compute_thin_wall_probe` | `cacheKey`, `pos`, `normal`, `maxProbeMm` | `status`, `result` (`value` or null) |
+| `check_unresolved_tip` | `cacheKey`, `pos`, `isMinima` | `status`, `result` (`inside`) |
+| `check_contact_blocked` | `cacheKey`, `pos`, optional `knownFaceIndex`, `blockedTriangleIndices` | `status`, `result` (`blocked`) |
+| `build_branch` | `cacheKey`, model/tip/knot/cone inputs, shaft diameter, resolved default tip settings, optional tip profile and precomputed cone placement | `status`, `result` (`branch`, `blocked`) |
 | `deduplicate_candidates` | `cacheKey` (optional), `candidates`, `settings` (radius/crowd policy) | `status`, `result` (`retainedIds`, `updates`) |
 | `generate_candidates` | `cacheKey`, `islands`, `settings` (resolved placement policy, layer height, micro attractors, claimed micro ids, blocked triangles) | `status`, `result` (`candidates`, `claimedMicroIds`) |
 | `filter_supported_candidates` | `cacheKey` (optional), `candidates` (`id`, `tipPos`), `existingTips` | `status`, `result` (`retainedIds`) |

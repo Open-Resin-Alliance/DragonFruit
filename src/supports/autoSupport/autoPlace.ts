@@ -173,6 +173,7 @@ import {
     nativeResolveCrossOrphans,
     nativeRootMerge,
     nativeValidateAndCullOrphans,
+    isUnresolvedTipInsideNative,
     resolveNativeSurfaceNormalSingle,
     resolveNativeSurfaceNormalsBatch,
     routeNativeTrunksBatch,
@@ -3785,6 +3786,8 @@ function isUnresolvedTipInsideMesh(
     isMinima: boolean,
 ): boolean {
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) === 0) return false;
+    const nativeInside = isUnresolvedTipInsideNative(mesh, tipPos, isMinima);
+    if (nativeInside !== null) return nativeInside;
     const sdf = getOrCreateSDFCache(mesh);
     sdf.refreshMatrix();
     if (sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z) >= -0.035) return false;
@@ -10951,7 +10954,7 @@ function placeSlenderStabilizerRungs(params: {
     };
 
     const isOutwardContact = (pos: Vec3, normal: Vec3): boolean =>
-        !sdf || isSurfaceContactValid(sdf, pos, normal);
+        !sdf || isSurfaceContactValid(sdf, pos, normal, resolvedMesh);
 
     const canAcceptCone = (cone: ContactCone | undefined): boolean => {
         if (!cone) return false;

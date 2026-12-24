@@ -998,6 +998,31 @@ pub(crate) fn is_tip_window_axis_clear_sdf(
     true
 }
 
+/// `isUnresolvedTipInsideMesh`: buried-tip test with the minima thin-rim guard.
+pub fn is_unresolved_tip_inside_mesh(
+    geom: &PreparedGeometry,
+    pos: Vec3,
+    is_minima: bool,
+) -> bool {
+    if geom.mesh.triangles.is_empty() {
+        return false;
+    }
+    if exact_signed_distance_at(geom, pos, f64::INFINITY) >= -0.035 {
+        return false;
+    }
+    if !is_minima {
+        return true;
+    }
+    ray_first_hit_point(
+        geom,
+        Vec3::new(pos.x, pos.y, pos.z - 100.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        0.0,
+        99.95,
+    )
+    .is_some()
+}
+
 /// `isSurfaceContactValid`.
 pub fn is_surface_contact_valid(geom: &PreparedGeometry, pos: Vec3, outward_normal: Vec3) -> bool {
     let l = hypot3(outward_normal);
@@ -1065,6 +1090,45 @@ fn contact_cone_sweep_of(cone: &ContactConeEntity, socket_pos: Option<Vec3>) -> 
         start_radius: cone.profile.contact_diameter_mm / 2.0,
         end_radius: cone.profile.body_diameter_mm / 2.0,
     }
+}
+
+/// Frustum clearance for an already-resolved cone sweep; `None` when the mesh has no triangles.
+pub fn is_cone_sweep_frustum_clear(
+    geom: &PreparedGeometry,
+    start: Vec3,
+    end: Vec3,
+    start_radius_mm: f64,
+    end_radius_mm: f64,
+) -> Option<bool> {
+    if geom.mesh.triangles.is_empty() {
+        return None;
+    }
+    let sweep = ConeSweep {
+        start,
+        end,
+        start_radius: start_radius_mm,
+        end_radius: end_radius_mm,
+    };
+    Some(!is_contact_cone_blocked(geom, &sweep) && is_tip_window_axis_clear_sdf(geom, &sweep, 0.0))
+}
+
+/// Extract and build a leaf cap anchor at a contact, matching
+/// `extractSphericalCapDescriptor` + `buildLeafCapAnchor`.
+pub fn extract_leaf_cap_anchor_at(
+    geom: &PreparedGeometry,
+    world_point: Vec3,
+    raw_normal: Vec3,
+    contact_radius_mm: f64,
+    leaf_rim_slack_deg: f64,
+) -> Option<LeafCapAnchorDto> {
+    let cap = extract_spherical_cap_descriptor(
+        geom,
+        world_point,
+        raw_normal,
+        contact_radius_mm,
+        leaf_rim_slack_deg,
+    );
+    build_leaf_cap_anchor(world_point, &cap, raw_normal)
 }
 
 /// `isContactConeFrustumClearOnMesh`; `None` when the mesh has no BVH.

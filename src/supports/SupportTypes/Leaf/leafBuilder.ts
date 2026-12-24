@@ -10,6 +10,8 @@ import type { SupportSettings } from '../../Settings/types';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { v4 as uuidv4 } from 'uuid';
+import { buildNativeLeaf } from '../../autoSupport/nativePlacementSession';
+import { orbitLeafCapAnchorTowardKnot } from '../../PlacementLogic/PlacementNormalSynthesis';
 
 export interface LeafBuildInput {
     tipPos: Vec3;
@@ -24,6 +26,8 @@ export interface LeafBuildInput {
     tipPenetrationMm?: number;
     mesh?: THREE.Mesh;
     capAnchor?: LeafCapAnchor;
+    /** Orbit the supplied cap anchor's normal toward the parent knot before building. */
+    orbitCapAnchorTowardParentKnot?: boolean;
     /** Optional caller-supplied settings snapshot / pre-encoded hex to avoid
      *  re-encoding identical band settings on every leaf candidate. */
     settings?: SupportSettings;
@@ -47,6 +51,10 @@ const _coneVec = new THREE.Vector3();
 export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const { tipPos, surfaceNormal, modelId, parentKnot, hostDiameterMm, mesh } = input;
     const settings = input.settings ?? getSettings();
+    const orbitRequested = Boolean(input.orbitCapAnchorTowardParentKnot && input.capAnchor);
+    const resolvedSurfaceNormal = orbitRequested && input.capAnchor
+        ? orbitLeafCapAnchorTowardKnot(tipPos, parentKnot.pos, input.capAnchor)
+        : surfaceNormal;
     // Auto-support tier override — absent for manual placement (global band).
     const rawContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const tipContactDiameterMm = hostDiameterMm > 0
@@ -59,6 +67,40 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
             tipLengthMm: input.tipLengthMm,
             tipPenetrationMm: input.tipPenetrationMm,
         }));
+
+    if (mesh) {
+        const nativeLeaf = buildNativeLeaf(mesh, {
+            modelId,
+            tipPos,
+            surfaceNormal,
+            parentKnot: { id: parentKnot.id, pos: parentKnot.pos },
+            hostDiameterMm,
+            settingsTipContactDiameterMm: settings.tip.contactDiameterMm,
+            settingsTipLengthMm: settings.tip.lengthMm,
+            settingsTipPenetrationMm: settings.tip.penetrationMm,
+            ...(input.tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm: input.tipContactDiameterMm }
+                : {}),
+            ...(input.tipLengthMm !== undefined ? { tipLengthMm: input.tipLengthMm } : {}),
+            ...(input.tipPenetrationMm !== undefined
+                ? { tipPenetrationMm: input.tipPenetrationMm }
+                : {}),
+            ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),
+            ...(orbitRequested ? { orbitCapAnchorTowardParentKnot: true } : {}),
+        });
+        if (nativeLeaf) {
+            const leafRecord = { ...nativeLeaf, settingsCodeHex } as Record<string, unknown>;
+            delete leafRecord.generatedBy;
+            const leaf = leafRecord as unknown as Leaf;
+            const supportData: SupportData = {
+                id: leaf.id,
+                segments: [],
+                knot: parentKnot,
+                contactCone: leaf.contactCone,
+            };
+            return { leaf, supportData };
+        }
+    }
 
     const baseProfile: SupportTipProfile = {
         type: 'disk',
@@ -79,13 +121,13 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
             {
                 id: 'leaf-cone',
                 pos: tipPos,
-                normal: surfaceNormal,
-                surfaceNormal,
+                normal: resolvedSurfaceNormal,
+                surfaceNormal: resolvedSurfaceNormal,
                 profile: baseProfile,
                 ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),
             },
             tipPos,
-            surfaceNormal,
+            resolvedSurfaceNormal,
             parentKnot.pos,
             mesh,
             { edgeSafeguards },

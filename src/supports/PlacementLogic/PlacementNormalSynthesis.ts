@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 
 import { modelGeometryOf } from '../autoSupport/meshStore';
+import { computeThinWallProbeNative } from '../autoSupport/nativePlacementSession';
 import type { PlacementNormalRegime, PlacementNormalSynthesisMode } from '../autoSupport/types';
 import type { LeafCapAnchor } from '../SupportPrimitives/ContactCone/types';
 import type { Vec3 } from '../types';
@@ -1409,6 +1410,9 @@ export function computeThinWallMaxSafePenetrationMm(
     ) {
         return undefined;
     }
+
+    const nativeProbe = computeThinWallProbeNative(mesh, worldPoint, surfaceNormal, maxProbeMm);
+    if (nativeProbe) return nativeProbe.value ?? undefined;
 
     const bvh = getBoundsTree(mesh);
     if (!bvh || typeof bvh.raycastFirst !== 'function') return undefined;

@@ -588,6 +588,209 @@ fn resident_fan_batch_matches_after_draft_reset() {
 }
 
 #[test]
+fn native_placement_geometry_ops_work_on_box_fixture() {
+    let fixture = load_fixture("fan_parity.json");
+    let mesh = &fixture["meshes"]["box"];
+    prepare_mesh(mesh);
+    let cache_key = mesh["cacheKey"].as_str().expect("cacheKey");
+
+    let contact = call(json!({
+        "op": "check_surface_contact",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 20.0],
+        "normal": [0.0, 0.0, 1.0],
+    }));
+    assert_eq!(contact["status"], 0, "{contact}");
+    assert_eq!(contact["result"]["valid"], true);
+
+    let buried = call(json!({
+        "op": "check_surface_contact",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 15.0],
+        "normal": [0.0, 0.0, 1.0],
+    }));
+    assert_eq!(buried["result"]["valid"], false);
+
+    let blocked_contact = call(json!({
+        "op": "check_contact_blocked",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 20.0],
+        "blockedTriangleIndices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    }));
+    assert_eq!(blocked_contact["status"], 0, "{blocked_contact}");
+    assert_eq!(blocked_contact["result"]["blocked"], true);
+    let unblocked_contact = call(json!({
+        "op": "check_contact_blocked",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 20.0],
+        "blockedTriangleIndices": [],
+    }));
+    assert_eq!(unblocked_contact["result"]["blocked"], false);
+
+    let tip_inside = call(json!({
+        "op": "check_unresolved_tip",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 15.0],
+        "isMinima": false,
+    }));
+    assert_eq!(tip_inside["result"]["inside"], true);
+    let tip_outside = call(json!({
+        "op": "check_unresolved_tip",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 9.0],
+        "isMinima": false,
+    }));
+    assert_eq!(tip_outside["result"]["inside"], false);
+
+    let blocked = call(json!({
+        "op": "check_trunk_blocked",
+        "cacheKey": cache_key,
+        "segments": [{ "start": [0.0, 0.0, 22.0], "end": [0.0, 0.0, 8.0] }],
+        "shaftDiameterMm": 1.0,
+    }));
+    assert_eq!(blocked["status"], 0, "{blocked}");
+    assert_eq!(blocked["result"]["blocked"], true);
+
+    let clear_cone = call(json!({
+        "op": "check_cone_frustum",
+        "cacheKey": cache_key,
+        "start": [0.0, 0.0, 25.0],
+        "end": [0.0, 0.0, 23.0],
+        "startRadiusMm": 0.1,
+        "endRadiusMm": 0.2,
+    }));
+    assert_eq!(clear_cone["status"], 0, "{clear_cone}");
+    assert_eq!(clear_cone["result"]["clear"], true);
+    let blocked_inside_cone = call(json!({
+        "op": "check_cone_frustum",
+        "cacheKey": cache_key,
+        "start": [0.0, 0.0, 15.0],
+        "end": [0.0, 0.0, 13.0],
+        "startRadiusMm": 0.1,
+        "endRadiusMm": 0.2,
+    }));
+    assert_eq!(blocked_inside_cone["result"]["clear"], false);
+
+    let thin_wall = call(json!({
+        "op": "compute_thin_wall_probe",
+        "cacheKey": cache_key,
+        "pos": [0.0, 0.0, 20.0],
+        "normal": [0.0, 0.0, 1.0],
+        "maxProbeMm": 1.0,
+    }));
+    assert_eq!(thin_wall["status"], 0, "{thin_wall}");
+    assert!(thin_wall["result"].get("value").is_some());
+
+    let cap_anchor = call(json!({
+        "op": "extract_leaf_cap_anchor",
+        "cacheKey": cache_key,
+        "tipPos": [0.0, 0.0, 10.0],
+        "normal": [0.0, 0.0, -1.0],
+        "contactRadiusMm": 0.15,
+        "leafRimSlackDeg": 0.0,
+    }));
+    assert_eq!(cap_anchor["status"], 0, "{cap_anchor}");
+    assert!(cap_anchor["result"].get("anchor").is_some());
+
+    let leaf = call(json!({
+        "op": "build_leaf",
+        "cacheKey": cache_key,
+        "modelId": "box",
+        "tipPos": [0.0, 0.0, 10.0],
+        "surfaceNormal": [0.0, 0.0, -1.0],
+        "parentKnot": { "id": "k1", "pos": [1.0, 0.0, 8.0] },
+        "hostDiameterMm": 0.8,
+        "settingsTipContactDiameterMm": 0.28,
+        "settingsTipLengthMm": 2.0,
+        "settingsTipPenetrationMm": 0.05,
+    }));
+    assert_eq!(leaf["status"], 0, "{leaf}");
+    assert_eq!(leaf["result"]["leaf"]["parentKnotId"], "k1");
+    assert!(leaf["result"]["leaf"]["contactCone"].is_object());
+
+    let orbited_leaf = call(json!({
+        "op": "build_leaf",
+        "cacheKey": cache_key,
+        "modelId": "box",
+        "tipPos": [0.0, 0.0, 10.0],
+        "surfaceNormal": [0.0, 0.0, -1.0],
+        "parentKnot": { "id": "k1", "pos": [1.0, 0.0, 8.0] },
+        "hostDiameterMm": 0.8,
+        "settingsTipContactDiameterMm": 0.28,
+        "settingsTipLengthMm": 2.0,
+        "settingsTipPenetrationMm": 0.05,
+        "capAnchor": {
+            "nMean": [0.0, 0.0, -1.0],
+            "baseNormal": [0.0, 0.0, -1.0],
+            "thetaSpreadRad": 0.2,
+            "rimSlackRad": 0.0,
+            "thetaCapRad": 0.4,
+            "coneAngleLimitRad": 0.7853981633974483,
+            "isConcave": false,
+            "downwardTriCount": 1,
+            "tipPos": [0.0, 0.0, 10.0],
+        },
+        "orbitCapAnchorTowardParent": true,
+    }));
+    assert_eq!(orbited_leaf["status"], 0, "{orbited_leaf}");
+    assert!(orbited_leaf["result"]["leaf"]["contactCone"].is_object());
+
+    let profile_branch = call(json!({
+        "op": "build_branch",
+        "cacheKey": cache_key,
+        "modelId": "box",
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "parentKnot": { "id": "k1", "pos": [2.0, 0.0, 8.0] },
+        "shaftDiameterMm": 1.0,
+        "settingsTipContactDiameterMm": 0.28,
+        "settingsTipBodyDiameterMm": 1.0,
+        "settingsTipLengthMm": 2.0,
+        "settingsTipPenetrationMm": 0.05,
+        "settingsTipConeAngleMode": "normal",
+        "settingsTipAdaptiveConeAngleOffsetDeg": 30.0,
+        "tipProfile": {
+            "type": "disk",
+            "contactDiameterMm": 0.28,
+            "bodyDiameterMm": 0.8,
+            "lengthMm": 2.0,
+            "penetrationMm": 0.05,
+            "diskThicknessMm": 0.1,
+            "maxStandoffMm": 1.5,
+            "standoffAngleThreshold": 0.7853981633974483,
+        },
+        "manual": true,
+    }));
+    assert_eq!(profile_branch["status"], 0, "{profile_branch}");
+    assert!(profile_branch["result"]["branch"]["contactCone"].is_object());
+
+    let branch = call(json!({
+        "op": "build_branch",
+        "cacheKey": cache_key,
+        "modelId": "box",
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "parentKnot": { "id": "k1", "pos": [2.0, 0.0, 8.0] },
+        "shaftDiameterMm": 1.0,
+        "settingsTipContactDiameterMm": 0.28,
+        "settingsTipBodyDiameterMm": 1.0,
+        "settingsTipLengthMm": 2.0,
+        "settingsTipPenetrationMm": 0.05,
+        "settingsTipConeAngleMode": "normal",
+        "settingsTipAdaptiveConeAngleOffsetDeg": 30.0,
+        "manual": true,
+    }));
+    assert_eq!(branch["status"], 0, "{branch}");
+    assert!(
+        branch["result"]["branch"]["segments"]
+            .as_array()
+            .is_some_and(|segments| !segments.is_empty()),
+        "{branch}"
+    );
+    assert!(branch["result"]["branch"]["contactCone"].is_object());
+}
+
+#[test]
 fn malformed_and_unknown_requests_return_json_status_two() {
     let malformed: Value = serde_json::from_slice(&handle_bytes(b"{not json")).unwrap();
     assert_eq!(malformed["status"], 2);
