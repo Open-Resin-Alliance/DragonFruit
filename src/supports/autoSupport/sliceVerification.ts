@@ -22,8 +22,12 @@ import {
     closeResidualSliceIslands,
     collectResidualClosureConeQueries,
     forestReportSnapshotSummary,
+    preFanResidualSliceIslandsNative,
     type ClosureTimingBreakdown,
+    type PreFannedResidualClosureData,
+    type ResidentResidualClosureSession,
 } from './autoPlace';
+import { destroyNativePlacementSessionAsync } from './nativePlacementSession';
 import { canonicalSupportStateKey, copySupportInteractionState } from './supportCacheKey';
 import {
     buildSupportPrimitiveDelta,
@@ -857,6 +861,7 @@ export async function verifyAndCloseSliceIslands(
     );
 
     let plan = initialPlan;
+    const residentClosureSession: ResidentResidualClosureSession = { handle: null };
     let passes = 0;
     let totalClosed = 0;
     let residualCount = 0;
@@ -881,19 +886,32 @@ export async function verifyAndCloseSliceIslands(
         unresolved = residualIslands;
         const closeStartedAt = performance.now();
         const closureTiming: ClosureTimingBreakdown = {};
+        let preFanned: PreFannedResidualClosureData | null = null;
         if (residualIslands.length >= 2) {
-            const prefetchStartedAt = performance.now();
-            const coneQueries = collectResidualClosureConeQueries(
+            preFanned = await preFanResidualSliceIslandsNative(
+                core.invoke,
+                plan,
                 residualIslands,
+                modelId,
                 mesh,
                 options?.settingsOverride,
+                closureTiming,
+                residentClosureSession,
             );
-            await prefetchBranchConePlacementsAsync(core, {
-                mesh,
-                settings: getSettings(),
-                queries: coneQueries,
-            });
-            closureTiming.fanMs = (closureTiming.fanMs ?? 0) + (performance.now() - prefetchStartedAt);
+            if (!preFanned) {
+                const prefetchStartedAt = performance.now();
+                const coneQueries = collectResidualClosureConeQueries(
+                    residualIslands,
+                    mesh,
+                    options?.settingsOverride,
+                );
+                await prefetchBranchConePlacementsAsync(core, {
+                    mesh,
+                    settings: getSettings(),
+                    queries: coneQueries,
+                });
+                closureTiming.fanMs = (closureTiming.fanMs ?? 0) + (performance.now() - prefetchStartedAt);
+            }
         }
         const closed = closeResidualSliceIslands(
             plan,
@@ -902,6 +920,7 @@ export async function verifyAndCloseSliceIslands(
             mesh,
             options?.settingsOverride,
             closureTiming,
+            preFanned,
         );
         breakdown.closurePoolMs = (breakdown.closurePoolMs ?? 0) + (closureTiming.poolMs ?? 0);
         breakdown.closureNormalMs = (breakdown.closureNormalMs ?? 0) + (closureTiming.normalMs ?? 0);
@@ -948,6 +967,8 @@ export async function verifyAndCloseSliceIslands(
         }
     }
     } finally {
+        await destroyNativePlacementSessionAsync(core.invoke, residentClosureSession.handle).catch(() => undefined);
+        residentClosureSession.handle = null;
         if (passes > 0) {
             const nativeDetails = await core.invoke<SliceVerifyNativeTimingDetail[]>('take_slice_verify_timings').catch(() => []);
             if (Array.isArray(nativeDetails) && nativeDetails.length > 0) {

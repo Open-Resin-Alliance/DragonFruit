@@ -534,6 +534,60 @@ fn root_merge_parity_matches_js_fixture() {
 }
 
 #[test]
+fn resident_fan_batch_matches_after_draft_reset() {
+    let fixture = load_fixture("fan_parity.json");
+    let default_settings = &fixture["settings"];
+    let model_id = fixture["modelId"].as_str().expect("modelId");
+    let meshes = fixture["meshes"].as_object().expect("meshes");
+    let cases = fixture["cases"].as_array().expect("cases");
+    let case = &cases[0];
+    let mesh_key = case["mesh"].as_str().expect("case mesh key");
+    let mesh = meshes
+        .get(mesh_key)
+        .unwrap_or_else(|| panic!("unknown mesh {mesh_key}"));
+    prepare_mesh(mesh);
+    let cache_key = mesh["cacheKey"].as_str().expect("mesh cacheKey");
+    let settings = case.get("settings").unwrap_or(default_settings);
+    let version = case["version"].as_u64().unwrap_or(0);
+    let session_id = create_session(cache_key, model_id, settings, &case["draft"], version);
+    let jobs: Vec<Value> = match case.get("jobs") {
+        Some(value) => value.as_array().expect("jobs array").clone(),
+        None => vec![case["job"].clone()],
+    };
+    let run_once = || {
+        let response = call(json!({
+            "op": "fan_place_batch",
+            "sessionId": session_id,
+            "jobs": jobs,
+        }));
+        assert_eq!(response["status"], 0, "fan_place_batch failed: {response}");
+        let raw_ops = response["delta"]["ops"].as_array().expect("delta ops");
+        let normalized = normalize_actual_ops(raw_ops);
+        let results = normalize_actual_results(&response["results"], &normalized.entity_labels);
+        (normalized.ops, results, response["version"].clone())
+    };
+    let first = run_once();
+    let reset = call(json!({
+        "op": "reset_draft",
+        "sessionId": session_id,
+        "draft": case["draft"],
+        "version": version,
+    }));
+    assert_eq!(reset["status"], 0, "reset_draft failed: {reset}");
+    let second = run_once();
+    assert_eq!(
+        first.0, second.0,
+        "resident reset must reproduce the same normalized delta ops"
+    );
+    assert_eq!(
+        first.1, second.1,
+        "resident reset must reproduce the same placement results"
+    );
+    assert_eq!(first.2, second.2, "resident reset version parity");
+    destroy_session(session_id);
+}
+
+#[test]
 fn malformed_and_unknown_requests_return_json_status_two() {
     let malformed: Value = serde_json::from_slice(&handle_bytes(b"{not json")).unwrap();
     assert_eq!(malformed["status"], 2);

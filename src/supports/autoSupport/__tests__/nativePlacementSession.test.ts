@@ -310,6 +310,7 @@ test('buildDraftSnapshotDto includes kernel fields and omits unrelated entity fi
         startKnotId: 'knot-1',
         endKnotId: 'knot-min',
         profile: { diameter: 0.6 },
+        debugSection: 'initial',
     }]);
     assert.deepEqual(dto.kickstands, [{
         id: 'kick-1',
@@ -317,6 +318,14 @@ test('buildDraftSnapshotDto includes kernel fields and omits unrelated entity fi
         hostKnotId: 'knot-1',
         hostSegmentId: 'seg-1',
         rootId: 'root-1',
+        hostMinT: 0.4,
+        profile: { bodyDiameterMm: 1, terminalStartDiameterMm: 0.8, terminalEndDiameterMm: 0.8 },
+        segments: [{
+            id: 'seg-1',
+            diameter: 1,
+            bottomJoint: { id: 'j-bot', pos: [0, 0, 1], diameter: 1.2 },
+            topJoint: { id: 'j-top', pos: [0, 0, 11], diameter: 1 },
+        }],
     }]);
 });
 

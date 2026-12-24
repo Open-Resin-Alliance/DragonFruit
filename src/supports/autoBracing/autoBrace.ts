@@ -1806,7 +1806,7 @@ export function clearBracesForModel(modelId: string | null | undefined): number 
     return seeds.length;
 }
 
-type BuildSnapshotResult = AutoBraceResult & { snapshot: SupportState };
+export type BuildSnapshotResult = AutoBraceResult & { snapshot: SupportState };
 
 export interface StressBraceRequest {
     /** Support entity at one end (a tip's support, or the overloaded member). */

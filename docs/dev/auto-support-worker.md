@@ -120,8 +120,23 @@ requires Tauri to produce a plan.
   sends footprint coverage queries to `auto_support_coverage_raw`;
   `rust/dragonfruit-auto-support/src/coverage.rs` mirrors
   `visitVoxelCoverage` and `hasSolidSurfaceBridge` against the cached world
-  mesh + BVH. It returns per-region coverage and uncovered cells, falling back
-  to the JS engine when the native geometry cache or sync RPC is unavailable.
+  mesh + BVH. It returns per-region coverage, uncovered cells, and the longest
+  free span cell used by gap-fill convergence, falling back to the JS engine
+  when the native geometry cache or sync RPC is unavailable.
+- **Native placement session.** `src/supports/autoSupport/nativePlacementSession.ts`
+  drives `rust/dragonfruit-auto-support/src/placement_session/` for batched fan
+  placement, root merge, rehost/cross-repair/consolidation passes, resize
+  orphan validation and shaft clearance, Rayon-parallel trunk routing, native
+  trunk construction (root/segments/contact cone/route), candidate
+  deduplication (influence/restack, crowd and bridge gates), full auto-bracing
+  (Voronoi grouping, kickstand generation, ladder/zigzag braces,
+  reconciliation), and the targeted stress-brace pass.
+  Every op returns a draft delta that JS applies through `applyPlacementDelta`;
+  any transport failure drops the session and falls back to JS for the rest of
+  the run. Residual slice closure runs on the main thread: it keeps one
+  resident async session open per verification run (`create`/`reset_draft`/
+  `fan_place_batch`) and falls back to the one-shot `fan_place_oneshot` op via
+  `nativeFanPlaceOneshotAsync` instead of the worker's sync RPC transport.
 - **Geometry warmup, not speculative planning.** While a model is idle in
   Support Studio, the client seeds the persistent worker with geometry analysis
   caches (`warmAutoPlaceWorker`). It does not run or pre-verify a speculative

@@ -229,10 +229,16 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
         const cx = Math.floor(pos.x / cellSize);
         const cy = Math.floor(pos.y / cellSize);
         const cz = Math.floor(pos.z / cellSize);
+        const dxMin = pos.x - cx * cellSize <= mergeTolMm ? -1 : 0;
+        const dxMax = (cx + 1) * cellSize - pos.x <= mergeTolMm ? 1 : 0;
+        const dyMin = pos.y - cy * cellSize <= mergeTolMm ? -1 : 0;
+        const dyMax = (cy + 1) * cellSize - pos.y <= mergeTolMm ? 1 : 0;
+        const dzMin = pos.z - cz * cellSize <= mergeTolMm ? -1 : 0;
+        const dzMax = (cz + 1) * cellSize - pos.z <= mergeTolMm ? 1 : 0;
 
-        for (let dx = -1; dx <= 1; dx++) {
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = dxMin; dx <= dxMax; dx++) {
+            for (let dy = dyMin; dy <= dyMax; dy++) {
+                for (let dz = dzMin; dz <= dzMax; dz++) {
                     const list = buckets.get(bucketKey(cx + dx, cy + dy, cz + dz));
                     if (!list) continue;
                     for (const idx of list) {
@@ -534,10 +540,38 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
         const key = `${pos.x.toFixed(3)}:${pos.y.toFixed(3)}:${pos.z.toFixed(3)}`;
         const cached = contactNodeCache.get(key);
         if (cached !== undefined) return cached;
-        const near = nodes.find((node) => !node.fixed
-            && (node.kind === 'tip' || node.kind === 'joint' || node.kind === 'knot')
-            && (node.pos.x - pos.x) ** 2 + (node.pos.y - pos.y) ** 2 + (node.pos.z - pos.z) ** 2 <= NODE_MERGE_TOL_MM ** 2);
-        const index = near ? nodes.indexOf(near) : internNode(pos, 'model', true, undefined, NODE_MERGE_TOL_MM);
+        const cx = Math.floor(pos.x / cellSize);
+        const cy = Math.floor(pos.y / cellSize);
+        const cz = Math.floor(pos.z / cellSize);
+        const dxMin = pos.x - cx * cellSize <= NODE_MERGE_TOL_MM ? -1 : 0;
+        const dxMax = (cx + 1) * cellSize - pos.x <= NODE_MERGE_TOL_MM ? 1 : 0;
+        const dyMin = pos.y - cy * cellSize <= NODE_MERGE_TOL_MM ? -1 : 0;
+        const dyMax = (cy + 1) * cellSize - pos.y <= NODE_MERGE_TOL_MM ? 1 : 0;
+        const dzMin = pos.z - cz * cellSize <= NODE_MERGE_TOL_MM ? -1 : 0;
+        const dzMax = (cz + 1) * cellSize - pos.z <= NODE_MERGE_TOL_MM ? 1 : 0;
+        let bestIdx = -1;
+        for (let dx = dxMin; dx <= dxMax; dx++) {
+            for (let dy = dyMin; dy <= dyMax; dy++) {
+                for (let dz = dzMin; dz <= dzMax; dz++) {
+                    const list = buckets.get(bucketKey(cx + dx, cy + dy, cz + dz));
+                    if (!list) continue;
+                    for (let i = 0; i < list.length; i++) {
+                        const idx = list[i];
+                        if (bestIdx >= 0 && idx >= bestIdx) continue;
+                        const node = nodes[idx];
+                        if (node.fixed) continue;
+                        if (node.kind !== 'tip' && node.kind !== 'joint' && node.kind !== 'knot') continue;
+                        const d2 = (node.pos.x - pos.x) ** 2
+                            + (node.pos.y - pos.y) ** 2
+                            + (node.pos.z - pos.z) ** 2;
+                        if (d2 <= tolSq) {
+                            bestIdx = idx;
+                        }
+                    }
+                }
+            }
+        }
+        const index = bestIdx >= 0 ? bestIdx : internNode(pos, 'model', true, undefined, NODE_MERGE_TOL_MM);
         contactNodeCache.set(key, index);
         return index;
     };

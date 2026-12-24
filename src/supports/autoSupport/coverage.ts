@@ -7,7 +7,7 @@ import type { SupportState } from '../types';
 import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../supportTypeRegistry';
 import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
-import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
+import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, MAX_FREE_SPAN_MM, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { evaluateNativeRegionCoverage, evaluateNativeRegionCoverageBatch } from './nativeCoverage';
 
@@ -815,6 +815,7 @@ interface CoverageCacheEntry {
     tipsRef?: ReadonlyArray<{ x: number; y: number; z: number }>;
     coverage: number;
     uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
+    longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
 }
 
 const activeCoverageCaches: Array<WeakMap<object, CoverageCacheEntry[]>> = [];
@@ -1006,16 +1007,17 @@ function coverageEntryUnaffectedByTipChanges(
     radiusMm: number,
     zOffsetMm: number,
     tipDiff?: TipDiffResult,
+    minCheckRadiusMm?: number,
 ): boolean {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return true;
     const { added, removed } = tipDiff ?? diffCoverageTips(entry.tips, entry.tipCount, tips);
     if (added.length === 0 && removed.length === 0) return true;
 
-    const maxRadius = radiusMm + MAX_INFLUENCE_GROWTH_MM;
+    const maxRadius = Math.max(radiusMm + MAX_INFLUENCE_GROWTH_MM, minCheckRadiusMm ?? 0);
     const maxRadiusSq = maxRadius * maxRadius;
     const shallow = (region.overhangAngleDeg ?? 0) <= SHALLOW_OVERHANG_ANGLE_DEG;
-    const maxTipAboveVoxelMm = shallow ? 0.20 : 0.30;
+    const maxTipAboveVoxelMm = Math.max(shallow ? 0.20 : 0.30, minCheckRadiusMm ? 0.5 : 0);
     const zs = voxels.z;
     const { minX, minY, maxX, maxY, maxRawZ } = getCachedVoxelBounds(voxels);
     const maxVoxelZ = zs ? maxRawZ + zOffsetMm : -Infinity;
@@ -1080,12 +1082,17 @@ function findReusableCoverageEntry(
     zOffsetMm: number,
     needUncoveredCells: boolean,
     diffLookup?: (entry: CoverageCacheEntry) => TipDiffResult,
+    needLongestSpan?: boolean,
 ): CoverageCacheEntry | undefined {
     for (const entry of list) {
         if (entry.radiusMm !== radiusMm || entry.mesh !== mesh || entry.zOffsetMm !== zOffsetMm) continue;
         if (needUncoveredCells && !entry.uncoveredCells) continue;
+        if (needLongestSpan && entry.longestSpan === undefined) continue;
+        const minCheckRadiusMm = needLongestSpan && entry.longestSpan && entry.longestSpan.spanMm >= HIGH_LEVERAGE_SPAN_MM
+            ? MAX_FREE_SPAN_MM
+            : undefined;
         const diff = diffLookup ? diffLookup(entry) : undefined;
-        if (coverageEntryUnaffectedByTipChanges(region, entry, tips, radiusMm, zOffsetMm, diff)) {
+        if (coverageEntryUnaffectedByTipChanges(region, entry, tips, radiusMm, zOffsetMm, diff, minCheckRadiusMm)) {
             return entry;
         }
     }
@@ -1099,6 +1106,7 @@ interface CoverageBatchEntry {
     mesh?: THREE.Mesh;
     options?: { voxelZOffsetMm?: number };
     needUncoveredCells: boolean;
+    needLongestSpan?: boolean;
 }
 
 function storeCoverageResult(
@@ -1111,6 +1119,7 @@ function storeCoverageResult(
     uncoveredCells: Array<{ x: number; y: number; z?: number }> | undefined,
     precomputedSnapshot?: Float64Array,
     knownExisting?: CoverageCacheEntry | null,
+    longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null,
 ): void {
     const cache = activeCoverageCache();
     const cacheKey = region.contactVoxels as object | undefined;
@@ -1126,6 +1135,7 @@ function storeCoverageResult(
     if (existing) {
         existing.coverage = coverage;
         if (uncoveredCells) existing.uncoveredCells = uncoveredCells;
+        if (longestSpan !== undefined) existing.longestSpan = longestSpan;
         existing.tipCount = tips.length;
         existing.tipsRef = tips;
     } else {
@@ -1138,6 +1148,7 @@ function storeCoverageResult(
             tips: precomputedSnapshot ?? snapshotCoverageTips(tips),
             coverage,
             ...(uncoveredCells ? { uncoveredCells } : {}),
+            ...(longestSpan !== undefined ? { longestSpan } : {}),
         });
     }
 }
@@ -1182,7 +1193,14 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
         }
         return snap;
     };
-    const finish = (entry: CoverageBatchEntry, result: { coverage: number; uncoveredCells?: Array<{ x: number; y: number; z?: number }> }): void => {
+    const finish = (
+        entry: CoverageBatchEntry,
+        result: {
+            coverage: number;
+            uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
+            longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
+        },
+    ): void => {
         storeCoverageResult(
             entry.region,
             entry.tips,
@@ -1193,6 +1211,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
             result.uncoveredCells,
             snapshotForTips(entry.tips),
             knownExistingEntries.has(entry) ? knownExistingEntries.get(entry) : undefined,
+            result.longestSpan,
         );
     };
     for (const entry of entries) {
@@ -1203,7 +1222,9 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
             const list = cache.get(voxels as object);
             const existing = list ? findCoverageEntry(list, entry.tips, entry.radiusMm, entry.mesh, zOffsetMm) : undefined;
             knownExistingEntries.set(entry, existing ?? null);
-            if (existing && (!entry.needUncoveredCells || existing.uncoveredCells)) continue;
+            if (existing
+                && (!entry.needUncoveredCells || existing.uncoveredCells)
+                && (!entry.needLongestSpan || existing.longestSpan !== undefined)) continue;
             if (list) {
                 let diffByPrev = batchDiffsByPrevTips.get(entry.tips);
                 if (!diffByPrev) {
@@ -1226,6 +1247,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
                         }
                         return diff;
                     },
+                    entry.needLongestSpan,
                 );
                 if (reusable) {
                     reusable.tips = snapshotForTips(entry.tips);
@@ -1248,7 +1270,8 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
     }
     for (const [mesh, group] of byMesh) {
         const useNative =
-            group.length >= 2 || (group[0].region.contactVoxels?.count ?? 0) >= NATIVE_SINGLE_COVERAGE_MIN_VOXELS;
+            group.length >= 2
+            || (group[0].region.contactVoxels?.count ?? 0) >= NATIVE_SINGLE_COVERAGE_MIN_VOXELS;
         const native = useNative
             ? evaluateNativeRegionCoverageBatch(mesh, group.map((entry) => ({
                 region: entry.region,
@@ -1256,6 +1279,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
                 radiusMm: entry.radiusMm,
                 zOffsetMm: entry.options?.voxelZOffsetMm ?? 0,
                 needUncovered: entry.needUncoveredCells,
+                needLongestSpan: Boolean(entry.needLongestSpan),
             })))
             : null;
         if (native) {
@@ -1265,6 +1289,7 @@ export function prefetchCoverageBatch(entries: ReadonlyArray<CoverageBatchEntry>
                 finish(entry, {
                     coverage: result.coverage,
                     uncoveredCells: entry.needUncoveredCells ? result.uncoveredCells : undefined,
+                    ...(entry.needLongestSpan ? { longestSpan: result.longestSpan ?? null } : {}),
                 });
             }
         } else {
@@ -1282,7 +1307,11 @@ function coverageResultFor(
     mesh: THREE.Mesh | undefined,
     options: { voxelZOffsetMm?: number } | undefined,
     needUncoveredCells: boolean,
-): { coverage: number; uncoveredCells?: Array<{ x: number; y: number; z?: number }> } {
+): {
+    coverage: number;
+    uncoveredCells?: Array<{ x: number; y: number; z?: number }>;
+    longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
+} {
     const zOffsetMm = options?.voxelZOffsetMm ?? 0;
     const cache = activeCoverageCache();
     const cacheKey = region.contactVoxels as object | undefined;
@@ -1294,7 +1323,11 @@ function coverageResultFor(
     }
     if (existing) {
         if (!needUncoveredCells || existing.uncoveredCells) {
-            return { coverage: existing.coverage, uncoveredCells: existing.uncoveredCells };
+            return {
+                coverage: existing.coverage,
+                uncoveredCells: existing.uncoveredCells,
+                ...(existing.longestSpan !== undefined ? { longestSpan: existing.longestSpan } : {}),
+            };
         }
     } else if (list) {
         const diffByPrev = new WeakMap<Float64Array, TipDiffResult>();
@@ -1400,13 +1433,21 @@ export function collectCoverageAndUncoveredCells(
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
     mesh?: THREE.Mesh,
-): { coverage: number; uncoveredCells: Array<{ x: number; y: number; z?: number }> } {
+): {
+    coverage: number;
+    uncoveredCells: Array<{ x: number; y: number; z?: number }>;
+    longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
+} {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) {
         return { coverage: 0, uncoveredCells: [] };
     }
     const result = coverageResultFor(region, tips, radiusMm, mesh, undefined, true);
-    return { coverage: result.coverage, uncoveredCells: result.uncoveredCells ?? [] };
+    return {
+        coverage: result.coverage,
+        uncoveredCells: result.uncoveredCells ?? [],
+        ...(result.longestSpan !== undefined ? { longestSpan: result.longestSpan } : {}),
+    };
 }
 
 function clusterUncoveredCells(
@@ -1713,12 +1754,17 @@ export function buildGapFillCandidates(
             const regionTips = mesh
                 ? tips
                 : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
+            const hasCached = options.spanCache?.has(region) ?? false;
+            const cached = hasCached ? options.spanCache!.get(region) ?? null : null;
+            const spanAlreadySettled = hasCached
+                && (!cached || cached.spanMm < HIGH_LEVERAGE_SPAN_MM || cached.tipCount === tips.length);
             return {
                 region,
                 tips: regionTips,
                 radiusMm: options.radiusMm ?? coverageRadiusForRegion(region),
                 mesh,
                 needUncoveredCells: true,
+                needLongestSpan: Boolean(mesh) && !spanAlreadySettled,
             };
         }));
     for (const region of overhangIslands) {
@@ -1731,7 +1777,7 @@ export function buildGapFillCandidates(
             ? tips
             : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
         const radius = options.radiusMm ?? coverageRadiusForRegion(region);
-        const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
+        const { coverage, uncoveredCells, longestSpan: nativeLongestSpan } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
         const regionAngleDeg = region.overhangAngleDeg ?? 0;
@@ -1814,7 +1860,6 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanIndex = sharedSpanIndex ?? cachedHoldingTipIndex(regionTips);
         let spanCell: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
         const hasCachedSpan = options.spanCache?.has(region) ?? false;
         const cachedSpan = hasCachedSpan ? options.spanCache!.get(region) ?? null : null;
@@ -1822,7 +1867,13 @@ export function buildGapFillCandidates(
             spanCell = null;
         } else if (hasCachedSpan && cachedSpan && cachedSpan.tipCount === tips.length) {
             spanCell = { cell: cachedSpan.cell, spanMm: cachedSpan.spanMm };
+        } else if (nativeLongestSpan !== undefined) {
+            spanCell = nativeLongestSpan;
+            options.spanCache?.set(region, spanCell
+                ? { tipCount: tips.length, cell: spanCell.cell, spanMm: spanCell.spanMm }
+                : null);
         } else {
+            const spanIndex = sharedSpanIndex ?? cachedHoldingTipIndex(regionTips);
             spanCell = longestFreeSpanCell(region, spanIndex, region.baseZ, mesh);
             options.spanCache?.set(region, spanCell
                 ? { tipCount: tips.length, cell: spanCell.cell, spanMm: spanCell.spanMm }

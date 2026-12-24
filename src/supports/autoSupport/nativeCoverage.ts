@@ -28,6 +28,7 @@ function writeCoverageQuery(
     radiusMm: number,
     zOffsetMm: number,
     needUncovered: boolean,
+    needLongestSpan: boolean = false,
 ): number {
     const voxels = region.contactVoxels!;
     const count = voxels.count;
@@ -37,7 +38,7 @@ function writeCoverageQuery(
     view.setFloat32(offset, region.baseZ, true); offset += 4;
     view.setFloat32(offset, region.areaMm2 ?? 0, true); offset += 4;
     view.setUint32(offset, region.source === 'overhang' ? 1 : 0, true); offset += 4;
-    view.setUint32(offset, needUncovered ? 1 : 0, true); offset += 4;
+    view.setUint32(offset, (needUncovered ? 1 : 0) | (needLongestSpan ? 2 : 0), true); offset += 4;
     view.setUint32(offset, count, true); offset += 4;
     const xy = voxels.xy;
     for (let i = 0; i < count; i++) {
@@ -58,6 +59,7 @@ function writeCoverageQuery(
 export interface NativeCoverageResult {
     coverage: number;
     uncoveredCells: Array<{ x: number; y: number; z?: number }>;
+    longestSpan?: { cell: { x: number; y: number; z: number }; spanMm: number } | null;
 }
 
 function nativeQueryCacheKey(mesh: THREE.Mesh | undefined): string | null {
@@ -158,6 +160,7 @@ export interface NativeCoverageBatchRequest {
     radiusMm: number;
     zOffsetMm: number;
     needUncovered: boolean;
+    needLongestSpan?: boolean;
 }
 
 /**
@@ -180,12 +183,14 @@ export function evaluateNativeRegionCoverageBatch(
     let groupBytes = 0;
     let queryBytes = 0;
     let totalVoxelsWithOutput = 0;
+    let totalLongestSpanResults = 0;
 
     for (const request of requests) {
         const voxels = request.region.contactVoxels;
         if (!voxels || voxels.count === 0) return null;
         const count = voxels.count;
         if (request.needUncovered) totalVoxelsWithOutput += count;
+        if (request.needLongestSpan) totalLongestSpanResults++;
         let groupIndex = groupIndexByTips.get(request.tips);
         if (groupIndex === undefined) {
             groupIndex = tipGroups.length;
@@ -224,9 +229,10 @@ export function evaluateNativeRegionCoverageBatch(
             request.radiusMm,
             request.zOffsetMm,
             request.needUncovered,
+            Boolean(request.needLongestSpan),
         );
     }
-    const responseBytes = RESPONSE_HEADER_BYTES + requests.length * 8 + totalVoxelsWithOutput * 12;
+    const responseBytes = RESPONSE_HEADER_BYTES + requests.length * 8 + totalVoxelsWithOutput * 12 + totalLongestSpanResults * 16;
     const startedAt = performance.now();
     const response = callNativeSyncRpc('auto_support_coverage_raw', requestBytes, responseBytes);
     noteNativeCoverage(Boolean(response), performance.now() - startedAt, true);
@@ -249,7 +255,22 @@ export function evaluateNativeRegionCoverageBatch(
             const z = rv.getFloat32(cursor, true); cursor += 4;
             uncoveredCells.push(Number.isFinite(z) ? { x, y, z } : { x, y });
         }
-        out.push({ coverage, uncoveredCells });
+        let longestSpan: { cell: { x: number; y: number; z: number }; spanMm: number } | null | undefined;
+        if (requests[i].needLongestSpan) {
+            if (cursor + 16 > response.byteLength) return null;
+            const spanMm = rv.getFloat32(cursor, true); cursor += 4;
+            const sx = rv.getFloat32(cursor, true); cursor += 4;
+            const sy = rv.getFloat32(cursor, true); cursor += 4;
+            const sz = rv.getFloat32(cursor, true); cursor += 4;
+            longestSpan = spanMm >= 0
+                ? { cell: { x: sx, y: sy, z: sz }, spanMm }
+                : null;
+        }
+        out.push({
+            coverage,
+            uncoveredCells,
+            ...(longestSpan !== undefined ? { longestSpan } : {}),
+        });
     }
     return out;
 }

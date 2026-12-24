@@ -9,6 +9,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
+
+thread_local! {
+    static LEAF_PATH_SEEN: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
+    static TRUNK_GRID_SEEN: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
+}
 
 static NEXT_DRAFT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -221,38 +227,51 @@ impl LeafPathIndex {
         let y1 = (max.y / LEAF_PATH_CELL_MM).floor() as i64;
         let z0 = (min.z / LEAF_PATH_CELL_MM).floor() as i64;
         let z1 = (max.z / LEAF_PATH_CELL_MM).floor() as i64;
-        let mut seen: HashSet<usize> = HashSet::new();
-        for ix in x0..=x1 {
-            for iy in y0..=y1 {
-                for iz in z0..=z1 {
-                    let Some(list) = self.buckets.get(&(ix, iy, iz)) else {
-                        continue;
-                    };
-                    for &idx in list {
-                        if !seen.insert(idx) {
-                            continue;
-                        }
-                        let Some(record) = self.records[idx].as_ref() else {
+        LEAF_PATH_SEEN.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let (ref mut seen, ref mut stamp) = *state;
+            let mut next_stamp = stamp.wrapping_add(1);
+            if next_stamp == 0 {
+                seen.fill(0);
+                next_stamp = 1;
+            }
+            *stamp = next_stamp;
+            if seen.len() < self.records.len() {
+                seen.resize(self.records.len(), 0);
+            }
+            for ix in x0..=x1 {
+                for iy in y0..=y1 {
+                    for iz in z0..=z1 {
+                        let Some(list) = self.buckets.get(&(ix, iy, iz)) else {
                             continue;
                         };
-                        let (bmin, bmax) = record.bounds();
-                        if bmax.x < min.x
-                            || bmin.x > max.x
-                            || bmax.y < min.y
-                            || bmin.y > max.y
-                            || bmax.z < min.z
-                            || bmin.z > max.z
-                        {
-                            continue;
-                        }
-                        if f(record) {
-                            return true;
+                        for &idx in list {
+                            if seen[idx] == next_stamp {
+                                continue;
+                            }
+                            seen[idx] = next_stamp;
+                            let Some(record) = self.records[idx].as_ref() else {
+                                continue;
+                            };
+                            let (bmin, bmax) = record.bounds();
+                            if bmax.x < min.x
+                                || bmin.x > max.x
+                                || bmax.y < min.y
+                                || bmin.y > max.y
+                                || bmax.z < min.z
+                                || bmin.z > max.z
+                            {
+                                continue;
+                            }
+                            if f(record) {
+                                return true;
+                            }
                         }
                     }
                 }
             }
-        }
-        false
+            false
+        })
     }
 
     fn query(&self, min: Vec3, max: Vec3) -> Vec<LeafPathRecord> {
@@ -339,6 +358,129 @@ pub struct DraftTopologyIndex {
     pub kickstand_root_ids: HashSet<String>,
 }
 
+const TRUNK_GRID_CELL_MM: f64 = 8.0;
+
+#[derive(Clone, Debug)]
+struct TrunkSegmentGridEntry {
+    host_id: String,
+    seg_id: String,
+    start: Vec3,
+    end: Vec3,
+    diameter: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TrunkSegmentGrid {
+    entries: Vec<TrunkSegmentGridEntry>,
+    buckets: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl TrunkSegmentGrid {
+    fn build(draft: &NativeDraft) -> Self {
+        let mut entries = Vec::new();
+        let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (host_id, entity) in draft.trunks.iter() {
+            if entity.origin.as_deref() == Some(NEAR_PLATE_ORIGIN) {
+                continue;
+            }
+            for seg in &entity.segments {
+                let Some((start, end)) = draft.host_segment_span(entity, seg) else {
+                    continue;
+                };
+                let diameter = segment_diameter_or(seg.diameter, 1.0);
+                let idx = entries.len();
+                entries.push(TrunkSegmentGridEntry {
+                    host_id: host_id.to_string(),
+                    seg_id: seg.id.clone(),
+                    start,
+                    end,
+                    diameter,
+                });
+                let cx0 = (start.x.min(end.x) / TRUNK_GRID_CELL_MM).floor() as i64;
+                let cx1 = (start.x.max(end.x) / TRUNK_GRID_CELL_MM).floor() as i64;
+                let cy0 = (start.y.min(end.y) / TRUNK_GRID_CELL_MM).floor() as i64;
+                let cy1 = (start.y.max(end.y) / TRUNK_GRID_CELL_MM).floor() as i64;
+                for cx in cx0..=cx1 {
+                    for cy in cy0..=cy1 {
+                        buckets.entry((cx, cy)).or_default().push(idx);
+                    }
+                }
+            }
+        }
+        Self { entries, buckets }
+    }
+
+    fn query_near(&self, near: Vec3, radius_mm: f64) -> Vec<FanShaftPointDto> {
+        let cx0 = ((near.x - radius_mm) / TRUNK_GRID_CELL_MM).floor() as i64;
+        let cx1 = ((near.x + radius_mm) / TRUNK_GRID_CELL_MM).floor() as i64;
+        let cy0 = ((near.y - radius_mm) / TRUNK_GRID_CELL_MM).floor() as i64;
+        let cy1 = ((near.y + radius_mm) / TRUNK_GRID_CELL_MM).floor() as i64;
+        let mut matched: Vec<usize> = Vec::new();
+        TRUNK_GRID_SEEN.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let (ref mut seen, ref mut stamp) = *state;
+            let mut next_stamp = stamp.wrapping_add(1);
+            if next_stamp == 0 {
+                seen.fill(0);
+                next_stamp = 1;
+            }
+            *stamp = next_stamp;
+            if seen.len() < self.entries.len() {
+                seen.resize(self.entries.len(), 0);
+            }
+            for cx in cx0..=cx1 {
+                for cy in cy0..=cy1 {
+                    if let Some(bucket) = self.buckets.get(&(cx, cy)) {
+                        for &idx in bucket {
+                            if seen[idx] != next_stamp {
+                                seen[idx] = next_stamp;
+                                matched.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        matched.sort_unstable();
+        let radius_sq = radius_mm * radius_mm;
+        let mut out = Vec::with_capacity(matched.len() * (SHAFT_SAMPLES_PER_SEGMENT + 1));
+        for idx in matched {
+            let e = &self.entries[idx];
+            let sx = e.end.x - e.start.x;
+            let sy = e.end.y - e.start.y;
+            let len_sq = sx * sx + sy * sy;
+            let t = if len_sq > 1e-9 {
+                (((near.x - e.start.x) * sx + (near.y - e.start.y) * sy) / len_sq)
+                    .min(1.0)
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            let dx = e.start.x + sx * t - near.x;
+            let dy = e.start.y + sy * t - near.y;
+            if dx * dx + dy * dy > radius_sq {
+                continue;
+            }
+            for i in 0..=SHAFT_SAMPLES_PER_SEGMENT {
+                let st = i as f64 / SHAFT_SAMPLES_PER_SEGMENT as f64;
+                out.push(FanShaftPointDto {
+                    host_type_id: "trunk".to_string(),
+                    host_id: e.host_id.clone(),
+                    segment_id: Some(e.seg_id.clone()),
+                    t: Some(st),
+                    pos: Vec3::new(
+                        e.start.x + (e.end.x - e.start.x) * st,
+                        e.start.y + (e.end.y - e.start.y) * st,
+                        e.start.z + (e.end.z - e.start.z) * st,
+                    ),
+                    diameter: e.diameter,
+                });
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug)]
 pub struct NativeDraft {
     pub roots: OrderedMap<RootEntity>,
@@ -353,10 +495,17 @@ pub struct NativeDraft {
     draft_id: u64,
     version: u64,
     revision: u64,
-    leaf_path_cache: RefCell<Option<(u64, LeafPathIndex)>>,
-    topology_cache: RefCell<Option<(u64, DraftTopologyIndex)>>,
-    taper_path_cache: RefCell<Option<(u64, super::geometry::TaperPathIndex)>>,
+    trunk_grid_rev: u64,
+    leaf_path_cache: RwLock<Option<(u64, LeafPathIndex)>>,
+    topology_cache: RwLock<Option<(u64, DraftTopologyIndex)>>,
+    taper_path_cache: RwLock<Option<(u64, super::geometry::TaperPathIndex)>>,
+    trunk_segment_grid_cache: RwLock<Option<(u64, TrunkSegmentGrid)>>,
 }
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<NativeDraft>();
+};
 
 impl Default for NativeDraft {
     fn default() -> Self {
@@ -373,9 +522,11 @@ impl Default for NativeDraft {
             draft_id: next_draft_id(),
             version: 0,
             revision: 0,
-            leaf_path_cache: RefCell::new(None),
-            topology_cache: RefCell::new(None),
-            taper_path_cache: RefCell::new(None),
+            trunk_grid_rev: 0,
+            leaf_path_cache: RwLock::new(None),
+            topology_cache: RwLock::new(None),
+            taper_path_cache: RwLock::new(None),
+            trunk_segment_grid_cache: RwLock::new(None),
         }
     }
 }
@@ -395,9 +546,11 @@ impl Clone for NativeDraft {
             draft_id: next_draft_id(),
             version: self.version,
             revision: self.revision,
-            leaf_path_cache: RefCell::new(None),
-            topology_cache: RefCell::new(None),
-            taper_path_cache: RefCell::new(None),
+            trunk_grid_rev: self.trunk_grid_rev,
+            leaf_path_cache: RwLock::new(None),
+            topology_cache: RwLock::new(None),
+            taper_path_cache: RwLock::new(None),
+            trunk_segment_grid_cache: RwLock::new(None),
         }
     }
 }
@@ -432,9 +585,56 @@ impl NativeDraft {
         for kickstand in &snapshot.kickstands {
             draft.kickstands.insert(kickstand.id.clone(), kickstand.clone());
         }
-        draft.leaf_path_cache.replace(None);
+        *draft.leaf_path_cache.get_mut().unwrap() = None;
         draft.touch();
         draft
+    }
+
+    /// Pre-build all four read-only spatial/topology indexes before entering a
+    /// Rayon parallel wave so concurrent readers take uncontended read locks.
+    pub fn warm_read_caches(&self) {
+        let rev = self.revision;
+        if self
+            .topology_cache
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |(r, _)| *r != rev)
+        {
+            let topo = self.build_topology_index();
+            *self.topology_cache.write().unwrap() = Some((rev, topo));
+        }
+        if self
+            .leaf_path_cache
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |(r, _)| *r != rev)
+        {
+            let idx = self.build_leaf_path_index();
+            *self.leaf_path_cache.write().unwrap() = Some((rev, idx));
+        }
+        if self
+            .taper_path_cache
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |(r, _)| *r != rev)
+        {
+            let idx = super::geometry::build_taper_path_index(self);
+            *self.taper_path_cache.write().unwrap() = Some((rev, idx));
+        }
+        let trunk_rev = self.trunk_grid_rev;
+        if self
+            .trunk_segment_grid_cache
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(true, |(r, _)| *r != trunk_rev)
+        {
+            let grid = TrunkSegmentGrid::build(self);
+            *self.trunk_segment_grid_cache.write().unwrap() = Some((trunk_rev, grid));
+        }
     }
 
     pub fn clone_for_sync(&self) -> NativeDraft {
@@ -466,7 +666,7 @@ impl NativeDraft {
     // -----------------------------------------------------------------------
 
     fn advance_taper_rev(&self, prev_rev: u64) {
-        let mut cache = self.taper_path_cache.borrow_mut();
+        let mut cache = self.taper_path_cache.write().unwrap();
         if let Some((rev, _)) = cache.as_mut() {
             if *rev == prev_rev {
                 *rev = self.revision;
@@ -477,7 +677,7 @@ impl NativeDraft {
     }
 
     fn advance_leaf_rev(&self, prev_rev: u64) {
-        let mut cache = self.leaf_path_cache.borrow_mut();
+        let mut cache = self.leaf_path_cache.write().unwrap();
         if let Some((rev, _)) = cache.as_mut() {
             if *rev == prev_rev {
                 *rev = self.revision;
@@ -488,7 +688,7 @@ impl NativeDraft {
     }
 
     fn advance_topology_rev(&self, prev_rev: u64) {
-        let mut cache = self.topology_cache.borrow_mut();
+        let mut cache = self.topology_cache.write().unwrap();
         if let Some((rev, _)) = cache.as_mut() {
             if *rev == prev_rev {
                 *rev = self.revision;
@@ -499,7 +699,7 @@ impl NativeDraft {
     }
 
     fn taper_remove_id(&self, prev_rev: u64, id: &str) {
-        let mut cache = self.taper_path_cache.borrow_mut();
+        let mut cache = self.taper_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -519,7 +719,7 @@ impl NativeDraft {
             .leaves
             .get(id)
             .and_then(|leaf| super::geometry::build_taper_record_leaf(self, id, leaf));
-        let mut cache = self.taper_path_cache.borrow_mut();
+        let mut cache = self.taper_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -543,7 +743,7 @@ impl NativeDraft {
             .branches
             .get(id)
             .and_then(|branch| super::geometry::build_taper_record_branch(self, id, branch));
-        let mut cache = self.taper_path_cache.borrow_mut();
+        let mut cache = self.taper_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -567,7 +767,7 @@ impl NativeDraft {
             .trunks
             .get(id)
             .and_then(|host| super::geometry::build_taper_record_host(self, id, host));
-        let mut cache = self.taper_path_cache.borrow_mut();
+        let mut cache = self.taper_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -594,7 +794,7 @@ impl NativeDraft {
     ) -> bool {
         let revision = self.revision;
         {
-            let cache = self.taper_path_cache.borrow();
+            let cache = self.taper_path_cache.read().unwrap();
             if let Some((cached_rev, index)) = cache.as_ref() {
                 if *cached_rev == revision {
                     return index.visit(min, max, f);
@@ -603,7 +803,7 @@ impl NativeDraft {
         }
         let index = super::geometry::build_taper_path_index(self);
         let result = index.visit(min, max, f);
-        self.taper_path_cache.replace(Some((revision, index)));
+        *self.taper_path_cache.write().unwrap() = Some((revision, index));
         result
     }
 
@@ -620,7 +820,7 @@ impl NativeDraft {
         self.touch();
         self.taper_upsert_leaf(prev_rev, &id);
         self.index_upsert_leaf(prev_rev, &id);
-        let mut cache = self.topology_cache.borrow_mut();
+        let mut cache = self.topology_cache.write().unwrap();
         if let Some((rev, topo)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -658,7 +858,7 @@ impl NativeDraft {
             self.touch();
             self.taper_remove_id(prev_rev, id);
             self.index_remove_id(prev_rev, id);
-            let mut cache = self.topology_cache.borrow_mut();
+            let mut cache = self.topology_cache.write().unwrap();
             if let Some((rev, topo)) = cache.as_mut() {
                 if *rev != prev_rev {
                     *cache = None;
@@ -691,7 +891,7 @@ impl NativeDraft {
         self.touch();
         self.taper_upsert_branch(prev_rev, &id);
         self.index_upsert_branch(prev_rev, &id);
-        let mut cache = self.topology_cache.borrow_mut();
+        let mut cache = self.topology_cache.write().unwrap();
         if let Some((rev, topo)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -736,7 +936,7 @@ impl NativeDraft {
             self.touch();
             self.taper_remove_id(prev_rev, id);
             self.index_remove_id(prev_rev, id);
-            let mut cache = self.topology_cache.borrow_mut();
+            let mut cache = self.topology_cache.write().unwrap();
             if let Some((rev, topo)) = cache.as_mut() {
                 if *rev != prev_rev {
                     *cache = None;
@@ -765,9 +965,10 @@ impl NativeDraft {
                 let prev_rev = self.revision;
                 let old = self.trunks.insert(id.clone(), host);
                 self.touch();
+                self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
                 self.taper_upsert_trunk(prev_rev, &id);
                 self.index_upsert_trunk(prev_rev, &id);
-                let mut cache = self.topology_cache.borrow_mut();
+                let mut cache = self.topology_cache.write().unwrap();
                 if let Some((rev, topo)) = cache.as_mut() {
                     if *rev != prev_rev {
                         *cache = None;
@@ -791,12 +992,12 @@ impl NativeDraft {
             "stick" => {
                 self.sticks.insert(id, host);
                 self.touch();
-                self.taper_path_cache.replace(None);
+                *self.taper_path_cache.get_mut().unwrap() = None;
             }
             "twig" => {
                 self.twigs.insert(id, host);
                 self.touch();
-                self.taper_path_cache.replace(None);
+                *self.taper_path_cache.get_mut().unwrap() = None;
             }
             _ => {}
         }
@@ -816,9 +1017,10 @@ impl NativeDraft {
             let prev_rev = self.revision;
             self.touch();
             if kind == "trunk" {
+                self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
                 self.taper_remove_id(prev_rev, id);
                 self.index_remove_id(prev_rev, id);
-                let mut cache = self.topology_cache.borrow_mut();
+                let mut cache = self.topology_cache.write().unwrap();
                 if let Some((rev, topo)) = cache.as_mut() {
                     if *rev != prev_rev {
                         *cache = None;
@@ -831,8 +1033,42 @@ impl NativeDraft {
                     *rev = self.revision;
                 }
             } else {
-                self.taper_path_cache.replace(None);
+                *self.taper_path_cache.get_mut().unwrap() = None;
             }
+        }
+        removed
+    }
+
+    pub fn insert_brace_raw(&mut self, brace: BraceEntity) {
+        self.braces.insert(brace.id.clone(), brace);
+        self.touch();
+        *self.topology_cache.get_mut().unwrap() = None;
+        *self.taper_path_cache.get_mut().unwrap() = None;
+    }
+
+    pub fn remove_brace_raw(&mut self, id: &str) -> Option<BraceEntity> {
+        let removed = self.braces.remove(id);
+        if removed.is_some() {
+            self.touch();
+            *self.topology_cache.get_mut().unwrap() = None;
+            *self.taper_path_cache.get_mut().unwrap() = None;
+        }
+        removed
+    }
+
+    pub fn insert_kickstand_raw(&mut self, kickstand: KickstandEntity) {
+        self.kickstands.insert(kickstand.id.clone(), kickstand);
+        self.touch();
+        *self.topology_cache.get_mut().unwrap() = None;
+        *self.taper_path_cache.get_mut().unwrap() = None;
+    }
+
+    pub fn remove_kickstand_raw(&mut self, id: &str) -> Option<KickstandEntity> {
+        let removed = self.kickstands.remove(id);
+        if removed.is_some() {
+            self.touch();
+            *self.topology_cache.get_mut().unwrap() = None;
+            *self.taper_path_cache.get_mut().unwrap() = None;
         }
         removed
     }
@@ -853,10 +1089,10 @@ impl NativeDraft {
             self.advance_taper_rev(prev_rev);
             self.advance_leaf_rev(prev_rev);
         } else {
-            self.taper_path_cache.replace(None);
-            self.leaf_path_cache.replace(None);
+            *self.taper_path_cache.get_mut().unwrap() = None;
+            *self.leaf_path_cache.get_mut().unwrap() = None;
         }
-        let mut cache = self.topology_cache.borrow_mut();
+        let mut cache = self.topology_cache.write().unwrap();
         if let Some((rev, topo)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -878,7 +1114,7 @@ impl NativeDraft {
     pub fn remove_knot_raw(&mut self, id: &str) -> Option<KnotEntity> {
         let prev_rev = self.revision;
         let unreferenced = {
-            let cache = self.topology_cache.borrow();
+            let cache = self.topology_cache.read().unwrap();
             match cache.as_ref() {
                 Some((rev, topo)) if *rev == prev_rev => {
                     !topo.hosted_by_knot.get(id).is_some_and(|list| !list.is_empty())
@@ -894,10 +1130,10 @@ impl NativeDraft {
                 self.advance_taper_rev(prev_rev);
                 self.advance_leaf_rev(prev_rev);
             } else {
-                self.taper_path_cache.replace(None);
-                self.leaf_path_cache.replace(None);
+                *self.taper_path_cache.get_mut().unwrap() = None;
+                *self.leaf_path_cache.get_mut().unwrap() = None;
             }
-            let mut cache = self.topology_cache.borrow_mut();
+            let mut cache = self.topology_cache.write().unwrap();
             if let Some((rev, topo)) = cache.as_mut() {
                 if *rev != prev_rev {
                     *cache = None;
@@ -926,8 +1162,9 @@ impl NativeDraft {
             self.advance_taper_rev(prev_rev);
             self.advance_leaf_rev(prev_rev);
         } else {
-            self.taper_path_cache.replace(None);
-            self.leaf_path_cache.replace(None);
+            self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
+            *self.taper_path_cache.get_mut().unwrap() = None;
+            *self.leaf_path_cache.get_mut().unwrap() = None;
         }
         self.advance_topology_rev(prev_rev);
     }
@@ -945,8 +1182,8 @@ impl NativeDraft {
                 self.advance_taper_rev(prev_rev);
                 self.advance_leaf_rev(prev_rev);
             } else {
-                self.taper_path_cache.replace(None);
-                self.leaf_path_cache.replace(None);
+                *self.taper_path_cache.get_mut().unwrap() = None;
+                *self.leaf_path_cache.get_mut().unwrap() = None;
             }
             self.advance_topology_rev(prev_rev);
         }
@@ -956,6 +1193,310 @@ impl NativeDraft {
     // -----------------------------------------------------------------------
     // Sync delta application (JS draft mutation log -> native mirror)
     // -----------------------------------------------------------------------
+
+    pub fn validate_and_apply_sync_ops(
+        &mut self,
+        ops: &[DeltaOpDto],
+        tip_index: &mut TipSpatialIndex,
+        settings: &SessionSettings,
+    ) -> Result<(), String> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        enum ParsedOp {
+            AddOrReplaceLeaf { id: String, leaf: LeafEntity, type_id: &'static str },
+            AddOrReplaceHost { id: String, kind: &'static str, host: HostEntity },
+            AddOrReplaceBrace { id: String, brace: BraceEntity },
+            AddOrReplaceKickstand { id: String, kickstand: KickstandEntity },
+            RemoveEntity { id: String, collection: EntityCollection },
+            AddOrReplaceRoot { root: RootEntity },
+            AddOrReplaceKnot { knot: KnotEntity },
+            RemoveRoot { id: String },
+            RemoveKnot { id: String },
+        }
+
+        // Phase 1: validate and parse every op before touching `self` or
+        // `tip_index`, keeping atomic error semantics with zero draft cloning.
+        let mut parsed: Vec<ParsedOp> = Vec::with_capacity(ops.len());
+        let mut added: HashSet<(&'static str, String)> = HashSet::new();
+        let mut removed: HashSet<(&'static str, String)> = HashSet::new();
+
+        let exists_after = |coll_key: &'static str,
+                            id: &str,
+                            base_exists: bool,
+                            added: &HashSet<(&'static str, String)>,
+                            removed: &HashSet<(&'static str, String)>|
+         -> bool {
+            let k = (coll_key, id.to_string());
+            if added.contains(&k) {
+                true
+            } else if removed.contains(&k) {
+                false
+            } else {
+                base_exists
+            }
+        };
+
+        for op in ops {
+            match op.kind.as_str() {
+                "addEntity" | "replaceEntity" => {
+                    let replace = op.kind == "replaceEntity";
+                    let collection = resolve_entity_collection(op)?;
+                    let ckey = collection.key();
+                    if replace
+                        && !exists_after(ckey, &op.id, self.entity_exists(collection, &op.id), &added, &removed)
+                    {
+                        return Err(format!(
+                            "replaceEntity: unknown id '{}' in collection '{ckey}'",
+                            op.id
+                        ));
+                    }
+                    let value = op
+                        .entity
+                        .as_ref()
+                        .ok_or_else(|| format!("{} '{}' missing entity payload", op.kind, op.id))?;
+                    let type_id = collection.type_id();
+                    let pop = match collection {
+                        EntityCollection::Leaves => {
+                            let mut leaf: LeafEntity = serde_json::from_value(value.clone())
+                                .map_err(|error| format!("invalid leaf '{}': {error}", op.id))?;
+                            if leaf.id != op.id {
+                                return Err(format!(
+                                    "leaf entity id '{}' does not match op id '{}'",
+                                    leaf.id, op.id
+                                ));
+                            }
+                            if !replace {
+                                stamp_leaf(&mut leaf, type_id);
+                            }
+                            ParsedOp::AddOrReplaceLeaf {
+                                id: op.id.clone(),
+                                leaf,
+                                type_id,
+                            }
+                        }
+                        EntityCollection::Branches
+                        | EntityCollection::Trunks
+                        | EntityCollection::Sticks
+                        | EntityCollection::Twigs => {
+                            let mut host: HostEntity = serde_json::from_value(value.clone())
+                                .map_err(|error| format!("invalid {type_id} '{}': {error}", op.id))?;
+                            self.check_host_id(&host, op, type_id)?;
+                            if !replace {
+                                stamp_host(&mut host, type_id);
+                            }
+                            ParsedOp::AddOrReplaceHost {
+                                id: op.id.clone(),
+                                kind: type_id,
+                                host,
+                            }
+                        }
+                        EntityCollection::Braces => {
+                            let brace: BraceEntity = serde_json::from_value(value.clone())
+                                .map_err(|error| format!("invalid brace '{}': {error}", op.id))?;
+                            if brace.id != op.id {
+                                return Err(format!(
+                                    "brace entity id '{}' does not match op id '{}'",
+                                    brace.id, op.id
+                                ));
+                            }
+                            ParsedOp::AddOrReplaceBrace {
+                                id: op.id.clone(),
+                                brace,
+                            }
+                        }
+                        EntityCollection::Kickstands => {
+                            let kickstand: KickstandEntity = serde_json::from_value(value.clone())
+                                .map_err(|error| format!("invalid kickstand '{}': {error}", op.id))?;
+                            if kickstand.id != op.id {
+                                return Err(format!(
+                                    "kickstand entity id '{}' does not match op id '{}'",
+                                    kickstand.id, op.id
+                                ));
+                            }
+                            ParsedOp::AddOrReplaceKickstand {
+                                id: op.id.clone(),
+                                kickstand,
+                            }
+                        }
+                    };
+                    removed.remove(&(ckey, op.id.clone()));
+                    added.insert((ckey, op.id.clone()));
+                    parsed.push(pop);
+                }
+                "removeEntity" => {
+                    let collection = resolve_entity_collection(op)?;
+                    let ckey = collection.key();
+                    if !exists_after(ckey, &op.id, self.entity_exists(collection, &op.id), &added, &removed) {
+                        return Err(format!(
+                            "removeEntity: unknown id '{}' in collection '{ckey}'",
+                            op.id
+                        ));
+                    }
+                    added.remove(&(ckey, op.id.clone()));
+                    removed.insert((ckey, op.id.clone()));
+                    parsed.push(ParsedOp::RemoveEntity {
+                        id: op.id.clone(),
+                        collection,
+                    });
+                }
+                "addPrimitive" | "replacePrimitive" | "removePrimitive" => {
+                    let key = op
+                        .collection_key
+                        .as_deref()
+                        .ok_or_else(|| format!("{} '{}' missing collectionKey", op.kind, op.id))?;
+                    let ckey: &'static str = match key {
+                        "roots" => "roots",
+                        "knots" => "knots",
+                        other => {
+                            return Err(format!(
+                                "{}: unsupported primitive collection '{other}'",
+                                op.kind
+                            ));
+                        }
+                    };
+                    let base_exists = if ckey == "roots" {
+                        self.roots.contains_key(&op.id)
+                    } else {
+                        self.knots.contains_key(&op.id)
+                    };
+                    if op.kind == "removePrimitive" {
+                        if !exists_after(ckey, &op.id, base_exists, &added, &removed) {
+                            return Err(format!(
+                                "removePrimitive: unknown id '{}' in collection '{ckey}'",
+                                op.id
+                            ));
+                        }
+                        added.remove(&(ckey, op.id.clone()));
+                        removed.insert((ckey, op.id.clone()));
+                        parsed.push(if ckey == "roots" {
+                            ParsedOp::RemoveRoot { id: op.id.clone() }
+                        } else {
+                            ParsedOp::RemoveKnot { id: op.id.clone() }
+                        });
+                    } else {
+                        if op.kind == "replacePrimitive"
+                            && !exists_after(ckey, &op.id, base_exists, &added, &removed)
+                        {
+                            return Err(format!(
+                                "replacePrimitive: unknown id '{}' in collection '{ckey}'",
+                                op.id
+                            ));
+                        }
+                        let value = op
+                            .entity
+                            .as_ref()
+                            .ok_or_else(|| format!("{} '{}' missing entity payload", op.kind, op.id))?;
+                        let pop = if ckey == "roots" {
+                            let root = parse_root_value(value)?;
+                            if root.id != op.id {
+                                return Err(format!(
+                                    "root entity id '{}' does not match op id '{}'",
+                                    root.id, op.id
+                                ));
+                            }
+                            ParsedOp::AddOrReplaceRoot { root }
+                        } else {
+                            let knot: KnotEntity = serde_json::from_value(value.clone())
+                                .map_err(|error| format!("invalid knot '{}': {error}", op.id))?;
+                            if knot.id != op.id {
+                                return Err(format!(
+                                    "knot entity id '{}' does not match op id '{}'",
+                                    knot.id, op.id
+                                ));
+                            }
+                            ParsedOp::AddOrReplaceKnot { knot }
+                        };
+                        removed.remove(&(ckey, op.id.clone()));
+                        added.insert((ckey, op.id.clone()));
+                        parsed.push(pop);
+                    }
+                }
+                "invalidate" => return Err("draft invalidate requires reset_draft".to_string()),
+                other => return Err(format!("unsupported delta op kind '{other}'")),
+            }
+        }
+
+        // Phase 2: apply in place using incremental index-preserving mutators.
+        for pop in parsed {
+            match pop {
+                ParsedOp::AddOrReplaceLeaf { id, leaf, type_id } => {
+                    self.insert_leaf_raw(leaf);
+                    if let Some(ev) = self.entity_json_for_tip_index(type_id, &id) {
+                        tip_index.register_entity_json(type_id, &ev, settings.tip_contact_diameter_mm);
+                    }
+                }
+                ParsedOp::AddOrReplaceHost { id, kind, host } => {
+                    self.insert_host_raw(kind, host);
+                    if let Some(ev) = self.entity_json_for_tip_index(kind, &id) {
+                        tip_index.register_entity_json(kind, &ev, settings.tip_contact_diameter_mm);
+                    }
+                }
+                ParsedOp::AddOrReplaceBrace { id, brace } => {
+                    self.braces.insert(id.clone(), brace);
+                    self.touch();
+                    *self.topology_cache.get_mut().unwrap() = None;
+                    *self.taper_path_cache.get_mut().unwrap() = None;
+                    *self.leaf_path_cache.get_mut().unwrap() = None;
+                    if let Some(ev) = self.entity_json_for_tip_index("brace", &id) {
+                        tip_index.register_entity_json("brace", &ev, settings.tip_contact_diameter_mm);
+                    }
+                }
+                ParsedOp::AddOrReplaceKickstand { id, kickstand } => {
+                    self.kickstands.insert(id.clone(), kickstand);
+                    self.touch();
+                    *self.topology_cache.get_mut().unwrap() = None;
+                    *self.taper_path_cache.get_mut().unwrap() = None;
+                    if let Some(ev) = self.entity_json_for_tip_index("kickstand", &id) {
+                        tip_index.register_entity_json(
+                            "kickstand",
+                            &ev,
+                            settings.tip_contact_diameter_mm,
+                        );
+                    }
+                }
+                ParsedOp::RemoveEntity { id, collection } => {
+                    match collection {
+                        EntityCollection::Leaves => {
+                            let _ = self.remove_leaf_raw(&id);
+                        }
+                        EntityCollection::Branches => {
+                            let _ = self.remove_branch_raw(&id);
+                        }
+                        EntityCollection::Trunks => {
+                            let _ = self.remove_host_raw("trunk", &id);
+                        }
+                        EntityCollection::Sticks => {
+                            let _ = self.remove_host_raw("stick", &id);
+                        }
+                        EntityCollection::Twigs => {
+                            let _ = self.remove_host_raw("twig", &id);
+                        }
+                        EntityCollection::Braces => {
+                            let _ = self.remove_brace_raw(&id);
+                        }
+                        EntityCollection::Kickstands => {
+                            let _ = self.remove_kickstand_raw(&id);
+                        }
+                    }
+                    tip_index.remove_by_entity_id(&id);
+                }
+                ParsedOp::AddOrReplaceRoot { root } => {
+                    self.insert_root_raw(root);
+                }
+                ParsedOp::AddOrReplaceKnot { knot } => {
+                    self.insert_knot_raw(knot);
+                }
+                ParsedOp::RemoveRoot { id } => {
+                    let _ = self.remove_root_raw(&id);
+                }
+                ParsedOp::RemoveKnot { id } => {
+                    let _ = self.remove_knot_raw(&id);
+                }
+            }
+        }
+        Ok(())
+    }
 
     pub fn apply_sync_op(
         &mut self,
@@ -1020,6 +1561,7 @@ impl NativeDraft {
                     stamp_host(&mut host, type_id);
                 }
                 self.trunks.insert(op.id.clone(), host);
+                self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
             }
             EntityCollection::Sticks => {
                 let mut host: HostEntity = serde_json::from_value(value.clone())
@@ -1094,6 +1636,7 @@ impl NativeDraft {
             }
             EntityCollection::Trunks => {
                 self.trunks.remove(&op.id);
+                self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
             }
             EntityCollection::Sticks => {
                 self.sticks.remove(&op.id);
@@ -1149,6 +1692,7 @@ impl NativeDraft {
             }
             if key == "roots" {
                 self.roots.remove(&op.id);
+                self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
             } else {
                 self.knots.remove(&op.id);
             }
@@ -1174,6 +1718,7 @@ impl NativeDraft {
                 ));
             }
             self.roots.insert(op.id.clone(), root);
+            self.trunk_grid_rev = self.trunk_grid_rev.wrapping_add(1);
         } else {
             let knot: KnotEntity = serde_json::from_value(value.clone())
                 .map_err(|error| format!("invalid knot '{}': {error}", op.id))?;
@@ -1251,7 +1796,7 @@ impl NativeDraft {
     pub fn count_attachments_on_host(&self, host_type_id: &str, host_id: &str) -> usize {
         let revision = self.revision;
         {
-            let cache = self.topology_cache.borrow();
+            let cache = self.topology_cache.read().unwrap();
             if let Some((cached_revision, topo)) = cache.as_ref() {
                 if *cached_revision == revision {
                     return topo_count_attachments(self, topo, host_type_id, host_id);
@@ -1260,7 +1805,7 @@ impl NativeDraft {
         }
         let topo = self.build_topology_index();
         let count = topo_count_attachments(self, &topo, host_type_id, host_id);
-        self.topology_cache.replace(Some((revision, topo)));
+        *self.topology_cache.write().unwrap() = Some((revision, topo));
         count
     }
 
@@ -1327,7 +1872,7 @@ impl NativeDraft {
     pub fn with_topology_index<R>(&self, f: impl FnOnce(&DraftTopologyIndex) -> R) -> R {
         let revision = self.revision;
         {
-            let cache = self.topology_cache.borrow();
+            let cache = self.topology_cache.read().unwrap();
             if let Some((cached_revision, topo)) = cache.as_ref() {
                 if *cached_revision == revision {
                     return f(topo);
@@ -1336,7 +1881,7 @@ impl NativeDraft {
         }
         let topo = self.build_topology_index();
         let out = f(&topo);
-        self.topology_cache.replace(Some((revision, topo)));
+        *self.topology_cache.write().unwrap() = Some((revision, topo));
         out
     }
 
@@ -1589,10 +2134,65 @@ impl NativeDraft {
         near: Vec3,
         radius_mm: f64,
     ) -> Vec<FanShaftPointDto> {
-        let mut out = Vec::new();
+        let rev = self.trunk_grid_rev;
+        {
+            let cache = self.trunk_segment_grid_cache.read().unwrap();
+            if let Some((cached_rev, grid)) = cache.as_ref() {
+                if *cached_rev == rev {
+                    return grid.query_near(near, radius_mm);
+                }
+            }
+        }
+        let grid = TrunkSegmentGrid::build(self);
+        let out = grid.query_near(near, radius_mm);
+        *self.trunk_segment_grid_cache.write().unwrap() = Some((rev, grid));
+        out
+    }
+
+    /// Sample shaft points for one specific trunk host (for `preferredHostId`).
+    pub fn collect_host_fan_shaft_points_for_host(&self, host_id: &str) -> Vec<FanShaftPointDto> {
+        let Some(entity) = self.trunks.get(host_id) else {
+            return Vec::new();
+        };
+        if entity.origin.as_deref() == Some(NEAR_PLATE_ORIGIN) {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(entity.segments.len() * (SHAFT_SAMPLES_PER_SEGMENT + 1));
+        for seg in &entity.segments {
+            let Some((start, end)) = self.host_segment_span(entity, seg) else {
+                continue;
+            };
+            let diameter = segment_diameter_or(seg.diameter, 1.0);
+            for i in 0..=SHAFT_SAMPLES_PER_SEGMENT {
+                let t = i as f64 / SHAFT_SAMPLES_PER_SEGMENT as f64;
+                out.push(FanShaftPointDto {
+                    host_type_id: "trunk".to_string(),
+                    host_id: host_id.to_string(),
+                    segment_id: Some(seg.id.clone()),
+                    t: Some(t),
+                    pos: Vec3::new(
+                        start.x + (end.x - start.x) * t,
+                        start.y + (end.y - start.y) * t,
+                        start.z + (end.z - start.z) * t,
+                    ),
+                    diameter,
+                });
+            }
+        }
+        out
+    }
+
+    /// Exact port of `collectTrunkAndBranchFanShaftPointsNear` (trunks + branches).
+    pub fn collect_trunk_and_branch_fan_shaft_points_near(
+        &self,
+        model_id: &str,
+        near: Vec3,
+        radius_mm: f64,
+    ) -> Vec<FanShaftPointDto> {
+        let mut out = self.collect_host_fan_shaft_points_near(model_id, near, radius_mm);
         let radius_sq = radius_mm * radius_mm;
-        for (host_id, entity) in self.trunks.iter() {
-            if entity.origin.as_deref() == Some(NEAR_PLATE_ORIGIN) {
+        for (branch_id, entity) in self.branches.iter() {
+            if entity.model_id.as_deref() != Some(model_id) {
                 continue;
             }
             for seg in &entity.segments {
@@ -1616,16 +2216,16 @@ impl NativeDraft {
                 }
                 let diameter = segment_diameter_or(seg.diameter, 1.0);
                 for i in 0..=SHAFT_SAMPLES_PER_SEGMENT {
-                    let t = i as f64 / SHAFT_SAMPLES_PER_SEGMENT as f64;
+                    let st = i as f64 / SHAFT_SAMPLES_PER_SEGMENT as f64;
                     out.push(FanShaftPointDto {
-                        host_type_id: "trunk".to_string(),
-                        host_id: host_id.to_string(),
+                        host_type_id: "branch".to_string(),
+                        host_id: branch_id.to_string(),
                         segment_id: Some(seg.id.clone()),
-                        t: Some(t),
+                        t: Some(st),
                         pos: Vec3::new(
-                            start.x + (end.x - start.x) * t,
-                            start.y + (end.y - start.y) * t,
-                            start.z + (end.z - start.z) * t,
+                            start.x + (end.x - start.x) * st,
+                            start.y + (end.y - start.y) * st,
+                            start.z + (end.z - start.z) * st,
                         ),
                         diameter,
                     });
@@ -1863,7 +2463,7 @@ impl NativeDraft {
     }
 
     fn index_remove_id(&self, prev_rev: u64, id: &str) {
-        let mut cache = self.leaf_path_cache.borrow_mut();
+        let mut cache = self.leaf_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -1880,7 +2480,7 @@ impl NativeDraft {
 
     fn index_upsert_leaf(&self, prev_rev: u64, id: &str) {
         let record = self.leaves.get(id).and_then(|leaf| self.build_leaf_record(id, leaf));
-        let mut cache = self.leaf_path_cache.borrow_mut();
+        let mut cache = self.leaf_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -1901,7 +2501,7 @@ impl NativeDraft {
 
     fn index_upsert_branch(&self, prev_rev: u64, id: &str) {
         let record = self.branches.get(id).and_then(|b| self.build_branch_record(id, b));
-        let mut cache = self.leaf_path_cache.borrow_mut();
+        let mut cache = self.leaf_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -1922,7 +2522,7 @@ impl NativeDraft {
 
     fn index_upsert_trunk(&self, prev_rev: u64, id: &str) {
         let record = self.trunks.get(id).and_then(|t| self.build_trunk_record(id, t));
-        let mut cache = self.leaf_path_cache.borrow_mut();
+        let mut cache = self.leaf_path_cache.write().unwrap();
         if let Some((rev, index)) = cache.as_mut() {
             if *rev != prev_rev {
                 *cache = None;
@@ -1949,7 +2549,7 @@ impl NativeDraft {
     ) -> bool {
         let revision = self.revision;
         {
-            let cache = self.leaf_path_cache.borrow();
+            let cache = self.leaf_path_cache.read().unwrap();
             if let Some((cached_revision, index)) = cache.as_ref() {
                 if *cached_revision == revision {
                     return index.visit(min, max, f);
@@ -1958,14 +2558,14 @@ impl NativeDraft {
         }
         let index = self.build_leaf_path_index();
         let result = index.visit(min, max, f);
-        self.leaf_path_cache.replace(Some((revision, index)));
+        *self.leaf_path_cache.write().unwrap() = Some((revision, index));
         result
     }
 
     pub fn query_leaf_path_index(&self, min: Vec3, max: Vec3) -> Vec<LeafPathRecord> {
         let revision = self.revision;
         {
-            let cache = self.leaf_path_cache.borrow();
+            let cache = self.leaf_path_cache.read().unwrap();
             if let Some((cached_revision, index)) = cache.as_ref() {
                 if *cached_revision == revision {
                     return index.query(min, max);
@@ -1974,8 +2574,7 @@ impl NativeDraft {
         }
         let index = self.build_leaf_path_index();
         let result = index.query(min, max);
-        self.leaf_path_cache
-            .replace(Some((revision, index)));
+        *self.leaf_path_cache.write().unwrap() = Some((revision, index));
         result
     }
 
@@ -2433,6 +3032,7 @@ mod tests {
             diameter: 1.0,
             bottom_joint: None,
             top_joint: None,
+            ..Default::default()
         };
         trunk.contact_cone = Some(cone(Vec3::new(1.0, 2.0, 20.0)));
         // Root top fallback at both ends: start = pos + disk + cone, end = cone.pos.
@@ -2467,6 +3067,7 @@ mod tests {
             diameter: 0.9,
             bottom_joint: None,
             top_joint: None,
+            ..Default::default()
         });
         let bseg = &branch.segments[0];
         assert_eq!(
@@ -2483,6 +3084,7 @@ mod tests {
             diameter: 0.0,
             bottom_joint: None,
             top_joint: None,
+            ..Default::default()
         };
         assert!(draft.host_segment_span(&orphan, &orphan_seg).is_none());
     }
@@ -2521,12 +3123,14 @@ mod tests {
                         diameter: 1.0,
                         bottom_joint: None,
                         top_joint: None,
+                        ..Default::default()
                     },
                     SegmentEntity {
                         id: "seg2".into(),
                         diameter: 1.0,
                         bottom_joint: None,
                         top_joint: None,
+                        ..Default::default()
                     },
                 ],
                 ..Default::default()
@@ -2621,6 +3225,7 @@ mod tests {
                 diameter: 0.9,
                 bottom_joint: None,
                 top_joint: None,
+                ..Default::default()
             }],
             ..Default::default()
         });
@@ -2705,6 +3310,7 @@ mod tests {
                     diameter: 2.0,
                     bottom_joint: None,
                     top_joint: None,
+                    ..Default::default()
                 }],
                 contact_cone: Some(cone(Vec3::new(0.0, 0.0, 10.0))),
                 ..Default::default()
@@ -2723,6 +3329,7 @@ mod tests {
                     diameter: 2.0,
                     bottom_joint: None,
                     top_joint: None,
+                    ..Default::default()
                 }],
                 contact_cone: Some(cone(Vec3::new(0.0, 0.0, 10.0))),
                 ..Default::default()
@@ -2785,6 +3392,7 @@ mod tests {
                     diameter: 2.0,
                     bottom_joint: None,
                     top_joint: None,
+                    ..Default::default()
                 }],
                 contact_cone: Some(cone(Vec3::new(0.0, 0.0, 10.0))),
                 ..Default::default()

@@ -133,6 +133,65 @@ const routerStats: RouterStats = {
     maxFoundProbes: 0,
 };
 
+const nativeTrunkRouteCache = new Map<string, {
+    result: TrunkPlacementResult;
+    probes: number;
+    rootsChecks: number;
+    rootsSamples: number;
+}>();
+
+export function buildTrunkRouteCacheKey(args: {
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    tipProfile: SupportTipProfile;
+    rootsTopZ: number;
+    shaftDiameterMm: number;
+    rootsDiameterMm: number;
+    diskHeightMm: number;
+    coneHeightMm: number;
+    gridEnabled: boolean;
+    gridSpacingMm: number;
+    minRoutedTrunkAngleDeg: number;
+    coneAngleMode: string;
+    adaptiveConeAngleOffsetDeg: number;
+    ignoreGrid: boolean;
+    scopedMaxConeAxisDeviationDeg?: number;
+    scopedMinAllowedSurfaceAngleFromUpDeg?: number;
+}): string {
+    const f = (v: number | undefined) => (v === undefined ? '' : String(v));
+    const profile = args.tipProfile as SupportTipProfile & {
+        diskThicknessMm?: number;
+        maxStandoffMm?: number;
+        standoffAngleThreshold?: number;
+        sphereRadiusRatio?: number;
+    };
+    return `${f(args.tipPos.x)},${f(args.tipPos.y)},${f(args.tipPos.z)}|`
+        + `${f(args.tipNormal.x)},${f(args.tipNormal.y)},${f(args.tipNormal.z)}|`
+        + `${profile.type ?? ''}:${f(profile.contactDiameterMm)}:${f(profile.bodyDiameterMm)}:${f(profile.lengthMm)}:${f(profile.penetrationMm)}:`
+        + `${f(profile.maxContactDiameterMm)}:${f(profile.maxBodyDiameterMm)}:${f(profile.maxSafePenetrationMm)}:`
+        + `${f(profile.diskThicknessMm)}:${f(profile.maxStandoffMm)}:${f(profile.standoffAngleThreshold)}:${f(profile.sphereRadiusRatio)}|`
+        + `${f(args.rootsTopZ)}:${f(args.shaftDiameterMm)}:${f(args.rootsDiameterMm)}:${f(args.diskHeightMm)}:${f(args.coneHeightMm)}|`
+        + `${args.gridEnabled ? 1 : 0}:${args.ignoreGrid ? 1 : 0}:${f(args.gridSpacingMm)}:${f(args.minRoutedTrunkAngleDeg)}|`
+        + `${args.coneAngleMode}:${f(args.adaptiveConeAngleOffsetDeg)}|`
+        + `${f(args.scopedMaxConeAxisDeviationDeg)}:${f(args.scopedMinAllowedSurfaceAngleFromUpDeg)}`;
+}
+
+export function clearNativeTrunkRouteCache(): void {
+    nativeTrunkRouteCache.clear();
+}
+
+export function seedNativeTrunkRouteCache(
+    key: string,
+    entry: {
+        result: TrunkPlacementResult;
+        probes: number;
+        rootsChecks: number;
+        rootsSamples: number;
+    },
+): void {
+    nativeTrunkRouteCache.set(key, entry);
+}
+
 export function getRouterStats(): RouterStats {
     return { ...routerStats };
 }
@@ -610,6 +669,35 @@ export function calculateSmartPlacementV3(
     context?: SmartPlacementV3Context,
 ): TrunkPlacementResult {
     routerStats.placements++;
+    if (nativeTrunkRouteCache.size > 0 && !getSupportPathfindingDebugEnabled()) {
+        const settings = getSettings();
+        const scoped = getScopedTipConeOverrides();
+        const cacheKey = buildTrunkRouteCacheKey({
+            tipPos: input.tipPos,
+            tipNormal: input.tipNormal,
+            tipProfile: input.tipProfile,
+            rootsTopZ: input.rootsTopZ,
+            shaftDiameterMm: settings.shaft.diameterMm,
+            rootsDiameterMm: settings.roots.diameterMm,
+            diskHeightMm: settings.roots.diskHeightMm,
+            coneHeightMm: settings.roots.coneHeightMm,
+            gridEnabled: Boolean(settings.grid.enabled),
+            gridSpacingMm: settings.grid.spacingMm,
+            minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+            coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+            ignoreGrid: Boolean(context?.ignoreGrid),
+            scopedMaxConeAxisDeviationDeg: scoped?.maxConeAxisDeviationDeg,
+            scopedMinAllowedSurfaceAngleFromUpDeg: scoped?.minAllowedSurfaceAngleFromUpDeg,
+        });
+        const cached = nativeTrunkRouteCache.get(cacheKey);
+        if (cached) {
+            routerStats.jointProbes += cached.probes;
+            routerStats.rootsChecks += cached.rootsChecks;
+            routerStats.rootsSamples += cached.rootsSamples;
+            return cached.result;
+        }
+    }
     perfMark('router:standard');
     const standard = calculateStandardPlacement(input);
     perfMeasure('router:standard', 'router:standard');

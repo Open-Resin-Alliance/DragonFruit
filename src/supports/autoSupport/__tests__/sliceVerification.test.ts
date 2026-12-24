@@ -13,7 +13,8 @@ import { createDefaultSettings } from '../../Settings/types';
 import { createEmptySupportCollections } from '../../supportTypeRegistry';
 import type { SupportState } from '../../types';
 import { buildCavityBridge } from '../../SupportTypes/Trunk/useTrunkPlacement';
-import { buildForestReport, closeResidualSliceIslands, commitAutoPlacePlan, computeAutoSupportPlan, forestReportToText } from '../autoPlace';
+import { buildForestReport, closeResidualSliceIslands, commitAutoPlacePlan, computeAutoSupportPlan, forestReportToText, preFanResidualSliceIslandsNative, type ResidentResidualClosureSession } from '../autoPlace';
+import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { collectSupportTips } from '../coverage';
 import { deduplicateCandidates, generateCandidates } from '../candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../settings';
@@ -669,6 +670,136 @@ test('verifyAndCloseSliceIslands reuses a cached verified plan without re-runnin
         assert.notEqual(second.plan.support, first.plan.support, 'cache hit returns an owned clone');
     } finally {
         scanner.restore();
+        setSettings(prevSettings);
+    }
+});
+
+test('pre-fanned residual closure keeps native placement counts in the returned plan', async () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    try {
+        const mesh = makeVerificationMesh();
+        const plan = makeVerificationPlan('prefan-model', mesh);
+        getOrCreateSDFCache(mesh).installNativeQueryContext('prefan-test');
+        const residuals = [
+            mapResidualToDetectedIsland({
+                id: 'rv-a',
+                source: 'voxel',
+                contact: { x: 0, y: 0, z: 10 },
+                baseZ: 10,
+                areaMm2: 0.03,
+                isDetached: true,
+            }),
+            mapResidualToDetectedIsland({
+                id: 'rv-b',
+                source: 'voxel',
+                contact: { x: 1, y: 0, z: 10 },
+                baseZ: 10,
+                areaMm2: 0.03,
+                isDetached: true,
+            }),
+        ];
+        let seenCommand = '';
+        let seenJobCount = 0;
+        const seenOps: string[] = [];
+        const invoke = (async <T>(cmd: string, args?: Uint8Array): Promise<T> => {
+            seenCommand = cmd;
+            const payload = JSON.parse(new TextDecoder().decode(args)) as {
+                op: string;
+                version: number;
+                jobs?: unknown[];
+            };
+            seenOps.push(payload.op);
+            if (payload.op === 'create') {
+                return new TextEncoder().encode(JSON.stringify({
+                    status: 0,
+                    sessionId: 42,
+                    version: payload.version,
+                })) as unknown as T;
+            }
+            if (payload.op === 'reset_draft' || payload.op === 'destroy') {
+                return new TextEncoder().encode(JSON.stringify({
+                    status: 0,
+                    version: payload.version,
+                })) as unknown as T;
+            }
+            const jobs = payload.jobs ?? [];
+            seenJobCount = jobs.length;
+            const body = {
+                status: 0,
+                version: payload.version,
+                results: jobs.map(() => ({
+                    ok: true,
+                    kind: 'leaf',
+                    hostTypeId: 'trunk',
+                    hostId: 'host',
+                    entityId: 'leaf',
+                    distMm: 1,
+                    angleDeg: 10,
+                })),
+                delta: { version: payload.version, ops: [] },
+            };
+            return new TextEncoder().encode(JSON.stringify(body)) as unknown as T;
+        }) as Parameters<typeof preFanResidualSliceIslandsNative>[0];
+
+        const preFanned = await preFanResidualSliceIslandsNative(
+            invoke,
+            plan,
+            residuals,
+            'prefan-model',
+            mesh,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+        );
+        assert.ok(preFanned, 'native oneshot response should produce pre-fanned closure data');
+        assert.equal(seenCommand, 'auto_support_placement_session_raw');
+        assert.equal(seenJobCount, 2);
+        assert.deepEqual(seenOps, ['fan_place_oneshot']);
+        seenOps.length = 0;
+
+        const resident: ResidentResidualClosureSession = { handle: null };
+        const firstResident = await preFanResidualSliceIslandsNative(
+            invoke,
+            plan,
+            residuals,
+            'prefan-model',
+            mesh,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            resident,
+        );
+        assert.ok(firstResident);
+        assert.equal(resident.handle?.id, 42);
+        const secondResident = await preFanResidualSliceIslandsNative(
+            invoke,
+            plan,
+            residuals,
+            'prefan-model',
+            mesh,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            resident,
+        );
+        assert.ok(secondResident);
+        assert.deepEqual(seenOps, ['create', 'fan_place_batch', 'reset_draft', 'fan_place_batch']);
+        assert.equal(preFanned.plan.result.placed.leaf, plan.result.placed.leaf + 2);
+
+        const closed = closeResidualSliceIslands(
+            plan,
+            residuals,
+            'prefan-model',
+            mesh,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            {},
+            preFanned,
+        );
+        assert.equal(closed.placed, 2);
+        assert.equal(closed.plan.result.placed.leaf, plan.result.placed.leaf + 2);
+    } finally {
         setSettings(prevSettings);
     }
 });

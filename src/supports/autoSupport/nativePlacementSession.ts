@@ -12,6 +12,7 @@ import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool'
 import { getSettings } from '../Settings/state';
 import { encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import type { SupportSettings } from '../Settings/types';
+import type { SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import {
     getSupportTypeDescriptor,
     typeIdForCollection,
@@ -142,6 +143,9 @@ export interface PlacementSessionSegmentDto {
     diameter: number;
     bottomJoint?: PlacementSessionJointDto;
     topJoint?: PlacementSessionJointDto;
+    type?: string;
+    controlPoint1?: Vec3Tuple;
+    controlPoint2?: Vec3Tuple;
 }
 
 export interface PlacementSessionRootDto {
@@ -185,17 +189,29 @@ export interface PlacementSessionLeafDto {
 export interface PlacementSessionBraceDto {
     id: string;
     modelId?: string;
+    generatedBy?: string;
     startKnotId: string;
     endKnotId: string;
     profile?: { diameter: number };
+    debugSection?: string;
 }
 
 export interface PlacementSessionKickstandDto {
     id: string;
+    typeId?: string;
     modelId?: string;
+    generatedBy?: string;
+    hostId?: string;
     hostKnotId?: string;
     hostSegmentId?: string;
     rootId?: string;
+    segments?: PlacementSessionSegmentDto[];
+    hostMinT?: number;
+    profile?: {
+        bodyDiameterMm: number;
+        terminalStartDiameterMm: number;
+        terminalEndDiameterMm: number;
+    };
 }
 
 export interface PlacementSessionDraft {
@@ -274,16 +290,25 @@ export interface PlacementSessionTipOptions {
     minKnotZ?: number;
     rejectNonLeaf?: boolean;
     maxAcceptedSpanMm?: number;
+    validateLeafFrustum?: boolean;
 }
 
 export interface PlacementSessionFanPlaceJob {
     modelId: string;
     target: Vec3Tuple;
+    /** When set, later jobs sharing the same groupKey skip once one succeeds. */
+    groupKey?: string;
     tipNormal?: Vec3Tuple;
     tipDiameterMm?: number;
     shaftPoints?: PlacementSessionShaftPoint[];
     /** Native-side collector radius when `shaftPoints` is omitted. */
     shaftPoolRadiusMm?: number;
+    /** Try this single trunk host first in native code before falling back. */
+    preferredHostId?: string;
+    /** Optional native-side local pool radius to retry when `preferredHostId` misses. */
+    fallbackShaftPoolRadiusMm?: number;
+    /** Include branch shaft samples alongside trunks when collecting native pools. */
+    includeBranches?: boolean;
     gridHostIds: string[];
     knotIdPrefix: string;
     fanRadiusMm: number;
@@ -363,6 +388,118 @@ export interface PlacementSessionRootMergeResult {
     mergedTrunkIds: string[];
     refusals: Record<string, number>;
     timings?: PlacementSessionRootMergeTimings;
+    delta: PlacementSessionDelta;
+}
+
+export interface PlacementSessionRehostOptions {
+    preserveManual: boolean;
+    rehostRadiusMm: number;
+    minSpanToConsiderMm?: number;
+    minSpanReductionMm?: number;
+    maxAngleDeg: number;
+    maxAttachments: number;
+    gridHostIds: string[];
+    autoSettingsBand: PlacementSessionAutoSettingsBand;
+    leafCapOrbit: boolean;
+    leafRimSlackDeg: number;
+    edgeSafeguards: boolean;
+    normalSynthesisMode?: string;
+    memberHostShaftRatio?: number;
+    useTipIndex: boolean;
+}
+
+export interface PlacementSessionRehostResult {
+    rehostedCount: number;
+    replacements: Array<{ oldId: string; newKind: string; newId: string }>;
+    delta: PlacementSessionDelta;
+}
+
+export interface PlacementSessionCrossOrphanInput {
+    id: string;
+    kind: string;
+    reason: string;
+    hostId?: string;
+    knotId?: string;
+}
+
+export interface PlacementSessionCrossOrphanContact {
+    id: string;
+    kind: string;
+    tipPos: Vec3Tuple | { x: number; y: number; z: number };
+    tipNormal?: Vec3Tuple | { x: number; y: number; z: number };
+    origin?: string;
+    tipDiameterMm?: number;
+    hostId?: string;
+    knotId?: string;
+}
+
+export interface PlacementSessionResolveCrossOrphansOptions {
+    orphans: PlacementSessionCrossOrphanInput[];
+    preserveManual: boolean;
+    crossRehostRadiusMm: number;
+    crossMaxAngleDeg: number;
+    maxAttachments: number;
+    gridHostIds: string[];
+    autoSettingsBand: PlacementSessionAutoSettingsBand;
+    leafCapOrbit: boolean;
+    leafRimSlackDeg: number;
+    edgeSafeguards: boolean;
+    normalSynthesisMode?: string;
+    memberHostShaftRatio?: number;
+    useTipIndex: boolean;
+}
+
+export interface PlacementSessionResolveCrossOrphansResult {
+    resolved: Array<{
+        oldId: string;
+        newKind: string;
+        newId: string;
+        contact: PlacementSessionCrossOrphanContact;
+    }>;
+    needStandalone: PlacementSessionCrossOrphanContact[];
+    delta: PlacementSessionDelta;
+}
+
+export interface PlacementSessionConsolidateCandidate {
+    hostId: string;
+    hostTypeId: string;
+    originKind: string;
+    hostConRadiusMm: number;
+    hostMaxChunk: number;
+    consolidatedOrigin: string;
+}
+
+export interface PlacementSessionConsolidateOptions {
+    candidates: PlacementSessionConsolidateCandidate[];
+    conFanRadiusMm: number;
+    conFanMaxAngleDeg: number;
+    gridHostIds: string[];
+    autoSettingsBand: PlacementSessionAutoSettingsBand;
+    leafCapOrbit: boolean;
+    leafRimSlackDeg: number;
+    edgeSafeguards: boolean;
+    normalSynthesisMode?: string;
+    memberHostShaftRatio?: number;
+    useTipIndex: boolean;
+    maxPasses?: number;
+}
+
+export interface PlacementSessionConsolidateResult {
+    converted: Array<{
+        hostId: string;
+        hostTypeId: string;
+        originKind: string;
+        newKind: string;
+        newId: string;
+    }>;
+    failed: Array<{
+        hostId: string;
+        hostTypeId: string;
+        originKind: string;
+        consolidatedOrigin: string;
+        reason: string;
+    }>;
+    refusals: Record<string, number>;
     delta: PlacementSessionDelta;
 }
 
@@ -539,6 +676,9 @@ function toSegmentDto(value: unknown): PlacementSessionSegmentDto {
     };
     if (segment.bottomJoint) dto.bottomJoint = toJointDto(segment.bottomJoint);
     if (segment.topJoint) dto.topJoint = toJointDto(segment.topJoint);
+    if (typeof segment.type === 'string' && segment.type !== 'straight') dto.type = segment.type;
+    if (segment.controlPoint1 !== undefined) dto.controlPoint1 = vec3Tuple(segment.controlPoint1);
+    if (segment.controlPoint2 !== undefined) dto.controlPoint2 = vec3Tuple(segment.controlPoint2);
     return dto;
 }
 
@@ -604,6 +744,7 @@ function toBraceDto(value: Record<string, unknown>): PlacementSessionBraceDto {
         endKnotId: typeof value.endKnotId === 'string' ? value.endKnotId : '',
     };
     optionalString(dto as unknown as AnyRecord, 'modelId', value.modelId);
+    optionalString(dto as unknown as AnyRecord, 'generatedBy', value.generatedBy);
     const profile = value.profile && typeof value.profile === 'object'
         ? value.profile as AnyRecord
         : null;
@@ -611,6 +752,7 @@ function toBraceDto(value: Record<string, unknown>): PlacementSessionBraceDto {
         const diameter = finiteNumber(profile.diameter);
         if (diameter !== undefined) dto.profile = { diameter };
     }
+    optionalString(dto as unknown as AnyRecord, 'debugSection', value.debugSection);
     return dto;
 }
 
@@ -618,10 +760,23 @@ function toKickstandDto(value: Record<string, unknown>): PlacementSessionKicksta
     const dto: PlacementSessionKickstandDto = {
         id: typeof value.id === 'string' ? value.id : '',
     };
+    optionalString(dto as unknown as AnyRecord, 'typeId', value.typeId);
     optionalString(dto as unknown as AnyRecord, 'modelId', value.modelId);
+    optionalString(dto as unknown as AnyRecord, 'generatedBy', value.generatedBy);
+    optionalString(dto as unknown as AnyRecord, 'hostId', value.hostId);
     optionalString(dto as unknown as AnyRecord, 'hostKnotId', value.hostKnotId);
     optionalString(dto as unknown as AnyRecord, 'hostSegmentId', value.hostSegmentId);
     optionalString(dto as unknown as AnyRecord, 'rootId', value.rootId);
+    optionalNumber(dto as unknown as AnyRecord, 'hostMinT', value.hostMinT);
+    if (Array.isArray(value.segments)) dto.segments = value.segments.map(toSegmentDto);
+    if (value.profile && typeof value.profile === 'object') {
+        const profile = value.profile as AnyRecord;
+        dto.profile = {
+            bodyDiameterMm: finiteNumber(profile.bodyDiameterMm) ?? 0,
+            terminalStartDiameterMm: finiteNumber(profile.terminalStartDiameterMm) ?? 0,
+            terminalEndDiameterMm: finiteNumber(profile.terminalEndDiameterMm) ?? 0,
+        };
+    }
     return dto;
 }
 
@@ -947,6 +1102,409 @@ export function nativeRootMerge(
     };
 }
 
+export function nativeRehostLongLeaves(
+    handle: PlacementSessionHandle,
+    options: PlacementSessionRehostOptions,
+): PlacementSessionRehostResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'rehost_long_leaves',
+        sessionId: handle.id,
+        options,
+    });
+    if (!response) return null;
+    if (response.status !== 0) {
+        warnOnce(errorDetail(response));
+        return null;
+    }
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    return {
+        rehostedCount: finiteNumber(response.rehostedCount) ?? 0,
+        replacements: Array.isArray(response.replacements)
+            ? response.replacements as PlacementSessionRehostResult['replacements']
+            : [],
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+export function nativeResolveCrossOrphans(
+    handle: PlacementSessionHandle,
+    options: PlacementSessionResolveCrossOrphansOptions,
+): PlacementSessionResolveCrossOrphansResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'resolve_cross_orphans',
+        sessionId: handle.id,
+        options,
+    });
+    if (!response) return null;
+    if (response.status !== 0) {
+        warnOnce(errorDetail(response));
+        return null;
+    }
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    return {
+        resolved: Array.isArray(response.resolved)
+            ? response.resolved as PlacementSessionResolveCrossOrphansResult['resolved']
+            : [],
+        needStandalone: Array.isArray(response.needStandalone)
+            ? response.needStandalone as PlacementSessionCrossOrphanContact[]
+            : [],
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+export function nativeConsolidateTrunks(
+    handle: PlacementSessionHandle,
+    options: PlacementSessionConsolidateOptions,
+): PlacementSessionConsolidateResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'consolidate_trunks',
+        sessionId: handle.id,
+        options,
+    });
+    if (!response) return null;
+    if (response.status !== 0) {
+        warnOnce(errorDetail(response));
+        return null;
+    }
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    return {
+        converted: Array.isArray(response.converted)
+            ? response.converted as PlacementSessionConsolidateResult['converted']
+            : [],
+        failed: Array.isArray(response.failed)
+            ? response.failed as PlacementSessionConsolidateResult['failed']
+            : [],
+        refusals: asNumberRecord(response.refusals),
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+export interface PlacementSessionStressBraceRequest {
+    aEntityId: string;
+    bEntityId?: string;
+    atZMm: number;
+    near?: Vec3Tuple | { x: number; y: number; z: number };
+    maxSpanMm?: number;
+}
+
+export interface PlacementSessionStressBraceOptions {
+    requests: readonly PlacementSessionStressBraceRequest[];
+    braceDiameterMm: number;
+    maxBraceLengthMm: number;
+    allowedModelIds?: Iterable<string>;
+    braceMaxZ?: number;
+}
+
+export interface PlacementSessionStressBraceReasons {
+    noEndpoints?: number;
+    noHost?: number;
+    noLegalLink?: number;
+    duplicate?: number;
+    blocked?: number;
+}
+
+export interface PlacementSessionStressBraceResult {
+    added: number;
+    skipped: number;
+    changed: boolean;
+    reasons: PlacementSessionStressBraceReasons;
+    bracedEntityIds: string[];
+    delta: PlacementSessionDelta;
+}
+
+export interface PlacementSessionAutoBracingSettings {
+    braceDiameterMm: number;
+    initialPattern: string;
+    initialDistanceMm: number;
+    repeatingPattern: string;
+    patternIntervalMm: number;
+    seedSpacingMm: number;
+    seedJitterMm: number;
+    maxBraceLengthMm: number;
+    removeExistingBracing?: boolean;
+}
+
+export interface PlacementSessionAutoBracingOptions {
+    modelId?: string;
+    grid?: { enabled: boolean; spacingMm: number };
+    braceMaxZ?: number;
+    rootDiameterMm?: number;
+    rootDiskHeightMm?: number;
+    rootConeHeightMm?: number;
+}
+
+export interface PlacementSessionAutoBraceResult {
+    generatedBraceCount: number;
+    removedBraceCount: number;
+    skippedSupportCount: number;
+    changed: boolean;
+    status: 'no-eligible-supports' | 'complete';
+    delta: PlacementSessionDelta;
+}
+
+export function nativeBuildAutoBracedSnapshot(
+    handle: PlacementSessionHandle,
+    settings: PlacementSessionAutoBracingSettings,
+    options?: PlacementSessionAutoBracingOptions,
+): PlacementSessionAutoBraceResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'build_auto_braced_snapshot',
+        sessionId: handle.id,
+        settings: {
+            braceDiameterMm: settings.braceDiameterMm,
+            initialPattern: settings.initialPattern,
+            initialDistanceMm: settings.initialDistanceMm,
+            repeatingPattern: settings.repeatingPattern,
+            patternIntervalMm: settings.patternIntervalMm,
+            seedSpacingMm: settings.seedSpacingMm,
+            seedJitterMm: settings.seedJitterMm,
+            maxBraceLengthMm: settings.maxBraceLengthMm,
+            removeExistingBracing: settings.removeExistingBracing !== false,
+        },
+        ...(options ? {
+            options: {
+                ...(options.modelId !== undefined ? { modelId: options.modelId } : {}),
+                ...(options.grid !== undefined ? { grid: options.grid } : {}),
+                ...(options.braceMaxZ !== undefined ? { braceMaxZ: options.braceMaxZ } : {}),
+                ...(options.rootDiameterMm !== undefined ? { rootDiameterMm: options.rootDiameterMm } : {}),
+                ...(options.rootDiskHeightMm !== undefined ? { rootDiskHeightMm: options.rootDiskHeightMm } : {}),
+                ...(options.rootConeHeightMm !== undefined ? { rootConeHeightMm: options.rootConeHeightMm } : {}),
+            },
+        } : {}),
+    });
+    if (!response) return null;
+    if (response.status !== 0) {
+        warnOnce(errorDetail(response));
+        return null;
+    }
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    return {
+        generatedBraceCount: finiteNumber(response.generatedBraceCount) ?? 0,
+        removedBraceCount: finiteNumber(response.removedBraceCount) ?? 0,
+        skippedSupportCount: finiteNumber(response.skippedSupportCount) ?? 0,
+        changed: response.changed === true,
+        status: response.autoBraceStatus === 'complete' ? 'complete' : 'no-eligible-supports',
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+export function nativeAddStressBraces(
+    handle: PlacementSessionHandle,
+    options: PlacementSessionStressBraceOptions,
+): PlacementSessionStressBraceResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'add_stress_braces',
+        sessionId: handle.id,
+        options: {
+            requests: options.requests.map((request) => ({
+                aEntityId: request.aEntityId,
+                atZMm: request.atZMm,
+                ...(request.bEntityId !== undefined ? { bEntityId: request.bEntityId } : {}),
+                ...(request.near !== undefined ? { near: vec3Tuple(request.near) } : {}),
+                ...(request.maxSpanMm !== undefined ? { maxSpanMm: request.maxSpanMm } : {}),
+            })),
+            braceDiameterMm: options.braceDiameterMm,
+            maxBraceLengthMm: options.maxBraceLengthMm,
+            ...(options.allowedModelIds !== undefined
+                ? { allowedModelIds: [...options.allowedModelIds] }
+                : {}),
+            ...(options.braceMaxZ !== undefined ? { braceMaxZ: options.braceMaxZ } : {}),
+        },
+    });
+    if (!response) return null;
+    if (response.status !== 0) {
+        warnOnce(errorDetail(response));
+        return null;
+    }
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    const reasonsRaw = response.reasons && typeof response.reasons === 'object'
+        ? response.reasons as Record<string, unknown>
+        : {};
+    const reasons: PlacementSessionStressBraceReasons = {};
+    for (const key of ['noEndpoints', 'noHost', 'noLegalLink', 'duplicate', 'blocked'] as const) {
+        const value = finiteNumber(reasonsRaw[key]);
+        if (value !== undefined) reasons[key] = value;
+    }
+    return {
+        added: finiteNumber(response.added) ?? 0,
+        skipped: finiteNumber(response.skipped) ?? 0,
+        changed: response.changed === true,
+        reasons,
+        bracedEntityIds: Array.isArray(response.bracedEntityIds)
+            ? response.bracedEntityIds.filter((id): id is string => typeof id === 'string')
+            : [],
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+type AsyncSessionInvoke = <T>(
+    cmd: string,
+    args?: Uint8Array,
+    opts?: { headers?: Record<string, string> },
+) => Promise<T>;
+
+async function invokeSessionAsync<T extends RawSessionResponse>(
+    invoke: AsyncSessionInvoke,
+    payload: Record<string, unknown>,
+): Promise<T | null> {
+    try {
+        const encoded = TEXT_ENCODER.encode(JSON.stringify(payload));
+        const raw = await invoke<ArrayBuffer | Uint8Array | number[] | string>(
+            PLACEMENT_SESSION_COMMAND,
+            encoded,
+            { headers: { 'Content-Type': 'application/octet-stream' } },
+        );
+        if (typeof raw === 'string') return JSON.parse(raw) as T;
+        const bytes = raw instanceof Uint8Array
+            ? raw
+            : raw instanceof ArrayBuffer
+                ? new Uint8Array(raw)
+                : Array.isArray(raw)
+                    ? Uint8Array.from(raw)
+                    : ArrayBuffer.isView(raw)
+                        ? new Uint8Array((raw as ArrayBufferView).buffer, (raw as ArrayBufferView).byteOffset, (raw as ArrayBufferView).byteLength)
+                        : null;
+        if (!bytes) return null;
+        return JSON.parse(TEXT_DECODER.decode(bytes)) as T;
+    } catch {
+        return null;
+    }
+}
+
+export async function createNativePlacementSessionAsync(
+    invoke: AsyncSessionInvoke,
+    input: CreateNativePlacementSessionInput,
+): Promise<PlacementSessionHandle | null> {
+    const response = await invokeSessionAsync<RawSessionResponse>(invoke, {
+        op: 'create',
+        cacheKey: input.cacheKey,
+        modelId: input.modelId,
+        settings: input.settings,
+        gridHostIds: [...input.gridHostIds],
+        draft: input.draft,
+        version: input.version,
+    });
+    if (!response || response.status !== 0) return null;
+    const sessionId = finiteNumber(response.sessionId);
+    if (sessionId === undefined) return null;
+    return {
+        id: sessionId,
+        version: finiteNumber(response.version) ?? input.version,
+        cacheKey: input.cacheKey,
+    };
+}
+
+export async function resetNativePlacementDraftAsync(
+    invoke: AsyncSessionInvoke,
+    handle: PlacementSessionHandle,
+    state: SupportState,
+    settings: PlacementSessionSettings,
+    modelId: string,
+    version: number,
+): Promise<boolean> {
+    const response = await invokeSessionAsync<RawSessionResponse>(invoke, {
+        op: 'reset_draft',
+        sessionId: handle.id,
+        draft: buildDraftSnapshotDto(state, modelId, settings),
+        version,
+    });
+    if (!response || response.status !== 0) return false;
+    handle.version = finiteNumber(response.version) ?? version;
+    return true;
+}
+
+export async function nativeFanPlaceBatchAsync(
+    invoke: AsyncSessionInvoke,
+    handle: PlacementSessionHandle,
+    jobs: readonly PlacementSessionFanPlaceJob[],
+    options?: { stopOnFailure?: boolean },
+): Promise<PlacementSessionFanPlaceBatchResult | null> {
+    const response = await invokeSessionAsync<RawSessionResponse>(invoke, {
+        op: 'fan_place_batch',
+        sessionId: handle.id,
+        jobs,
+        ...(options?.stopOnFailure ? { stopOnFailure: true } : {}),
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.results)) return null;
+    const version = finiteNumber(response.version) ?? handle.version;
+    handle.version = version;
+    return {
+        results: response.results as PlacementSessionFanPlaceResult[],
+        delta: normalizeDelta(response.delta, version),
+    };
+}
+
+export async function destroyNativePlacementSessionAsync(
+    invoke: AsyncSessionInvoke,
+    handle: PlacementSessionHandle | null | undefined,
+): Promise<void> {
+    if (!handle) return;
+    await invokeSessionAsync(invoke, { op: 'destroy', sessionId: handle.id });
+}
+
+export async function nativeFanPlaceOneshotAsync(
+    invoke: <T>(
+        cmd: string,
+        args?: Uint8Array,
+        opts?: { headers?: Record<string, string> },
+    ) => Promise<T>,
+    input: {
+        cacheKey: string;
+        modelId: string;
+        settings: PlacementSessionSettings;
+        gridHostIds: Iterable<string>;
+        draft: PlacementSessionDraft;
+        version: number;
+        jobs: readonly PlacementSessionFanPlaceJob[];
+        stopOnFailure?: boolean;
+    },
+): Promise<PlacementSessionFanPlaceBatchResult | null> {
+    try {
+        const encoded = TEXT_ENCODER.encode(JSON.stringify({
+            op: 'fan_place_oneshot',
+            cacheKey: input.cacheKey,
+            modelId: input.modelId,
+            settings: input.settings,
+            gridHostIds: [...input.gridHostIds],
+            draft: input.draft,
+            version: input.version,
+            jobs: input.jobs,
+            ...(input.stopOnFailure ? { stopOnFailure: true } : {}),
+        }));
+        const raw = await invoke<ArrayBuffer | Uint8Array | number[]>(
+            PLACEMENT_SESSION_COMMAND,
+            encoded,
+            { headers: { 'Content-Type': 'application/octet-stream' } },
+        );
+        const bytes = raw instanceof Uint8Array
+            ? raw
+            : raw instanceof ArrayBuffer
+                ? new Uint8Array(raw)
+                : Array.isArray(raw)
+                    ? Uint8Array.from(raw)
+                    : ArrayBuffer.isView(raw)
+                        ? new Uint8Array((raw as ArrayBufferView).buffer, (raw as ArrayBufferView).byteOffset, (raw as ArrayBufferView).byteLength)
+                        : null;
+        if (!bytes) return null;
+        const response = JSON.parse(TEXT_DECODER.decode(bytes)) as RawSessionResponse;
+        if (!response || response.status !== 0 || !Array.isArray(response.results)) {
+            return null;
+        }
+        const version = finiteNumber(response.version) ?? input.version;
+        return {
+            results: response.results as PlacementSessionFanPlaceResult[],
+            delta: normalizeDelta(response.delta, version),
+        };
+    } catch {
+        return null;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Applying native deltas to the JS owned draft
 // ---------------------------------------------------------------------------
@@ -959,7 +1517,19 @@ function primitiveKeyOf(op: PlacementSessionDeltaOp): 'roots' | 'knots' {
 function primitiveEntityOf(op: PlacementSessionDeltaOp): { id: string } {
     if (op.entity && typeof op.entity === 'object') {
         const entity = op.entity as Record<string, unknown>;
-        if (typeof entity.id === 'string') return entity as { id: string };
+        if (typeof entity.id === 'string') {
+            if (op.collectionKey === 'roots' && !entity.transform) {
+                const pos = vec3Tuple(entity.pos);
+                return {
+                    ...entity,
+                    transform: {
+                        pos: { x: pos[0], y: pos[1], z: pos[2] },
+                        rot: { x: 0, y: 0, z: 0, w: 1 },
+                    },
+                } as unknown as { id: string };
+            }
+            return entity as { id: string };
+        }
     }
     throw new Error(`placement delta primitive op '${op.kind}' for ${op.id} is missing entity`);
 }
@@ -1039,6 +1609,269 @@ export function resolveNativeSurfaceNormalsBatch(
         return null;
     }
     return response.results as ResolvedNormalDto[];
+}
+
+export interface NativeTrunkRouteRequestDto {
+    tipPos: Vec3Tuple | { x: number; y: number; z: number };
+    tipNormal: Vec3Tuple | { x: number; y: number; z: number };
+    tipProfile: SupportTipProfile;
+    rootsTopZ: number;
+    shaftDiameterMm: number;
+    rootsDiameterMm: number;
+    diskHeightMm: number;
+    coneHeightMm: number;
+    gridEnabled: boolean;
+    gridSpacingMm: number;
+    minRoutedTrunkAngleDeg: number;
+    coneAngleMode: string;
+    adaptiveConeAngleOffsetDeg: number;
+    ignoreGrid: boolean;
+    scopedMaxConeAxisDeviationDeg?: number;
+    scopedMinAllowedSurfaceAngleFromUpDeg?: number;
+}
+
+export interface NativeTrunkRouteResultDto {
+    basePos: { x: number; y: number; z: number };
+    socketPos: { x: number; y: number; z: number };
+    unsnappedBottomPos?: { x: number; y: number; z: number };
+    snappedNodeKey?: string | null;
+    joints: Array<{ x: number; y: number; z: number }>;
+    constructionJoints: Array<{ x: number; y: number; z: number }>;
+    error?: string;
+    warning?: string;
+    angle?: number;
+    coneAxis?: { x: number; y: number; z: number };
+    gridIgnored: boolean;
+    probes: number;
+    rootsChecks: number;
+    rootsSamples: number;
+}
+
+/**
+ * Route a batch of V3 trunks in parallel in Rust via Rayon.
+ * Returns `null` when native geometry is unavailable.
+ */
+export interface NativeTrunkBuildRequestDto {
+    modelId: string;
+    tipPos: Vec3Tuple | { x: number; y: number; z: number };
+    tipNormal: Vec3Tuple | { x: number; y: number; z: number };
+    tipProfile: SupportTipProfile;
+    placement?: NativeTrunkRouteResultDto | null;
+    route: NativeTrunkRouteRequestDto;
+    shaftDiameterMm: number;
+    rootsDiameterMm: number;
+    diskHeightMm: number;
+    coneHeightMm: number;
+    tipDiskLengthOverrideMm?: number;
+    isSmallIsland?: boolean;
+    edgeSafeguards?: boolean;
+    gridEnabled?: boolean;
+    settingsCodeHex?: string;
+}
+
+export interface NativeCandidateDedupDto {
+    id: string;
+    tipPos: Vec3Tuple | { x: number; y: number; z: number };
+    tipNormal: Vec3Tuple | { x: number; y: number; z: number };
+    surfaceNormal?: Vec3Tuple | { x: number; y: number; z: number };
+    synthesisRegime?: string;
+    source: string;
+    gridPoint?: boolean;
+    isStart?: boolean;
+    isDetached?: boolean;
+    nearBase?: boolean;
+    priority: number;
+    islandAreaMm2: number;
+    peakAreaMm2?: number;
+    tipDiameterMm?: number;
+    backsOverhangRegion?: boolean;
+}
+
+export interface NativeCandidateDedupSettingsDto {
+    baseRadiusMm: number;
+    crowdRadiusXyMm: number;
+    crowdRadiusZMm: number;
+    supportAllIslands?: boolean;
+    supportAllMinimaIslands?: boolean;
+    smallIslandTipDiameterMm?: number;
+}
+
+export interface NativeCandidateDedupResultDto {
+    retainedIds: string[];
+    updates: Record<string, { backsOverhangRegion: boolean; peakAreaMm2: number }>;
+}
+
+export interface NativeTrunkBuildResultDto {
+    root: Record<string, unknown>;
+    trunk: Record<string, unknown>;
+    route: NativeTrunkRouteResultDto & {
+        kind?: string;
+        snappedRootPos?: { x: number; y: number; z: number } | null;
+        validity?: string;
+        snappedValidity?: string;
+    };
+    error?: string;
+    warning?: string;
+    stagnated?: boolean;
+    exhaustedBudget?: boolean;
+}
+
+export function deduplicateCandidatesNative(
+    mesh: THREE.Mesh | undefined,
+    candidates: readonly NativeCandidateDedupDto[],
+    settings: NativeCandidateDedupSettingsDto,
+): NativeCandidateDedupResultDto | null {
+    if (candidates.length <= 1) {
+        return {
+            retainedIds: candidates.map((candidate) => candidate.id),
+            updates: {},
+        };
+    }
+    const cacheKey = mesh ? getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey : undefined;
+    if (mesh && !cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'deduplicate_candidates',
+        ...(cacheKey ? { cacheKey } : {}),
+        candidates: candidates.map((candidate) => ({
+            ...candidate,
+            tipPos: vec3Tuple(candidate.tipPos),
+            tipNormal: vec3Tuple(candidate.tipNormal),
+            ...(candidate.surfaceNormal !== undefined
+                ? { surfaceNormal: vec3Tuple(candidate.surfaceNormal) }
+                : {}),
+        })),
+        settings,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.result as NativeCandidateDedupResultDto;
+}
+
+export function buildNativeTrunk(
+    mesh: THREE.Mesh | undefined,
+    request: NativeTrunkBuildRequestDto,
+): NativeTrunkBuildResultDto | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'build_trunk',
+        cacheKey,
+        request: {
+            ...request,
+            tipPos: vec3Tuple(request.tipPos),
+            tipNormal: vec3Tuple(request.tipNormal),
+            ...(request.placement ? {
+                placement: {
+                    ...request.placement,
+                    basePos: vec3Tuple(request.placement.basePos),
+                    socketPos: vec3Tuple(request.placement.socketPos),
+                    ...(request.placement.unsnappedBottomPos
+                        ? { unsnappedBottomPos: vec3Tuple(request.placement.unsnappedBottomPos) }
+                        : {}),
+                    joints: request.placement.joints.map(vec3Tuple),
+                    constructionJoints: request.placement.constructionJoints.map(vec3Tuple),
+                    ...(request.placement.coneAxis
+                        ? { coneAxis: vec3Tuple(request.placement.coneAxis) }
+                        : {}),
+                },
+            } : {}),
+            route: {
+                ...request.route,
+                tipPos: vec3Tuple(request.route.tipPos),
+                tipNormal: vec3Tuple(request.route.tipNormal),
+            },
+        },
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.result as NativeTrunkBuildResultDto;
+}
+
+export function routeNativeTrunksBatch(
+    mesh: THREE.Mesh | undefined,
+    requests: readonly NativeTrunkRouteRequestDto[],
+): NativeTrunkRouteResultDto[] | null {
+    if (requests.length === 0 || !isNativePlacementSessionAvailable(mesh) || !mesh) {
+        return null;
+    }
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'route_trunks_batch',
+        cacheKey,
+        requests,
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.results)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.results as NativeTrunkRouteResultDto[];
+}
+
+export interface PlacementSessionOrphanInfoDto {
+    id: string;
+    kind: string;
+    reason: string;
+    hostId?: string;
+    knotId?: string;
+    detail: string;
+    hostCulled?: boolean;
+}
+
+export interface PlacementSessionValidateOrphansResult {
+    orphans: PlacementSessionOrphanInfoDto[];
+    delta: PlacementSessionDelta;
+}
+
+export function nativeValidateAndCullOrphans(
+    handle: PlacementSessionHandle,
+    options: { preserveManual?: boolean; modelId?: string; dryRun?: boolean },
+): PlacementSessionValidateOrphansResult | null {
+    const response = sendRequest<RawSessionResponse>({
+        op: 'validate_and_cull_orphans',
+        sessionId: handle.id,
+        preserveManual: Boolean(options.preserveManual),
+        ...(options.modelId !== undefined ? { modelId: options.modelId } : {}),
+        ...(options.dryRun ? { dryRun: true } : {}),
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.orphans)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const rawDelta = response.delta as PlacementSessionDelta | undefined;
+    const delta: PlacementSessionDelta = {
+        version: typeof rawDelta?.version === 'number'
+            ? rawDelta.version
+            : (typeof response.version === 'number' ? response.version : handle.version),
+        ops: Array.isArray(rawDelta?.ops) ? rawDelta.ops : [],
+    };
+    handle.version = delta.version;
+    return {
+        orphans: response.orphans as PlacementSessionOrphanInfoDto[],
+        delta,
+    };
+}
+
+export function nativeCheckHostShaftsBlocked(
+    handle: PlacementSessionHandle,
+    trunkIds: readonly string[],
+): string[] | null {
+    if (trunkIds.length === 0) return [];
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_host_shafts_blocked',
+        sessionId: handle.id,
+        trunkIds: [...trunkIds],
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.blockedIds)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.blockedIds as string[];
 }
 
 export function applyPlacementDelta(

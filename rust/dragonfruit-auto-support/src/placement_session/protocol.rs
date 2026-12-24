@@ -276,7 +276,7 @@ pub struct JointEntity {
     pub diameter: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentEntity {
     pub id: String,
@@ -286,6 +286,12 @@ pub struct SegmentEntity {
     pub bottom_joint: Option<JointEntity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_joint: Option<JointEntity>,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub segment_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_point1: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_point2: Option<Vec3>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -377,10 +383,14 @@ pub struct BraceEntity {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_by: Option<String>,
     pub start_knot_id: String,
     pub end_knot_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<BraceProfileDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_section: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -394,14 +404,37 @@ pub struct BraceProfileDto {
 #[serde(rename_all = "camelCase")]
 pub struct KickstandEntity {
     pub id: String,
+    #[serde(rename = "typeId", default, skip_serializing_if = "Option::is_none")]
+    pub type_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_knot_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_segment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<String>,
+    #[serde(default)]
+    pub segments: Vec<SegmentEntity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_min_t: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<KickstandProfileDto>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KickstandProfileDto {
+    #[serde(default)]
+    pub body_diameter_mm: f64,
+    #[serde(default)]
+    pub terminal_start_diameter_mm: f64,
+    #[serde(default)]
+    pub terminal_end_diameter_mm: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -585,6 +618,8 @@ pub struct TipOptionsDto {
     pub reject_non_leaf: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_accepted_span_mm: Option<f64>,
+    #[serde(default)]
+    pub validate_leaf_frustum: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -593,6 +628,8 @@ pub struct FanPlaceJobDto {
     pub model_id: String,
     pub target: Vec3,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_normal: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_diameter_mm: Option<f64>,
@@ -600,6 +637,12 @@ pub struct FanPlaceJobDto {
     pub shaft_points: Option<Vec<FanShaftPointDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shaft_pool_radius_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_shaft_pool_radius_mm: Option<f64>,
+    #[serde(default)]
+    pub include_branches: bool,
     #[serde(default)]
     pub grid_host_ids: Vec<String>,
     pub knot_id_prefix: String,
@@ -751,4 +794,264 @@ pub struct RootMergeResponseDto {
     pub refusals: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta: Option<DraftDeltaDto>,
+}
+
+// ---------------------------------------------------------------------------
+// Whole-phase session op DTOs (rehost, cross-repair, consolidation)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RehostLongLeavesOptionsDto {
+    #[serde(default)]
+    pub preserve_manual: bool,
+    pub rehost_radius_mm: f64,
+    #[serde(default = "default_min_span_to_consider_mm")]
+    pub min_span_to_consider_mm: f64,
+    #[serde(default = "default_min_span_reduction_mm")]
+    pub min_span_reduction_mm: f64,
+    pub max_angle_deg: f64,
+    pub max_attachments: f64,
+    #[serde(default)]
+    pub grid_host_ids: Vec<String>,
+    pub auto_settings_band: AutoSettingsBandDto,
+    #[serde(default)]
+    pub leaf_cap_orbit: bool,
+    #[serde(default)]
+    pub leaf_rim_slack_deg: f64,
+    #[serde(default)]
+    pub edge_safeguards: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_synthesis_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_host_shaft_ratio: Option<f64>,
+    #[serde(default)]
+    pub use_tip_index: bool,
+}
+
+fn default_min_span_to_consider_mm() -> f64 {
+    3.2
+}
+
+fn default_min_span_reduction_mm() -> f64 {
+    0.5
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RehostReplacementDto {
+    pub old_id: String,
+    pub new_kind: String,
+    pub new_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossOrphanInputDto {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knot_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveCrossOrphansOptionsDto {
+    pub orphans: Vec<CrossOrphanInputDto>,
+    #[serde(default)]
+    pub preserve_manual: bool,
+    pub cross_rehost_radius_mm: f64,
+    pub cross_max_angle_deg: f64,
+    pub max_attachments: f64,
+    #[serde(default)]
+    pub grid_host_ids: Vec<String>,
+    pub auto_settings_band: AutoSettingsBandDto,
+    #[serde(default)]
+    pub leaf_cap_orbit: bool,
+    #[serde(default)]
+    pub leaf_rim_slack_deg: f64,
+    #[serde(default)]
+    pub edge_safeguards: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_synthesis_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_host_shaft_ratio: Option<f64>,
+    #[serde(default)]
+    pub use_tip_index: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossOrphanContactDto {
+    pub id: String,
+    pub kind: String,
+    pub tip_pos: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_normal: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_diameter_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knot_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossOrphanResolvedDto {
+    pub old_id: String,
+    pub new_kind: String,
+    pub new_id: String,
+    pub contact: CrossOrphanContactDto,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolidateTrunkCandidateDto {
+    pub host_id: String,
+    pub host_type_id: String,
+    pub origin_kind: String,
+    pub host_con_radius_mm: f64,
+    pub host_max_chunk: f64,
+    pub consolidated_origin: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolidateTrunksOptionsDto {
+    pub candidates: Vec<ConsolidateTrunkCandidateDto>,
+    pub con_fan_radius_mm: f64,
+    pub con_fan_max_angle_deg: f64,
+    #[serde(default)]
+    pub grid_host_ids: Vec<String>,
+    pub auto_settings_band: AutoSettingsBandDto,
+    #[serde(default)]
+    pub leaf_cap_orbit: bool,
+    #[serde(default)]
+    pub leaf_rim_slack_deg: f64,
+    #[serde(default)]
+    pub edge_safeguards: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_synthesis_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_host_shaft_ratio: Option<f64>,
+    #[serde(default)]
+    pub use_tip_index: bool,
+    #[serde(default = "default_consolidation_passes")]
+    pub max_passes: u32,
+}
+
+fn default_consolidation_passes() -> u32 {
+    3
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolidateConvertedDto {
+    pub host_id: String,
+    pub host_type_id: String,
+    pub origin_kind: String,
+    pub new_kind: String,
+    pub new_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolidateFailedDto {
+    pub host_id: String,
+    pub host_type_id: String,
+    pub origin_kind: String,
+    pub consolidated_origin: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanInfoDto {
+    pub id: String,
+    pub kind: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knot_id: Option<String>,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_culled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StressBraceRequestDto {
+    pub a_entity_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b_entity_id: Option<String>,
+    pub at_z_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_span_mm: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddStressBracesOptionsDto {
+    pub requests: Vec<StressBraceRequestDto>,
+    pub brace_diameter_mm: f64,
+    pub max_brace_length_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_model_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brace_max_z: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBracingSettingsDto {
+    pub brace_diameter_mm: f64,
+    pub initial_pattern: String,
+    pub initial_distance_mm: f64,
+    pub repeating_pattern: String,
+    pub pattern_interval_mm: f64,
+    pub seed_spacing_mm: f64,
+    pub seed_jitter_mm: f64,
+    pub max_brace_length_mm: f64,
+    #[serde(default = "default_true")]
+    pub remove_existing_bracing: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBracingGridDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub spacing_mm: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBracingOptionsDto {
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub grid: Option<AutoBracingGridDto>,
+    #[serde(default)]
+    pub brace_max_z: Option<f64>,
+    #[serde(default)]
+    pub root_diameter_mm: Option<f64>,
+    #[serde(default)]
+    pub root_disk_height_mm: Option<f64>,
+    #[serde(default)]
+    pub root_cone_height_mm: Option<f64>,
 }

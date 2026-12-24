@@ -6,10 +6,16 @@
 //! in `f64` from the world-space mesh (`PreparedGeometry::mesh`, treated as an
 //! identity world transform), with the BVH used only for pruning.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+
+thread_local! {
+    static TAPER_PATH_SEEN: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
+}
 use std::f64::consts::PI;
 
 use dragonfruit_mesh_core::mesh::{Aabb, Vec3 as MVec3};
+use rayon::prelude::*;
 
 use super::draft::NativeDraft;
 use super::protocol::{
@@ -317,9 +323,17 @@ fn ray_all_hits(geom: &PreparedGeometry, origin: Vec3, dir: Vec3) -> Vec<RayHit>
     }
     let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
     let mut out = Vec::new();
-    let mut stack: Vec<u32> = Vec::with_capacity(64);
-    stack.push(layout.root);
-    while let Some(index) = stack.pop() {
+    let mut stack = [0u32; 128];
+    let mut overflow: Vec<u32> = Vec::new();
+    stack[0] = layout.root;
+    let mut sp = 1usize;
+    while sp > 0 || !overflow.is_empty() {
+        let index = if let Some(v) = overflow.pop() {
+            v
+        } else {
+            sp -= 1;
+            stack[sp]
+        };
         let node = &layout.nodes[index as usize];
         if slab_interval(origin, inv_dir, node.min, node.max, 0.0, f64::INFINITY, dir).is_none() {
             continue;
@@ -340,15 +354,87 @@ fn ray_all_hits(geom: &PreparedGeometry, origin: Vec3, dir: Vec3) -> Vec<RayHit>
                 }
             }
         } else {
-            stack.push(node.a);
-            stack.push(node.b);
+            if sp + 2 <= stack.len() {
+                stack[sp] = node.a;
+                stack[sp + 1] = node.b;
+                sp += 2;
+            } else {
+                overflow.push(node.a);
+                overflow.push(node.b);
+            }
         }
     }
     out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
+/// Early-exit check: returns true if any triangle intersects the ray with `min_t <= t < max_t`.
+pub(crate) fn ray_any_hit(
+    geom: &PreparedGeometry,
+    origin: Vec3,
+    dir: Vec3,
+    min_t: f64,
+    max_t: f64,
+) -> bool {
+    let layout = geom.bvh.gpu_layout();
+    if layout.nodes.is_empty() || !(max_t > min_t) {
+        return false;
+    }
+    let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+    let mut stack = [0u32; 128];
+    let mut sp = 1usize;
+    let mut overflow: Vec<u32> = Vec::new();
+    stack[0] = layout.root;
+    while sp > 0 || !overflow.is_empty() {
+        let index = if let Some(v) = overflow.pop() {
+            v
+        } else {
+            sp -= 1;
+            stack[sp]
+        };
+        let node = &layout.nodes[index as usize];
+        let Some((t0, t1)) = slab_interval(origin, inv_dir, node.min, node.max, min_t, max_t, dir) else {
+            continue;
+        };
+        if t0 >= max_t || t1 < min_t {
+            continue;
+        }
+        if node.b & layout.leaf_flag != 0 {
+            let start = node.a as usize;
+            let count = (node.b & !layout.leaf_flag) as usize;
+            for &face in &layout.faces[start..start + count] {
+                let (a, b, c) = face_vertices(geom, face);
+                if let Some(t) = ray_tri_f64(origin, dir, a, b, c) {
+                    if t >= min_t && t < max_t {
+                        return true;
+                    }
+                }
+            }
+        } else {
+            if sp + 2 <= stack.len() {
+                stack[sp] = node.a;
+                stack[sp + 1] = node.b;
+                sp += 2;
+            } else {
+                overflow.push(node.a);
+                overflow.push(node.b);
+            }
+        }
+    }
+    false
+}
+
 /// Nearest ray hit with `min_t <= t <= max_t`.
+pub(crate) fn ray_first_hit_point(
+    geom: &PreparedGeometry,
+    origin: Vec3,
+    dir: Vec3,
+    min_t: f64,
+    max_t: f64,
+) -> Option<Vec3> {
+    ray_nearest_hit(geom, origin, dir, min_t, max_t).map(|hit| hit.point)
+}
+
 fn ray_nearest_hit(
     geom: &PreparedGeometry,
     origin: Vec3,
@@ -363,9 +449,17 @@ fn ray_nearest_hit(
     let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
     let mut best: Option<RayHit> = None;
     let mut best_t = if max_t.is_finite() { max_t } else { f64::INFINITY };
-    let mut stack: Vec<u32> = Vec::with_capacity(64);
-    stack.push(layout.root);
-    while let Some(index) = stack.pop() {
+    let mut stack = [0u32; 128];
+    let mut sp = 1usize;
+    let mut overflow: Vec<u32> = Vec::new();
+    stack[0] = layout.root;
+    while sp > 0 || !overflow.is_empty() {
+        let index = if let Some(v) = overflow.pop() {
+            v
+        } else {
+            sp -= 1;
+            stack[sp]
+        };
         let node = &layout.nodes[index as usize];
         let Some((t0, t1)) = slab_interval(origin, inv_dir, node.min, node.max, min_t, best_t, dir) else {
             continue;
@@ -392,8 +486,14 @@ fn ray_nearest_hit(
                 }
             }
         } else {
-            stack.push(node.a);
-            stack.push(node.b);
+            if sp + 2 <= stack.len() {
+                stack[sp] = node.a;
+                stack[sp + 1] = node.b;
+                sp += 2;
+            } else {
+                overflow.push(node.a);
+                overflow.push(node.b);
+            }
         }
     }
     best
@@ -405,6 +505,7 @@ struct NearestSurface {
     closest: Vec3,
 }
 
+#[inline]
 fn node_box_distance_sq(q: Vec3, min: [f32; 3], max: [f32; 3]) -> f64 {
     let dx = ((min[0] as f64) - q.x).max(0.0).max(q.x - (max[0] as f64));
     let dy = ((min[1] as f64) - q.y).max(0.0).max(q.y - (max[1] as f64));
@@ -429,16 +530,20 @@ fn nearest_surface(geom: &PreparedGeometry, q: Vec3, max_distance: f64) -> Optio
         return None;
     }
     let mut best: Option<NearestSurface> = None;
-    let mut stack: Vec<(u32, f64)> = Vec::with_capacity(64);
-    stack.push((layout.root, root_d2));
-    while let Some((index, node_d2)) = stack.pop() {
-        if node_d2 > max_d2 {
+    let mut best_d2 = max_d2;
+    let mut stack = [(0u32, 0.0f64); 128];
+    let mut sp = 1usize;
+    let mut overflow: Vec<(u32, f64)> = Vec::new();
+    stack[0] = (layout.root, root_d2);
+    while sp > 0 || !overflow.is_empty() {
+        let (index, node_d2) = if let Some(v) = overflow.pop() {
+            v
+        } else {
+            sp -= 1;
+            stack[sp]
+        };
+        if node_d2 > best_d2 {
             continue;
-        }
-        if let Some(b) = &best {
-            if node_d2 > b.dist_sq {
-                continue;
-            }
         }
         let node = &layout.nodes[index as usize];
         if node.b & layout.leaf_flag != 0 {
@@ -449,6 +554,7 @@ fn nearest_surface(geom: &PreparedGeometry, q: Vec3, max_distance: f64) -> Optio
                 let closest = closest_point_on_triangle(q, a, b, c);
                 let d2 = len_sq(sub(closest, q));
                 if d2 <= max_d2 && best.as_ref().is_none_or(|b| d2 < b.dist_sq) {
+                    best_d2 = d2;
                     best = Some(NearestSurface {
                         dist_sq: d2,
                         face,
@@ -461,21 +567,51 @@ fn nearest_surface(geom: &PreparedGeometry, q: Vec3, max_distance: f64) -> Optio
             let right = &layout.nodes[node.b as usize];
             let dl = node_box_distance_sq(q, left.min, left.max);
             let dr = node_box_distance_sq(q, right.min, right.max);
-            // Push farther first so the nearer child is popped first.
+            let push_pair = |first: (u32, f64), second: (u32, f64), stack: &mut [(u32, f64); 128], sp: &mut usize, overflow: &mut Vec<(u32, f64)>| {
+                if *sp + 2 <= stack.len() {
+                    stack[*sp] = first;
+                    stack[*sp + 1] = second;
+                    *sp += 2;
+                } else {
+                    overflow.push(first);
+                    overflow.push(second);
+                }
+            };
+            let push_one = |item: (u32, f64), stack: &mut [(u32, f64); 128], sp: &mut usize, overflow: &mut Vec<(u32, f64)>| {
+                if *sp < stack.len() {
+                    stack[*sp] = item;
+                    *sp += 1;
+                } else {
+                    overflow.push(item);
+                }
+            };
+            // Push farther first so the nearer child is popped first; prune children > best_d2.
             if dl <= dr {
-                stack.push((node.b, dr));
-                stack.push((node.a, dl));
-            } else {
-                stack.push((node.a, dl));
-                stack.push((node.b, dr));
+                if dr <= best_d2 {
+                    push_pair((node.b, dr), (node.a, dl), &mut stack, &mut sp, &mut overflow);
+                } else if dl <= best_d2 {
+                    push_one((node.a, dl), &mut stack, &mut sp, &mut overflow);
+                }
+            } else if dl <= best_d2 {
+                push_pair((node.a, dl), (node.b, dr), &mut stack, &mut sp, &mut overflow);
+            } else if dr <= best_d2 {
+                push_one((node.b, dr), &mut stack, &mut sp, &mut overflow);
             }
         }
     }
     best
 }
 
+pub(crate) fn nearest_surface_distance(
+    geom: &PreparedGeometry,
+    point: Vec3,
+    max_distance: f64,
+) -> Option<f64> {
+    nearest_surface(geom, point, max_distance).map(|hit| hit.dist_sq.sqrt())
+}
+
 /// Exact signed distance at a world point (`SDFCache.exactSignedDistanceAt`).
-fn exact_signed_distance_at(geom: &PreparedGeometry, p: Vec3, max_distance: f64) -> f64 {
+pub(crate) fn exact_signed_distance_at(geom: &PreparedGeometry, p: Vec3, max_distance: f64) -> f64 {
     let hit = match nearest_surface(geom, p, max_distance) {
         Some(h) => h,
         None => return f64::INFINITY,
@@ -3226,6 +3362,40 @@ pub fn resolve_branch_cone_placement(
     manual: bool,
     cache: Option<&mut HashMap<String, BranchConePlacementResult>>,
 ) -> BranchConePlacementResult {
+    resolve_branch_cone_placement_layered(
+        geom,
+        settings,
+        tip_pos,
+        tip_normal,
+        shaft_diameter_mm,
+        tip_contact_diameter_mm,
+        tip_length_mm,
+        tip_penetration_mm,
+        tip_profile,
+        manual,
+        None,
+        cache,
+    )
+}
+
+/// Layered-cache variant of `resolve_branch_cone_placement`: checks an
+/// immutable shared cache first (for Rayon workers) and writes misses to a
+/// thread-local cache.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_branch_cone_placement_layered(
+    geom: &PreparedGeometry,
+    settings: &SessionSettings,
+    tip_pos: Vec3,
+    tip_normal: Vec3,
+    shaft_diameter_mm: f64,
+    tip_contact_diameter_mm: Option<f64>,
+    tip_length_mm: Option<f64>,
+    tip_penetration_mm: Option<f64>,
+    tip_profile: Option<&SupportTipProfile>,
+    manual: bool,
+    ro_cache: Option<&HashMap<String, BranchConePlacementResult>>,
+    rw_cache: Option<&mut HashMap<String, BranchConePlacementResult>>,
+) -> BranchConePlacementResult {
     let cone_axis = resolve_cone_axis_policy(
         tip_normal,
         &settings.tip_cone_angle_mode,
@@ -3259,7 +3429,7 @@ pub fn resolve_branch_cone_placement(
     );
     let edge_safeguards = manual;
 
-    let cache_key = if cache.is_some() {
+    let cache_key = if ro_cache.is_some() || rw_cache.is_some() {
         build_branch_cone_cache_key(
             tip_pos,
             tip_normal,
@@ -3271,8 +3441,13 @@ pub fn resolve_branch_cone_placement(
     } else {
         String::new()
     };
-    if let Some(cache) = cache.as_deref() {
-        if let Some(hit) = cache.get(&cache_key) {
+    if let Some(ro) = ro_cache {
+        if let Some(hit) = ro.get(&cache_key) {
+            return hit.clone();
+        }
+    }
+    if let Some(rw) = rw_cache.as_deref() {
+        if let Some(hit) = rw.get(&cache_key) {
             return hit.clone();
         }
     }
@@ -3320,13 +3495,141 @@ pub fn resolve_branch_cone_placement(
         rerouted: output.rerouted,
         blocked: output.blocked,
     };
-    if let Some(cache) = cache {
+    if let Some(cache) = rw_cache {
         if cache.len() >= BRANCH_CONE_CACHE_MAX_ENTRIES {
             cache.clear();
         }
         cache.insert(cache_key, result.clone());
     }
     result
+}
+
+/// Request descriptor for parallel branch-cone cache pre-warming.
+#[derive(Clone, Debug)]
+pub struct BranchConePrewarmSpec {
+    pub tip_pos: Vec3,
+    pub tip_normal: Vec3,
+    pub shaft_diameter_mm: f64,
+    pub tip_contact_diameter_mm: Option<f64>,
+    pub tip_length_mm: Option<f64>,
+    pub tip_penetration_mm: Option<f64>,
+}
+
+/// Populate `cache` in parallel across CPU cores via Rayon for every unique
+/// `(tip, normal, shaft_diameter, tip_profile)` not already present.
+pub fn prewarm_branch_cones_par(
+    geom: &PreparedGeometry,
+    settings: &SessionSettings,
+    specs: &[BranchConePrewarmSpec],
+    cache: &mut HashMap<String, BranchConePlacementResult>,
+) {
+    if specs.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pending: Vec<(String, BranchConeQuery, SupportTipProfile)> = Vec::new();
+    for spec in specs {
+        let cone_axis = resolve_cone_axis_policy(
+            spec.tip_normal,
+            &settings.tip_cone_angle_mode,
+            settings.tip_adaptive_cone_angle_offset_deg,
+        );
+        let mut tip_profile = SupportTipProfile {
+            profile_type: Some("disk".to_string()),
+            contact_diameter_mm: spec
+                .tip_contact_diameter_mm
+                .unwrap_or(settings.tip_contact_diameter_mm),
+            max_contact_diameter_mm: None,
+            max_body_diameter_mm: None,
+            max_safe_penetration_mm: None,
+            body_diameter_mm: settings.tip_body_diameter_mm,
+            length_mm: spec.tip_length_mm.unwrap_or(settings.tip_length_mm),
+            penetration_mm: spec
+                .tip_penetration_mm
+                .unwrap_or(settings.tip_penetration_mm),
+            disk_thickness_mm: Some(0.1),
+            max_standoff_mm: Some(1.5),
+            standoff_angle_threshold: Some(PI / 4.0),
+            sphere_radius_ratio: None,
+        };
+        let shaft_diameter = tip_profile
+            .contact_diameter_mm
+            .max(spec.shaft_diameter_mm);
+        tip_profile.body_diameter_mm = tip_profile
+            .contact_diameter_mm
+            .max(tip_profile.body_diameter_mm.min(shaft_diameter));
+        let key = build_branch_cone_cache_key(
+            spec.tip_pos,
+            spec.tip_normal,
+            cone_axis,
+            &tip_profile,
+            false,
+            false,
+        );
+        if cache.contains_key(&key) || !seen.insert(key.clone()) {
+            continue;
+        }
+        let query = BranchConeQuery {
+            tip_pos: [spec.tip_pos.x, spec.tip_pos.y, spec.tip_pos.z],
+            tip_normal: [spec.tip_normal.x, spec.tip_normal.y, spec.tip_normal.z],
+            effective_cone_axis: [cone_axis.x, cone_axis.y, cone_axis.z],
+            contact_diameter_mm: tip_profile.contact_diameter_mm,
+            body_diameter_mm: tip_profile.body_diameter_mm,
+            length_mm: tip_profile.length_mm,
+            disk_thickness_mm: tip_profile.disk_thickness_mm.unwrap_or(0.1),
+            max_standoff_mm: tip_profile.max_standoff_mm.unwrap_or(1.5),
+            standoff_angle_threshold: tip_profile
+                .standoff_angle_threshold
+                .unwrap_or(PI / 4.0),
+            manual: false,
+            is_disk: tip_profile.is_disk(),
+        };
+        pending.push((key, query, tip_profile));
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let solved: Vec<(String, BranchConePlacementResult)> = pending
+        .into_par_iter()
+        .map(|(key, query, mut profile)| {
+            let output = find_best_branch_cone_placement(geom, &query);
+            profile.length_mm = output.length_mm;
+            let cone = ContactConeEntity {
+                id: None,
+                pos: Vec3::new(output.pos[0], output.pos[1], output.pos[2]),
+                normal: Vec3::new(output.normal[0], output.normal[1], output.normal[2]),
+                surface_normal: Some(Vec3::new(
+                    output.surface_normal[0],
+                    output.surface_normal[1],
+                    output.surface_normal[2],
+                )),
+                cap_anchor: None,
+                disk_length_override: output.disk_length_override,
+                placement_surface: None,
+                profile,
+                socket_joint_id: None,
+            };
+            (
+                key,
+                BranchConePlacementResult {
+                    socket_pos: Vec3::new(
+                        output.socket_pos[0],
+                        output.socket_pos[1],
+                        output.socket_pos[2],
+                    ),
+                    cone,
+                    rerouted: output.rerouted,
+                    blocked: output.blocked,
+                },
+            )
+        })
+        .collect();
+    if cache.len() + solved.len() >= BRANCH_CONE_CACHE_MAX_ENTRIES {
+        cache.clear();
+    }
+    for (key, result) in solved {
+        cache.insert(key, result);
+    }
 }
 
 /// `computeHostedBranchWaypoints` (`autoPlace.ts:1287`).
@@ -3972,37 +4275,50 @@ impl TaperPathIndex {
     pub(crate) fn visit(&self, min: Vec3, max: Vec3, mut f: impl FnMut(&TaperRecord) -> bool) -> bool {
         let (x0, y0, z0) = taper_cell(min.x, min.y, min.z);
         let (x1, y1, z1) = taper_cell(max.x, max.y, max.z);
-        let mut seen = HashSet::new();
-        for ix in x0..=x1 {
-            for iy in y0..=y1 {
-                for iz in z0..=z1 {
-                    let Some(list) = self.buckets.get(&(ix, iy, iz)) else {
-                        continue;
-                    };
-                    for &idx in list {
-                        if !seen.insert(idx) {
-                            continue;
-                        }
-                        let Some(r) = self.records[idx].as_ref() else {
+        TAPER_PATH_SEEN.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let (ref mut seen, ref mut stamp) = *state;
+            let mut next_stamp = stamp.wrapping_add(1);
+            if next_stamp == 0 {
+                seen.fill(0);
+                next_stamp = 1;
+            }
+            *stamp = next_stamp;
+            if seen.len() < self.records.len() {
+                seen.resize(self.records.len(), 0);
+            }
+            for ix in x0..=x1 {
+                for iy in y0..=y1 {
+                    for iz in z0..=z1 {
+                        let Some(list) = self.buckets.get(&(ix, iy, iz)) else {
                             continue;
                         };
-                        if r.max.x < min.x
-                            || r.min.x > max.x
-                            || r.max.y < min.y
-                            || r.min.y > max.y
-                            || r.max.z < min.z
-                            || r.min.z > max.z
-                        {
-                            continue;
-                        }
-                        if f(r) {
-                            return true;
+                        for &idx in list {
+                            if seen[idx] == next_stamp {
+                                continue;
+                            }
+                            seen[idx] = next_stamp;
+                            let Some(r) = self.records[idx].as_ref() else {
+                                continue;
+                            };
+                            if r.max.x < min.x
+                                || r.min.x > max.x
+                                || r.max.y < min.y
+                                || r.min.y > max.y
+                                || r.max.z < min.z
+                                || r.min.z > max.z
+                            {
+                                continue;
+                            }
+                            if f(r) {
+                                return true;
+                            }
                         }
                     }
                 }
             }
-        }
-        false
+            false
+        })
     }
 }
 
@@ -4547,32 +4863,34 @@ pub fn leaf_cone_crosses_supports(
         knot_pos.y.max(tip_pos.y),
         knot_pos.z.max(tip_pos.z),
     );
-    let mut same_host_segment_ids: HashSet<String> = HashSet::new();
-    if let Some(hid) = host_id {
-        same_host_segment_ids.insert(hid.to_string());
-        if let Some(host_trunk) = draft.trunks.get(hid) {
-            for s in &host_trunk.segments {
-                same_host_segment_ids.insert(s.id.clone());
-            }
-        } else if let Some(host_branch) = draft.branches.get(hid) {
-            for s in &host_branch.segments {
-                same_host_segment_ids.insert(s.id.clone());
-            }
+    let same_host_segs: &[super::protocol::SegmentEntity] = match host_id {
+        Some(hid) => draft
+            .trunks
+            .get(hid)
+            .or_else(|| draft.branches.get(hid))
+            .map_or(&[], |h| h.segments.as_slice()),
+        None => &[],
+    };
+    let exclude_own_segs: &[super::protocol::SegmentEntity] = match exclude_member_id {
+        Some(eid) => draft
+            .branches
+            .get(eid)
+            .or_else(|| draft.trunks.get(eid))
+            .map_or(&[], |h| h.segments.as_slice()),
+        None => &[],
+    };
+    let is_same_host_shaft = |ps: &str| -> bool {
+        match host_id {
+            Some(hid) => ps == hid || same_host_segs.iter().any(|s| s.id == ps),
+            None => false,
         }
-    }
-    let mut exclude_own_segment_ids: HashSet<String> = HashSet::new();
-    if let Some(eid) = exclude_member_id {
-        exclude_own_segment_ids.insert(eid.to_string());
-        if let Some(ex_branch) = draft.branches.get(eid) {
-            for s in &ex_branch.segments {
-                exclude_own_segment_ids.insert(s.id.clone());
-            }
-        } else if let Some(ex_trunk) = draft.trunks.get(eid) {
-            for s in &ex_trunk.segments {
-                exclude_own_segment_ids.insert(s.id.clone());
-            }
+    };
+    let is_excluded_own_shaft = |ps: &str| -> bool {
+        match exclude_member_id {
+            Some(eid) => ps == eid || exclude_own_segs.iter().any(|s| s.id == ps),
+            None => false,
         }
-    }
+    };
     let trimmed_start = trim_launch_start(knot_pos, tip_pos);
     let query_min = Vec3::new(
         p_min.x - query_pad,
@@ -4624,14 +4942,14 @@ pub fn leaf_cone_crosses_supports(
                     }
                     if let Some(ps) = parent_shaft_id {
                         if excluded_obstacle_host_ids.contains(ps)
-                            || exclude_own_segment_ids.contains(ps)
+                            || is_excluded_own_shaft(ps)
                         {
                             return false;
                         }
                     }
                     let same_host = parent_shaft_id
-                        .as_ref()
-                        .is_some_and(|ps| same_host_segment_ids.contains(ps));
+                        .as_deref()
+                        .is_some_and(&is_same_host_shaft);
                     for (seg_idx, seg) in segments.iter().enumerate() {
                         if same_host {
                             if seg.is_cone {
@@ -4677,13 +4995,13 @@ pub fn leaf_cone_crosses_supports(
                     }
                     let p_shaft = parent_shaft_id.as_deref().unwrap_or("");
                     if excluded_obstacle_host_ids.contains(p_shaft)
-                        || exclude_own_segment_ids.contains(p_shaft)
+                        || is_excluded_own_shaft(p_shaft)
                     {
                         return false;
                     }
                     let same_host = parent_shaft_id
-                        .as_ref()
-                        .is_some_and(|ps| same_host_segment_ids.contains(ps));
+                        .as_deref()
+                        .is_some_and(&is_same_host_shaft);
                     if same_host {
                         let sib_start = trim_launch_start(*parent_knot_pos, *tip);
                         let path_r = base_radius_mm.max(tip_radius_mm).min(0.18);
@@ -4868,10 +5186,8 @@ pub fn contact_cone_collides(
         } else {
             knot_pos
         };
-        if let Some(hit) = ray_nearest_hit(geom, origin, dir, 0.0, f64::INFINITY) {
-            if hit.t >= 0.0 && hit.t < max_hit_dist {
-                return true;
-            }
+        if ray_any_hit(geom, origin, dir, 0.0, max_hit_dist) {
+            return true;
         }
     }
     false
@@ -5008,6 +5324,7 @@ mod tests {
                             pos: Vec3::new(0.0, 0.0, 10.0),
                             diameter: 1.0,
                         }),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }],

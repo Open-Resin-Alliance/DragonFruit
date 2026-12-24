@@ -22,6 +22,11 @@ use crate::{get_query_geometry, PreparedGeometry};
 
 const TIP_COVERAGE_RADIUS_MM: f64 = 3.0;
 const MAX_INFLUENCE_GROWTH_MM: f64 = 3.0;
+const MAX_FREE_SPAN_MM: f64 = 10.0;
+const SPAN_BUCKET_MM: f64 = 2.5;
+const SPAN_MAX_RING: i32 = 4;
+const SPAN_PLATE_EPSILON_MM: f64 = 0.5;
+const SPAN_MAX_FLAT_GRID_CELLS: usize = 65_536;
 
 #[derive(Clone, Debug)]
 pub struct CoverageQuery {
@@ -32,6 +37,7 @@ pub struct CoverageQuery {
     pub area_mm2: f32,
     pub source_overhang: bool,
     pub need_uncovered: bool,
+    pub need_longest_span: bool,
     pub xy: Vec<f32>,
     pub z: Option<Vec<f32>>,
 }
@@ -43,6 +49,9 @@ pub struct CoverageOutput {
     pub uncovered_y: Vec<f32>,
     pub uncovered_z: Vec<f32>,
     pub uncovered_count: usize,
+    pub need_longest_span: bool,
+    pub longest_span_mm: f32,
+    pub longest_span_cell: [f32; 3],
 }
 
 fn influence_radius_mm(diff_z: f64) -> f64 {
@@ -145,6 +154,22 @@ thread_local! {
     // support tips and voxel grid have not changed. Per-thread so parallel
     // batch queries do not contend on a shared lock.
     static BRIDGE_CACHE: RefCell<HashMap<(u64, [i32; 6]), bool>> = RefCell::new(HashMap::new());
+}
+
+pub(crate) fn has_solid_surface_bridge_at(
+    geom: &PreparedGeometry,
+    a: [f64; 3],
+    b: [f64; 3],
+) -> bool {
+    has_solid_surface_bridge(
+        geom,
+        a[0] as f32,
+        a[1] as f32,
+        a[2] as f32,
+        b[0] as f32,
+        b[1] as f32,
+        b[2] as f32,
+    )
 }
 
 fn has_solid_surface_bridge(
@@ -394,6 +419,286 @@ impl TipBuckets {
     }
 }
 
+struct SpanTipGrid {
+    min_cx: i32,
+    max_cx: i32,
+    min_cy: i32,
+    max_cy: i32,
+    grid_w: usize,
+    flat_buckets: Vec<Vec<usize>>,
+    min_z_grid: Vec<f32>,
+    fallback_buckets: HashMap<(i32, i32), Vec<usize>>,
+    use_flat: bool,
+}
+
+impl SpanTipGrid {
+    fn build(tips: &[Vec3]) -> Self {
+        if tips.is_empty() {
+            return Self {
+                min_cx: 0,
+                max_cx: -1,
+                min_cy: 0,
+                max_cy: -1,
+                grid_w: 0,
+                flat_buckets: Vec::new(),
+                min_z_grid: Vec::new(),
+                fallback_buckets: HashMap::new(),
+                use_flat: true,
+            };
+        }
+        let mut min_cx = i32::MAX;
+        let mut max_cx = i32::MIN;
+        let mut min_cy = i32::MAX;
+        let mut max_cy = i32::MIN;
+        for tip in tips {
+            let cx = (tip.x as f64 / SPAN_BUCKET_MM).floor() as i32;
+            let cy = (tip.y as f64 / SPAN_BUCKET_MM).floor() as i32;
+            min_cx = min_cx.min(cx);
+            max_cx = max_cx.max(cx);
+            min_cy = min_cy.min(cy);
+            max_cy = max_cy.max(cy);
+        }
+        let width = (max_cx as i64 - min_cx as i64 + 1) as usize;
+        let height = (max_cy as i64 - min_cy as i64 + 1) as usize;
+        if width > 0 && height > 0 && width.saturating_mul(height) <= SPAN_MAX_FLAT_GRID_CELLS {
+            let total = width * height;
+            let mut flat_buckets = vec![Vec::new(); total];
+            let mut min_z_grid = vec![f32::INFINITY; total];
+            for (ti, tip) in tips.iter().enumerate() {
+                let cx = (tip.x as f64 / SPAN_BUCKET_MM).floor() as i32;
+                let cy = (tip.y as f64 / SPAN_BUCKET_MM).floor() as i32;
+                let idx = (cy - min_cy) as usize * width + (cx - min_cx) as usize;
+                flat_buckets[idx].push(ti);
+                if tip.z < min_z_grid[idx] {
+                    min_z_grid[idx] = tip.z;
+                }
+            }
+            Self {
+                min_cx,
+                max_cx,
+                min_cy,
+                max_cy,
+                grid_w: width,
+                flat_buckets,
+                min_z_grid,
+                fallback_buckets: HashMap::new(),
+                use_flat: true,
+            }
+        } else {
+            let mut fallback_buckets: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+            for (ti, tip) in tips.iter().enumerate() {
+                let key = (
+                    (tip.x as f64 / SPAN_BUCKET_MM).floor() as i32,
+                    (tip.y as f64 / SPAN_BUCKET_MM).floor() as i32,
+                );
+                fallback_buckets.entry(key).or_default().push(ti);
+            }
+            Self {
+                min_cx: 0,
+                max_cx: -1,
+                min_cy: 0,
+                max_cy: -1,
+                grid_w: 0,
+                flat_buckets: Vec::new(),
+                min_z_grid: Vec::new(),
+                fallback_buckets,
+                use_flat: false,
+            }
+        }
+    }
+
+    fn nearest_below(
+        &self,
+        geom: &PreparedGeometry,
+        tips: &[Vec3],
+        x: f64,
+        y: f64,
+        z_mm: f64,
+        cands: &mut Vec<(usize, f64)>,
+    ) -> f64 {
+        if tips.is_empty() {
+            return MAX_FREE_SPAN_MM;
+        }
+        let cx = (x / SPAN_BUCKET_MM).floor() as i32;
+        let cy = (y / SPAN_BUCKET_MM).floor() as i32;
+        let max_dist_sq = MAX_FREE_SPAN_MM * MAX_FREE_SPAN_MM;
+        let z_limit = z_mm + SPAN_PLATE_EPSILON_MM;
+        let close_d2 = 0.35 * 0.35;
+
+        if self.use_flat {
+            if cx < self.min_cx - SPAN_MAX_RING
+                || cx > self.max_cx + SPAN_MAX_RING
+                || cy < self.min_cy - SPAN_MAX_RING
+                || cy > self.max_cy + SPAN_MAX_RING
+            {
+                return MAX_FREE_SPAN_MM;
+            }
+            let mut best_dist_sq = max_dist_sq;
+            let mut found = false;
+            let collect_cell = |qx: i32, qy: i32, limit_sq: f64, cands: &mut Vec<(usize, f64)>| {
+                if qx < self.min_cx || qx > self.max_cx || qy < self.min_cy || qy > self.max_cy {
+                    return;
+                }
+                let idx = (qy - self.min_cy) as usize * self.grid_w + (qx - self.min_cx) as usize;
+                if (self.min_z_grid[idx] as f64) > z_limit {
+                    return;
+                }
+                let bucket = &self.flat_buckets[idx];
+                for &ti in bucket {
+                    let tip = &tips[ti];
+                    if (tip.z as f64) > z_limit {
+                        continue;
+                    }
+                    let ddx = x - tip.x as f64;
+                    let ddy = y - tip.y as f64;
+                    let d2 = ddx * ddx + ddy * ddy;
+                    if d2 < limit_sq {
+                        cands.push((ti, d2));
+                    }
+                }
+            };
+            for r in 0..=SPAN_MAX_RING {
+                if found && r > 0 {
+                    let min_ring_dist = (r - 1) as f64 * SPAN_BUCKET_MM;
+                    if min_ring_dist * min_ring_dist >= best_dist_sq {
+                        break;
+                    }
+                }
+                cands.clear();
+                if r == 0 {
+                    collect_cell(cx, cy, best_dist_sq, cands);
+                } else {
+                    for dx in -r..=r {
+                        collect_cell(cx + dx, cy - r, best_dist_sq, cands);
+                        collect_cell(cx + dx, cy + r, best_dist_sq, cands);
+                    }
+                    for dy in (-r + 1)..=(r - 1) {
+                        collect_cell(cx - r, cy + dy, best_dist_sq, cands);
+                        collect_cell(cx + r, cy + dy, best_dist_sq, cands);
+                    }
+                }
+                if cands.is_empty() {
+                    continue;
+                }
+                if cands.len() > 1 {
+                    cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+                }
+                for &(ti, d2) in cands.iter() {
+                    if d2 >= best_dist_sq {
+                        break;
+                    }
+                    let tip = &tips[ti];
+                    if d2 > close_d2 || (z_mm - tip.z as f64).abs() > 0.25 {
+                        if !has_solid_surface_bridge(
+                            geom, x as f32, y as f32, z_mm as f32, tip.x, tip.y, tip.z,
+                        ) {
+                            continue;
+                        }
+                    }
+                    best_dist_sq = d2;
+                    found = true;
+                    break;
+                }
+            }
+            return if found {
+                best_dist_sq.sqrt().min(MAX_FREE_SPAN_MM)
+            } else {
+                MAX_FREE_SPAN_MM
+            };
+        }
+
+        cands.clear();
+        for dx in -SPAN_MAX_RING..=SPAN_MAX_RING {
+            let min_dx = if dx == 0 {
+                0.0
+            } else {
+                (dx.abs() - 1) as f64 * SPAN_BUCKET_MM
+            };
+            let min_dx_sq = min_dx * min_dx;
+            if min_dx_sq >= max_dist_sq {
+                continue;
+            }
+            for dy in -SPAN_MAX_RING..=SPAN_MAX_RING {
+                let min_dy = if dy == 0 {
+                    0.0
+                } else {
+                    (dy.abs() - 1) as f64 * SPAN_BUCKET_MM
+                };
+                if min_dx_sq + min_dy * min_dy >= max_dist_sq {
+                    continue;
+                }
+                let Some(bucket) = self.fallback_buckets.get(&(cx + dx, cy + dy)) else {
+                    continue;
+                };
+                for &ti in bucket {
+                    let tip = &tips[ti];
+                    if (tip.z as f64) > z_limit {
+                        continue;
+                    }
+                    let ddx = x - tip.x as f64;
+                    let ddy = y - tip.y as f64;
+                    let d2 = ddx * ddx + ddy * ddy;
+                    if d2 < max_dist_sq {
+                        cands.push((ti, d2));
+                    }
+                }
+            }
+        }
+        if cands.is_empty() {
+            return MAX_FREE_SPAN_MM;
+        }
+        if cands.len() > 1 {
+            cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        for &(ti, d2) in cands.iter() {
+            let tip = &tips[ti];
+            if d2 > close_d2 || (z_mm - tip.z as f64).abs() > 0.25 {
+                if !has_solid_surface_bridge(
+                    geom, x as f32, y as f32, z_mm as f32, tip.x, tip.y, tip.z,
+                ) {
+                    continue;
+                }
+            }
+            return d2.sqrt().min(MAX_FREE_SPAN_MM);
+        }
+        MAX_FREE_SPAN_MM
+    }
+}
+
+fn compute_longest_free_span_cell(
+    geom: &PreparedGeometry,
+    tips: &[Vec3],
+    span_grid: Option<&SpanTipGrid>,
+    query: &CoverageQuery,
+) -> Option<([f32; 3], f32)> {
+    let count = query.xy.len() / 2;
+    if count == 0 {
+        return None;
+    }
+    if tips.is_empty() {
+        let z0 = query.z.as_ref().map(|zs| zs[0]).unwrap_or(query.base_z);
+        return Some(([query.xy[0], query.xy[1], z0], MAX_FREE_SPAN_MM as f32));
+    }
+    let grid = span_grid?;
+    let mut cands: Vec<(usize, f64)> = Vec::with_capacity(16);
+    let mut best_span = -1.0f64;
+    let mut best_cell = [0.0f32; 3];
+    for i in 0..count {
+        let vx = query.xy[i * 2];
+        let vy = query.xy[i * 2 + 1];
+        let vz = query.z.as_ref().map(|zs| zs[i]).unwrap_or(query.base_z);
+        let span = grid.nearest_below(geom, tips, vx as f64, vy as f64, vz as f64, &mut cands);
+        if span > best_span {
+            best_span = span;
+            best_cell = [vx, vy, vz];
+            if best_span >= MAX_FREE_SPAN_MM {
+                break;
+            }
+        }
+    }
+    (best_span >= 0.0).then_some((best_cell, best_span as f32))
+}
+
 /// Per-tip-group structures shared by every query in a coverage batch.
 /// Bucket cells use the largest query radius in the group, which is a
 /// superset of each query's own cell: any tip reachable by that query still
@@ -404,6 +709,7 @@ struct PreparedTips {
     buckets: TipBuckets,
     ceiling_max_voxel_z: Option<f32>,
     ceiling_cache: Vec<OnceLock<Option<f32>>>,
+    span_grid: Option<SpanTipGrid>,
 }
 
 impl PreparedTips {
@@ -413,6 +719,7 @@ impl PreparedTips {
         min_tip_z: f32,
         cell: f64,
         ceiling_max_voxel_z: Option<f32>,
+        need_span_grid: bool,
     ) -> Self {
         let buckets = TipBuckets::build(tips, cell);
         let ceiling_cache = if ceiling_max_voxel_z.is_some() {
@@ -420,11 +727,13 @@ impl PreparedTips {
         } else {
             Vec::new()
         };
+        let span_grid = (need_span_grid && !tips.is_empty()).then(|| SpanTipGrid::build(tips));
         Self {
             min_tip_z,
             buckets,
             ceiling_max_voxel_z,
             ceiling_cache,
+            span_grid,
         }
     }
 
@@ -550,6 +859,7 @@ pub(crate) fn evaluate_coverage_query(
         min_tip_z,
         query_bucket_cell(query),
         ceiling_max_voxel_z,
+        query.need_longest_span,
     );
     evaluate_coverage_prepared(geom, tips, &prepared, max_voxel_z, query)
 }
@@ -562,7 +872,11 @@ fn evaluate_coverage_prepared(
     query: &CoverageQuery,
 ) -> CoverageOutput {
     let count = query.xy.len() / 2;
-    let mut output = CoverageOutput::default();
+    let mut output = CoverageOutput {
+        need_longest_span: query.need_longest_span,
+        longest_span_mm: -1.0,
+        ..CoverageOutput::default()
+    };
     if count == 0 {
         return output;
     }
@@ -589,6 +903,12 @@ fn evaluate_coverage_prepared(
                 } else {
                     output.uncovered_z.push(f32::NAN);
                 }
+            }
+        }
+        if query.need_longest_span {
+            if let Some((cell, span_mm)) = compute_longest_free_span_cell(geom, tips, None, query) {
+                output.longest_span_mm = span_mm;
+                output.longest_span_cell = cell;
             }
         }
         return output;
@@ -728,6 +1048,14 @@ fn evaluate_coverage_prepared(
         }
     }
     output.coverage = covered as f32 / count as f32;
+    if query.need_longest_span {
+        if let Some((cell, span_mm)) =
+            compute_longest_free_span_cell(geom, tips, prepared.span_grid.as_ref(), query)
+        {
+            output.longest_span_mm = span_mm;
+            output.longest_span_cell = cell;
+        }
+    }
     output
 }
 
@@ -745,11 +1073,15 @@ fn evaluate_coverage_groups(
     let mut min_tip_z = Vec::with_capacity(groups.len());
     let mut max_cell = vec![0.5f64; groups.len()];
     let mut ceiling_max = vec![None::<f32>; groups.len()];
+    let mut group_needs_span = vec![false; groups.len()];
     for tips in groups {
         min_tip_z.push(min_tip_z_of(tips));
     }
     for (qi, query) in queries.iter().enumerate() {
         let group = group_of_query[qi];
+        if query.need_longest_span {
+            group_needs_span[group] = true;
+        }
         let query_cell = query_bucket_cell(query);
         if query_cell > max_cell[group] {
             max_cell[group] = query_cell;
@@ -774,6 +1106,7 @@ fn evaluate_coverage_groups(
                 min_tip_z[group],
                 max_cell[group],
                 ceiling_max[group],
+                group_needs_span[group],
             )
         })
         .collect();
@@ -872,6 +1205,9 @@ fn encode_response(status: u32, results: &[CoverageOutput]) -> Vec<u8> {
     let mut total = RESPONSE_HEADER_BYTES + results.len() * 8;
     for result in results {
         total += result.uncovered_count * 12;
+        if result.need_longest_span {
+            total += 16;
+        }
     }
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&status.to_le_bytes());
@@ -883,6 +1219,12 @@ fn encode_response(status: u32, results: &[CoverageOutput]) -> Vec<u8> {
             out.extend_from_slice(&result.uncovered_x[i].to_le_bytes());
             out.extend_from_slice(&result.uncovered_y[i].to_le_bytes());
             out.extend_from_slice(&result.uncovered_z[i].to_le_bytes());
+        }
+        if result.need_longest_span {
+            out.extend_from_slice(&result.longest_span_mm.to_le_bytes());
+            out.extend_from_slice(&result.longest_span_cell[0].to_le_bytes());
+            out.extend_from_slice(&result.longest_span_cell[1].to_le_bytes());
+            out.extend_from_slice(&result.longest_span_cell[2].to_le_bytes());
         }
     }
     out
@@ -910,7 +1252,9 @@ fn parse_query(reader: &mut ByteReader<'_>) -> Option<CoverageQuery> {
     let base_z = reader.read_f32()?;
     let area_mm2 = reader.read_f32()?;
     let source_overhang = reader.read_u32()? != 0;
-    let need_uncovered = reader.read_u32()? != 0;
+    let flags = reader.read_u32()?;
+    let need_uncovered = (flags & 1) != 0;
+    let need_longest_span = (flags & 2) != 0;
     let voxel_count = reader.read_u32()? as usize;
     if voxel_count > 2_000_000 {
         return None;
@@ -930,6 +1274,7 @@ fn parse_query(reader: &mut ByteReader<'_>) -> Option<CoverageQuery> {
         area_mm2,
         source_overhang,
         need_uncovered,
+        need_longest_span,
         xy,
         z,
     })
@@ -1261,6 +1606,7 @@ mod tests {
             area_mm2: 20.0,
             source_overhang: true,
             need_uncovered,
+            need_longest_span: false,
             xy: xy.clone(),
             z: Some(zs.clone()),
         };
@@ -1371,6 +1717,7 @@ mod tests {
                 area_mm2: 1.0,
                 source_overhang: false,
                 need_uncovered: true,
+                need_longest_span: false,
                 xy: xy.clone(),
                 z: Some(z.clone()),
             },
@@ -1382,6 +1729,7 @@ mod tests {
                 area_mm2: 1.0,
                 source_overhang: true,
                 need_uncovered: true,
+                need_longest_span: false,
                 xy: xy.clone(),
                 z: Some(z.clone()),
             },
@@ -1483,6 +1831,7 @@ mod tests {
             min_tip_z,
             query_bucket_cell(query),
             ceiling_max_voxel_z,
+            false,
         );
         reference_evaluate_prepared(geom, tips, &prepared, max_voxel_z, query)
     }
@@ -1814,6 +2163,7 @@ mod tests {
                     area_mm2: 5.0,
                     source_overhang: angle < 20.0,
                     need_uncovered: true,
+                    need_longest_span: false,
                     xy: xy.clone(),
                     z: Some(zs.clone()),
                 });
@@ -1827,6 +2177,7 @@ mod tests {
             area_mm2: 1.0,
             source_overhang: false,
             need_uncovered: true,
+            need_longest_span: false,
             xy: xy.clone(),
             z: None,
         });
@@ -1891,6 +2242,7 @@ mod tests {
                         area_mm2: 10.0,
                         source_overhang: radius_mm > 3.0,
                         need_uncovered: true,
+                        need_longest_span: false,
                         xy: xy.clone(),
                         z: Some(zs.clone()),
                     });
@@ -1905,6 +2257,7 @@ mod tests {
             area_mm2: 10.0,
             source_overhang: false,
             need_uncovered: false,
+            need_longest_span: false,
             xy: xy.clone(),
             z: None,
         });

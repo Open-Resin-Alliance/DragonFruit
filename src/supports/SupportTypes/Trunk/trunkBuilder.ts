@@ -16,7 +16,12 @@ import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/cont
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getJointDiameter } from '../../constants';
 import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
-import { getSettings } from '../../Settings/state';
+import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
+import {
+    buildNativeTrunk,
+    type NativeTrunkBuildRequestDto,
+    type NativeTrunkBuildResultDto,
+} from '../../autoSupport/nativePlacementSession';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { calculateStandardPlacement, type TrunkPlacementResult } from '../../PlacementLogic/StandardPlacement';
@@ -197,7 +202,7 @@ function sizedConeClipsModel(
     return false;
 }
 
-function buildTipProfile(
+export function buildTipProfile(
     settings: ReturnType<typeof getSettings>,
     overrides: TrunkBuildInput['overrides'],
 ): SupportTipProfile {
@@ -264,6 +269,105 @@ export interface TrunkBuildResult {
  * - Route-driven shaft segments and joints
  * - ContactCone at the tip
  */
+function nativeTrunkResult(
+    input: TrunkBuildInput,
+    placement?: TrunkPlacementResult,
+): TrunkBuildResult | null {
+    const mesh = input.mesh;
+    if (!mesh) return null;
+    const settings = getSettings();
+    const overrides = input.overrides;
+    const tipProfile = buildTipProfile(settings, overrides);
+    const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
+    const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
+    const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
+    const rawShaft = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const scoped = getScopedTipConeOverrides();
+    const route: NativeTrunkBuildRequestDto['route'] = {
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile,
+        rootsTopZ: diskHeight + coneHeight,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        rootsDiameterMm: settings.roots.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        gridEnabled: Boolean(settings.grid.enabled),
+        gridSpacingMm: settings.grid.spacingMm,
+        minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+        coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        ignoreGrid: Boolean(input.ignoreGrid),
+        ...(scoped?.maxConeAxisDeviationDeg !== undefined
+            ? { scopedMaxConeAxisDeviationDeg: scoped.maxConeAxisDeviationDeg }
+            : {}),
+        ...(scoped?.minAllowedSurfaceAngleFromUpDeg !== undefined
+            ? { scopedMinAllowedSurfaceAngleFromUpDeg: scoped.minAllowedSurfaceAngleFromUpDeg }
+            : {}),
+    };
+    const placementDto = placement ? {
+        basePos: placement.basePos,
+        socketPos: placement.socketPos,
+        ...(placement.unsnappedBottomPos ? { unsnappedBottomPos: placement.unsnappedBottomPos } : {}),
+        snappedNodeKey: placement.snappedNodeKey ?? null,
+        joints: placement.joints ?? [],
+        constructionJoints: placement.constructionJoints ?? [],
+        ...(placement.error !== undefined ? { error: placement.error } : {}),
+        ...(placement.warning !== undefined ? { warning: placement.warning } : {}),
+        ...(placement.angle !== undefined ? { angle: placement.angle } : {}),
+        ...(placement.coneAxis !== undefined ? { coneAxis: placement.coneAxis } : {}),
+        gridIgnored: Boolean(placement.gridIgnored),
+        probes: 0,
+        rootsChecks: 0,
+        rootsSamples: 0,
+    } : undefined;
+    const request: NativeTrunkBuildRequestDto = {
+        modelId: input.modelId,
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile,
+        ...(placementDto ? { placement: placementDto } : {}),
+        route,
+        shaftDiameterMm: rawShaft,
+        rootsDiameterMm: rootsDiameter,
+        diskHeightMm: diskHeight,
+        coneHeightMm: coneHeight,
+        ...(overrides?.tipDiskLengthOverrideMm !== undefined
+            ? { tipDiskLengthOverrideMm: overrides.tipDiskLengthOverrideMm }
+            : {}),
+        isSmallIsland: Boolean(input.isSmallIsland),
+        edgeSafeguards: Boolean(!overrides),
+        gridEnabled: Boolean(settings.grid.enabled),
+        settingsCodeHex: encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides)),
+    };
+    const built: NativeTrunkBuildResultDto | null = buildNativeTrunk(mesh, request);
+    if (!built) return null;
+    const root = built.root as unknown as Roots;
+    const trunk = built.trunk as unknown as Trunk;
+    const routeResult = built.route as unknown as TrunkRouteResult | SnappedTrunkRouteResult;
+    const error = built.error as LimitationCode | undefined;
+    const warning = built.warning as WarningCode | undefined;
+    const supportData: SupportData = {
+        id: trunk.id,
+        roots: root,
+        segments: trunk.segments,
+        contactCone: trunk.contactCone,
+        error,
+        warning,
+        angle: built.route.angle,
+    };
+    return {
+        root,
+        trunk,
+        supportData,
+        route: routeResult,
+        error,
+        warning,
+        stagnated: Boolean(built.stagnated),
+        exhaustedBudget: Boolean(built.exhaustedBudget),
+    };
+}
+
 export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
     const { tipPos, tipNormal, modelId, mesh, overrides, isPreview } = input;
 
@@ -317,6 +421,8 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
 }
 
 export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: TrunkPlacementResult): TrunkBuildResult {
+    const nativeResult = nativeTrunkResult(input, placement);
+    if (nativeResult) return nativeResult;
     const { tipPos, tipNormal, modelId, overrides, mesh } = input;
     const settings = getSettings();
     // Hex must describe the geometry actually built — tier overrides applied

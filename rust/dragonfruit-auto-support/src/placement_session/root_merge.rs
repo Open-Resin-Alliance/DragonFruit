@@ -15,7 +15,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rayon::prelude::*;
 
 use super::draft::NativeDraft;
-use super::fan::{self, FanLeafCall, FanTipOptions};
+use super::fan::{
+    self, commit_evaluated_fan, evaluate_fan_leaf_readonly, pick_disjoint_wave_indices,
+    DeferredCreatedOp, DeltaSink, EvaluatedAttachment, EvaluatedFanOutcome, FanLeafCall,
+    FanLocalCaches, FanReadOnlyEnv, FanTipOptions, SpatialFootprint2D,
+};
 use super::geometry::{self, PreparedGeometry};
 use super::protocol::{
     DeltaOpDto, DraftDeltaDto, FanPlaceResultDto, FanShaftPointDto, HostEntity, RescueSpanOverride,
@@ -112,6 +116,7 @@ struct CreatedMember {
 struct PassOutcome {
     refused: Option<String>,
     created: Vec<CreatedMember>,
+    deferred: Vec<DeferredCreatedOp>,
     used_nearest: bool,
 }
 
@@ -125,7 +130,7 @@ struct PairMergeEnv {
     failed_steep_pairs: HashSet<String>,
 }
 
-fn prefetch_root_merge_normals(
+fn prefetch_root_merge_normals_and_cones(
     session: &mut Session,
     geom: &PreparedGeometry,
     options: &RootMergeOptionsDto,
@@ -141,7 +146,8 @@ fn prefetch_root_merge_normals(
     let leaf_rim_slack_deg = options.leaf_rim_slack_deg;
     let mut seen: HashSet<super::NormalCacheKey> = HashSet::new();
     let mut pending: Vec<(super::NormalCacheKey, Vec3)> = Vec::new();
-    let mut push_tip = |tip: Vec3| {
+    let mut all_contacts: Vec<(super::NormalCacheKey, Option<f64>)> = Vec::new();
+    let mut push_tip = |tip: Vec3, tip_dia: Option<f64>| {
         let key = super::NormalCacheKey::new(
             tip,
             mode,
@@ -150,8 +156,11 @@ fn prefetch_root_merge_normals(
             leaf_rim_slack_deg,
             false,
         );
-        if !session.normal_cache.contains_key(&key) && seen.insert(key.clone()) {
-            pending.push((key, tip));
+        if seen.insert(key.clone()) {
+            all_contacts.push((key.clone(), tip_dia));
+            if !session.normal_cache.contains_key(&key) {
+                pending.push((key, tip));
+            }
         }
     };
     session.draft.with_topology_index(|topo| {
@@ -160,7 +169,7 @@ fn prefetch_root_merge_normals(
                 continue;
             };
             if let Some(cone) = victim.contact_cone.as_ref() {
-                push_tip(cone.pos);
+                push_tip(cone.pos, cone.profile.max_contact_diameter_mm);
             }
             for seg in &victim.segments {
                 if let Some(knot_ids) = topo.knots_by_shaft.get(&seg.id) {
@@ -169,7 +178,7 @@ fn prefetch_root_merge_normals(
                             for m in hosted {
                                 if m.model_id == model_id {
                                     if let Some(tip) = m.tip {
-                                        push_tip(tip);
+                                        push_tip(tip, m.tip_diameter_mm);
                                     }
                                 }
                             }
@@ -183,7 +192,7 @@ fn prefetch_root_merge_normals(
                         for m in hosted {
                             if m.model_id == model_id {
                                 if let Some(tip) = m.tip {
-                                    push_tip(tip);
+                                    push_tip(tip, m.tip_diameter_mm);
                                 }
                             }
                         }
@@ -192,31 +201,91 @@ fn prefetch_root_merge_normals(
             }
         }
     });
-    if pending.is_empty() {
-        return;
-    }
-    let settings = &session.settings;
-    let resolved: Vec<(super::NormalCacheKey, geometry::ResolvedSurfaceNormal)> = pending
-        .into_par_iter()
-        .map(|(key, tip)| {
-            let r = geometry::resolve_surface_normal(
-                geom,
-                settings,
-                tip,
-                mode,
-                contact_radius_mm,
-                extract_cap,
-                leaf_rim_slack_deg,
-                false,
-            );
-            (key, r)
-        })
-        .collect();
-    for (key, r) in resolved {
-        if session.normal_cache.len() < 16_384 {
-            session.normal_cache.insert(key, r);
+    if !pending.is_empty() {
+        let settings = &session.settings;
+        let resolved: Vec<(super::NormalCacheKey, geometry::ResolvedSurfaceNormal)> = pending
+            .into_par_iter()
+            .map(|(key, tip)| {
+                let r = geometry::resolve_surface_normal(
+                    geom,
+                    settings,
+                    tip,
+                    mode,
+                    contact_radius_mm,
+                    extract_cap,
+                    leaf_rim_slack_deg,
+                    false,
+                );
+                (key, r)
+            })
+            .collect();
+        for (key, r) in resolved {
+            if session.normal_cache.len() < 16_384 {
+                session.normal_cache.insert(key, r);
+            }
         }
     }
+
+    if options.fan_radius_mm <= MAX_LEAF_SPAN_BEFORE_BRANCH_MM || all_contacts.is_empty() {
+        return;
+    }
+
+    let mut host_diameters: Vec<f64> = Vec::new();
+    for trunk in session.draft.trunks.values() {
+        for seg in &trunk.segments {
+            let d = if seg.diameter == 0.0 { 1.0 } else { seg.diameter };
+            if !host_diameters.iter().any(|&v| (v - d).abs() < 1e-6) {
+                host_diameters.push(d);
+                if host_diameters.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        if host_diameters.len() >= 16 {
+            break;
+        }
+    }
+
+    let band = &options.auto_settings_band;
+    let host_ratio = options
+        .member_host_shaft_ratio
+        .unwrap_or(session.settings.member_host_shaft_ratio);
+    let mut cone_specs: Vec<geometry::BranchConePrewarmSpec> =
+        Vec::with_capacity(all_contacts.len() * 2);
+    for (key, tip_dia) in &all_contacts {
+        let Some(res) = session.normal_cache.get(key) else {
+            continue;
+        };
+        let capped_tip = tip_dia.map(|d| 0.22_f64.max(d));
+        let tip_contact = Some(capped_tip.unwrap_or(band.tip_contact_diameter_mm));
+        cone_specs.push(geometry::BranchConePrewarmSpec {
+            tip_pos: res.point,
+            tip_normal: res.normal,
+            shaft_diameter_mm: band.shaft_diameter_mm,
+            tip_contact_diameter_mm: tip_contact,
+            tip_length_mm: Some(band.tip_length_mm),
+            tip_penetration_mm: Some(band.tip_penetration_mm),
+        });
+        for &hd in &host_diameters {
+            let floored = band.shaft_diameter_mm.max(hd * host_ratio);
+            if (floored - band.shaft_diameter_mm).abs() > 1e-6 {
+                cone_specs.push(geometry::BranchConePrewarmSpec {
+                    tip_pos: res.point,
+                    tip_normal: res.normal,
+                    shaft_diameter_mm: floored,
+                    tip_contact_diameter_mm: tip_contact,
+                    tip_length_mm: Some(band.tip_length_mm),
+                    tip_penetration_mm: Some(band.tip_penetration_mm),
+                });
+            }
+        }
+    }
+    geometry::prewarm_branch_cones_par(
+        geom,
+        &session.settings,
+        &cone_specs,
+        &mut session.cone_cache,
+    );
 }
 
 /// Port of `mergeNearbyTrunkRoots`.
@@ -233,7 +302,10 @@ pub(crate) fn run_root_merge(
     let mut merged_trunk_ids: Vec<String> = Vec::new();
     let mut ops: Vec<DeltaOpDto> = Vec::new();
     let mut consumed: HashSet<String> = HashSet::new();
-    let mut collision_cache = fan::FanCollisionCache::new();
+    let mut collision_cache = std::mem::take(&mut session.collision_cache);
+    collision_cache.trim_if_large();
+    let initial_collision_queries = collision_cache.queries;
+    let initial_collision_hits = collision_cache.hits;
 
     let discover_start = std::time::Instant::now();
     let pairs = discover_pairs(
@@ -273,326 +345,240 @@ pub(crate) fn run_root_merge(
         .map(|key| key.to_string())
         .collect();
     let prefetch_start = std::time::Instant::now();
-    prefetch_root_merge_normals(session, geom, options, &pairs, &model_id);
+    prefetch_root_merge_normals_and_cones(session, geom, options, &pairs, &model_id);
     let prefetch_ms = prefetch_start.elapsed().as_millis();
     let loop_start = std::time::Instant::now();
     let mut pool_ns: u128 = 0;
     let mut pass_ns: u128 = 0;
     let mut dissolve_ns: u128 = 0;
 
-    for pair in &pairs {
-        if consumed.contains(&pair.survivor_id) || consumed.contains(&pair.victim_id) {
-            continue;
-        }
-        if session.draft.trunks.get(&pair.survivor_id).is_none() {
-            continue;
-        }
-        let Some(victim) = session.draft.trunks.get(&pair.victim_id) else {
-            continue;
-        };
-        let victim_segments: Vec<String> = victim.segments.iter().map(|s| s.id.clone()).collect();
-        let victim_root_id: Option<String> = victim.root_id.clone();
-        let victim_own_contact: Option<Contact> = victim.contact_cone.as_ref().map(|cone| Contact {
-            tip: cone.pos,
-            origin: victim.origin.clone(),
-            tip_diameter_mm: cone.profile.max_contact_diameter_mm,
-        });
+    let leaf_merge_radius_mm = options
+        .fan_radius_mm
+        .min(MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
+    let base_reach_mm = options.fan_radius_mm.max(MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
 
-        // Propagate the victim's shaft → knots → hosted members to a fixpoint
-        // using the incremental DraftTopologyIndex.
-        let mut victim_segment_set: HashSet<String> = HashSet::new();
-        let mut victim_segment_list: Vec<String> = Vec::new();
-        let mut pending_shafts: Vec<String> = Vec::new();
-        for seg_id in &victim_segments {
-            if victim_segment_set.insert(seg_id.clone()) {
-                victim_segment_list.push(seg_id.clone());
-                pending_shafts.push(seg_id.clone());
-            }
-        }
-        if victim_segment_set.insert(pair.victim_id.clone()) {
-            victim_segment_list.push(pair.victim_id.clone());
-            pending_shafts.push(pair.victim_id.clone());
-        }
-
-        let mut victim_knot_ids: Vec<String> = Vec::new();
-        let mut victim_knot_set: HashSet<String> = HashSet::new();
-        let mut owned_members: Vec<(String, &'static str)> = Vec::new();
-        let mut owned_member_set: HashSet<String> = HashSet::new();
-        let mut contacts: Vec<Contact> = Vec::new();
-
-        let has_hosted_dependency = session.draft.with_topology_index(|topo| {
-            let mut shaft_cursor = 0;
-            while shaft_cursor < pending_shafts.len() {
-                let shaft_id = pending_shafts[shaft_cursor].clone();
-                shaft_cursor += 1;
-                let Some(knot_ids) = topo.knots_by_shaft.get(&shaft_id) else {
-                    continue;
-                };
-                for kid in knot_ids {
-                    if !victim_knot_set.insert(kid.clone()) {
-                        continue;
-                    }
-                    victim_knot_ids.push(kid.clone());
-                    let Some(hosted) = topo.hosted_by_knot.get(kid) else {
-                        continue;
-                    };
-                    // SHAFT_HOSTED_MEMBER_TYPE_ORDER = ['leaf', 'branch'].
-                    for pass_type in ["leaf", "branch"] {
-                        for member in hosted {
-                            if member.type_id != pass_type || member.model_id != model_id {
-                                continue;
-                            }
-                            if !owned_member_set.insert(member.id.clone()) {
-                                continue;
-                            }
-                            owned_members.push((member.id.clone(), member.type_id));
-                            if let Some(tip) = member.tip {
-                                contacts.push(Contact {
-                                    tip,
-                                    origin: member.origin.clone(),
-                                    tip_diameter_mm: member.tip_diameter_mm,
-                                });
-                            }
-                            if member.type_id == "branch" {
-                                if victim_segment_set.insert(member.id.clone()) {
-                                    victim_segment_list.push(member.id.clone());
-                                    pending_shafts.push(member.id.clone());
-                                }
-                                for seg_id in &member.segment_ids {
-                                    if victim_segment_set.insert(seg_id.clone()) {
-                                        victim_segment_list.push(seg_id.clone());
-                                        pending_shafts.push(seg_id.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
+    let pair_footprints: Vec<SpatialFootprint2D> = pairs
+        .iter()
+        .map(|pair| {
+            let pad = base_reach_mm + 4.0;
+            let mut fp = SpatialFootprint2D::from_point(pair.victim_root, pad);
+            fp.include_point(pair.survivor_root, pad);
+            if let Some(victim) = session.draft.trunks.get(&pair.victim_id) {
+                if let Some(cone) = victim.contact_cone.as_ref() {
+                    fp.include_point(cone.pos, pad);
                 }
             }
-
-            let root_dep = victim_root_id
-                .as_deref()
-                .map_or(false, |rid| !rid.is_empty() && topo.kickstand_root_ids.contains(rid));
-            if root_dep {
-                true
-            } else if victim_knot_ids.iter().any(|kid| {
-                topo.braced_knot_ids.contains(kid) || topo.kickstand_knot_ids.contains(kid)
-            }) {
-                true
-            } else {
-                victim_segment_set
-                    .iter()
-                    .any(|sid| topo.kickstand_shaft_ids.contains(sid))
-            }
-        });
-
-        let victim_knots: Vec<String> = victim_knot_ids
-            .iter()
-            .filter(|kid| session.draft.knots.get(kid.as_str()).is_some())
-            .cloned()
-            .collect();
-
-        if has_hosted_dependency {
-            *refusals.entry("hostedDependency".into()).or_insert(0) += 1;
-            continue;
-        }
-
-        if let Some(own) = victim_own_contact {
-            contacts.insert(0, own);
-        }
-        if contacts.is_empty() {
-            *refusals.entry("noTips".into()).or_insert(0) += 1;
-            continue;
-        }
-        contacts.sort_by(|x, y| {
-            cmp_f64(y.tip.z, x.tip.z)
-                .then_with(|| cmp_f64(x.tip.x, y.tip.x))
-                .then_with(|| cmp_f64(x.tip.y, y.tip.y))
-        });
-
-        let anchor_tip = contacts[0].tip;
-        let mut max_contact_spread_mm = 0.0_f64;
-        for contact in contacts.iter().skip(1) {
-            let c_dist = (contact.tip.x - anchor_tip.x).hypot(contact.tip.y - anchor_tip.y);
-            if c_dist > max_contact_spread_mm {
-                max_contact_spread_mm = c_dist;
-            }
-        }
-        let merge_query_radius_mm =
-            options.fan_radius_mm.max(MAX_LEAF_SPAN_BEFORE_BRANCH_MM) + max_contact_spread_mm + 0.5;
-        let pool_start = std::time::Instant::now();
-        let all_model_trunk_samples: Vec<FanShaftPointDto> = session
-            .draft
-            .collect_host_fan_shaft_points_near(&model_id, anchor_tip, merge_query_radius_mm)
-            .into_iter()
-            .filter(|sample| {
-                sample.host_type_id == "trunk"
-                    && sample.host_id != pair.victim_id
-                    && !consumed.contains(&sample.host_id)
-            })
-            .collect();
-        let survivor_pool: Vec<FanShaftPointDto> = all_model_trunk_samples
-            .iter()
-            .filter(|sample| sample.host_id == pair.survivor_id)
-            .cloned()
-            .collect();
-        pool_ns += pool_start.elapsed().as_nanos();
-
-        let mut excluded: HashSet<String> = HashSet::new();
-        excluded.insert(pair.victim_id.clone());
-        for sid in &victim_segment_list {
-            excluded.insert(sid.clone());
-        }
-        for (member_id, _) in &owned_members {
-            excluded.insert(member_id.clone());
-        }
-        for (member_id, member_type) in &owned_members {
-            if *member_type == "branch" {
-                if let Some(branch) = session.draft.branches.get(member_id.as_str()) {
-                    for seg in &branch.segments {
-                        excluded.insert(seg.id.clone());
-                    }
+            if let Some(survivor) = session.draft.trunks.get(&pair.survivor_id) {
+                if let Some(cone) = survivor.contact_cone.as_ref() {
+                    fp.include_point(cone.pos, pad);
                 }
             }
-        }
+            fp
+        })
+        .collect();
 
-        let leaf_merge_radius_mm = options
-            .fan_radius_mm
-            .min(MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
-        let all_model_host_ids: HashSet<String> = all_model_trunk_samples
-            .iter()
-            .map(|sample| sample.host_id.clone())
-            .collect();
-        let mut initial_exhausted: HashSet<String> = HashSet::new();
-        if options.max_attachments > 0.0 {
-            for host_id in &all_model_host_ids {
-                if session.draft.is_host_at_attachment_capacity(
-                    "trunk",
-                    host_id,
-                    options.max_attachments,
-                ) {
-                    initial_exhausted.insert(host_id.clone());
-                }
+    let mut pending_indices: Vec<usize> = (0..pairs.len()).collect();
+
+    while !pending_indices.is_empty() {
+        let mut live_pending: Vec<usize> = Vec::with_capacity(pending_indices.len());
+        for idx in pending_indices {
+            let pair = &pairs[idx];
+            if consumed.contains(&pair.survivor_id) || consumed.contains(&pair.victim_id) {
+                continue;
             }
+            if session.draft.trunks.get(&pair.survivor_id).is_none()
+                || session.draft.trunks.get(&pair.victim_id).is_none()
+            {
+                continue;
+            }
+            live_pending.push(idx);
+        }
+        if live_pending.is_empty() {
+            break;
         }
 
-        let mut env = PairMergeEnv {
-            model_id: model_id.clone(),
-            grid_host_ids: grid_host_ids.clone(),
-            excluded,
-            initial_exhausted,
-            all_model_host_ids,
-            failed_steep_pairs: HashSet::new(),
-        };
-
-        let ops_checkpoint = ops.len();
-        let version_checkpoint = session.version;
-        let pass_start = std::time::Instant::now();
-        let mut pass_outcome = run_pair_merge_pass(
-            session,
-            geom,
-            options,
-            &mut env,
-            &survivor_pool,
-            &all_model_trunk_samples,
-            &contacts,
-            &pair.survivor_id,
-            leaf_merge_radius_mm,
-            true,
-            &mut ops,
-            &mut collision_cache,
+        let (wave, remaining) = pick_disjoint_wave_indices(
+            &live_pending,
+            |idx| pair_footprints[idx],
+            |_| None,
+            96,
         );
-        if pass_outcome.refused.is_some() && contacts.len() > 1 && pass_outcome.used_nearest {
-            rollback_created(session, &pass_outcome.created, &pre_existing_knot_ids);
-            ops.truncate(ops_checkpoint);
-            session.version = version_checkpoint;
-            session.draft.set_version(version_checkpoint);
-            pass_outcome = run_pair_merge_pass(
+        pending_indices = remaining;
+
+        if wave.len() >= 2 {
+            let pass_wave_start = std::time::Instant::now();
+            session.draft.warm_read_caches();
+            let wave_evals: Vec<(usize, WavePairOutcome, FanLocalCaches)> = {
+                let ro_env = FanReadOnlyEnv {
+                    draft: &session.draft,
+                    tip_index: &session.tip_index,
+                    settings: &session.settings,
+                    ro_cone_cache: &session.cone_cache,
+                    ro_normal_cache: &session.normal_cache,
+                    ro_collision_cache: &collision_cache,
+                };
+                wave.into_par_iter()
+                    .map(|idx| {
+                        let mut local = FanLocalCaches::default();
+                        let outcome = evaluate_pair_readonly(
+                            &ro_env,
+                            &mut local,
+                            geom,
+                            options,
+                            &model_id,
+                            &grid_host_ids,
+                            &consumed,
+                            &pairs[idx],
+                            leaf_merge_radius_mm,
+                        );
+                        (idx, outcome, local)
+                    })
+                    .collect()
+            };
+            pass_ns += pass_wave_start.elapsed().as_nanos();
+
+            let mut touched_hosts: HashSet<String> = HashSet::new();
+            for (idx, wave_outcome, local) in wave_evals {
+                local.merge_into(session, &mut collision_cache);
+                let pair = &pairs[idx];
+                if consumed.contains(&pair.survivor_id) || consumed.contains(&pair.victim_id) {
+                    continue;
+                }
+                if session.draft.trunks.get(&pair.survivor_id).is_none()
+                    || session.draft.trunks.get(&pair.victim_id).is_none()
+                {
+                    continue;
+                }
+
+                let has_host_overlap = wave_outcome.host_ids().map_or(false, |ids| {
+                    ids.iter().any(|h| touched_hosts.contains(h))
+                }) || touched_hosts.contains(&pair.survivor_id)
+                    || touched_hosts.contains(&pair.victim_id);
+
+                if !has_host_overlap {
+                    match wave_outcome {
+                        WavePairOutcome::Refused { reason, .. } => {
+                            *refusals.entry(reason).or_insert(0) += 1;
+                            continue;
+                        }
+                        WavePairOutcome::ReadySingle {
+                            attachment,
+                            victim_root_id,
+                            victim_knots,
+                            owned_members,
+                            ..
+                        } => {
+                            let dissolve_start = std::time::Instant::now();
+                            let mut deferred: Vec<DeferredCreatedOp> = Vec::with_capacity(1);
+                            let attach_res = {
+                                let mut sink = DeltaSink::Deferred(&mut deferred);
+                                commit_evaluated_fan(
+                                    session,
+                                    options.use_tip_index,
+                                    true,
+                                    options.auto_settings_band.tip_contact_diameter_mm,
+                                    attachment,
+                                    &mut sink,
+                                )
+                            };
+                            let attached_host_id = attach_res.host_id.clone();
+                            let created_kind = attach_res.kind.unwrap_or_default();
+                            let created_entity_id = attach_res.entity_id.unwrap_or_default();
+                            let created_knot_id = match created_kind.as_str() {
+                                "leaf" => session
+                                    .draft
+                                    .leaves
+                                    .get(&created_entity_id)
+                                    .map(|leaf| leaf.parent_knot_id.clone())
+                                    .filter(|kid| !kid.is_empty()),
+                                "branch" => session
+                                    .draft
+                                    .branches
+                                    .get(&created_entity_id)
+                                    .and_then(|branch| branch.parent_knot_id.clone())
+                                    .filter(|kid| !kid.is_empty()),
+                                _ => None,
+                            };
+                            let created = vec![CreatedMember {
+                                entity_id: created_entity_id,
+                                kind: created_kind,
+                                knot_id: created_knot_id,
+                            }];
+                            materialize_and_dissolve_victim(
+                                session,
+                                options,
+                                &pair.victim_id,
+                                victim_root_id.as_deref(),
+                                &victim_knots,
+                                &owned_members,
+                                &deferred,
+                                &created,
+                                &mut ops,
+                                &mut pre_existing_knot_ids,
+                                &mut consumed,
+                                &mut merged_trunk_ids,
+                            );
+                            touched_hosts.insert(pair.victim_id.clone());
+                            touched_hosts.insert(pair.survivor_id.clone());
+                            if let Some(hid) = attached_host_id {
+                                touched_hosts.insert(hid);
+                            }
+                            dissolve_ns += dissolve_start.elapsed().as_nanos();
+                            continue;
+                        }
+                        WavePairOutcome::NeedSequential { .. } => {}
+                    }
+                }
+
+                let committed_hosts = run_single_pair_sequential(
+                    session,
+                    geom,
+                    options,
+                    &model_id,
+                    &grid_host_ids,
+                    pair,
+                    leaf_merge_radius_mm,
+                    &mut ops,
+                    &mut pre_existing_knot_ids,
+                    &mut consumed,
+                    &mut merged_trunk_ids,
+                    &mut refusals,
+                    &mut collision_cache,
+                    &mut pool_ns,
+                    &mut pass_ns,
+                    &mut dissolve_ns,
+                );
+                for h in committed_hosts {
+                    touched_hosts.insert(h);
+                }
+            }
+            continue;
+        }
+
+        for idx in wave {
+            let pair = &pairs[idx];
+            if consumed.contains(&pair.survivor_id) || consumed.contains(&pair.victim_id) {
+                continue;
+            }
+            let _ = run_single_pair_sequential(
                 session,
                 geom,
                 options,
-                &mut env,
-                &survivor_pool,
-                &all_model_trunk_samples,
-                &contacts,
-                &pair.survivor_id,
+                &model_id,
+                &grid_host_ids,
+                pair,
                 leaf_merge_radius_mm,
-                false,
                 &mut ops,
+                &mut pre_existing_knot_ids,
+                &mut consumed,
+                &mut merged_trunk_ids,
+                &mut refusals,
                 &mut collision_cache,
+                &mut pool_ns,
+                &mut pass_ns,
+                &mut dissolve_ns,
             );
         }
-
-        if let Some(refused) = pass_outcome.refused.clone() {
-            rollback_created(session, &pass_outcome.created, &pre_existing_knot_ids);
-            ops.truncate(ops_checkpoint);
-            session.version = version_checkpoint;
-            session.draft.set_version(version_checkpoint);
-            pass_ns += pass_start.elapsed().as_nanos();
-            *refusals.entry(refused).or_insert(0) += 1;
-            continue;
-        }
-        pass_ns += pass_start.elapsed().as_nanos();
-
-        let dissolve_start = std::time::Instant::now();
-
-        // Dissolve the victim: owned members, victim knots, victim trunk, and
-        // the victim root when nothing else references it.
-        for (member_id, member_type) in &owned_members {
-            remove_entity_by_kind(session, &mut ops, member_type, member_id);
-        }
-        for knot_id in &victim_knots {
-            let _ = session.draft.remove_knot_raw(knot_id);
-            session.record_native_delta(&mut ops, DeltaOpDto::remove_primitive("knots", knot_id));
-        }
-        remove_entity_by_kind(session, &mut ops, "trunk", &pair.victim_id);
-        if let Some(root_id) = victim_root_id.as_deref().filter(|rid| !rid.is_empty()) {
-            let root_still_used = session
-                .draft
-                .trunks
-                .values()
-                .any(|trunk| trunk.root_id.as_deref() == Some(root_id))
-                || session
-                    .draft
-                    .kickstands
-                    .values()
-                    .any(|kickstand| kickstand.root_id.as_deref() == Some(root_id));
-            if !root_still_used {
-                let _ = session.draft.remove_root_raw(root_id);
-                session
-                    .record_native_delta(&mut ops, DeltaOpDto::remove_primitive("roots", root_id));
-            }
-        }
-
-        if options.use_tip_index {
-            let fallback_tip_dia = options.auto_settings_band.tip_contact_diameter_mm;
-            session.tip_index.remove_by_entity_id(&pair.victim_id);
-            for (member_id, _) in &owned_members {
-                session.tip_index.remove_by_entity_id(member_id);
-            }
-            for item in &pass_outcome.created {
-                if let Some(entity_value) = session
-                    .draft
-                    .entity_json_for_tip_index(&item.kind, &item.entity_id)
-                {
-                    session
-                        .tip_index
-                        .register_entity_json(&item.kind, &entity_value, fallback_tip_dia);
-                }
-            }
-        }
-
-        for knot_id in &victim_knots {
-            pre_existing_knot_ids.remove(knot_id);
-        }
-        for item in &pass_outcome.created {
-            if let Some(knot_id) = item.knot_id.as_deref().filter(|kid| !kid.is_empty()) {
-                pre_existing_knot_ids.insert(knot_id.to_string());
-            }
-        }
-        consumed.insert(pair.victim_id.clone());
-        merged_trunk_ids.push(pair.victim_id.clone());
-        dissolve_ns += dissolve_start.elapsed().as_nanos();
     }
 
     let merged = merged_trunk_ids.len() as u32;
@@ -610,6 +596,9 @@ pub(crate) fn run_root_merge(
         ops.len(),
         start_time.elapsed().as_millis()
     );
+    let collision_queries = collision_cache.queries.saturating_sub(initial_collision_queries);
+    let collision_hits = collision_cache.hits.saturating_sub(initial_collision_hits);
+    session.collision_cache = collision_cache;
     RootMergeOutcome {
         merged,
         merged_trunk_ids,
@@ -626,9 +615,773 @@ pub(crate) fn run_root_merge(
         pass_ms: (pass_ns / 1_000_000) as u64,
         dissolve_ms: (dissolve_ns / 1_000_000) as u64,
         total_ms: start_time.elapsed().as_millis() as u64,
-        collision_queries: collision_cache.queries,
-        collision_hits: collision_cache.hits,
+        collision_queries,
+        collision_hits,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Wave parallel pair evaluator + sequential fallback + victim dissolution
+// ---------------------------------------------------------------------------
+
+enum WavePairOutcome {
+    Refused {
+        reason: String,
+        host_ids: Vec<String>,
+    },
+    ReadySingle {
+        attachment: EvaluatedAttachment,
+        victim_root_id: Option<String>,
+        victim_knots: Vec<String>,
+        owned_members: Vec<(String, &'static str)>,
+        host_ids: Vec<String>,
+    },
+    NeedSequential {
+        host_ids: Vec<String>,
+    },
+}
+
+impl WavePairOutcome {
+    fn host_ids(&self) -> Option<&[String]> {
+        match self {
+            Self::Refused { host_ids, .. }
+            | Self::ReadySingle { host_ids, .. }
+            | Self::NeedSequential { host_ids } => Some(host_ids.as_slice()),
+        }
+    }
+}
+
+struct VictimTopology {
+    victim_root_id: Option<String>,
+    victim_segment_list: Vec<String>,
+    victim_knots: Vec<String>,
+    owned_members: Vec<(String, &'static str)>,
+    contacts: Vec<Contact>,
+    has_hosted_dependency: bool,
+}
+
+fn collect_victim_topology(
+    draft: &NativeDraft,
+    victim_id: &str,
+    model_id: &str,
+) -> Option<VictimTopology> {
+    let victim = draft.trunks.get(victim_id)?;
+    let victim_segments: Vec<String> = victim.segments.iter().map(|s| s.id.clone()).collect();
+    let victim_root_id: Option<String> = victim.root_id.clone();
+    let victim_own_contact: Option<Contact> = victim.contact_cone.as_ref().map(|cone| Contact {
+        tip: cone.pos,
+        origin: victim.origin.clone(),
+        tip_diameter_mm: cone.profile.max_contact_diameter_mm,
+    });
+
+    let mut victim_segment_set: HashSet<String> = HashSet::new();
+    let mut victim_segment_list: Vec<String> = Vec::new();
+    let mut pending_shafts: Vec<String> = Vec::new();
+    for seg_id in &victim_segments {
+        if victim_segment_set.insert(seg_id.clone()) {
+            victim_segment_list.push(seg_id.clone());
+            pending_shafts.push(seg_id.clone());
+        }
+    }
+    if victim_segment_set.insert(victim_id.to_string()) {
+        victim_segment_list.push(victim_id.to_string());
+        pending_shafts.push(victim_id.to_string());
+    }
+
+    let mut victim_knot_ids: Vec<String> = Vec::new();
+    let mut victim_knot_set: HashSet<String> = HashSet::new();
+    let mut owned_members: Vec<(String, &'static str)> = Vec::new();
+    let mut owned_member_set: HashSet<String> = HashSet::new();
+    let mut contacts: Vec<Contact> = Vec::new();
+
+    let has_hosted_dependency = draft.with_topology_index(|topo| {
+        let mut shaft_cursor = 0;
+        while shaft_cursor < pending_shafts.len() {
+            let shaft_id = pending_shafts[shaft_cursor].clone();
+            shaft_cursor += 1;
+            let Some(knot_ids) = topo.knots_by_shaft.get(&shaft_id) else {
+                continue;
+            };
+            for kid in knot_ids {
+                if !victim_knot_set.insert(kid.clone()) {
+                    continue;
+                }
+                victim_knot_ids.push(kid.clone());
+                let Some(hosted) = topo.hosted_by_knot.get(kid) else {
+                    continue;
+                };
+                for pass_type in ["leaf", "branch"] {
+                    for member in hosted {
+                        if member.type_id != pass_type || member.model_id != model_id {
+                            continue;
+                        }
+                        if !owned_member_set.insert(member.id.clone()) {
+                            continue;
+                        }
+                        owned_members.push((member.id.clone(), member.type_id));
+                        if let Some(tip) = member.tip {
+                            contacts.push(Contact {
+                                tip,
+                                origin: member.origin.clone(),
+                                tip_diameter_mm: member.tip_diameter_mm,
+                            });
+                        }
+                        if member.type_id == "branch" {
+                            if victim_segment_set.insert(member.id.clone()) {
+                                victim_segment_list.push(member.id.clone());
+                                pending_shafts.push(member.id.clone());
+                            }
+                            for seg_id in &member.segment_ids {
+                                if victim_segment_set.insert(seg_id.clone()) {
+                                    victim_segment_list.push(seg_id.clone());
+                                    pending_shafts.push(seg_id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let root_dep = victim_root_id
+            .as_deref()
+            .map_or(false, |rid| !rid.is_empty() && topo.kickstand_root_ids.contains(rid));
+        if root_dep {
+            true
+        } else if victim_knot_ids.iter().any(|kid| {
+            topo.braced_knot_ids.contains(kid) || topo.kickstand_knot_ids.contains(kid)
+        }) {
+            true
+        } else {
+            victim_segment_set
+                .iter()
+                .any(|sid| topo.kickstand_shaft_ids.contains(sid))
+        }
+    });
+
+    let victim_knots: Vec<String> = victim_knot_ids
+        .iter()
+        .filter(|kid| draft.knots.get(kid.as_str()).is_some())
+        .cloned()
+        .collect();
+
+    if let Some(own) = victim_own_contact {
+        contacts.insert(0, own);
+    }
+    contacts.sort_by(|x, y| {
+        cmp_f64(y.tip.z, x.tip.z)
+            .then_with(|| cmp_f64(x.tip.x, y.tip.x))
+            .then_with(|| cmp_f64(x.tip.y, y.tip.y))
+    });
+
+    Some(VictimTopology {
+        victim_root_id,
+        victim_segment_list,
+        victim_knots,
+        owned_members,
+        contacts,
+        has_hosted_dependency,
+    })
+}
+
+fn build_victim_excluded(
+    draft: &NativeDraft,
+    victim_id: &str,
+    victim_segment_list: &[String],
+    owned_members: &[(String, &'static str)],
+) -> HashSet<String> {
+    let mut excluded: HashSet<String> = HashSet::new();
+    excluded.insert(victim_id.to_string());
+    for sid in victim_segment_list {
+        excluded.insert(sid.clone());
+    }
+    for (member_id, _) in owned_members {
+        excluded.insert(member_id.clone());
+    }
+    for (member_id, member_type) in owned_members {
+        if *member_type == "branch" {
+            if let Some(branch) = draft.branches.get(member_id.as_str()) {
+                for seg in &branch.segments {
+                    excluded.insert(seg.id.clone());
+                }
+            }
+        }
+    }
+    excluded
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_merge_attach_readonly(
+    ro_env: &FanReadOnlyEnv<'_>,
+    local: &mut FanLocalCaches,
+    geom: &PreparedGeometry,
+    options: &RootMergeOptionsDto,
+    model_id: &str,
+    grid_host_ids: &HashSet<String>,
+    excluded: &HashSet<String>,
+    initial_exhausted: &HashSet<String>,
+    contact: &Contact,
+    pool: &[FanShaftPointDto],
+    reach_mm: f64,
+    order: &str,
+    excluded_candidates: Option<&HashSet<String>>,
+) -> EvaluatedFanOutcome {
+    if !has_eligible_host(pool, excluded_candidates) {
+        return EvaluatedFanOutcome::Refused(FanPlaceResultDto::refusal(
+            if initial_exhausted.is_empty() {
+                "noHost"
+            } else {
+                "capacity"
+            },
+        ));
+    }
+
+    let exclude_candidate_host_ids = excluded_candidates
+        .filter(|set| !set.is_empty())
+        .map(|set| set.iter().cloned().collect::<HashSet<String>>());
+    let tip_options = if options.use_tip_index {
+        FanTipOptions {
+            tip_index: true,
+            exclude_entity_ids: Some(excluded.iter().cloned().collect()),
+            exclude_candidate_host_ids,
+            allow_colocated_brace: false,
+            relaxed_protected_packing: false,
+            defer_tip_index_update: true,
+            allow_supersede: Some(false),
+            pre_resolved_tip: false,
+            pre_resolved_normal: None,
+            skip_surface_raycast: false,
+            min_knot_z: None,
+            reject_non_leaf: false,
+            max_accepted_span_mm: None,
+            validate_leaf_frustum: false,
+        }
+    } else {
+        FanTipOptions {
+            exclude_candidate_host_ids,
+            ..FanTipOptions::default()
+        }
+    };
+
+    let normal_mode = options
+        .normal_synthesis_mode
+        .as_deref()
+        .unwrap_or(&ro_env.settings.normal_synthesis_mode)
+        .to_string();
+    let call = FanLeafCall {
+        target: contact.tip,
+        model_id,
+        shaft_points: pool,
+        grid_host_ids,
+        knot_id_prefix: "rm",
+        fan_radius_mm: reach_mm,
+        grid_host_fan_radius_mm: reach_mm,
+        max_angle_deg: options.max_angle_deg,
+        max_attachments: options.max_attachments,
+        origin: contact.origin.as_deref(),
+        host_order: order,
+        rescue_span_override_mm: if order == "nearest" {
+            RescueSpanOverride::Finite(reach_mm)
+        } else {
+            RescueSpanOverride::Absent
+        },
+        exclude_host_ids: excluded,
+        exclude_member_id: None,
+        auto_settings_band: &options.auto_settings_band,
+        tip_diameter_mm: contact.tip_diameter_mm,
+        leaf_cap_orbit: options.leaf_cap_orbit,
+        leaf_rim_slack_deg: options.leaf_rim_slack_deg,
+        edge_safeguards: options.edge_safeguards,
+        normal_synthesis_mode: &normal_mode,
+        member_host_shaft_ratio: options
+            .member_host_shaft_ratio
+            .unwrap_or(ro_env.settings.member_host_shaft_ratio),
+        tip_options,
+    };
+    evaluate_fan_leaf_readonly(ro_env, local, &call, geom)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pair_readonly(
+    ro_env: &FanReadOnlyEnv<'_>,
+    local: &mut FanLocalCaches,
+    geom: &PreparedGeometry,
+    options: &RootMergeOptionsDto,
+    model_id: &str,
+    grid_host_ids: &HashSet<String>,
+    consumed: &HashSet<String>,
+    pair: &Pair,
+    leaf_merge_radius_mm: f64,
+) -> WavePairOutcome {
+    let Some(vtopo) = collect_victim_topology(ro_env.draft, &pair.victim_id, model_id) else {
+        return WavePairOutcome::NeedSequential {
+            host_ids: Vec::new(),
+        };
+    };
+    if vtopo.has_hosted_dependency {
+        return WavePairOutcome::Refused {
+            reason: "hostedDependency".into(),
+            host_ids: Vec::new(),
+        };
+    }
+    if vtopo.contacts.is_empty() {
+        return WavePairOutcome::Refused {
+            reason: "noTips".into(),
+            host_ids: Vec::new(),
+        };
+    }
+
+    let anchor_tip = vtopo.contacts[0].tip;
+    let mut max_contact_spread_mm = 0.0_f64;
+    for contact in vtopo.contacts.iter().skip(1) {
+        let c_dist = (contact.tip.x - anchor_tip.x).hypot(contact.tip.y - anchor_tip.y);
+        if c_dist > max_contact_spread_mm {
+            max_contact_spread_mm = c_dist;
+        }
+    }
+    let merge_query_radius_mm =
+        options.fan_radius_mm.max(MAX_LEAF_SPAN_BEFORE_BRANCH_MM) + max_contact_spread_mm + 0.5;
+    let all_model_trunk_samples: Vec<FanShaftPointDto> = ro_env
+        .draft
+        .collect_host_fan_shaft_points_near(model_id, anchor_tip, merge_query_radius_mm)
+        .into_iter()
+        .filter(|sample| {
+            sample.host_type_id == "trunk"
+                && sample.host_id != pair.victim_id
+                && !consumed.contains(&sample.host_id)
+        })
+        .collect();
+    let survivor_pool: Vec<FanShaftPointDto> = all_model_trunk_samples
+        .iter()
+        .filter(|sample| sample.host_id == pair.survivor_id)
+        .cloned()
+        .collect();
+
+    let excluded = build_victim_excluded(
+        ro_env.draft,
+        &pair.victim_id,
+        &vtopo.victim_segment_list,
+        &vtopo.owned_members,
+    );
+    let all_model_host_ids_set: HashSet<String> = all_model_trunk_samples
+        .iter()
+        .map(|sample| sample.host_id.clone())
+        .collect();
+    let mut initial_exhausted: HashSet<String> = HashSet::new();
+    if options.max_attachments > 0.0 {
+        for host_id in &all_model_host_ids_set {
+            if ro_env.draft.is_host_at_attachment_capacity(
+                "trunk",
+                host_id,
+                options.max_attachments,
+            ) {
+                initial_exhausted.insert(host_id.clone());
+            }
+        }
+    }
+    let host_ids: Vec<String> = all_model_host_ids_set.into_iter().collect();
+
+    let contact = &vtopo.contacts[0];
+    let mut outcome = try_merge_attach_readonly(
+        ro_env,
+        local,
+        geom,
+        options,
+        model_id,
+        grid_host_ids,
+        &excluded,
+        &initial_exhausted,
+        contact,
+        &survivor_pool,
+        leaf_merge_radius_mm,
+        "nearest",
+        Some(&initial_exhausted),
+    );
+    if !outcome.is_ok() && options.fan_radius_mm > leaf_merge_radius_mm {
+        outcome = try_merge_attach_readonly(
+            ro_env,
+            local,
+            geom,
+            options,
+            model_id,
+            grid_host_ids,
+            &excluded,
+            &initial_exhausted,
+            contact,
+            &survivor_pool,
+            options.fan_radius_mm,
+            "steepest",
+            Some(&initial_exhausted),
+        );
+    }
+    if !outcome.is_ok() && all_model_trunk_samples.len() > survivor_pool.len() {
+        let mut near_all_excl = initial_exhausted.clone();
+        near_all_excl.insert(pair.survivor_id.clone());
+        let near_all = try_merge_attach_readonly(
+            ro_env,
+            local,
+            geom,
+            options,
+            model_id,
+            grid_host_ids,
+            &excluded,
+            &initial_exhausted,
+            contact,
+            &all_model_trunk_samples,
+            leaf_merge_radius_mm,
+            "nearest",
+            Some(&near_all_excl),
+        );
+        if near_all.is_ok() {
+            outcome = near_all;
+        } else if options.fan_radius_mm > leaf_merge_radius_mm {
+            let steep_all = try_merge_attach_readonly(
+                ro_env,
+                local,
+                geom,
+                options,
+                model_id,
+                grid_host_ids,
+                &excluded,
+                &initial_exhausted,
+                contact,
+                &all_model_trunk_samples,
+                options.fan_radius_mm,
+                "steepest",
+                Some(&near_all_excl),
+            );
+            if steep_all.is_ok() {
+                outcome = steep_all;
+            }
+        }
+    }
+
+    match outcome {
+        EvaluatedFanOutcome::Refused(res) => WavePairOutcome::Refused {
+            reason: res.reason.unwrap_or_else(|| "noHost".into()),
+            host_ids,
+        },
+        EvaluatedFanOutcome::DryRunSuccess(_) => WavePairOutcome::NeedSequential { host_ids },
+        EvaluatedFanOutcome::Attach(attachment) => {
+            if vtopo.contacts.len() > 1 {
+                return WavePairOutcome::NeedSequential { host_ids };
+            }
+            // Post-pass leaf frustum collision check (matches `run_pair_merge_pass`).
+            if let EvaluatedAttachment::Leaf {
+                ref leaf,
+                ref added_knot,
+                ..
+            } = attachment
+            {
+                let knot_pos = added_knot.as_ref().map(|k| k.pos).or_else(|| {
+                    if leaf.parent_knot_id.is_empty() {
+                        None
+                    } else {
+                        ro_env.draft.knots.get(&leaf.parent_knot_id).map(|k| k.pos)
+                    }
+                });
+                if let Some(kp) = knot_pos {
+                    let key = fan::LeafFrustumKey::new(kp, &leaf.contact_cone);
+                    let collides = if let Some(&v) =
+                        ro_env.ro_collision_cache.leaf_frustum_entries.get(&key)
+                    {
+                        local.collision_cache.hits += 1;
+                        v
+                    } else if let Some(v) = local.collision_cache.get_leaf_frustum(&key) {
+                        v
+                    } else {
+                        let c = geometry::contact_cone_collides(geom, kp, &leaf.contact_cone);
+                        local.collision_cache.insert_leaf_frustum(key, c);
+                        c
+                    };
+                    if collides {
+                        return WavePairOutcome::Refused {
+                            reason: "blocked".into(),
+                            host_ids,
+                        };
+                    }
+                }
+            }
+            WavePairOutcome::ReadySingle {
+                attachment,
+                victim_root_id: vtopo.victim_root_id,
+                victim_knots: vtopo.victim_knots,
+                owned_members: vtopo.owned_members,
+                host_ids,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_and_dissolve_victim(
+    session: &mut Session,
+    options: &RootMergeOptionsDto,
+    victim_id: &str,
+    victim_root_id: Option<&str>,
+    victim_knots: &[String],
+    owned_members: &[(String, &'static str)],
+    deferred: &[DeferredCreatedOp],
+    created: &[CreatedMember],
+    ops: &mut Vec<DeltaOpDto>,
+    pre_existing_knot_ids: &mut HashSet<String>,
+    consumed: &mut HashSet<String>,
+    merged_trunk_ids: &mut Vec<String>,
+) {
+    for item in deferred {
+        if let Some(knot_id) = item.added_knot_id.as_deref() {
+            if let Some(knot) = session.draft.knots.get(knot_id) {
+                let op = DeltaOpDto {
+                    kind: "addPrimitive".to_string(),
+                    collection_key: Some("knots".to_string()),
+                    id: knot.id.clone(),
+                    type_id: None,
+                    entity: Some(serde_json::to_value(knot).expect("knot serializes")),
+                    settings_override: None,
+                };
+                session.record_native_delta(ops, op);
+            }
+        }
+        let (collection_key, entity_json) = match item.kind {
+            "leaf" => (
+                "leaves",
+                session
+                    .draft
+                    .leaves
+                    .get(&item.entity_id)
+                    .map(|e| serde_json::to_value(e).expect("leaf serializes")),
+            ),
+            "branch" => (
+                "branches",
+                session
+                    .draft
+                    .branches
+                    .get(&item.entity_id)
+                    .map(|e| serde_json::to_value(e).expect("branch serializes")),
+            ),
+            _ => ("", None),
+        };
+        if let Some(entity_json) = entity_json {
+            let op = DeltaOpDto {
+                kind: "addEntity".to_string(),
+                collection_key: Some(collection_key.to_string()),
+                id: item.entity_id.clone(),
+                type_id: Some(item.kind.to_string()),
+                entity: Some(entity_json),
+                settings_override: item.settings_override.clone(),
+            };
+            session.record_native_delta(ops, op);
+        }
+    }
+
+    for (member_id, member_type) in owned_members {
+        remove_entity_by_kind(session, ops, member_type, member_id);
+    }
+    for knot_id in victim_knots {
+        let _ = session.draft.remove_knot_raw(knot_id);
+        session.record_native_delta(ops, DeltaOpDto::remove_primitive("knots", knot_id));
+    }
+    remove_entity_by_kind(session, ops, "trunk", victim_id);
+    if let Some(root_id) = victim_root_id.filter(|rid| !rid.is_empty()) {
+        let root_still_used = session
+            .draft
+            .trunks
+            .values()
+            .any(|trunk| trunk.root_id.as_deref() == Some(root_id))
+            || session
+                .draft
+                .kickstands
+                .values()
+                .any(|kickstand| kickstand.root_id.as_deref() == Some(root_id));
+        if !root_still_used {
+            let _ = session.draft.remove_root_raw(root_id);
+            session.record_native_delta(ops, DeltaOpDto::remove_primitive("roots", root_id));
+        }
+    }
+
+    if options.use_tip_index {
+        let fallback_tip_dia = options.auto_settings_band.tip_contact_diameter_mm;
+        session.tip_index.remove_by_entity_id(victim_id);
+        for (member_id, _) in owned_members {
+            session.tip_index.remove_by_entity_id(member_id);
+        }
+        for item in created {
+            if let Some(entity_value) = session
+                .draft
+                .entity_json_for_tip_index(&item.kind, &item.entity_id)
+            {
+                session
+                    .tip_index
+                    .register_entity_json(&item.kind, &entity_value, fallback_tip_dia);
+            }
+        }
+    }
+
+    for knot_id in victim_knots {
+        pre_existing_knot_ids.remove(knot_id);
+    }
+    for item in created {
+        if let Some(knot_id) = item.knot_id.as_deref().filter(|kid| !kid.is_empty()) {
+            pre_existing_knot_ids.insert(knot_id.to_string());
+        }
+    }
+    consumed.insert(victim_id.to_string());
+    merged_trunk_ids.push(victim_id.to_string());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_pair_sequential(
+    session: &mut Session,
+    geom: &PreparedGeometry,
+    options: &RootMergeOptionsDto,
+    model_id: &str,
+    grid_host_ids: &HashSet<String>,
+    pair: &Pair,
+    leaf_merge_radius_mm: f64,
+    ops: &mut Vec<DeltaOpDto>,
+    pre_existing_knot_ids: &mut HashSet<String>,
+    consumed: &mut HashSet<String>,
+    merged_trunk_ids: &mut Vec<String>,
+    refusals: &mut BTreeMap<String, u32>,
+    collision_cache: &mut fan::FanCollisionCache,
+    pool_ns: &mut u128,
+    pass_ns: &mut u128,
+    dissolve_ns: &mut u128,
+) -> Vec<String> {
+    if session.draft.trunks.get(&pair.survivor_id).is_none() {
+        return Vec::new();
+    }
+    let Some(vtopo) = collect_victim_topology(&session.draft, &pair.victim_id, model_id) else {
+        return Vec::new();
+    };
+    if vtopo.has_hosted_dependency {
+        *refusals.entry("hostedDependency".into()).or_insert(0) += 1;
+        return Vec::new();
+    }
+    if vtopo.contacts.is_empty() {
+        *refusals.entry("noTips".into()).or_insert(0) += 1;
+        return Vec::new();
+    }
+
+    let anchor_tip = vtopo.contacts[0].tip;
+    let mut max_contact_spread_mm = 0.0_f64;
+    for contact in vtopo.contacts.iter().skip(1) {
+        let c_dist = (contact.tip.x - anchor_tip.x).hypot(contact.tip.y - anchor_tip.y);
+        if c_dist > max_contact_spread_mm {
+            max_contact_spread_mm = c_dist;
+        }
+    }
+    let merge_query_radius_mm =
+        options.fan_radius_mm.max(MAX_LEAF_SPAN_BEFORE_BRANCH_MM) + max_contact_spread_mm + 0.5;
+    let pool_start = std::time::Instant::now();
+    let all_model_trunk_samples: Vec<FanShaftPointDto> = session
+        .draft
+        .collect_host_fan_shaft_points_near(model_id, anchor_tip, merge_query_radius_mm)
+        .into_iter()
+        .filter(|sample| {
+            sample.host_type_id == "trunk"
+                && sample.host_id != pair.victim_id
+                && !consumed.contains(&sample.host_id)
+        })
+        .collect();
+    let survivor_pool: Vec<FanShaftPointDto> = all_model_trunk_samples
+        .iter()
+        .filter(|sample| sample.host_id == pair.survivor_id)
+        .cloned()
+        .collect();
+    *pool_ns += pool_start.elapsed().as_nanos();
+
+    let excluded = build_victim_excluded(
+        &session.draft,
+        &pair.victim_id,
+        &vtopo.victim_segment_list,
+        &vtopo.owned_members,
+    );
+    let all_model_host_ids: HashSet<String> = all_model_trunk_samples
+        .iter()
+        .map(|sample| sample.host_id.clone())
+        .collect();
+    let mut initial_exhausted: HashSet<String> = HashSet::new();
+    if options.max_attachments > 0.0 {
+        for host_id in &all_model_host_ids {
+            if session.draft.is_host_at_attachment_capacity(
+                "trunk",
+                host_id,
+                options.max_attachments,
+            ) {
+                initial_exhausted.insert(host_id.clone());
+            }
+        }
+    }
+
+    let mut env = PairMergeEnv {
+        model_id: model_id.to_string(),
+        grid_host_ids: grid_host_ids.clone(),
+        excluded,
+        initial_exhausted,
+        all_model_host_ids,
+        failed_steep_pairs: HashSet::new(),
+    };
+
+    let pass_start = std::time::Instant::now();
+    let mut pass_outcome = run_pair_merge_pass(
+        session,
+        geom,
+        options,
+        &mut env,
+        &survivor_pool,
+        &all_model_trunk_samples,
+        &vtopo.contacts,
+        &pair.survivor_id,
+        leaf_merge_radius_mm,
+        true,
+        collision_cache,
+    );
+    if pass_outcome.refused.is_some() && vtopo.contacts.len() > 1 && pass_outcome.used_nearest {
+        rollback_created(session, &pass_outcome.created, pre_existing_knot_ids);
+        pass_outcome = run_pair_merge_pass(
+            session,
+            geom,
+            options,
+            &mut env,
+            &survivor_pool,
+            &all_model_trunk_samples,
+            &vtopo.contacts,
+            &pair.survivor_id,
+            leaf_merge_radius_mm,
+            false,
+            collision_cache,
+        );
+    }
+
+    if let Some(refused) = pass_outcome.refused.clone() {
+        rollback_created(session, &pass_outcome.created, pre_existing_knot_ids);
+        *pass_ns += pass_start.elapsed().as_nanos();
+        *refusals.entry(refused).or_insert(0) += 1;
+        return Vec::new();
+    }
+    *pass_ns += pass_start.elapsed().as_nanos();
+
+    let dissolve_start = std::time::Instant::now();
+    let mut committed_hosts: Vec<String> = env.all_model_host_ids.into_iter().collect();
+    committed_hosts.push(pair.victim_id.clone());
+    committed_hosts.push(pair.survivor_id.clone());
+    materialize_and_dissolve_victim(
+        session,
+        options,
+        &pair.victim_id,
+        vtopo.victim_root_id.as_deref(),
+        &vtopo.victim_knots,
+        &vtopo.owned_members,
+        &pass_outcome.deferred,
+        &pass_outcome.created,
+        ops,
+        pre_existing_knot_ids,
+        consumed,
+        merged_trunk_ids,
+    );
+    *dissolve_ns += dissolve_start.elapsed().as_nanos();
+    committed_hosts
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +1796,7 @@ fn try_merge_attach(
     reach_mm: f64,
     order: &str,
     excluded_candidates: Option<&HashSet<String>>,
-    ops: &mut Vec<DeltaOpDto>,
+    deferred: &mut Vec<DeferredCreatedOp>,
     collision_cache: &mut fan::FanCollisionCache,
 ) -> FanPlaceResultDto {
     if !has_eligible_host(pool, excluded_candidates) {
@@ -1072,6 +1825,7 @@ fn try_merge_attach(
             min_knot_z: None,
             reject_non_leaf: false,
             max_accepted_span_mm: None,
+            validate_leaf_frustum: false,
         }
     } else {
         FanTipOptions {
@@ -1080,40 +1834,42 @@ fn try_merge_attach(
         }
     };
 
+    let normal_mode = options
+        .normal_synthesis_mode
+        .as_deref()
+        .unwrap_or(&session.settings.normal_synthesis_mode)
+        .to_string();
     let call = FanLeafCall {
         target: contact.tip,
-        model_id: env.model_id.clone(),
-        shaft_points: pool.to_vec(),
-        grid_host_ids: env.grid_host_ids.clone(),
-        knot_id_prefix: "rm".to_string(),
+        model_id: &env.model_id,
+        shaft_points: pool,
+        grid_host_ids: &env.grid_host_ids,
+        knot_id_prefix: "rm",
         fan_radius_mm: reach_mm,
         grid_host_fan_radius_mm: reach_mm,
         max_angle_deg: options.max_angle_deg,
         max_attachments: options.max_attachments,
-        origin: contact.origin.clone(),
-        host_order: order.to_string(),
+        origin: contact.origin.as_deref(),
+        host_order: order,
         rescue_span_override_mm: if order == "nearest" {
             RescueSpanOverride::Finite(reach_mm)
         } else {
             RescueSpanOverride::Absent
         },
-        exclude_host_ids: env.excluded.clone(),
+        exclude_host_ids: &env.excluded,
         exclude_member_id: None,
-        auto_settings_band: options.auto_settings_band.clone(),
+        auto_settings_band: &options.auto_settings_band,
         tip_diameter_mm: contact.tip_diameter_mm,
         leaf_cap_orbit: options.leaf_cap_orbit,
         leaf_rim_slack_deg: options.leaf_rim_slack_deg,
         edge_safeguards: options.edge_safeguards,
-        normal_synthesis_mode: options
-            .normal_synthesis_mode
-            .clone()
-            .unwrap_or_else(|| session.settings.normal_synthesis_mode.clone()),
+        normal_synthesis_mode: &normal_mode,
         member_host_shaft_ratio: options
             .member_host_shaft_ratio
             .unwrap_or(session.settings.member_host_shaft_ratio),
         tip_options,
     };
-    fan::fan_leaf_to_host_native_cached(session, &call, geom, ops, collision_cache)
+    fan::fan_leaf_to_host_native_deferred(session, &call, geom, deferred, collision_cache)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1128,11 +1884,11 @@ fn run_pair_merge_pass(
     survivor_id: &str,
     leaf_merge_radius_mm: f64,
     allow_nearest_leaf_tier: bool,
-    ops: &mut Vec<DeltaOpDto>,
     collision_cache: &mut fan::FanCollisionCache,
 ) -> PassOutcome {
     let mut refused: Option<String> = None;
     let mut created: Vec<CreatedMember> = Vec::new();
+    let mut deferred: Vec<DeferredCreatedOp> = Vec::new();
     let mut used_nearest = false;
     let mut pass_exhausted: HashSet<String> = env.initial_exhausted.clone();
 
@@ -1151,7 +1907,7 @@ fn run_pair_merge_pass(
                 leaf_merge_radius_mm,
                 "nearest",
                 Some(&pass_exhausted),
-                ops,
+                &mut deferred,
                 collision_cache,
             );
             let mut res = near_primary;
@@ -1170,7 +1926,7 @@ fn run_pair_merge_pass(
                     options.fan_radius_mm,
                     "steepest",
                     Some(&steep_surv_excl),
-                    ops,
+                    &mut deferred,
                     collision_cache,
                 );
                 if !res.ok {
@@ -1198,7 +1954,7 @@ fn run_pair_merge_pass(
                     leaf_merge_radius_mm,
                     "nearest",
                     Some(&near_all_excl),
-                    ops,
+                    &mut deferred,
                     collision_cache,
                 );
                 if near_all.ok {
@@ -1217,7 +1973,7 @@ fn run_pair_merge_pass(
                         options.fan_radius_mm,
                         "steepest",
                         Some(&steep_all_excl),
-                        ops,
+                        &mut deferred,
                         collision_cache,
                     );
                     if steep_all.ok {
@@ -1248,7 +2004,7 @@ fn run_pair_merge_pass(
                 options.fan_radius_mm,
                 "steepest",
                 Some(&steep_surv_excl),
-                ops,
+                &mut deferred,
                 collision_cache,
             );
             if !res.ok {
@@ -1275,7 +2031,7 @@ fn run_pair_merge_pass(
                     options.fan_radius_mm,
                     "steepest",
                     Some(&steep_all_excl),
-                    ops,
+                    &mut deferred,
                     collision_cache,
                 );
                 if steep_all.ok {
@@ -1341,11 +2097,9 @@ fn run_pair_merge_pass(
 
     if refused.is_none() {
         for member in &created {
-            if let Some(branch) = session.draft.branches.get(&member.entity_id) {
-                if geometry::branch_collides_with_sdf(geom, branch) {
-                    refused = Some("blocked".into());
-                    break;
-                }
+            // Branches built in this pass were already checked against SDF
+            // by `hosted_branch_segments_blocked_by_sdf` on identical segments.
+            if session.draft.branches.contains_key(&member.entity_id) {
                 continue;
             }
             if let Some(leaf) = session.draft.leaves.get(&member.entity_id) {
@@ -1355,7 +2109,12 @@ fn run_pair_merge_pass(
                 let Some(knot) = session.draft.knots.get(&leaf.parent_knot_id) else {
                     continue;
                 };
-                if geometry::contact_cone_collides(geom, knot.pos, &leaf.contact_cone) {
+                if fan::contact_cone_collides_cached(
+                    geom,
+                    knot.pos,
+                    &leaf.contact_cone,
+                    Some(collision_cache),
+                ) {
                     refused = Some("blocked".into());
                     break;
                 }
@@ -1366,6 +2125,7 @@ fn run_pair_merge_pass(
     PassOutcome {
         refused,
         created,
+        deferred,
         used_nearest,
     }
 }
@@ -1589,6 +2349,7 @@ mod tests {
                         pos: Vec3::new(x, 0.0, tip_z - 0.5),
                         diameter: 1.0,
                     }),
+                    ..Default::default()
                 }],
                 contact_cone: Some(cone(&format!("c-{id}"), tip_x, tip_z)),
                 ..Default::default()
@@ -1754,6 +2515,7 @@ mod tests {
                     diameter: 0.8,
                     bottom_joint: None,
                     top_joint: None,
+                    ..Default::default()
                 }],
                 ..Default::default()
             });
@@ -1786,6 +2548,7 @@ mod tests {
                     start_knot_id: "kA".into(),
                     end_knot_id: "kA2".into(),
                     profile: None,
+                    ..Default::default()
                 },
             );
             draft.braces.insert(
@@ -1796,6 +2559,7 @@ mod tests {
                     start_knot_id: "kZ".into(),
                     end_knot_id: "kZ2".into(),
                     profile: None,
+                    ..Default::default()
                 },
             );
             draft.kickstands.insert(
@@ -1806,6 +2570,7 @@ mod tests {
                     host_knot_id: Some("kA".into()),
                     host_segment_id: Some("seg-A".into()),
                     root_id: Some("r-A".into()),
+                    ..Default::default()
                 },
             );
 
@@ -1934,6 +2699,7 @@ mod tests {
                             pos: Vec3::new(x, y, tip_z - 2.5),
                             diameter: 1.0,
                         }),
+                        ..Default::default()
                     }],
                     contact_cone: Some(ContactConeEntity {
                         id: None,
@@ -2001,6 +2767,7 @@ mod tests {
             last_used: 0,
             cone_cache: HashMap::new(),
             normal_cache: HashMap::new(),
+            collision_cache: fan::FanCollisionCache::new(),
         };
         let options = RootMergeOptionsDto {
             max_root_distance_mm: Some(3.0),

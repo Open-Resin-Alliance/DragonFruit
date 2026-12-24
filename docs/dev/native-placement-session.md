@@ -1,15 +1,17 @@
 # Native Placement Session
 
-The auto-support planner's expensive per-candidate loop (`fanLeafToHost`, root
-merge, and the collision/normal kernels they share) also runs inside a persistent
-Rust session on desktop. The JS planner remains the source of truth and the
-fallback: Node, browsers, and any run without native precomputed geometry execute
-the JS path unchanged.
+The auto-support planner's expensive per-candidate loops (`fanLeafToHost`, root
+merge, rehost/consolidation passes, resize validation, trunk routing, and the
+collision/normal kernels they share) also run inside a persistent Rust session
+on desktop. The JS planner remains the source of truth and the fallback: Node,
+browsers, and any run without native precomputed geometry execute the JS path
+unchanged.
 
 The session owns a native mirror of the JS owned support draft, a spatial tip
-index, and a per-session branch-cone cache. JS sends coarse batches (fan
-placement jobs, one root-merge call) and applies the returned deltas to its own
-draft instead of sending built entities back or issuing one RPC per candidate.
+index, and per-session geometry caches. JS sends coarse batches (fan placement
+jobs, whole-phase repair passes, one root-merge call, trunk route batches) and
+applies the returned deltas to its own draft instead of sending built entities
+back or issuing one RPC per candidate.
 
 ## Public surface (web worker side)
 
@@ -23,7 +25,18 @@ draft instead of sending built entities back or issuing one RPC per candidate.
 | `syncNativePlacementDraft` | Sends `draftMutationsSince` ops (or `reset_draft` when the log is unavailable) so the native mirror matches the JS draft. |
 | `destroyNativePlacementSession` | Releases the session; safe to call on a missing session. |
 | `nativeFanPlaceBatch` | Runs sequential fan placement jobs against the session draft. |
+| `nativeFanPlaceOneshotAsync` | Runs one main-thread async `fan_place_oneshot` fan batch without creating a session; used by residual slice closure. |
 | `nativeRootMerge` | Runs the root-merge phase and returns `merged`, `mergedTrunkIds`, `refusals` and the draft delta. |
+| `nativeRehostLongLeaves` | Rehosts long leaves onto closer hosts in one native pass. |
+| `nativeResolveCrossOrphans` | Resolves cross-model orphans against native hosts; returns replacements and unresolved contacts. |
+| `nativeConsolidateTrunks` | Consolidates unloaded host trunks into overhang leaves in up to three native passes. |
+| `nativeValidateAndCullOrphans` | Validates support contact/host references and returns the orphan list plus culling delta. |
+| `nativeCheckHostShaftsBlocked` | Checks a batch of thickened trunk shafts against the model in parallel. |
+| `nativeAddStressBraces` | Runs the targeted stress-brace pass, creating brace knots and braces and returning the draft delta. |
+| `nativeBuildAutoBracedSnapshot` | Runs the full auto-bracing engine (Voronoi groups, ladder/zigzag patterns, kickstand generation, reconciliation) and returns counts plus the draft delta. |
+| `buildNativeTrunk` | Builds a root, trunk segments, contact cone and route from a placement (or runs the native router first), returning the full JS-compatible trunk build result. |
+| `deduplicateCandidatesNative` | Runs candidate deduplication (influence/restack, crowd suppression, bridge checks, floor rays) and returns retained IDs plus field updates. |
+| `routeNativeTrunksBatch` | Routes a batch of V3 trunks in parallel via Rayon and returns route results for the JS cache. |
 | `applyPlacementDelta` | Applies a native delta to the JS owned draft in op order, keeping the JS `PlacedTipSpatialIndex` and `settingsCodeHex` in lockstep. |
 
 The request/response DTOs are concrete interfaces exported from the same module
@@ -36,16 +49,23 @@ non-zero status makes the client return `null` so the caller falls back to JS.
 ## Planner lifecycle
 
 `computeAutoSupportPlan` in `src/supports/autoSupport/autoPlace.ts` creates the
-session lazily on the first native-eligible op (currently root merge). Before
-calling a native op it runs `syncNativePlacementDraft`; after a successful
-result it applies the delta with `applyPlacementDelta` and mirrors the JS log
-line. Any transport failure or null response destroys the session, logs
-`native placement session failed; falling back to JS`, and runs the existing JS
-function for the remainder of the run. The session is destroyed in the wrapper's
-`finally` path so registry entries never leak on success or error.
+session lazily on the first native-eligible op. Before calling a native op it
+runs `syncNativePlacementDraft`; after a successful result it applies the delta
+with `applyPlacementDelta` and mirrors the JS log line. Any transport failure or
+null response destroys the session, logs `native placement session failed;
+falling back to JS`, and runs the existing JS function for the remainder of the
+run. The session is destroyed in the wrapper's `finally` path so registry
+entries never leak on success or error. Trunk route prefetch seeds the JS
+`nativeTrunkRouteCache` from one `route_trunks_batch` call; the cache is cleared
+in the same `finally` path.
 
-Other placement phases stay on their JS implementations until they are moved
-behind the same fan-batch/root-merge session operations.
+Residual slice closure runs on the main thread where the worker's sync RPC
+transport is unavailable. Each verification run creates a resident native
+session via async `create` and reuses it across closure passes (`reset_draft`
+then `fan_place_batch`), destroying it in the verifier's `finally`; if the
+resident path fails it falls back to the one-shot async `fan_place_oneshot` IPC
+via `nativeFanPlaceOneshotAsync`. Without a native query context or a successful
+response, closure falls back to the JS fan path.
 
 ## Protocol and native modules
 
@@ -61,6 +81,12 @@ Rust lives in `rust/dragonfruit-auto-support/src/placement_session/`:
 | `geometry.rs` | Ported mesh kernels: normal synthesis, surface/blocked contact queries, SDF shaft/cone collision, contact-cone recompute, branch-cone placement, support path crossing, buckling/lean formulas. |
 | `fan.rs` | Port of `fanLeafToHost` plus the leaf/branch builders, hosted-branch builder and continuous/nearest candidate collection. |
 | `root_merge.rs` | Port of `mergeNearbyTrunkRoots`, including lattice/manual refusals, multi-contact passes, rollback ops and refusal tallies. |
+| `phase_ops.rs` | Whole-phase rehost, cross-orphan repair and trunk-consolidation passes, including their delta emission and summaries. |
+| `resize_ops.rs` | Port of `validateAndCullOrphans` and `isHostShaftBlocked`, including parallel shaft clearance checks. |
+| `trunk_router.rs` | Port of `calculateSmartPlacementV3` and escape-joint routing, exposed as a Rayon-parallel trunk batch. |
+| `trunk_builder.rs` | Port of `buildTrunkData` / `buildTrunkDataFromPlacement`: joint-chain normalization, root/segment/socket construction, contact-cone recompute, model-entry validation, and route result assembly. |
+| `candidate_ops.rs` | Native candidate-sampling kernels, starting with the `deduplicateCandidates` spatial/restack/bridge algorithm. |
+| `auto_brace.rs` | Auto-bracing port: support samples, rung anchors, mesh clearance, Voronoi grouping, two-axis pair selection, kickstand generation, ladder/zigzag patterns, post-ladder reconciliation, and the targeted stress-brace pass. |
 
 `handle_bytes` accepts one JSON request object and always returns one JSON
 response object:
@@ -72,7 +98,19 @@ response object:
 | `sync` | `sessionId`, `fromVersion`, `toVersion`, `ops` | `version` |
 | `reset_draft` | `sessionId`, `draft`, `version` | `version` |
 | `fan_place_batch` | `sessionId`, `jobs` | `version`, `results`, `delta` |
+| `fan_place_oneshot` | `cacheKey`, `modelId`, `settings`, `gridHostIds`, `draft`, `version`, `jobs`, `stopOnFailure` | `version`, `results`, `delta` |
 | `root_merge` | `sessionId`, `options` | `version`, `merged`, `mergedTrunkIds`, `refusals`, `delta` |
+| `rehost_long_leaves` | `sessionId`, `options` | `version`, `rehostedCount`, `replacements`, `delta` |
+| `resolve_cross_orphans` | `sessionId`, `options` | `version`, `resolved`, `needStandalone`, `delta` |
+| `consolidate_trunks` | `sessionId`, `options` | `version`, `converted`, `failed`, `refusals`, `delta` |
+| `resolve_normals_batch` | `cacheKey`, `settings`, `queries` | `results` |
+| `route_trunks_batch` | `cacheKey`, `requests` | `results` |
+| `validate_and_cull_orphans` | `sessionId`, `preserveManual`, `modelId`, `dryRun` | `version`, `orphans`, `delta` |
+| `check_host_shafts_blocked` | `sessionId`, `trunkIds` | `blockedIds` |
+| `add_stress_braces` | `sessionId`, `options` (`requests`, brace diameter/span, allowed models, optional `braceMaxZ`) | `version`, `added`, `skipped`, `changed`, `reasons`, `bracedEntityIds`, `delta` |
+| `build_auto_braced_snapshot` | `sessionId`, `settings` (pattern/distance/interval/seed/span/remove), `options` (`modelId`, `grid`, `braceMaxZ`, kickstand root profile) | `version`, `generatedBraceCount`, `removedBraceCount`, `skippedSupportCount`, `changed`, `autoBraceStatus`, `delta` |
+| `build_trunk` | `cacheKey`, `request` (tip, profile, route or precomputed placement, overrides, settings code) | `status`, `result` (`root`, `trunk`, `route`, optional `error`/`warning`) |
+| `deduplicate_candidates` | `cacheKey` (optional), `candidates`, `settings` (radius/crowd policy) | `status`, `result` (`retainedIds`, `updates`) |
 
 Status codes: `0` ok, `1` missing session or version mismatch, `2` bad request
 or unknown op, `3` geometry unavailable (native precompute not installed for the
@@ -91,10 +129,11 @@ entity JSON itself omits `settingsCodeHex`.
 ## Tauri bridge
 
 `auto_support_placement_session_raw` in `src-tauri/src/auto_support_native.rs`
-accepts a raw body and forwards it synchronously to
-`placement_session::handle_bytes`, mirroring the coverage and branch-cone raw
-commands. It is registered in `src-tauri/src/main.rs` alongside
-`auto_support_contact_tip_cap_raw`.
+accepts a raw body and forwards it to `placement_session::handle_bytes`,
+mirroring the coverage and branch-cone raw commands. It is registered in
+`src-tauri/src/main.rs` alongside `auto_support_contact_tip_cap_raw`. Worker
+calls reach it through the sync RPC bridge; main-thread oneshot closure calls
+use `nativeFanPlaceOneshotAsync` over Tauri's async `invoke`.
 
 ## Parity fixtures and tests
 

@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
+use rayon::prelude::*;
 use uuid::Uuid;
 
 use super::draft::{FanSiblingEntry, NativeDraft};
@@ -64,6 +65,7 @@ pub struct FanTipOptions {
     pub min_knot_z: Option<f64>,
     pub reject_non_leaf: bool,
     pub max_accepted_span_mm: Option<f64>,
+    pub validate_leaf_frustum: bool,
 }
 
 /// Shared mesh-collision results for repeated fan attempts against the same
@@ -71,7 +73,9 @@ pub struct FanTipOptions {
 /// normal, and shaft point, plus whether the link is a branch.
 #[derive(Default)]
 pub(crate) struct FanCollisionCache {
-    entries: HashMap<FanCollisionKey, u8>,
+    pub(crate) entries: HashMap<FanCollisionKey, u8>,
+    pub(crate) branch_sdf_entries: HashMap<BranchSdfKey, bool>,
+    pub(crate) leaf_frustum_entries: HashMap<LeafFrustumKey, bool>,
     pub(crate) hits: u64,
     pub(crate) queries: u64,
 }
@@ -79,6 +83,18 @@ pub(crate) struct FanCollisionCache {
 impl FanCollisionCache {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn trim_if_large(&mut self) {
+        if self.entries.len() > 65_536 {
+            self.entries.clear();
+        }
+        if self.branch_sdf_entries.len() > 65_536 {
+            self.branch_sdf_entries.clear();
+        }
+        if self.leaf_frustum_entries.len() > 65_536 {
+            self.leaf_frustum_entries.clear();
+        }
     }
 
     fn get(&mut self, key: &FanCollisionKey) -> Option<u8> {
@@ -95,6 +111,199 @@ impl FanCollisionCache {
         self.queries += 1;
         self.entries.insert(key, state);
     }
+
+    pub(crate) fn get_branch_sdf(&mut self, key: &BranchSdfKey) -> Option<bool> {
+        match self.branch_sdf_entries.get(key) {
+            Some(&value) => {
+                self.hits += 1;
+                Some(value)
+            }
+            None => None,
+        }
+    }
+
+    pub(crate) fn insert_branch_sdf(&mut self, key: BranchSdfKey, blocked: bool) {
+        self.queries += 1;
+        self.branch_sdf_entries.insert(key, blocked);
+    }
+
+    pub(crate) fn get_leaf_frustum(&mut self, key: &LeafFrustumKey) -> Option<bool> {
+        match self.leaf_frustum_entries.get(key) {
+            Some(&value) => {
+                self.hits += 1;
+                Some(value)
+            }
+            None => None,
+        }
+    }
+
+    pub(crate) fn insert_leaf_frustum(&mut self, key: LeafFrustumKey, collides: bool) {
+        self.queries += 1;
+        self.leaf_frustum_entries.insert(key, collides);
+    }
+
+    pub(crate) fn merge_from(&mut self, other: FanCollisionCache) {
+        self.hits += other.hits;
+        self.queries += other.queries;
+        self.entries.extend(other.entries);
+        self.branch_sdf_entries.extend(other.branch_sdf_entries);
+        self.leaf_frustum_entries.extend(other.leaf_frustum_entries);
+    }
+}
+
+pub(crate) struct LayeredCollisionCache<'a> {
+    pub(crate) ro: Option<&'a FanCollisionCache>,
+    pub(crate) rw: Option<&'a mut FanCollisionCache>,
+}
+
+impl<'a> LayeredCollisionCache<'a> {
+    pub(crate) fn from_mut(rw: Option<&'a mut FanCollisionCache>) -> Self {
+        Self { ro: None, rw }
+    }
+
+    pub(crate) fn layered(ro: &'a FanCollisionCache, rw: &'a mut FanCollisionCache) -> Self {
+        Self {
+            ro: Some(ro),
+            rw: Some(rw),
+        }
+    }
+
+    fn get(&mut self, key: &FanCollisionKey) -> Option<u8> {
+        if let Some(ro) = self.ro {
+            if let Some(&v) = ro.entries.get(key) {
+                if let Some(rw) = self.rw.as_deref_mut() {
+                    rw.hits += 1;
+                }
+                return Some(v);
+            }
+        }
+        if let Some(rw) = self.rw.as_deref_mut() {
+            return rw.get(key);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: FanCollisionKey, state: u8) {
+        if let Some(rw) = self.rw.as_deref_mut() {
+            rw.insert(key, state);
+        }
+    }
+
+    fn get_branch_sdf(&mut self, key: &BranchSdfKey) -> Option<bool> {
+        if let Some(ro) = self.ro {
+            if let Some(&v) = ro.branch_sdf_entries.get(key) {
+                if let Some(rw) = self.rw.as_deref_mut() {
+                    rw.hits += 1;
+                }
+                return Some(v);
+            }
+        }
+        if let Some(rw) = self.rw.as_deref_mut() {
+            return rw.get_branch_sdf(key);
+        }
+        None
+    }
+
+    fn insert_branch_sdf(&mut self, key: BranchSdfKey, blocked: bool) {
+        if let Some(rw) = self.rw.as_deref_mut() {
+            rw.insert_branch_sdf(key, blocked);
+        }
+    }
+
+    fn get_leaf_frustum(&mut self, key: &LeafFrustumKey) -> Option<bool> {
+        if let Some(ro) = self.ro {
+            if let Some(&v) = ro.leaf_frustum_entries.get(key) {
+                if let Some(rw) = self.rw.as_deref_mut() {
+                    rw.hits += 1;
+                }
+                return Some(v);
+            }
+        }
+        if let Some(rw) = self.rw.as_deref_mut() {
+            return rw.get_leaf_frustum(key);
+        }
+        None
+    }
+
+    fn insert_leaf_frustum(&mut self, key: LeafFrustumKey, collides: bool) {
+        if let Some(rw) = self.rw.as_deref_mut() {
+            rw.insert_leaf_frustum(key, collides);
+        }
+    }
+}
+
+/// Immutable read-only snapshot of a `Session` for Rayon parallel fan workers.
+pub(crate) struct FanReadOnlyEnv<'a> {
+    pub(crate) draft: &'a NativeDraft,
+    pub(crate) tip_index: &'a super::tip_index::TipSpatialIndex,
+    pub(crate) settings: &'a SessionSettings,
+    pub(crate) ro_cone_cache: &'a HashMap<String, BranchConePlacementResult>,
+    pub(crate) ro_normal_cache: &'a HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>,
+    pub(crate) ro_collision_cache: &'a FanCollisionCache,
+}
+
+/// Thread-local cache misses accumulated during a Rayon parallel fan wave.
+#[derive(Default)]
+pub(crate) struct FanLocalCaches {
+    pub(crate) cone_cache: HashMap<String, BranchConePlacementResult>,
+    pub(crate) normal_cache: HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>,
+    pub(crate) collision_cache: FanCollisionCache,
+}
+
+impl FanLocalCaches {
+    pub(crate) fn merge_into(self, session: &mut Session, collision_cache: &mut FanCollisionCache) {
+        for (k, v) in self.cone_cache {
+            session.cone_cache.entry(k).or_insert(v);
+        }
+        for (k, v) in self.normal_cache {
+            if session.normal_cache.len() < 16_384 {
+                session.normal_cache.entry(k).or_insert(v);
+            }
+        }
+        collision_cache.merge_from(self.collision_cache);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum EvaluatedAttachment {
+    Leaf {
+        leaf: LeafEntity,
+        added_knot: Option<KnotEntity>,
+        knot_id_prefix: String,
+        superseded_leaf_id: Option<String>,
+        overrides: SizingOverridesDto,
+        result: FanPlaceResultDto,
+    },
+    Branch {
+        branch: HostEntity,
+        added_knot: Option<KnotEntity>,
+        knot_id_prefix: String,
+        superseded_leaf_id: Option<String>,
+        overrides: SizingOverridesDto,
+        result: FanPlaceResultDto,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum EvaluatedFanOutcome {
+    Attach(EvaluatedAttachment),
+    DryRunSuccess(FanPlaceResultDto),
+    Refused(FanPlaceResultDto),
+}
+
+impl EvaluatedFanOutcome {
+    pub(crate) fn is_ok(&self) -> bool {
+        matches!(self, Self::Attach(_) | Self::DryRunSuccess(_))
+    }
+
+    pub(crate) fn into_refusal(self) -> FanPlaceResultDto {
+        match self {
+            Self::Refused(r) => r,
+            Self::DryRunSuccess(r) => r,
+            Self::Attach(EvaluatedAttachment::Leaf { result, .. })
+            | Self::Attach(EvaluatedAttachment::Branch { result, .. }) => result,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,28 +314,95 @@ pub(crate) struct FanCollisionKey {
     branch: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BranchSdfKey {
+    knot_bits: [u64; 3],
+    socket_bits: [u64; 3],
+    shaft_dia_bits: u64,
+    rerouted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LeafFrustumKey {
+    knot_bits: [u64; 3],
+    pos_bits: [u64; 3],
+    normal_bits: [u64; 3],
+    surf_normal_bits: [u64; 3],
+    contact_dia_bits: u64,
+    body_dia_bits: u64,
+    length_bits: u64,
+    disk_override_bits: u64,
+}
+
+impl LeafFrustumKey {
+    pub(crate) fn new(knot_pos: Vec3, cone: &ContactConeEntity) -> Self {
+        let sn = cone.surface_normal.unwrap_or(cone.normal);
+        Self {
+            knot_bits: [knot_pos.x.to_bits(), knot_pos.y.to_bits(), knot_pos.z.to_bits()],
+            pos_bits: [cone.pos.x.to_bits(), cone.pos.y.to_bits(), cone.pos.z.to_bits()],
+            normal_bits: [
+                cone.normal.x.to_bits(),
+                cone.normal.y.to_bits(),
+                cone.normal.z.to_bits(),
+            ],
+            surf_normal_bits: [sn.x.to_bits(), sn.y.to_bits(), sn.z.to_bits()],
+            contact_dia_bits: cone.profile.contact_diameter_mm.to_bits(),
+            body_dia_bits: cone.profile.body_diameter_mm.to_bits(),
+            length_bits: cone.profile.length_mm.to_bits(),
+            disk_override_bits: cone
+                .disk_length_override
+                .map_or(u64::MAX, f64::to_bits),
+        }
+    }
+}
+
+fn contact_cone_collides_layered(
+    geom: &PreparedGeometry,
+    knot_pos: Vec3,
+    cone: &ContactConeEntity,
+    cache: &mut LayeredCollisionCache<'_>,
+) -> bool {
+    let key = LeafFrustumKey::new(knot_pos, cone);
+    if let Some(hit) = cache.get_leaf_frustum(&key) {
+        return hit;
+    }
+    let collides = geometry::contact_cone_collides(geom, knot_pos, cone);
+    cache.insert_leaf_frustum(key, collides);
+    collides
+}
+
+pub(crate) fn contact_cone_collides_cached(
+    geom: &PreparedGeometry,
+    knot_pos: Vec3,
+    cone: &ContactConeEntity,
+    cache: Option<&mut FanCollisionCache>,
+) -> bool {
+    let mut layered = LayeredCollisionCache::from_mut(cache);
+    contact_cone_collides_layered(geom, knot_pos, cone, &mut layered)
+}
+
 #[derive(Clone, Debug)]
-pub struct FanLeafCall {
+pub struct FanLeafCall<'a> {
     pub target: Vec3,
-    pub model_id: String,
-    pub shaft_points: Vec<FanShaftPointDto>,
-    pub grid_host_ids: HashSet<String>,
-    pub knot_id_prefix: String,
+    pub model_id: &'a str,
+    pub shaft_points: &'a [FanShaftPointDto],
+    pub grid_host_ids: &'a HashSet<String>,
+    pub knot_id_prefix: &'a str,
     pub fan_radius_mm: f64,
     pub grid_host_fan_radius_mm: f64,
     pub max_angle_deg: f64,
     pub max_attachments: f64,
-    pub origin: Option<String>,
-    pub host_order: String,
+    pub origin: Option<&'a str>,
+    pub host_order: &'a str,
     pub rescue_span_override_mm: RescueSpanOverride,
-    pub exclude_host_ids: HashSet<String>,
-    pub exclude_member_id: Option<String>,
-    pub auto_settings_band: AutoSettingsBandDto,
+    pub exclude_host_ids: &'a HashSet<String>,
+    pub exclude_member_id: Option<&'a str>,
+    pub auto_settings_band: &'a AutoSettingsBandDto,
     pub tip_diameter_mm: Option<f64>,
     pub leaf_cap_orbit: bool,
     pub leaf_rim_slack_deg: f64,
     pub edge_safeguards: bool,
-    pub normal_synthesis_mode: String,
+    pub normal_synthesis_mode: &'a str,
     pub member_host_shaft_ratio: f64,
     pub tip_options: FanTipOptions,
 }
@@ -154,8 +430,512 @@ fn tip_options_from_dto(dto: Option<&TipOptionsDto>) -> FanTipOptions {
             min_knot_z: t.min_knot_z,
             reject_non_leaf: t.reject_non_leaf,
             max_accepted_span_mm: t.max_accepted_span_mm,
+            validate_leaf_frustum: t.validate_leaf_frustum,
         },
     }
+}
+
+fn prefetch_fan_batch_caches(
+    session: &mut Session,
+    jobs: &[FanPlaceJobDto],
+    geom: &PreparedGeometry,
+) {
+    if jobs.len() < 4 {
+        return;
+    }
+    let mut seen_normals: HashSet<super::NormalCacheKey> = HashSet::new();
+    let mut pending_normals: Vec<(super::NormalCacheKey, Vec3, String, f64, bool, f64, bool)> =
+        Vec::new();
+
+    for job in jobs {
+        let tip_opts = job.tip_options.as_ref();
+        let skip_raycast = tip_opts.map_or(false, |t| {
+            t.skip_surface_raycast
+                || (t.pre_resolved_tip
+                    && t.pre_resolved_normal
+                        .map_or(false, |n| n.z.abs() < 0.25))
+        });
+        if skip_raycast {
+            continue;
+        }
+        let mode = job
+            .normal_synthesis_mode
+            .as_deref()
+            .unwrap_or(&session.settings.normal_synthesis_mode);
+        let contact_radius_mm = job.auto_settings_band.tip_contact_diameter_mm * 0.5;
+        let pre_resolved_tip = tip_opts.map_or(false, |t| t.pre_resolved_tip);
+        let key = super::NormalCacheKey::new(
+            job.target,
+            mode,
+            contact_radius_mm,
+            job.leaf_cap_orbit,
+            job.leaf_rim_slack_deg,
+            pre_resolved_tip,
+        );
+        if !session.normal_cache.contains_key(&key) && seen_normals.insert(key.clone()) {
+            pending_normals.push((
+                key,
+                job.target,
+                mode.to_string(),
+                contact_radius_mm,
+                job.leaf_cap_orbit,
+                job.leaf_rim_slack_deg,
+                pre_resolved_tip,
+            ));
+        }
+    }
+
+    if !pending_normals.is_empty() {
+        let settings = &session.settings;
+        let resolved: Vec<(super::NormalCacheKey, geometry::ResolvedSurfaceNormal)> =
+            pending_normals
+                .into_par_iter()
+                .map(
+                    |(key, target, mode, contact_radius_mm, extract_cap, rim_slack, pre_res)| {
+                        let r = geometry::resolve_surface_normal(
+                            geom,
+                            settings,
+                            target,
+                            &mode,
+                            contact_radius_mm,
+                            extract_cap,
+                            rim_slack,
+                            pre_res,
+                        );
+                        (key, r)
+                    },
+                )
+                .collect();
+        for (key, r) in resolved {
+            if session.normal_cache.len() < 16_384 {
+                session.normal_cache.insert(key, r);
+            }
+        }
+    }
+
+    // Collect distinct trunk shaft diameters (typically 1-2 values) so branch-cone
+    // pre-warm hits both band shaft and host-ratio-floored shaft keys.
+    let mut host_diameters: Vec<f64> = Vec::new();
+    for trunk in session.draft.trunks.values() {
+        for seg in &trunk.segments {
+            let d = if seg.diameter == 0.0 { 1.0 } else { seg.diameter };
+            if !host_diameters.iter().any(|&v| (v - d).abs() < 1e-6) {
+                host_diameters.push(d);
+                if host_diameters.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        if host_diameters.len() >= 16 {
+            break;
+        }
+    }
+
+    let mut cone_specs: Vec<geometry::BranchConePrewarmSpec> = Vec::new();
+    for job in jobs {
+        let tip_opts = job.tip_options.as_ref();
+        if tip_opts.map_or(false, |t| t.reject_non_leaf) {
+            continue;
+        }
+        let max_reach = job
+            .fan_radius_mm
+            .max(job.grid_host_fan_radius_mm)
+            .max(job.fallback_shaft_pool_radius_mm.unwrap_or(0.0));
+        if max_reach <= MAX_LEAF_SPAN_BEFORE_BRANCH_MM {
+            continue;
+        }
+        let skip_raycast = tip_opts.map_or(false, |t| {
+            t.skip_surface_raycast
+                || (t.pre_resolved_tip
+                    && t.pre_resolved_normal
+                        .map_or(false, |n| n.z.abs() < 0.25))
+        });
+        let (tip_pos, tip_normal) = if skip_raycast {
+            let fallback = tip_opts
+                .and_then(|t| t.pre_resolved_normal)
+                .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+            let n_len = fallback.hypot();
+            let n_len = if n_len == 0.0 { 1.0 } else { n_len };
+            (job.target, fallback.scale(1.0 / n_len))
+        } else {
+            let mode = job
+                .normal_synthesis_mode
+                .as_deref()
+                .unwrap_or(&session.settings.normal_synthesis_mode);
+            let contact_radius_mm = job.auto_settings_band.tip_contact_diameter_mm * 0.5;
+            let pre_resolved_tip = tip_opts.map_or(false, |t| t.pre_resolved_tip);
+            let key = super::NormalCacheKey::new(
+                job.target,
+                mode,
+                contact_radius_mm,
+                job.leaf_cap_orbit,
+                job.leaf_rim_slack_deg,
+                pre_resolved_tip,
+            );
+            let Some(res) = session.normal_cache.get(&key) else {
+                continue;
+            };
+            if pre_resolved_tip && (!res.hit || (res.point.z - job.target.z).abs() > 0.35) {
+                let n = tip_opts
+                    .and_then(|t| t.pre_resolved_normal)
+                    .unwrap_or(res.normal);
+                (job.target, n)
+            } else {
+                let n = if !res.hit {
+                    tip_opts
+                        .and_then(|t| t.pre_resolved_normal)
+                        .unwrap_or(res.normal)
+                } else {
+                    res.normal
+                };
+                (res.point, n)
+            }
+        };
+        let band = &job.auto_settings_band;
+        let capped_tip = job
+            .tip_diameter_mm
+            .map(|d| MIN_CONTACT_TIP_DIAMETER_MM.max(d));
+        let tip_contact = Some(capped_tip.unwrap_or(band.tip_contact_diameter_mm));
+        let host_ratio = job
+            .member_host_shaft_ratio
+            .unwrap_or(session.settings.member_host_shaft_ratio);
+
+        cone_specs.push(geometry::BranchConePrewarmSpec {
+            tip_pos,
+            tip_normal,
+            shaft_diameter_mm: band.shaft_diameter_mm,
+            tip_contact_diameter_mm: tip_contact,
+            tip_length_mm: Some(band.tip_length_mm),
+            tip_penetration_mm: Some(band.tip_penetration_mm),
+        });
+        for &hd in &host_diameters {
+            let floored = band.shaft_diameter_mm.max(hd * host_ratio);
+            if (floored - band.shaft_diameter_mm).abs() > 1e-6 {
+                cone_specs.push(geometry::BranchConePrewarmSpec {
+                    tip_pos,
+                    tip_normal,
+                    shaft_diameter_mm: floored,
+                    tip_contact_diameter_mm: tip_contact,
+                    tip_length_mm: Some(band.tip_length_mm),
+                    tip_penetration_mm: Some(band.tip_penetration_mm),
+                });
+            }
+        }
+    }
+    if !cone_specs.is_empty() {
+        geometry::prewarm_branch_cones_par(
+            geom,
+            &session.settings,
+            &cone_specs,
+            &mut session.cone_cache,
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpatialFootprint2D {
+    pub(crate) min_x: f64,
+    pub(crate) max_x: f64,
+    pub(crate) min_y: f64,
+    pub(crate) max_y: f64,
+}
+
+impl SpatialFootprint2D {
+    pub(crate) fn from_point(p: Vec3, radius_mm: f64) -> Self {
+        Self {
+            min_x: p.x - radius_mm,
+            max_x: p.x + radius_mm,
+            min_y: p.y - radius_mm,
+            max_y: p.y + radius_mm,
+        }
+    }
+
+    pub(crate) fn include_point(&mut self, p: Vec3, pad_mm: f64) {
+        self.min_x = self.min_x.min(p.x - pad_mm);
+        self.max_x = self.max_x.max(p.x + pad_mm);
+        self.min_y = self.min_y.min(p.y - pad_mm);
+        self.max_y = self.max_y.max(p.y + pad_mm);
+    }
+
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.min_x <= other.max_x
+            && self.max_x >= other.min_x
+            && self.min_y <= other.max_y
+            && self.max_y >= other.min_y
+    }
+}
+
+/// Partition `pending` indices (in original order) into a pairwise-disjoint
+/// `wave` and the `remaining` indices. Every item admitted to `wave` is
+/// disjoint from both earlier items in `wave` and earlier deferred items,
+/// preserving exact sequential semantics.
+pub(crate) fn pick_disjoint_wave_indices<'a, F, K>(
+    pending: &[usize],
+    footprint_of: F,
+    conflict_key_of: K,
+    max_wave: usize,
+) -> (Vec<usize>, Vec<usize>)
+where
+    F: Fn(usize) -> SpatialFootprint2D,
+    K: Fn(usize) -> Option<&'a str>,
+{
+    let mut wave: Vec<usize> = Vec::with_capacity(pending.len().min(max_wave));
+    let mut remaining: Vec<usize> = Vec::new();
+    let mut wave_boxes: Vec<SpatialFootprint2D> = Vec::with_capacity(pending.len().min(max_wave));
+    let mut blocked_boxes: Vec<SpatialFootprint2D> = Vec::new();
+    let mut seen_keys: HashSet<&'a str> = HashSet::new();
+
+    for &idx in pending {
+        let fp = footprint_of(idx);
+        let key = conflict_key_of(idx);
+        let key_conflict = key.map_or(false, |k| seen_keys.contains(k));
+        let box_conflict = wave.len() >= max_wave
+            || wave_boxes.iter().any(|b| b.overlaps(&fp))
+            || blocked_boxes.iter().any(|b| b.overlaps(&fp));
+        if !key_conflict && !box_conflict {
+            wave.push(idx);
+            wave_boxes.push(fp);
+            if let Some(k) = key {
+                seen_keys.insert(k);
+            }
+        } else {
+            remaining.push(idx);
+            blocked_boxes.push(fp);
+            if let Some(k) = key {
+                seen_keys.insert(k);
+            }
+        }
+    }
+    (wave, remaining)
+}
+
+fn evaluate_single_job_readonly(
+    env: &FanReadOnlyEnv<'_>,
+    local: &mut FanLocalCaches,
+    job: &FanPlaceJobDto,
+    geom: &PreparedGeometry,
+) -> (EvaluatedFanOutcome, Vec<String>) {
+    let grid_host_ids: HashSet<String> = job.grid_host_ids.iter().cloned().collect();
+    let exclude_host_ids: HashSet<String> = job
+        .exclude_host_ids
+        .as_ref()
+        .map(|ids| ids.iter().cloned().collect())
+        .unwrap_or_default();
+    let tip_options = tip_options_from_dto(job.tip_options.as_ref());
+    let host_order = job.host_order.as_deref().unwrap_or("steepest");
+    let normal_synthesis_mode = job
+        .normal_synthesis_mode
+        .as_deref()
+        .unwrap_or(&env.settings.normal_synthesis_mode)
+        .to_string();
+    let member_host_shaft_ratio = job
+        .member_host_shaft_ratio
+        .unwrap_or(env.settings.member_host_shaft_ratio);
+
+    let collect_pool = |radius: f64| -> Vec<FanShaftPointDto> {
+        if job.include_branches {
+            env.draft
+                .collect_trunk_and_branch_fan_shaft_points_near(&job.model_id, job.target, radius)
+        } else {
+            env.draft
+                .collect_host_fan_shaft_points_near(&job.model_id, job.target, radius)
+        }
+    };
+
+    let owned_primary_points: Option<Vec<FanShaftPointDto>> = if job.shaft_points.is_some() {
+        None
+    } else if let Some(pref_id) = job.preferred_host_id.as_deref() {
+        Some(env.draft.collect_host_fan_shaft_points_for_host(pref_id))
+    } else {
+        let radius = job
+            .shaft_pool_radius_mm
+            .unwrap_or_else(|| job.fan_radius_mm.max(job.grid_host_fan_radius_mm));
+        Some(collect_pool(radius))
+    };
+    let primary_slice: &[FanShaftPointDto] = match (&job.shaft_points, &owned_primary_points) {
+        (Some(pts), _) => pts.as_slice(),
+        (None, Some(pts)) => pts.as_slice(),
+        (None, None) => &[],
+    };
+
+    let mut seen_hosts: HashSet<String> = HashSet::new();
+    for sp in primary_slice {
+        seen_hosts.insert(sp.host_id.clone());
+    }
+
+    let mut outcome = {
+        let call = FanLeafCall {
+            target: job.target,
+            model_id: &job.model_id,
+            shaft_points: primary_slice,
+            grid_host_ids: &grid_host_ids,
+            knot_id_prefix: &job.knot_id_prefix,
+            fan_radius_mm: job.fan_radius_mm,
+            grid_host_fan_radius_mm: job.grid_host_fan_radius_mm,
+            max_angle_deg: job.max_angle_deg,
+            max_attachments: job.max_attachments,
+            origin: job.origin.as_deref(),
+            host_order,
+            rescue_span_override_mm: job.rescue_span_override_mm,
+            exclude_host_ids: &exclude_host_ids,
+            exclude_member_id: job.exclude_member_id.as_deref(),
+            auto_settings_band: &job.auto_settings_band,
+            tip_diameter_mm: job.tip_diameter_mm,
+            leaf_cap_orbit: job.leaf_cap_orbit,
+            leaf_rim_slack_deg: job.leaf_rim_slack_deg,
+            edge_safeguards: job.edge_safeguards,
+            normal_synthesis_mode: &normal_synthesis_mode,
+            member_host_shaft_ratio,
+            tip_options: tip_options.clone(),
+        };
+        evaluate_fan_leaf_readonly(env, local, &call, geom)
+    };
+
+    if !outcome.is_ok() {
+        if let Some(fallback_radius) = job.fallback_shaft_pool_radius_mm {
+            let fallback_points = collect_pool(fallback_radius);
+            for sp in &fallback_points {
+                seen_hosts.insert(sp.host_id.clone());
+            }
+            let call = FanLeafCall {
+                target: job.target,
+                model_id: &job.model_id,
+                shaft_points: &fallback_points,
+                grid_host_ids: &grid_host_ids,
+                knot_id_prefix: &job.knot_id_prefix,
+                fan_radius_mm: job.fan_radius_mm,
+                grid_host_fan_radius_mm: job.grid_host_fan_radius_mm,
+                max_angle_deg: job.max_angle_deg,
+                max_attachments: job.max_attachments,
+                origin: job.origin.as_deref(),
+                host_order,
+                rescue_span_override_mm: job.rescue_span_override_mm,
+                exclude_host_ids: &exclude_host_ids,
+                exclude_member_id: job.exclude_member_id.as_deref(),
+                auto_settings_band: &job.auto_settings_band,
+                tip_diameter_mm: job.tip_diameter_mm,
+                leaf_cap_orbit: job.leaf_cap_orbit,
+                leaf_rim_slack_deg: job.leaf_rim_slack_deg,
+                edge_safeguards: job.edge_safeguards,
+                normal_synthesis_mode: &normal_synthesis_mode,
+                member_host_shaft_ratio,
+                tip_options,
+            };
+            outcome = evaluate_fan_leaf_readonly(env, local, &call, geom);
+        }
+    }
+
+    (outcome, seen_hosts.into_iter().collect())
+}
+
+fn execute_single_job_sequential(
+    session: &mut Session,
+    job: &FanPlaceJobDto,
+    geom: &PreparedGeometry,
+    ops: &mut Vec<DeltaOpDto>,
+    collision_cache: &mut FanCollisionCache,
+) -> FanPlaceResultDto {
+    let grid_host_ids: HashSet<String> = job.grid_host_ids.iter().cloned().collect();
+    let exclude_host_ids: HashSet<String> = job
+        .exclude_host_ids
+        .as_ref()
+        .map(|ids| ids.iter().cloned().collect())
+        .unwrap_or_default();
+    let tip_options = tip_options_from_dto(job.tip_options.as_ref());
+    let host_order = job.host_order.as_deref().unwrap_or("steepest");
+    let normal_synthesis_mode = job
+        .normal_synthesis_mode
+        .as_deref()
+        .unwrap_or(&session.settings.normal_synthesis_mode)
+        .to_string();
+    let member_host_shaft_ratio = job
+        .member_host_shaft_ratio
+        .unwrap_or(session.settings.member_host_shaft_ratio);
+
+    let collect_pool = |draft: &NativeDraft, radius: f64| -> Vec<FanShaftPointDto> {
+        if job.include_branches {
+            draft.collect_trunk_and_branch_fan_shaft_points_near(&job.model_id, job.target, radius)
+        } else {
+            draft.collect_host_fan_shaft_points_near(&job.model_id, job.target, radius)
+        }
+    };
+
+    let owned_primary_points: Option<Vec<FanShaftPointDto>> = if job.shaft_points.is_some() {
+        None
+    } else if let Some(pref_id) = job.preferred_host_id.as_deref() {
+        Some(session.draft.collect_host_fan_shaft_points_for_host(pref_id))
+    } else {
+        let radius = job
+            .shaft_pool_radius_mm
+            .unwrap_or_else(|| job.fan_radius_mm.max(job.grid_host_fan_radius_mm));
+        Some(collect_pool(&session.draft, radius))
+    };
+    let primary_slice: &[FanShaftPointDto] = match (&job.shaft_points, &owned_primary_points) {
+        (Some(pts), _) => pts.as_slice(),
+        (None, Some(pts)) => pts.as_slice(),
+        (None, None) => &[],
+    };
+
+    let mut result = {
+        let call = FanLeafCall {
+            target: job.target,
+            model_id: &job.model_id,
+            shaft_points: primary_slice,
+            grid_host_ids: &grid_host_ids,
+            knot_id_prefix: &job.knot_id_prefix,
+            fan_radius_mm: job.fan_radius_mm,
+            grid_host_fan_radius_mm: job.grid_host_fan_radius_mm,
+            max_angle_deg: job.max_angle_deg,
+            max_attachments: job.max_attachments,
+            origin: job.origin.as_deref(),
+            host_order,
+            rescue_span_override_mm: job.rescue_span_override_mm,
+            exclude_host_ids: &exclude_host_ids,
+            exclude_member_id: job.exclude_member_id.as_deref(),
+            auto_settings_band: &job.auto_settings_band,
+            tip_diameter_mm: job.tip_diameter_mm,
+            leaf_cap_orbit: job.leaf_cap_orbit,
+            leaf_rim_slack_deg: job.leaf_rim_slack_deg,
+            edge_safeguards: job.edge_safeguards,
+            normal_synthesis_mode: &normal_synthesis_mode,
+            member_host_shaft_ratio,
+            tip_options: tip_options.clone(),
+        };
+        fan_leaf_to_host_native_cached(session, &call, geom, ops, collision_cache)
+    };
+
+    if !result.ok {
+        if let Some(fallback_radius) = job.fallback_shaft_pool_radius_mm {
+            let fallback_points = collect_pool(&session.draft, fallback_radius);
+            let call = FanLeafCall {
+                target: job.target,
+                model_id: &job.model_id,
+                shaft_points: &fallback_points,
+                grid_host_ids: &grid_host_ids,
+                knot_id_prefix: &job.knot_id_prefix,
+                fan_radius_mm: job.fan_radius_mm,
+                grid_host_fan_radius_mm: job.grid_host_fan_radius_mm,
+                max_angle_deg: job.max_angle_deg,
+                max_attachments: job.max_attachments,
+                origin: job.origin.as_deref(),
+                host_order,
+                rescue_span_override_mm: job.rescue_span_override_mm,
+                exclude_host_ids: &exclude_host_ids,
+                exclude_member_id: job.exclude_member_id.as_deref(),
+                auto_settings_band: &job.auto_settings_band,
+                tip_diameter_mm: job.tip_diameter_mm,
+                leaf_cap_orbit: job.leaf_cap_orbit,
+                leaf_rim_slack_deg: job.leaf_rim_slack_deg,
+                edge_safeguards: job.edge_safeguards,
+                normal_synthesis_mode: &normal_synthesis_mode,
+                member_host_shaft_ratio,
+                tip_options,
+            };
+            result = fan_leaf_to_host_native_cached(session, &call, geom, ops, collision_cache);
+        }
+    }
+
+    result
 }
 
 pub(crate) fn run_fan_place_batch(
@@ -164,65 +944,179 @@ pub(crate) fn run_fan_place_batch(
     geom: &PreparedGeometry,
     stop_on_failure: bool,
 ) -> (Vec<FanPlaceResultDto>, DraftDeltaDto) {
-    let mut results = Vec::with_capacity(jobs.len());
-    let mut ops: Vec<DeltaOpDto> = Vec::new();
+    prefetch_fan_batch_caches(session, jobs, geom);
 
-    for job in jobs {
-        let shaft_points = match &job.shaft_points {
-            Some(points) => points.clone(),
-            None => session.draft.collect_host_fan_shaft_points_near(
-                &job.model_id,
-                job.target,
-                job.shaft_pool_radius_mm
-                    .unwrap_or_else(|| job.fan_radius_mm.max(job.grid_host_fan_radius_mm)),
-            ),
-        };
-        let call = FanLeafCall {
-            target: job.target,
-            model_id: job.model_id.clone(),
-            shaft_points,
-            grid_host_ids: job.grid_host_ids.iter().cloned().collect(),
-            knot_id_prefix: job.knot_id_prefix.clone(),
-            fan_radius_mm: job.fan_radius_mm,
-            grid_host_fan_radius_mm: job.grid_host_fan_radius_mm,
-            max_angle_deg: job.max_angle_deg,
-            max_attachments: job.max_attachments,
-            origin: job.origin.clone(),
-            host_order: job
-                .host_order
-                .clone()
-                .unwrap_or_else(|| "steepest".to_string()),
-            rescue_span_override_mm: job.rescue_span_override_mm,
-            exclude_host_ids: job
-                .exclude_host_ids
-                .as_ref()
-                .map(|ids| ids.iter().cloned().collect())
-                .unwrap_or_default(),
-            exclude_member_id: job.exclude_member_id.clone(),
-            auto_settings_band: job.auto_settings_band.clone(),
-            tip_diameter_mm: job.tip_diameter_mm,
-            leaf_cap_orbit: job.leaf_cap_orbit,
-            leaf_rim_slack_deg: job.leaf_rim_slack_deg,
-            edge_safeguards: job.edge_safeguards,
-            normal_synthesis_mode: job
-                .normal_synthesis_mode
-                .clone()
-                .unwrap_or_else(|| session.settings.normal_synthesis_mode.clone()),
-            member_host_shaft_ratio: job
-                .member_host_shaft_ratio
-                .unwrap_or(session.settings.member_host_shaft_ratio),
-            tip_options: tip_options_from_dto(job.tip_options.as_ref()),
-        };
-        let result = fan_leaf_to_host_native(session, &call, geom, &mut ops);
-        let failed = !result.ok;
-        results.push(result);
-        if stop_on_failure && failed {
+    let mut collision_cache = std::mem::take(&mut session.collision_cache);
+    collision_cache.trim_if_large();
+
+    let mut ops: Vec<DeltaOpDto> = Vec::new();
+    let mut satisfied_groups: HashSet<&str> = HashSet::new();
+
+    if stop_on_failure || jobs.len() < 4 {
+        let mut results = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            if let Some(group_key) = job.group_key.as_deref() {
+                if satisfied_groups.contains(group_key) {
+                    results.push(refusal("groupSatisfied"));
+                    continue;
+                }
+            }
+            let result =
+                execute_single_job_sequential(session, job, geom, &mut ops, &mut collision_cache);
+            let failed = !result.ok;
+            if !failed {
+                if let Some(group_key) = job.group_key.as_deref() {
+                    satisfied_groups.insert(group_key);
+                }
+            }
+            results.push(result);
+            if stop_on_failure && failed {
+                break;
+            }
+        }
+        session.collision_cache = collision_cache;
+        return (
+            results,
+            DraftDeltaDto {
+                version: session.version,
+                ops,
+            },
+        );
+    }
+
+    // Spatial-wave Rayon execution for batch fan placement (`stop_on_failure == false`).
+    let mut results: Vec<Option<FanPlaceResultDto>> = vec![None; jobs.len()];
+    let mut pending: Vec<usize> = (0..jobs.len()).collect();
+
+    while !pending.is_empty() {
+        // Resolve already-satisfied group keys upfront before wave selection.
+        let mut live_pending: Vec<usize> = Vec::with_capacity(pending.len());
+        for idx in pending {
+            if let Some(gk) = jobs[idx].group_key.as_deref() {
+                if satisfied_groups.contains(gk) {
+                    results[idx] = Some(refusal("groupSatisfied"));
+                    continue;
+                }
+            }
+            live_pending.push(idx);
+        }
+        if live_pending.is_empty() {
             break;
+        }
+
+        let (wave, remaining) = pick_disjoint_wave_indices(
+            &live_pending,
+            |idx| {
+                let job = &jobs[idx];
+                let reach = job
+                    .fan_radius_mm
+                    .max(job.grid_host_fan_radius_mm)
+                    .max(job.shaft_pool_radius_mm.unwrap_or(0.0))
+                    .max(job.fallback_shaft_pool_radius_mm.unwrap_or(0.0));
+                SpatialFootprint2D::from_point(job.target, reach + 3.0)
+            },
+            |idx| jobs[idx].group_key.as_deref(),
+            128,
+        );
+        pending = remaining;
+
+        if wave.len() < 2 {
+            for idx in wave {
+                let job = &jobs[idx];
+                if let Some(gk) = job.group_key.as_deref() {
+                    if satisfied_groups.contains(gk) {
+                        results[idx] = Some(refusal("groupSatisfied"));
+                        continue;
+                    }
+                }
+                let res = execute_single_job_sequential(
+                    session,
+                    job,
+                    geom,
+                    &mut ops,
+                    &mut collision_cache,
+                );
+                if res.ok {
+                    if let Some(gk) = job.group_key.as_deref() {
+                        satisfied_groups.insert(gk);
+                    }
+                }
+                results[idx] = Some(res);
+            }
+            continue;
+        }
+
+        session.draft.warm_read_caches();
+        let evaluated: Vec<(usize, EvaluatedFanOutcome, Vec<String>, FanLocalCaches)> = {
+            let ro_env = FanReadOnlyEnv {
+                draft: &session.draft,
+                tip_index: &session.tip_index,
+                settings: &session.settings,
+                ro_cone_cache: &session.cone_cache,
+                ro_normal_cache: &session.normal_cache,
+                ro_collision_cache: &collision_cache,
+            };
+            wave.into_par_iter()
+                .map(|idx| {
+                    let mut local = FanLocalCaches::default();
+                    let (outcome, seen_hosts) =
+                        evaluate_single_job_readonly(&ro_env, &mut local, &jobs[idx], geom);
+                    (idx, outcome, seen_hosts, local)
+                })
+                .collect()
+        };
+
+        let mut touched_hosts: HashSet<String> = HashSet::new();
+        for (idx, outcome, seen_hosts, local) in evaluated {
+            local.merge_into(session, &mut collision_cache);
+            let job = &jobs[idx];
+            if let Some(gk) = job.group_key.as_deref() {
+                if satisfied_groups.contains(gk) {
+                    results[idx] = Some(refusal("groupSatisfied"));
+                    continue;
+                }
+            }
+            let host_conflict = seen_hosts.iter().any(|h| touched_hosts.contains(h));
+            let res = if host_conflict {
+                execute_single_job_sequential(session, job, geom, &mut ops, &mut collision_cache)
+            } else {
+                match outcome {
+                    EvaluatedFanOutcome::Attach(att) => {
+                        let tip_opts = tip_options_from_dto(job.tip_options.as_ref());
+                        let mut sink = DeltaSink::Direct(&mut ops);
+                        commit_evaluated_fan(
+                            session,
+                            tip_opts.tip_index,
+                            tip_opts.defer_tip_index_update,
+                            job.auto_settings_band.tip_contact_diameter_mm,
+                            att,
+                            &mut sink,
+                        )
+                    }
+                    EvaluatedFanOutcome::DryRunSuccess(r) | EvaluatedFanOutcome::Refused(r) => r,
+                }
+            };
+            if res.ok {
+                if let Some(hid) = res.host_id.as_ref() {
+                    touched_hosts.insert(hid.clone());
+                }
+                if let Some(gk) = job.group_key.as_deref() {
+                    satisfied_groups.insert(gk);
+                }
+            }
+            results[idx] = Some(res);
         }
     }
 
+    session.collision_cache = collision_cache;
+
+    let final_results: Vec<FanPlaceResultDto> = results
+        .into_iter()
+        .map(|opt| opt.unwrap_or_else(|| refusal("noHost")))
+        .collect();
+
     (
-        results,
+        final_results,
         DraftDeltaDto {
             version: session.version,
             ops,
@@ -319,9 +1213,10 @@ struct ResolvedNormalData {
 }
 
 struct FanNormalResolver<'a> {
-    call: &'a FanLeafCall,
+    call: &'a FanLeafCall<'a>,
     geom: &'a PreparedGeometry,
     settings: &'a SessionSettings,
+    ro_normal_cache: Option<&'a HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>>,
     normal_cache: &'a mut HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>,
     target: Vec3,
     skip_raycast: bool,
@@ -330,9 +1225,10 @@ struct FanNormalResolver<'a> {
 
 impl<'a> FanNormalResolver<'a> {
     fn new(
-        call: &'a FanLeafCall,
+        call: &'a FanLeafCall<'a>,
         geom: &'a PreparedGeometry,
         settings: &'a SessionSettings,
+        ro_normal_cache: Option<&'a HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>>,
         normal_cache: &'a mut HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>,
     ) -> Self {
         let skip_raycast = call.tip_options.skip_surface_raycast
@@ -345,6 +1241,7 @@ impl<'a> FanNormalResolver<'a> {
             call,
             geom,
             settings,
+            ro_normal_cache,
             normal_cache,
             target: call.target,
             skip_raycast,
@@ -386,7 +1283,11 @@ impl<'a> FanNormalResolver<'a> {
             self.call.leaf_rim_slack_deg,
             self.call.tip_options.pre_resolved_tip,
         );
-        let resolved = if let Some(hit) = self.normal_cache.get(&cache_key) {
+        let resolved = if let Some(hit) = self
+            .ro_normal_cache
+            .and_then(|ro| ro.get(&cache_key))
+            .or_else(|| self.normal_cache.get(&cache_key))
+        {
             hit.clone()
         } else {
             let r = geometry::resolve_surface_normal(
@@ -1096,16 +1997,16 @@ fn make_snapped_sp(
     sp
 }
 
-struct ContinuousGroup {
-    host_type_id: String,
-    host_id: String,
-    segment_id: String,
+struct ContinuousGroup<'a> {
+    host_type_id: &'a str,
+    host_id: &'a str,
+    segment_id: &'a str,
     segment_index: usize,
     min_t: f64,
     max_t: f64,
     sample_count: usize,
-    single_sample: FanShaftPointDto,
-    samples: Vec<FanShaftPointDto>,
+    single_sample: &'a FanShaftPointDto,
+    sample_indices: Vec<usize>,
     diameter: f64,
     span: Option<(Vec3, Vec3)>,
 }
@@ -1125,40 +2026,37 @@ fn collect_continuous_and_knotted_candidates(
     max_unbraced_span_mm: f64,
     rescue_span_override_mm: RescueSpanOverride,
     explicit_unlimited_rescue: bool,
-    excluded_candidate_host_ids: &HashSet<String>,
+    excluded_host_ids: &HashSet<String>,
+    extra_excluded_host_ids: Option<&HashSet<String>>,
     exclude_member_id: Option<&str>,
 ) -> CandidateCollection {
-    // buildContinuousSegmentGroups
-    let mut groups: Vec<ContinuousGroup> = Vec::new();
-    let mut group_by_key: HashMap<String, usize> = HashMap::new();
-    let mut discrete_only: Vec<FanShaftPointDto> = Vec::new();
+    // buildContinuousSegmentGroups (zero-clone host/segment/sample references)
+    let mut groups: Vec<ContinuousGroup<'_>> = Vec::new();
+    let mut group_by_key: HashMap<(&str, &str, &str), usize> = HashMap::new();
+    let mut discrete_only: Vec<&FanShaftPointDto> = Vec::new();
 
-    let mut cached_host_id: Option<String> = None;
-    let mut cached_host_type_id: Option<String> = None;
+    let mut cached_host_id: Option<&str> = None;
+    let mut cached_host_type_id: Option<&str> = None;
     let mut cached_host_valid = false;
-    let mut cached_segments: Vec<SegmentEntity> = Vec::new();
-    let mut cached_segment_id: Option<String> = None;
+    let mut cached_segments: &[SegmentEntity] = &[];
+    let mut cached_segment_id: Option<&str> = None;
     let mut cached_segment_index: Option<usize> = None;
 
-    for sp in shaft_points {
-        if cached_host_id.as_deref() != Some(sp.host_id.as_str())
-            || cached_host_type_id.as_deref() != Some(sp.host_type_id.as_str())
+    for (sp_idx, sp) in shaft_points.iter().enumerate() {
+        if cached_host_id != Some(sp.host_id.as_str())
+            || cached_host_type_id != Some(sp.host_type_id.as_str())
         {
-            cached_host_id = Some(sp.host_id.clone());
-            cached_host_type_id = Some(sp.host_type_id.clone());
-            let excluded = excluded_candidate_host_ids.contains(&sp.host_id);
+            cached_host_id = Some(sp.host_id.as_str());
+            cached_host_type_id = Some(sp.host_type_id.as_str());
+            let excluded = excluded_host_ids.contains(&sp.host_id)
+                || extra_excluded_host_ids.map_or(false, |s| s.contains(&sp.host_id));
             let entity = if excluded {
                 None
             } else {
-                draft.host_entity(&sp.host_type_id, &sp.host_id).cloned()
+                draft.host_entity(&sp.host_type_id, &sp.host_id)
             };
-            cached_host_valid = entity
-                .as_ref()
-                .map_or(false, |e| e.model_id.as_deref() == Some(model_id));
-            cached_segments = entity
-                .as_ref()
-                .map(|e| e.segments.clone())
-                .unwrap_or_default();
+            cached_host_valid = entity.map_or(false, |e| e.model_id.as_deref() == Some(model_id));
+            cached_segments = entity.map_or(&[], |e| e.segments.as_slice());
             cached_segment_id = None;
             cached_segment_index = None;
         }
@@ -1166,17 +2064,17 @@ fn collect_continuous_and_knotted_candidates(
             continue;
         }
         let Some(seg_id) = sp.segment_id.as_deref() else {
-            discrete_only.push(sp.clone());
+            discrete_only.push(sp);
             continue;
         };
-        if cached_segment_id.as_deref() != Some(seg_id) {
-            cached_segment_id = Some(seg_id.to_string());
+        if cached_segment_id != Some(seg_id) {
+            cached_segment_id = Some(seg_id);
             cached_segment_index = cached_segments.iter().position(|s| s.id == seg_id);
         }
         let Some(seg_index) = cached_segment_index else {
             continue;
         };
-        let key = format!("{}:{}:{}", sp.host_type_id, sp.host_id, seg_id);
+        let key = (sp.host_type_id.as_str(), sp.host_id.as_str(), seg_id);
         let gi = match group_by_key.get(&key) {
             Some(&i) => i,
             None => {
@@ -1186,15 +2084,15 @@ fn collect_continuous_and_knotted_candidates(
                     None => (0.0, 1.0),
                 };
                 groups.push(ContinuousGroup {
-                    host_type_id: sp.host_type_id.clone(),
-                    host_id: sp.host_id.clone(),
-                    segment_id: seg_id.to_string(),
+                    host_type_id: sp.host_type_id.as_str(),
+                    host_id: sp.host_id.as_str(),
+                    segment_id: seg_id,
                     segment_index: seg_index,
                     min_t,
                     max_t,
                     sample_count: 0,
-                    single_sample: sp.clone(),
-                    samples: Vec::new(),
+                    single_sample: sp,
+                    sample_indices: Vec::new(),
                     diameter: sp.diameter,
                     span: None,
                 });
@@ -1204,7 +2102,7 @@ fn collect_continuous_and_knotted_candidates(
         };
         let group = &mut groups[gi];
         group.sample_count += 1;
-        group.samples.push(sp.clone());
+        group.sample_indices.push(sp_idx);
         if let Some(t) = sp.t {
             if t < group.min_t {
                 group.min_t = t;
@@ -1221,19 +2119,19 @@ fn collect_continuous_and_knotted_candidates(
             continue;
         }
         let span = draft
-            .host_entity(&group.host_type_id, &group.host_id)
+            .host_entity(group.host_type_id, group.host_id)
             .and_then(|host| {
                 host.segments
-                    .iter()
-                    .find(|s| s.id == group.segment_id)
+                    .get(group.segment_index)
+                    .filter(|s| s.id == group.segment_id)
+                    .or_else(|| host.segments.iter().find(|s| s.id == group.segment_id))
                     .and_then(|seg| draft.host_segment_span(host, seg))
             });
         group.span = span;
     }
-    for (gi, group) in groups.iter().enumerate() {
+    for group in &groups {
         if group.sample_count == 1 {
-            discrete_only.push(group.single_sample.clone());
-            let _ = gi;
+            discrete_only.push(group.single_sample);
         }
     }
 
@@ -1289,15 +2187,22 @@ fn collect_continuous_and_knotted_candidates(
         let gcount = query_group_indices
             .as_ref()
             .map_or(groups.len(), |v| v.len());
+        let max_any_limit = fan_radius_mm.max(grid_host_fan_radius_mm) + 1e-6;
         for iter in 0..gcount {
             let gi = query_group_indices.as_ref().map_or(iter, |v| v[iter]);
             let group = &groups[gi];
-            if group.sample_count == 1 || group.span.is_none() {
+            if group.sample_count == 1 {
                 continue;
             }
-            needed_shafts.insert(group.segment_id.as_str());
+            let Some((span_start, span_end)) = group.span else {
+                continue;
+            };
+            if min_plan_distance_to_segment(target, span_start, span_end) > max_any_limit {
+                continue;
+            }
+            needed_shafts.insert(group.segment_id);
             if group.segment_index == 0 {
-                needed_shafts.insert(group.host_id.as_str());
+                needed_shafts.insert(group.host_id);
             }
         }
         let mut kbs: HashMap<String, Vec<KnotEntity>> = HashMap::new();
@@ -1369,7 +2274,7 @@ fn collect_continuous_and_knotted_candidates(
         let Some((span_start, span_end)) = group.span else {
             continue;
         };
-        let is_grid = grid_host_ids.contains(&group.host_id);
+        let is_grid = grid_host_ids.contains(group.host_id);
         let limit = if is_grid {
             grid_host_fan_radius_mm
         } else {
@@ -1393,9 +2298,9 @@ fn collect_continuous_and_knotted_candidates(
             continue;
         }
 
-        let seg_knots = knots_by_shaft.get(&group.segment_id);
+        let seg_knots = knots_by_shaft.get(group.segment_id);
         let host_knots = if group.segment_index == 0 {
-            knots_by_shaft.get(&group.host_id)
+            knots_by_shaft.get(group.host_id)
         } else {
             None
         };
@@ -1450,7 +2355,7 @@ fn collect_continuous_and_knotted_candidates(
                     let k_t = snapped.knot_t.unwrap_or(t);
                     candidates.push(Cand {
                         sp: make_snapped_sp(
-                            &group.single_sample,
+                            group.single_sample,
                             k_t,
                             snapped.pos,
                             group.diameter,
@@ -1459,24 +2364,26 @@ fn collect_continuous_and_knotted_candidates(
                         angle_deg: snapped.angle_deg,
                         reuse_knot_id: Some(snapped.knot_id),
                     });
-                    for s in &group.samples {
+                    for &s_idx in &group.sample_indices {
+                        let s = &shaft_points[s_idx];
                         if let Some(st) = s.t {
                             if st < k_t - 0.03 {
-                                discrete_only.push(s.clone());
+                                discrete_only.push(s);
                             }
                         }
                     }
                 } else {
                     candidates.push(Cand {
-                        sp: make_snapped_sp(&group.single_sample, t, pos, group.diameter),
+                        sp: make_snapped_sp(group.single_sample, t, pos, group.diameter),
                         dist2,
                         angle_deg,
                         reuse_knot_id: None,
                     });
-                    for s in &group.samples {
+                    for &s_idx in &group.sample_indices {
+                        let s = &shaft_points[s_idx];
                         if let Some(st) = s.t {
                             if st < t - 0.03 {
-                                discrete_only.push(s.clone());
+                                discrete_only.push(s);
                             }
                         }
                     }
@@ -1538,7 +2445,7 @@ fn collect_continuous_and_knotted_candidates(
                     let k_t = snapped.knot_t.unwrap_or(t);
                     rescue.push(Cand {
                         sp: make_snapped_sp(
-                            &group.single_sample,
+                            group.single_sample,
                             k_t,
                             snapped.pos,
                             group.diameter,
@@ -1547,24 +2454,26 @@ fn collect_continuous_and_knotted_candidates(
                         angle_deg: snapped.angle_deg,
                         reuse_knot_id: Some(snapped.knot_id),
                     });
-                    for s in &group.samples {
+                    for &s_idx in &group.sample_indices {
+                        let s = &shaft_points[s_idx];
                         if let Some(st) = s.t {
                             if st < k_t - 0.03 {
-                                discrete_only.push(s.clone());
+                                discrete_only.push(s);
                             }
                         }
                     }
                 } else {
                     rescue.push(Cand {
-                        sp: make_snapped_sp(&group.single_sample, t, pos, group.diameter),
+                        sp: make_snapped_sp(group.single_sample, t, pos, group.diameter),
                         dist2,
                         angle_deg,
                         reuse_knot_id: None,
                     });
-                    for s in &group.samples {
+                    for &s_idx in &group.sample_indices {
+                        let s = &shaft_points[s_idx];
                         if let Some(st) = s.t {
                             if st < t - 0.03 {
-                                discrete_only.push(s.clone());
+                                discrete_only.push(s);
                             }
                         }
                     }
@@ -1577,7 +2486,7 @@ fn collect_continuous_and_knotted_candidates(
     }
 
     // Fallback discrete evaluation.
-    for sp in &discrete_only {
+    for &sp in &discrete_only {
         let is_grid = grid_host_ids.contains(&sp.host_id);
         let limit = if is_grid {
             grid_host_fan_radius_mm
@@ -1851,18 +2760,21 @@ fn build_branch_data(
                 diameter: shaft_diameter,
                 bottom_joint: None,
                 top_joint: Some(middle_joint.clone()),
+                ..Default::default()
             });
             segments.push(SegmentEntity {
                 id: Uuid::new_v4().to_string(),
                 diameter: shaft_diameter,
                 bottom_joint: Some(middle_joint),
                 top_joint: Some(approach_joint.clone()),
+                ..Default::default()
             });
             segments.push(SegmentEntity {
                 id: Uuid::new_v4().to_string(),
                 diameter: shaft_diameter,
                 bottom_joint: Some(approach_joint),
                 top_joint: Some(socket_joint.clone()),
+                ..Default::default()
             });
         }
     }
@@ -1880,12 +2792,14 @@ fn build_branch_data(
             diameter: shaft_diameter,
             bottom_joint: None,
             top_joint: Some(middle_joint.clone()),
+            ..Default::default()
         });
         segments.push(SegmentEntity {
             id: Uuid::new_v4().to_string(),
             diameter: shaft_diameter,
             bottom_joint: Some(middle_joint),
             top_joint: Some(socket_joint.clone()),
+            ..Default::default()
         });
     }
     let _ = &joints;
@@ -1967,7 +2881,9 @@ fn branch_departure_shaft_exceeds_stability(
 fn try_build_hosted_branch_for_shaft(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
+    ro_cone_cache: Option<&HashMap<String, BranchConePlacementResult>>,
     cone_cache: &mut HashMap<String, BranchConePlacementResult>,
+    shared_collision_cache: &mut LayeredCollisionCache<'_>,
     input: &HostedBranchInput,
     shaft_mm: f64,
     band_shaft_mm: f64,
@@ -1975,7 +2891,7 @@ fn try_build_hosted_branch_for_shaft(
     precheck: &mut dyn FnMut(&HostedBranchPrecheck) -> &'static str,
     checked_pre: &mut bool,
 ) -> (Option<BuiltHostedBranch>, &'static str, bool) {
-    let cone_placement = geometry::resolve_branch_cone_placement(
+    let cone_placement = geometry::resolve_branch_cone_placement_layered(
         geom,
         settings,
         input.tip_pos,
@@ -1986,6 +2902,7 @@ fn try_build_hosted_branch_for_shaft(
         input.tip_penetration_mm,
         input.tip_profile.as_ref(),
         false,
+        ro_cone_cache,
         Some(cone_cache),
     );
 
@@ -2006,15 +2923,6 @@ fn try_build_hosted_branch_for_shaft(
         .or(input.tip_contact_diameter_mm)
         .unwrap_or(settings.tip_contact_diameter_mm);
     let eff_shaft = contact_dia.max(shaft_mm);
-    if geometry::hosted_branch_segments_blocked_by_sdf(
-        geom,
-        input.parent_knot.pos,
-        &cone_placement,
-        eff_shaft,
-    ) {
-        return (None, "blocked", false);
-    }
-
     let waypoints = geometry::compute_hosted_branch_waypoints(input.parent_knot.pos, &cone_placement);
     let precheck_cand = HostedBranchPrecheck {
         first_joint_pos: waypoints.first_joint_pos,
@@ -2027,6 +2935,36 @@ fn try_build_hosted_branch_for_shaft(
     let pre_status = precheck(&precheck_cand);
     if pre_status != "ok" {
         return (None, pre_status, true);
+    }
+
+    let sdf_key = BranchSdfKey {
+        knot_bits: [
+            input.parent_knot.pos.x.to_bits(),
+            input.parent_knot.pos.y.to_bits(),
+            input.parent_knot.pos.z.to_bits(),
+        ],
+        socket_bits: [
+            cone_placement.socket_pos.x.to_bits(),
+            cone_placement.socket_pos.y.to_bits(),
+            cone_placement.socket_pos.z.to_bits(),
+        ],
+        shaft_dia_bits: eff_shaft.to_bits(),
+        rerouted: cone_placement.rerouted,
+    };
+    let sdf_blocked = if let Some(hit) = shared_collision_cache.get_branch_sdf(&sdf_key) {
+        hit
+    } else {
+        let blocked = geometry::hosted_branch_segments_blocked_by_sdf(
+            geom,
+            input.parent_knot.pos,
+            &cone_placement,
+            eff_shaft,
+        );
+        shared_collision_cache.insert_branch_sdf(sdf_key, blocked);
+        blocked
+    };
+    if sdf_blocked {
+        return (None, "blocked", false);
     }
 
     let sizing_overrides = SizingOverridesDto {
@@ -2062,7 +3000,9 @@ fn try_build_hosted_branch_for_shaft(
 fn build_hosted_branch(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
+    ro_cone_cache: Option<&HashMap<String, BranchConePlacementResult>>,
     cone_cache: &mut HashMap<String, BranchConePlacementResult>,
+    shared_collision_cache: &mut LayeredCollisionCache<'_>,
     input: &HostedBranchInput,
     band_shaft_mm: f64,
     host_diameter_mm: f64,
@@ -2088,7 +3028,9 @@ fn build_hosted_branch(
     let (floored_built, floored_reason, floored_terminal) = try_build_hosted_branch_for_shaft(
         geom,
         settings,
+        ro_cone_cache,
         cone_cache,
+        shared_collision_cache,
         input,
         floored_shaft_mm,
         band_shaft_mm,
@@ -2106,7 +3048,9 @@ fn build_hosted_branch(
     let (band_built, band_reason, _terminal) = try_build_hosted_branch_for_shaft(
         geom,
         settings,
+        ro_cone_cache,
         cone_cache,
+        shared_collision_cache,
         input,
         band_shaft_mm,
         band_shaft_mm,
@@ -2199,8 +3143,20 @@ fn push_add_entity(
 // Pool attach pass (`tryAttachPool` + builders + tip index updates)
 // ---------------------------------------------------------------------------
 
+pub(crate) struct DeferredCreatedOp {
+    pub kind: &'static str,
+    pub entity_id: String,
+    pub added_knot_id: Option<String>,
+    pub settings_override: Option<SizingOverridesDto>,
+}
+
+pub(crate) enum DeltaSink<'a> {
+    Direct(&'a mut Vec<DeltaOpDto>),
+    Deferred(&'a mut Vec<DeferredCreatedOp>),
+}
+
 struct FanRuntime<'a> {
-    call: &'a FanLeafCall,
+    call: &'a FanLeafCall<'a>,
     geom: &'a PreparedGeometry,
     resolved: &'a ResolvedNormalData,
     target: Vec3,
@@ -2212,14 +3168,155 @@ struct FanRuntime<'a> {
 struct AttemptContext<'a> {
     host_capacity_cache: HashMap<String, bool>,
     collision_cache: Vec<u8>,
-    shared_collision_cache: Option<&'a mut FanCollisionCache>,
+    shared_collision_cache: LayeredCollisionCache<'a>,
     tip_blocked: Option<bool>,
     all_branches_blocked: bool,
 }
 
-enum AttachOutcome {
-    Success(FanPlaceResultDto),
+enum EvalAttachOutcome {
+    Attach(EvaluatedAttachment),
+    DryRunSuccess(FanPlaceResultDto),
     Failure(&'static str),
+}
+
+pub(crate) fn commit_evaluated_fan(
+    session: &mut Session,
+    tip_index_enabled: bool,
+    defer_tip_index_update: bool,
+    band_tip_contact_dia_mm: f64,
+    evaluated: EvaluatedAttachment,
+    sink: &mut DeltaSink<'_>,
+) -> FanPlaceResultDto {
+    match evaluated {
+        EvaluatedAttachment::Branch {
+            mut branch,
+            added_knot,
+            knot_id_prefix,
+            superseded_leaf_id,
+            overrides,
+            result,
+        } => {
+            let final_knot = added_knot.map(|mut knot| {
+                if session.draft.knots.contains_key(&knot.id) {
+                    let new_id = session.draft.free_knot_id(&knot_id_prefix);
+                    knot.id = new_id.clone();
+                    branch.parent_knot_id = Some(new_id);
+                }
+                knot
+            });
+            match sink {
+                DeltaSink::Direct(ops) => {
+                    if let Some(superseded) = superseded_leaf_id.as_deref() {
+                        remove_leaf_and_unused_knot(session, ops, superseded);
+                    }
+                    if let Some(knot) = final_knot.as_ref() {
+                        push_add_knot(session, ops, knot);
+                    }
+                    let entity_json = serde_json::to_value(&branch).expect("branch serializes");
+                    session.draft.insert_branch_raw(branch.clone());
+                    push_add_entity(
+                        session,
+                        ops,
+                        "branches",
+                        "branch",
+                        &branch.id,
+                        entity_json.clone(),
+                        Some(overrides),
+                    );
+                    if tip_index_enabled && !defer_tip_index_update {
+                        if let Some(superseded) = superseded_leaf_id.as_deref() {
+                            session.tip_index.remove_by_entity_id(superseded);
+                        }
+                        session.tip_index.register_entity_json(
+                            "branch",
+                            &entity_json,
+                            band_tip_contact_dia_mm,
+                        );
+                    }
+                }
+                DeltaSink::Deferred(deferred) => {
+                    let added_knot_id = final_knot.map(|knot| {
+                        let id = knot.id.clone();
+                        session.draft.insert_knot_raw(knot);
+                        id
+                    });
+                    let branch_id = branch.id.clone();
+                    session.draft.insert_branch_raw(branch);
+                    deferred.push(DeferredCreatedOp {
+                        kind: "branch",
+                        entity_id: branch_id,
+                        added_knot_id,
+                        settings_override: Some(overrides),
+                    });
+                }
+            }
+            result
+        }
+        EvaluatedAttachment::Leaf {
+            mut leaf,
+            added_knot,
+            knot_id_prefix,
+            superseded_leaf_id,
+            overrides,
+            result,
+        } => {
+            let final_knot = added_knot.map(|mut knot| {
+                if session.draft.knots.contains_key(&knot.id) {
+                    let new_id = session.draft.free_knot_id(&knot_id_prefix);
+                    knot.id = new_id.clone();
+                    leaf.parent_knot_id = new_id;
+                }
+                knot
+            });
+            match sink {
+                DeltaSink::Direct(ops) => {
+                    if let Some(superseded) = superseded_leaf_id.as_deref() {
+                        remove_leaf_and_unused_knot(session, ops, superseded);
+                    }
+                    if let Some(knot) = final_knot.as_ref() {
+                        push_add_knot(session, ops, knot);
+                    }
+                    let entity_json = serde_json::to_value(&leaf).expect("leaf serializes");
+                    session.draft.insert_leaf_raw(leaf.clone());
+                    push_add_entity(
+                        session,
+                        ops,
+                        "leaves",
+                        "leaf",
+                        &leaf.id,
+                        entity_json.clone(),
+                        Some(overrides),
+                    );
+                    if tip_index_enabled && !defer_tip_index_update {
+                        if let Some(superseded) = superseded_leaf_id.as_deref() {
+                            session.tip_index.remove_by_entity_id(superseded);
+                        }
+                        session.tip_index.register_entity_json(
+                            "leaf",
+                            &entity_json,
+                            band_tip_contact_dia_mm,
+                        );
+                    }
+                }
+                DeltaSink::Deferred(deferred) => {
+                    let added_knot_id = final_knot.map(|knot| {
+                        let id = knot.id.clone();
+                        session.draft.insert_knot_raw(knot);
+                        id
+                    });
+                    let leaf_id = leaf.id.clone();
+                    session.draft.insert_leaf_raw(leaf);
+                    deferred.push(DeferredCreatedOp {
+                        kind: "leaf",
+                        entity_id: leaf_id,
+                        added_knot_id,
+                        settings_override: Some(overrides),
+                    });
+                }
+            }
+            result
+        }
+    }
 }
 
 fn note_failure(
@@ -2239,7 +3336,10 @@ fn note_failure(
 
 #[allow(clippy::too_many_arguments)]
 fn try_attach_pool(
-    session: &mut Session,
+    draft: &NativeDraft,
+    settings: &SessionSettings,
+    ro_cone_cache: Option<&HashMap<String, BranchConePlacementResult>>,
+    rw_cone_cache: &mut HashMap<String, BranchConePlacementResult>,
     rt: &FanRuntime<'_>,
     pool: &[Cand],
     leaf_span_ceiling_mm: f64,
@@ -2247,18 +3347,16 @@ fn try_attach_pool(
     mut record_failures: Option<&mut [Option<&'static str>]>,
     replay_failures: Option<&[Option<&'static str>]>,
     fallback_refusal: &'static str,
-    ctx: &mut AttemptContext,
-    ops: &mut Vec<DeltaOpDto>,
-) -> AttachOutcome {
+    ctx: &mut AttemptContext<'_>,
+) -> EvalAttachOutcome {
     let mut last_blocked_reason: Option<&'static str> = None;
     let call = rt.call;
-    let band = &call.auto_settings_band;
+    let band = call.auto_settings_band;
     let fan_band_shaft_dia_mm = band.shaft_diameter_mm;
     let max_dep_angle_base = 50.0_f64.min(call.max_angle_deg);
-    let cross_exclude_member_id: Option<String> = call
+    let cross_exclude_member_id: Option<&str> = call
         .exclude_member_id
-        .clone()
-        .or_else(|| rt.superseded_leaf_id.clone());
+        .or(rt.superseded_leaf_id.as_deref());
 
     for (pool_index, cand) in pool.iter().enumerate() {
         let sp = &cand.sp;
@@ -2288,7 +3386,7 @@ fn try_attach_pool(
             let at_capacity = match cached {
                 Some(value) => value,
                 None => {
-                    let value = session.draft.is_host_at_attachment_capacity(
+                    let value = draft.is_host_at_attachment_capacity(
                         &sp.host_type_id,
                         &sp.host_id,
                         call.max_attachments,
@@ -2373,9 +3471,7 @@ fn try_attach_pool(
         };
         let mut blocked_state = ctx.collision_cache[collision_slot];
         if blocked_state == 0 {
-            if let Some(shared) = ctx.shared_collision_cache.as_deref_mut() {
-                blocked_state = shared.get(&collision_key).unwrap_or(0);
-            }
+            blocked_state = ctx.shared_collision_cache.get(&collision_key).unwrap_or(0);
         }
         if blocked_state == 0 {
             let blocked = if is_branch_attempt {
@@ -2411,9 +3507,8 @@ fn try_attach_pool(
                 geometry::contact_cone_collides(rt.geom, sp.pos, &cone)
             };
             blocked_state = if blocked { 2 } else { 1 };
-            if let Some(shared) = ctx.shared_collision_cache.as_deref_mut() {
-                shared.insert(collision_key, blocked_state);
-            }
+            ctx.shared_collision_cache
+                .insert(collision_key, blocked_state);
         }
         ctx.collision_cache[collision_slot] = blocked_state;
         if blocked_state == 2 {
@@ -2424,13 +3519,13 @@ fn try_attach_pool(
         let existing_reused_knot = cand
             .reuse_knot_id
             .as_deref()
-            .and_then(|id| session.draft.knots.get(id))
+            .and_then(|id| draft.knots.get(id))
             .cloned();
         let is_reused_knot = existing_reused_knot.is_some();
         let parent_knot = match existing_reused_knot {
             Some(knot) => knot,
             None => {
-                let id = session.draft.free_knot_id(&call.knot_id_prefix);
+                let id = draft.free_knot_id(&call.knot_id_prefix);
                 KnotEntity {
                     id,
                     parent_shaft_id: sp
@@ -2448,7 +3543,7 @@ fn try_attach_pool(
             let branch_input = HostedBranchInput {
                 tip_pos: rt.resolved.point,
                 tip_normal: rt.resolved.normal,
-                model_id: call.model_id.clone(),
+                model_id: call.model_id.to_string(),
                 parent_knot: parent_knot.clone(),
                 tip_contact_diameter_mm: Some(
                     rt.capped_tip
@@ -2461,11 +3556,9 @@ fn try_attach_pool(
             };
             let mut checked_pre = false;
             let outcome = {
-                let draft_ref = &session.draft;
-                let settings_ref = &session.settings;
-                let exclude_host_ids = &call.exclude_host_ids;
+                let exclude_host_ids = call.exclude_host_ids;
                 let host_id_opt = Some(sp.host_id.as_str());
-                let cross_exclude = cross_exclude_member_id.as_deref();
+                let cross_exclude = cross_exclude_member_id;
                 let explicit_unlimited = rt.explicit_unlimited_rescue;
                 let mut precheck = |cand: &HostedBranchPrecheck| -> &'static str {
                     let first_joint = cand.first_joint_pos;
@@ -2488,7 +3581,7 @@ fn try_attach_pool(
                     }
                     let seg_radius = 0.2_f64.max(cand.shaft_diameter_mm * 0.5);
                     if geometry::leaf_cone_crosses_supports(
-                        draft_ref,
+                        draft,
                         parent_knot.pos,
                         first_joint,
                         seg_radius,
@@ -2503,7 +3596,7 @@ fn try_attach_pool(
                     let mut last_end = first_joint;
                     if let Some(approach) = cand.approach_joint_pos {
                         if geometry::leaf_cone_crosses_supports(
-                            draft_ref,
+                            draft,
                             first_joint,
                             approach,
                             seg_radius,
@@ -2518,7 +3611,7 @@ fn try_attach_pool(
                         last_end = approach;
                     }
                     if geometry::leaf_cone_crosses_supports(
-                        draft_ref,
+                        draft,
                         last_end,
                         cand.socket_pos,
                         seg_radius,
@@ -2538,7 +3631,7 @@ fn try_attach_pool(
                         let tip_radius_mm =
                             0.1_f64.max(cone_profile.contact_diameter_mm * 0.5);
                         if geometry::leaf_cone_crosses_supports(
-                            draft_ref,
+                            draft,
                             cand.socket_pos,
                             cone_pos,
                             base_radius_mm,
@@ -2555,8 +3648,10 @@ fn try_attach_pool(
                 };
                 build_hosted_branch(
                     rt.geom,
-                    settings_ref,
-                    &mut session.cone_cache,
+                    settings,
+                    ro_cone_cache,
+                    rw_cone_cache,
+                    &mut ctx.shared_collision_cache,
                     &branch_input,
                     band.shaft_diameter_mm,
                     sp.diameter,
@@ -2594,11 +3689,11 @@ fn try_attach_pool(
                     continue;
                 }
                 if geometry::branch_path_crosses_supports(
-                    &session.draft,
+                    draft,
                     &branch,
                     Some(sp.host_id.as_str()),
-                    &call.exclude_host_ids,
-                    cross_exclude_member_id.as_deref(),
+                    call.exclude_host_ids,
+                    cross_exclude_member_id,
                     Some(parent_knot.pos),
                 ) {
                     last_blocked_reason =
@@ -2619,7 +3714,7 @@ fn try_attach_pool(
                     .max_accepted_span_mm
                     .map_or(false, |max| span_mm > max)
             {
-                return AttachOutcome::Success(success_result(
+                return EvalAttachOutcome::DryRunSuccess(success_result(
                     "branch",
                     &sp.host_type_id,
                     &sp.host_id,
@@ -2629,46 +3724,28 @@ fn try_attach_pool(
                 ));
             }
 
-            if let Some(superseded) = rt.superseded_leaf_id.as_deref() {
-                remove_leaf_and_unused_knot(session, ops, superseded);
-            }
-            if !is_reused_knot || !session.draft.knots.contains_key(&parent_knot.id) {
-                push_add_knot(session, ops, &parent_knot);
-            }
+            let need_knot = !is_reused_knot || !draft.knots.contains_key(&parent_knot.id);
             branch.origin = Some(
                 call.origin
-                    .clone()
+                    .map(str::to_string)
                     .unwrap_or_else(|| "island".to_string()),
             );
-            let entity_json = serde_json::to_value(&branch).expect("branch serializes");
-            session.draft.insert_branch_raw(branch.clone());
-            push_add_entity(
-                session,
-                ops,
-                "branches",
-                "branch",
-                &branch.id,
-                entity_json.clone(),
-                Some(built.sizing_overrides),
-            );
-            if call.tip_options.tip_index && !call.tip_options.defer_tip_index_update {
-                if let Some(superseded) = rt.superseded_leaf_id.as_deref() {
-                    session.tip_index.remove_by_entity_id(superseded);
-                }
-                session.tip_index.register_entity_json(
-                    "branch",
-                    &entity_json,
-                    band.tip_contact_diameter_mm,
-                );
-            }
-            return AttachOutcome::Success(success_result(
+            let result = success_result(
                 "branch",
                 &sp.host_type_id,
                 &sp.host_id,
                 &branch.id,
                 span_mm,
                 angle_deg,
-            ));
+            );
+            return EvalAttachOutcome::Attach(EvaluatedAttachment::Branch {
+                branch,
+                added_knot: if need_knot { Some(parent_knot) } else { None },
+                knot_id_prefix: call.knot_id_prefix.to_string(),
+                superseded_leaf_id: rt.superseded_leaf_id.clone(),
+                overrides: built.sizing_overrides,
+                result,
+            });
         }
 
         // Leaf path.
@@ -2679,14 +3756,14 @@ fn try_attach_pool(
             raw_leaf_contact_dia_mm
         };
         if geometry::leaf_cone_crosses_supports(
-            &session.draft,
+            draft,
             parent_knot.pos,
             rt.resolved.point,
             0.18_f64.max(sp.diameter * 0.5),
             0.1_f64.max(pre_check_contact_dia_mm * 0.5),
             Some(sp.host_id.as_str()),
-            &call.exclude_host_ids,
-            cross_exclude_member_id.as_deref(),
+            call.exclude_host_ids,
+            cross_exclude_member_id,
             0.05,
         ) {
             last_blocked_reason = Some(note_failure(&mut record_failures, pool_index, "cross"));
@@ -2700,10 +3777,10 @@ fn try_attach_pool(
         };
         let mut leaf = build_leaf_data(
             rt.geom,
-            &session.settings,
+            settings,
             rt.resolved.point,
             leaf_surface_normal,
-            &call.model_id,
+            call.model_id,
             &parent_knot,
             sp.diameter,
             Some(rt.capped_tip.unwrap_or(band.tip_contact_diameter_mm)),
@@ -2718,21 +3795,27 @@ fn try_attach_pool(
             last_blocked_reason = Some(note_failure(&mut record_failures, pool_index, "angle"));
             continue;
         }
+        if call.tip_options.validate_leaf_frustum
+            && contact_cone_collides_layered(
+                rt.geom,
+                parent_knot.pos,
+                &leaf.contact_cone,
+                &mut ctx.shared_collision_cache,
+            )
+        {
+            last_blocked_reason = Some(note_failure(&mut record_failures, pool_index, "blocked"));
+            continue;
+        }
         if let Some(max) = call.tip_options.max_accepted_span_mm {
             if span_mm > max {
-                return AttachOutcome::Failure("noHost");
+                return EvalAttachOutcome::Failure("noHost");
             }
         }
 
-        if let Some(superseded) = rt.superseded_leaf_id.as_deref() {
-            remove_leaf_and_unused_knot(session, ops, superseded);
-        }
-        if !is_reused_knot || !session.draft.knots.contains_key(&parent_knot.id) {
-            push_add_knot(session, ops, &parent_knot);
-        }
-        if let Some(origin) = &call.origin {
+        let need_knot = !is_reused_knot || !draft.knots.contains_key(&parent_knot.id);
+        if let Some(origin) = call.origin {
             if !origin.is_empty() {
-                leaf.origin = Some(origin.clone());
+                leaf.origin = Some(origin.to_string());
             }
         }
         let leaf_overrides = SizingOverridesDto {
@@ -2743,74 +3826,66 @@ fn try_attach_pool(
             tip_penetration_mm: Some(band.tip_penetration_mm),
             roots_diameter_mm: None,
         };
-        let entity_json = serde_json::to_value(&leaf).expect("leaf serializes");
-        session.draft.insert_leaf_raw(leaf.clone());
-        push_add_entity(
-            session,
-            ops,
-            "leaves",
-            "leaf",
-            &leaf.id,
-            entity_json.clone(),
-            Some(leaf_overrides),
-        );
-        if call.tip_options.tip_index && !call.tip_options.defer_tip_index_update {
-            if let Some(superseded) = rt.superseded_leaf_id.as_deref() {
-                session.tip_index.remove_by_entity_id(superseded);
-            }
-            session.tip_index.register_entity_json(
-                "leaf",
-                &entity_json,
-                band.tip_contact_diameter_mm,
-            );
-        }
-        return AttachOutcome::Success(success_result(
+        let result = success_result(
             "leaf",
             &sp.host_type_id,
             &sp.host_id,
             &leaf.id,
             span_mm,
             angle_deg,
-        ));
+        );
+        return EvalAttachOutcome::Attach(EvaluatedAttachment::Leaf {
+            leaf,
+            added_knot: if need_knot { Some(parent_knot) } else { None },
+            knot_id_prefix: call.knot_id_prefix.to_string(),
+            superseded_leaf_id: rt.superseded_leaf_id.clone(),
+            overrides: leaf_overrides,
+            result,
+        });
     }
 
-    AttachOutcome::Failure(last_blocked_reason.unwrap_or(fallback_refusal))
+    EvalAttachOutcome::Failure(last_blocked_reason.unwrap_or(fallback_refusal))
 }
 
 // ---------------------------------------------------------------------------
-// fanLeafToHost
+// fanLeafToHost (unified read-only evaluator + commit)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn fan_leaf_to_host_native(
-    session: &mut Session,
-    call: &FanLeafCall,
+pub(crate) fn evaluate_fan_leaf_readonly(
+    env: &FanReadOnlyEnv<'_>,
+    local: &mut FanLocalCaches,
+    call: &FanLeafCall<'_>,
     geom: &PreparedGeometry,
-    ops: &mut Vec<DeltaOpDto>,
-) -> FanPlaceResultDto {
-    fan_leaf_to_host_native_impl(session, call, geom, ops, None)
+) -> EvaluatedFanOutcome {
+    evaluate_fan_leaf_inner(
+        env.draft,
+        env.tip_index,
+        env.settings,
+        Some(env.ro_cone_cache),
+        &mut local.cone_cache,
+        Some(env.ro_normal_cache),
+        &mut local.normal_cache,
+        LayeredCollisionCache::layered(env.ro_collision_cache, &mut local.collision_cache),
+        call,
+        geom,
+    )
 }
 
-/// Calls the fan kernel with a caller-owned collision cache, so repeated
-/// attempts for the same contact can skip SDF collision probes.
-pub(crate) fn fan_leaf_to_host_native_cached(
-    session: &mut Session,
-    call: &FanLeafCall,
+#[allow(clippy::too_many_arguments)]
+fn evaluate_fan_leaf_inner(
+    draft: &NativeDraft,
+    tip_index: &super::tip_index::TipSpatialIndex,
+    settings: &SessionSettings,
+    ro_cone_cache: Option<&HashMap<String, BranchConePlacementResult>>,
+    rw_cone_cache: &mut HashMap<String, BranchConePlacementResult>,
+    ro_normal_cache: Option<&HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>>,
+    rw_normal_cache: &mut HashMap<super::NormalCacheKey, geometry::ResolvedSurfaceNormal>,
+    shared_collision_cache: LayeredCollisionCache<'_>,
+    call: &FanLeafCall<'_>,
     geom: &PreparedGeometry,
-    ops: &mut Vec<DeltaOpDto>,
-    shared_collision_cache: &mut FanCollisionCache,
-) -> FanPlaceResultDto {
-    fan_leaf_to_host_native_impl(session, call, geom, ops, Some(shared_collision_cache))
-}
-
-fn fan_leaf_to_host_native_impl(
-    session: &mut Session,
-    call: &FanLeafCall,
-    geom: &PreparedGeometry,
-    ops: &mut Vec<DeltaOpDto>,
-    shared_collision_cache: Option<&mut FanCollisionCache>,
-) -> FanPlaceResultDto {
+) -> EvaluatedFanOutcome {
     if call.shaft_points.is_empty() {
-        return refusal("noHost");
+        return EvaluatedFanOutcome::Refused(refusal("noHost"));
     }
 
     let band = &call.auto_settings_band;
@@ -2827,47 +3902,30 @@ fn fan_leaf_to_host_native_impl(
             || exclude_candidate_hosts.map_or(false, |set| set.contains(host_id))
     };
 
-    // Resolve the surface normal lazily but drop the settings borrow before the
-    // mutable attach phase.
     let (has_nearby_model_sample, resolved, effective_target) = {
-        let mut resolver = FanNormalResolver::new(call, geom, &session.settings, &mut session.normal_cache);
+        let mut resolver =
+            FanNormalResolver::new(call, geom, settings, ro_normal_cache, rw_normal_cache);
         let padded_reach_mm =
             call.fan_radius_mm.max(call.grid_host_fan_radius_mm) + 2.5;
         let padded_reach_sq = padded_reach_mm * padded_reach_mm;
-        let grid = if call.shaft_points.len() >= FAN_SHAFT_GRID_MIN_POINTS {
-            Some(FanShaftGrid::new(&call.shaft_points))
-        } else {
-            None
-        };
-        let nearby_indices = grid
-            .as_ref()
-            .map(|g| g.query(call.target.x, call.target.y, padded_reach_mm));
-        let count = nearby_indices
-            .as_ref()
-            .map_or(call.shaft_points.len(), |v| v.len());
         let mut has_nearby = false;
-        let mut scan_host_id: Option<String> = None;
-        let mut scan_host_model_id: Option<String> = None;
-        for i in 0..count {
-            let idx = nearby_indices.as_ref().map_or(i, |v| v[i]);
-            let sp = &call.shaft_points[idx];
-            if scan_host_id.as_deref() != Some(sp.host_id.as_str()) {
-                scan_host_id = Some(sp.host_id.clone());
-                scan_host_model_id = if is_excluded_from_candidacy(&sp.host_id) {
-                    None
-                } else {
-                    session
-                        .draft
-                        .host_entity(&sp.host_type_id, &sp.host_id)
-                        .and_then(|host| host.model_id.clone())
-                };
-            }
-            if scan_host_model_id.as_deref() != Some(call.model_id.as_str()) {
-                continue;
-            }
+        let mut scan_host_id: Option<&str> = None;
+        let mut scan_host_ok = false;
+        for sp in call.shaft_points {
             let dx = sp.pos.x - call.target.x;
             let dy = sp.pos.y - call.target.y;
-            if dx * dx + dy * dy <= padded_reach_sq {
+            if dx * dx + dy * dy > padded_reach_sq {
+                continue;
+            }
+            if scan_host_id != Some(sp.host_id.as_str()) {
+                scan_host_id = Some(sp.host_id.as_str());
+                scan_host_ok = !is_excluded_from_candidacy(&sp.host_id)
+                    && draft
+                        .host_entity(&sp.host_type_id, &sp.host_id)
+                        .and_then(|host| host.model_id.as_deref())
+                        == Some(call.model_id);
+            }
+            if scan_host_ok {
                 has_nearby = true;
                 break;
             }
@@ -2882,15 +3940,15 @@ fn fan_leaf_to_host_native_impl(
     };
     let _ = has_nearby_model_sample;
 
-    if session.settings.has_blocked_triangles()
+    if settings.has_blocked_triangles()
         && geometry::is_support_blocked_contact_point(
             geom,
-            &session.settings,
+            settings,
             resolved.point,
             resolved.face_index,
         )
     {
-        return refusal("blocked");
+        return EvaluatedFanOutcome::Refused(refusal("blocked"));
     }
 
     let mut candidates: Vec<Cand> = Vec::new();
@@ -2903,16 +3961,12 @@ fn fan_leaf_to_host_native_impl(
     let use_continuous_nearest = call.host_order == "nearest"
         && call.shaft_points.iter().any(|sp| sp.segment_id.is_some());
     if use_continuous_nearest {
-        let mut combined_excluded: HashSet<String> = call.exclude_host_ids.clone();
-        if let Some(extra) = exclude_candidate_hosts {
-            combined_excluded.extend(extra.iter().cloned());
-        }
         let collected = collect_continuous_and_knotted_candidates(
-            &session.draft,
-            &call.shaft_points,
-            &call.model_id,
+            draft,
+            call.shaft_points,
+            call.model_id,
             effective_target,
-            &call.grid_host_ids,
+            call.grid_host_ids,
             call.fan_radius_mm,
             call.grid_host_fan_radius_mm,
             call.max_angle_deg,
@@ -2921,8 +3975,9 @@ fn fan_leaf_to_host_native_impl(
             max_unbraced_span_mm,
             call.rescue_span_override_mm,
             explicit_unlimited_rescue,
-            &combined_excluded,
-            call.exclude_member_id.as_deref(),
+            call.exclude_host_ids,
+            exclude_candidate_hosts,
+            call.exclude_member_id,
         );
         candidates = collected.candidates;
         rescue = collected.rescue;
@@ -2931,10 +3986,9 @@ fn fan_leaf_to_host_native_impl(
         nearest_steep_mm = collected.nearest_steep_mm;
         steep_angle_deg = collected.steep_angle_deg;
     } else {
-        let draft = &session.draft;
         let max_search_limit = call.fan_radius_mm.max(call.grid_host_fan_radius_mm);
         let grid = if call.shaft_points.len() >= FAN_SHAFT_GRID_MIN_POINTS {
-            Some(FanShaftGrid::new(&call.shaft_points))
+            Some(FanShaftGrid::new(call.shaft_points))
         } else {
             None
         };
@@ -2944,25 +3998,23 @@ fn fan_leaf_to_host_native_impl(
         let count = query_indices
             .as_ref()
             .map_or(call.shaft_points.len(), |v| v.len());
-        let mut current_host_id: Option<String> = None;
-        let mut current_host_model_id: Option<String> = None;
+        let mut current_host_id: Option<&str> = None;
+        let mut current_host_ok = false;
         let mut current_host_is_grid = false;
 
         for i in 0..count {
             let idx = query_indices.as_ref().map_or(i, |v| v[i]);
             let sp = &call.shaft_points[idx];
-            if current_host_id.as_deref() != Some(sp.host_id.as_str()) {
-                current_host_id = Some(sp.host_id.clone());
+            if current_host_id != Some(sp.host_id.as_str()) {
+                current_host_id = Some(sp.host_id.as_str());
                 current_host_is_grid = call.grid_host_ids.contains(&sp.host_id);
-                current_host_model_id = if is_excluded_from_candidacy(&sp.host_id) {
-                    None
-                } else {
-                    draft
+                current_host_ok = !is_excluded_from_candidacy(&sp.host_id)
+                    && draft
                         .host_entity(&sp.host_type_id, &sp.host_id)
-                        .and_then(|host| host.model_id.clone())
-                };
+                        .and_then(|host| host.model_id.as_deref())
+                        == Some(call.model_id);
             }
-            if current_host_model_id.as_deref() != Some(call.model_id.as_str()) {
+            if !current_host_ok {
                 continue;
             }
             let is_grid = current_host_is_grid;
@@ -3039,15 +4091,14 @@ fn fan_leaf_to_host_native_impl(
     }
 
     if candidates.is_empty() && rescue.is_empty() {
-        return refusal_with_diagnostics(
+        return EvaluatedFanOutcome::Refused(refusal_with_diagnostics(
             refusal_reason,
             nearest_host_mm,
             nearest_steep_mm,
             steep_angle_deg,
-        );
+        ));
     }
 
-    // Crowd penalty around each host (steepest order only).
     let mut crowd_penalty: Vec<f64> = vec![0.0; candidates.len()];
     if call.host_order == "steepest" && candidates.len() > 1 {
         let candidate_host_ids: HashSet<&str> = candidates
@@ -3055,7 +4106,7 @@ fn fan_leaf_to_host_native_impl(
             .map(|c| c.sp.host_id.as_str())
             .collect();
         let siblings_by_host: HashMap<String, Vec<FanSiblingEntry>> =
-            session.draft.fan_siblings_for_hosts(&call.model_id, &candidate_host_ids);
+            draft.fan_siblings_for_hosts(call.model_id, &candidate_host_ids);
         let cos_sector = (45.0_f64 * PI / 180.0).cos();
         for (i, cand) in candidates.iter().enumerate() {
             let Some(sibs) = siblings_by_host.get(&cand.sp.host_id) else {
@@ -3074,7 +4125,7 @@ fn fan_leaf_to_host_native_impl(
             let uy = ly / l_len;
             let mut penalty = 0.0;
             for sib in sibs {
-                if call.exclude_member_id.as_deref() == Some(sib.member_id.as_str()) {
+                if call.exclude_member_id == Some(sib.member_id.as_str()) {
                     continue;
                 }
                 if (sib.z - cand.sp.pos.z).abs() <= 1.2
@@ -3139,7 +4190,7 @@ fn fan_leaf_to_host_native_impl(
     let resolved_tip_dia_mm = capped_tip.unwrap_or(band.tip_contact_diameter_mm);
     let mut superseded_leaf_id: Option<String> = None;
     if call.tip_options.tip_index {
-        let conflict = session.tip_index.find_conflict(
+        let conflict = tip_index.find_conflict(
             resolved.point,
             resolved.normal,
             resolved_tip_dia_mm * 0.5,
@@ -3156,11 +4207,11 @@ fn fan_leaf_to_host_native_impl(
         if let Some(conflict) = conflict {
             let allow_supersede = call.tip_options.allow_supersede != Some(false);
             if allow_supersede
-                && can_supersede_overhang_leaf(&session.draft, &conflict, resolved.point.z)
+                && can_supersede_overhang_leaf(draft, &conflict, resolved.point.z)
             {
                 superseded_leaf_id = conflict.entity_id.clone();
             } else {
-                return refusal("blocked");
+                return EvaluatedFanOutcome::Refused(refusal("blocked"));
             }
         }
     }
@@ -3184,7 +4235,10 @@ fn fan_leaf_to_host_native_impl(
 
     let mut primary_failures: Vec<Option<&'static str>> = vec![None; pool.len()];
     let primary = try_attach_pool(
-        session,
+        draft,
+        settings,
+        ro_cone_cache,
+        rw_cone_cache,
         &rt,
         &pool,
         MAX_LEAF_SPAN_BEFORE_BRANCH_MM,
@@ -3193,40 +4247,108 @@ fn fan_leaf_to_host_native_impl(
         None,
         refusal_reason,
         &mut ctx,
-        ops,
     );
-    if let AttachOutcome::Success(result) = primary {
-        return result;
-    }
-    let primary_reason = match primary {
-        AttachOutcome::Failure(reason) => reason,
-        AttachOutcome::Success(_) => unreachable!(),
-    };
-
-    let fallback = try_attach_pool(
-        session,
-        &rt,
-        &pool,
-        MAX_LEAF_FALLBACK_SPAN_MM,
-        false,
-        None,
-        Some(&primary_failures),
-        refusal_reason,
-        &mut ctx,
-        ops,
-    );
-    match fallback {
-        AttachOutcome::Success(result) => result,
-        AttachOutcome::Failure(fallback_reason) => {
-            if primary_reason == "angle"
-                && (fallback_reason == "cross"
-                    || fallback_reason == "blocked"
-                    || fallback_reason == "capacity")
-            {
-                refusal(fallback_reason)
-            } else {
-                refusal(primary_reason)
+    match primary {
+        EvalAttachOutcome::Attach(att) => return EvaluatedFanOutcome::Attach(att),
+        EvalAttachOutcome::DryRunSuccess(r) => return EvaluatedFanOutcome::DryRunSuccess(r),
+        EvalAttachOutcome::Failure(primary_reason) => {
+            let fallback = try_attach_pool(
+                draft,
+                settings,
+                ro_cone_cache,
+                rw_cone_cache,
+                &rt,
+                &pool,
+                MAX_LEAF_FALLBACK_SPAN_MM,
+                false,
+                None,
+                Some(&primary_failures),
+                refusal_reason,
+                &mut ctx,
+            );
+            match fallback {
+                EvalAttachOutcome::Attach(att) => EvaluatedFanOutcome::Attach(att),
+                EvalAttachOutcome::DryRunSuccess(r) => EvaluatedFanOutcome::DryRunSuccess(r),
+                EvalAttachOutcome::Failure(fallback_reason) => {
+                    if primary_reason == "angle"
+                        && (fallback_reason == "cross"
+                            || fallback_reason == "blocked"
+                            || fallback_reason == "capacity")
+                    {
+                        EvaluatedFanOutcome::Refused(refusal(fallback_reason))
+                    } else {
+                        EvaluatedFanOutcome::Refused(refusal(primary_reason))
+                    }
+                }
             }
         }
+    }
+}
+
+pub(crate) fn fan_leaf_to_host_native(
+    session: &mut Session,
+    call: &FanLeafCall<'_>,
+    geom: &PreparedGeometry,
+    ops: &mut Vec<DeltaOpDto>,
+) -> FanPlaceResultDto {
+    let mut sink = DeltaSink::Direct(ops);
+    fan_leaf_to_host_native_impl(session, call, geom, &mut sink, None)
+}
+
+/// Calls the fan kernel with a caller-owned collision cache, so repeated
+/// attempts for the same contact can skip SDF collision probes.
+pub(crate) fn fan_leaf_to_host_native_cached(
+    session: &mut Session,
+    call: &FanLeafCall<'_>,
+    geom: &PreparedGeometry,
+    ops: &mut Vec<DeltaOpDto>,
+    shared_collision_cache: &mut FanCollisionCache,
+) -> FanPlaceResultDto {
+    let mut sink = DeltaSink::Direct(ops);
+    fan_leaf_to_host_native_impl(session, call, geom, &mut sink, Some(shared_collision_cache))
+}
+
+/// Calls the fan kernel without serializing JSON `DeltaOpDto`s up front (for
+/// speculative passes like root-merge that roll back most attempts).
+pub(crate) fn fan_leaf_to_host_native_deferred(
+    session: &mut Session,
+    call: &FanLeafCall<'_>,
+    geom: &PreparedGeometry,
+    deferred: &mut Vec<DeferredCreatedOp>,
+    shared_collision_cache: &mut FanCollisionCache,
+) -> FanPlaceResultDto {
+    let mut sink = DeltaSink::Deferred(deferred);
+    fan_leaf_to_host_native_impl(session, call, geom, &mut sink, Some(shared_collision_cache))
+}
+
+fn fan_leaf_to_host_native_impl(
+    session: &mut Session,
+    call: &FanLeafCall<'_>,
+    geom: &PreparedGeometry,
+    sink: &mut DeltaSink<'_>,
+    shared_collision_cache: Option<&mut FanCollisionCache>,
+) -> FanPlaceResultDto {
+    let evaluated = evaluate_fan_leaf_inner(
+        &session.draft,
+        &session.tip_index,
+        &session.settings,
+        None,
+        &mut session.cone_cache,
+        None,
+        &mut session.normal_cache,
+        LayeredCollisionCache::from_mut(shared_collision_cache),
+        call,
+        geom,
+    );
+    match evaluated {
+        EvaluatedFanOutcome::Attach(att) => commit_evaluated_fan(
+            session,
+            call.tip_options.tip_index,
+            call.tip_options.defer_tip_index_update,
+            call.auto_settings_band.tip_contact_diameter_mm,
+            att,
+            sink,
+        ),
+        EvaluatedFanOutcome::DryRunSuccess(r) | EvaluatedFanOutcome::Refused(r) => r,
     }
 }

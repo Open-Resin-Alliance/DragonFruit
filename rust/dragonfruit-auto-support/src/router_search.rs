@@ -121,7 +121,7 @@ impl PreparedGeometry {
             && az.max(bz) >= self.min.z as f64 - margin
     }
 
-    fn exact_signed_distance_at(&self, x: f64, y: f64, z: f64, max_distance: f64) -> f64 {
+    pub(crate) fn exact_signed_distance_at(&self, x: f64, y: f64, z: f64, max_distance: f64) -> f64 {
         let max_f32 = if max_distance.is_finite() {
             max_distance as f32
         } else {
@@ -240,7 +240,7 @@ impl PreparedGeometry {
         }
     }
 
-    fn segment_blocked(
+    pub(crate) fn segment_blocked(
         &self,
         ax: f64,
         ay: f64,
@@ -288,7 +288,7 @@ impl PreparedGeometry {
         self.march_sample(bx, by, bz, clearance) < 0.0
     }
 
-    fn column_blocked(&self, x: f64, y: f64, z_top: f64, z_bot: f64, clearance: f64) -> bool {
+    pub(crate) fn column_blocked(&self, x: f64, y: f64, z_top: f64, z_bot: f64, clearance: f64) -> bool {
         if self.column_map_verdict(clearance, x, y, z_top, z_bot) {
             return true;
         }
@@ -338,7 +338,7 @@ impl PreparedGeometry {
         self.march_sample(x, y, z_bot, clearance) < 0.0
     }
 
-    fn roots_volume_blocked(
+    pub(crate) fn roots_volume_blocked(
         &self,
         x: f64,
         y: f64,
@@ -388,27 +388,30 @@ impl PreparedGeometry {
 }
 
 #[derive(Default)]
-struct SearchCounters {
-    roots_checks: u32,
-    roots_samples: u32,
+pub(crate) struct SearchCounters {
+    pub(crate) roots_checks: u32,
+    pub(crate) roots_samples: u32,
 }
 
 #[derive(Clone, Copy)]
-struct BestJoint {
-    joint: [f64; 3],
-    lean_from_vertical_deg: f64,
-    lateral_mm: f64,
-    direction_index: u32,
+pub(crate) struct BestJoint {
+    pub(crate) joint: [f64; 3],
+    pub(crate) lean_from_vertical_deg: f64,
+    pub(crate) lateral_mm: f64,
+    pub(crate) direction_index: u32,
 }
 
-struct SearchResult {
-    joint: Option<BestJoint>,
-    probes: u32,
-    outcome: &'static str,
-    counters: SearchCounters,
+pub(crate) struct SearchResult {
+    pub(crate) joint: Option<BestJoint>,
+    pub(crate) probes: u32,
+    pub(crate) outcome: &'static str,
+    pub(crate) counters: SearchCounters,
 }
 
-fn find_escape_joint(geometry: &PreparedGeometry, request: &EscapeJointRequest) -> SearchResult {
+pub(crate) fn find_escape_joint(
+    geometry: &PreparedGeometry,
+    request: &EscapeJointRequest,
+) -> SearchResult {
     let mut probes: u32 = 0;
     let mut counters = SearchCounters::default();
     let socket = request.socket;

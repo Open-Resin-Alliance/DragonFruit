@@ -5,13 +5,19 @@
 //! against the precomputed geometry for a mesh without a round trip per
 //! candidate. Requests and responses are UTF-8 JSON objects.
 
+pub mod auto_brace;
+pub mod candidate_ops;
 pub mod draft;
 pub mod fan;
 pub mod geometry;
+pub mod phase_ops;
 pub mod protocol;
+pub mod resize_ops;
 pub mod root_merge;
 pub mod settings;
 pub mod tip_index;
+pub mod trunk_builder;
+pub mod trunk_router;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -25,8 +31,9 @@ use crate::get_query_geometry;
 use draft::NativeDraft;
 use geometry::{BranchConePlacementResult, PreparedGeometry};
 use protocol::{
-    DeltaOpDto, DraftSnapshotDto, FanPlaceJobDto, RootMergeOptionsDto, STATUS_BAD_REQUEST,
-    STATUS_GEOMETRY, STATUS_OK, STATUS_SESSION,
+    ConsolidateTrunksOptionsDto, DeltaOpDto, DraftSnapshotDto, FanPlaceJobDto,
+    RehostLongLeavesOptionsDto, ResolveCrossOrphansOptionsDto, RootMergeOptionsDto,
+    STATUS_BAD_REQUEST, STATUS_GEOMETRY, STATUS_OK, STATUS_SESSION,
 };
 use settings::SessionSettings;
 use tip_index::TipSpatialIndex;
@@ -77,6 +84,7 @@ pub struct Session {
     pub last_used: u64,
     pub cone_cache: HashMap<String, BranchConePlacementResult>,
     pub normal_cache: HashMap<NormalCacheKey, geometry::ResolvedSurfaceNormal>,
+    pub(crate) collision_cache: fan::FanCollisionCache,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<u32, Arc<Mutex<Session>>>>> =
@@ -147,6 +155,46 @@ struct RootMergeRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct FanPlaceOneshotRequest {
+    cache_key: String,
+    model_id: String,
+    #[serde(default)]
+    settings: SessionSettings,
+    #[serde(default)]
+    grid_host_ids: Vec<String>,
+    #[serde(default)]
+    draft: DraftSnapshotDto,
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    jobs: Vec<FanPlaceJobDto>,
+    #[serde(default)]
+    stop_on_failure: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RehostLongLeavesRequest {
+    session_id: u32,
+    options: RehostLongLeavesOptionsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveCrossOrphansRequest {
+    session_id: u32,
+    options: ResolveCrossOrphansOptionsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsolidateTrunksRequest {
+    session_id: u32,
+    options: ConsolidateTrunksOptionsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResolveNormalQueryDto {
     target: [f64; 3],
     normal_synthesis_mode: String,
@@ -167,6 +215,66 @@ struct ResolveNormalsBatchRequest {
     settings: SessionSettings,
     #[serde(default)]
     queries: Vec<ResolveNormalQueryDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteTrunksBatchRequest {
+    cache_key: String,
+    #[serde(default)]
+    requests: Vec<trunk_router::TrunkRouteRequestDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidateAndCullOrphansRequest {
+    session_id: u32,
+    #[serde(default)]
+    preserve_manual: bool,
+    #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckHostShaftsBlockedRequest {
+    session_id: u32,
+    #[serde(default)]
+    trunk_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddStressBracesRequest {
+    session_id: u32,
+    options: protocol::AddStressBracesOptionsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildAutoBracedSnapshotRequest {
+    session_id: u32,
+    settings: protocol::AutoBracingSettingsDto,
+    #[serde(default)]
+    options: protocol::AutoBracingOptionsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildTrunkRequest {
+    cache_key: String,
+    request: trunk_builder::BuildTrunkRequestDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeduplicateCandidatesRequest {
+    #[serde(default)]
+    cache_key: Option<String>,
+    candidates: Vec<candidate_ops::CandidateDedupDto>,
+    settings: candidate_ops::CandidateDedupSettingsDto,
 }
 
 fn error_response(status: u32, message: &str) -> Value {
@@ -215,12 +323,56 @@ fn handle_request(bytes: &[u8]) -> Value {
             Ok(request) => handle_fan_place_batch(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
+        "fan_place_oneshot" => match parse_request::<FanPlaceOneshotRequest>(&value) {
+            Ok(request) => handle_fan_place_oneshot(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
         "root_merge" => match parse_request::<RootMergeRequest>(&value) {
             Ok(request) => handle_root_merge(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
+        "rehost_long_leaves" => match parse_request::<RehostLongLeavesRequest>(&value) {
+            Ok(request) => handle_rehost_long_leaves(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "resolve_cross_orphans" => match parse_request::<ResolveCrossOrphansRequest>(&value) {
+            Ok(request) => handle_resolve_cross_orphans(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "consolidate_trunks" => match parse_request::<ConsolidateTrunksRequest>(&value) {
+            Ok(request) => handle_consolidate_trunks(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
         "resolve_normals_batch" => match parse_request::<ResolveNormalsBatchRequest>(&value) {
             Ok(request) => handle_resolve_normals_batch(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "route_trunks_batch" => match parse_request::<RouteTrunksBatchRequest>(&value) {
+            Ok(request) => handle_route_trunks_batch(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "validate_and_cull_orphans" => match parse_request::<ValidateAndCullOrphansRequest>(&value) {
+            Ok(request) => handle_validate_and_cull_orphans(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "check_host_shafts_blocked" => match parse_request::<CheckHostShaftsBlockedRequest>(&value) {
+            Ok(request) => handle_check_host_shafts_blocked(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "add_stress_braces" => match parse_request::<AddStressBracesRequest>(&value) {
+            Ok(request) => handle_add_stress_braces(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "build_auto_braced_snapshot" => match parse_request::<BuildAutoBracedSnapshotRequest>(&value) {
+            Ok(request) => handle_build_auto_braced_snapshot(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "build_trunk" => match parse_request::<BuildTrunkRequest>(&value) {
+            Ok(request) => handle_build_trunk(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "deduplicate_candidates" => match parse_request::<DeduplicateCandidatesRequest>(&value) {
+            Ok(request) => handle_deduplicate_candidates(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
         other => error_response(STATUS_BAD_REQUEST, &format!("unknown op '{other}'")),
@@ -248,6 +400,7 @@ fn handle_create(request: CreateRequest) -> Value {
         last_used: clock,
         cone_cache: HashMap::new(),
         normal_cache: HashMap::new(),
+        collision_cache: fan::FanCollisionCache::new(),
     };
     let mut sessions = SESSIONS.lock().unwrap();
     if sessions.len() >= MAX_SESSIONS {
@@ -325,9 +478,108 @@ fn handle_reset_draft(request: ResetDraftRequest) -> Value {
         session.tip_index = tip_index;
         session.version = request.version;
         session.draft.set_version(request.version);
-        session.cone_cache.clear();
-        session.normal_cache.clear();
+        // Geometry-only caches (`cone_cache`, `normal_cache`, `collision_cache`)
+        // stay warm across draft resets because the mesh does not change.
         json!({ "status": STATUS_OK, "version": request.version })
+    });
+    match outcome {
+        Ok(json) => json,
+        Err(response) => response,
+    }
+}
+
+fn handle_fan_place_oneshot(request: FanPlaceOneshotRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for fan_place_oneshot",
+        );
+    };
+    let draft = NativeDraft::from_snapshot(&request.draft);
+    let tip_index =
+        draft.seed_tip_index(Some(&request.model_id), request.settings.tip_contact_diameter_mm);
+    let mut session = Session {
+        id: 0,
+        cache_key: request.cache_key,
+        model_id: request.model_id,
+        grid_host_ids: request.grid_host_ids.into_iter().collect(),
+        settings: request.settings,
+        draft,
+        tip_index,
+        version: request.version,
+        last_used: 0,
+        cone_cache: HashMap::new(),
+        normal_cache: HashMap::new(),
+        collision_cache: fan::FanCollisionCache::new(),
+    };
+    let (results, delta) =
+        fan::run_fan_place_batch(&mut session, &request.jobs, &geometry, request.stop_on_failure);
+    json!({
+        "status": STATUS_OK,
+        "version": delta.version,
+        "results": results,
+        "delta": delta,
+    })
+}
+
+fn handle_rehost_long_leaves(request: RehostLongLeavesRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let outcome = locked_session_mut("rehost_long_leaves", request.session_id, |session| {
+        let out = phase_ops::run_rehost_long_leaves(session, &request.options, &geometry);
+        json!({
+            "status": STATUS_OK,
+            "version": out.delta.version,
+            "rehostedCount": out.rehosted_count,
+            "replacements": out.replacements,
+            "delta": out.delta,
+        })
+    });
+    match outcome {
+        Ok(json) => json,
+        Err(response) => response,
+    }
+}
+
+fn handle_resolve_cross_orphans(request: ResolveCrossOrphansRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let outcome = locked_session_mut("resolve_cross_orphans", request.session_id, |session| {
+        let out = phase_ops::run_resolve_cross_orphans(session, &request.options, &geometry);
+        json!({
+            "status": STATUS_OK,
+            "version": out.delta.version,
+            "resolved": out.resolved,
+            "needStandalone": out.need_standalone,
+            "delta": out.delta,
+        })
+    });
+    match outcome {
+        Ok(json) => json,
+        Err(response) => response,
+    }
+}
+
+fn handle_consolidate_trunks(request: ConsolidateTrunksRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let outcome = locked_session_mut("consolidate_trunks", request.session_id, |session| {
+        let out = phase_ops::run_consolidate_trunks(session, &request.options, &geometry);
+        let mut refusals = serde_json::Map::new();
+        for (k, v) in out.refusals {
+            refusals.insert(k, json!(v));
+        }
+        json!({
+            "status": STATUS_OK,
+            "version": out.delta.version,
+            "converted": out.converted,
+            "failed": out.failed,
+            "refusals": refusals,
+            "delta": out.delta,
+        })
     });
     match outcome {
         Ok(json) => json,
@@ -443,6 +695,153 @@ fn handle_resolve_normals_batch(request: ResolveNormalsBatchRequest) -> Value {
     json!({ "status": STATUS_OK, "results": results })
 }
 
+fn handle_route_trunks_batch(request: RouteTrunksBatchRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for route_trunks_batch",
+        );
+    };
+    let results = trunk_router::route_trunks_batch_par(&geometry, &request.requests);
+    json!({ "status": STATUS_OK, "results": results })
+}
+
+fn handle_validate_and_cull_orphans(request: ValidateAndCullOrphansRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let session_arc = {
+        let sessions = SESSIONS.lock().unwrap();
+        sessions.get(&request.session_id).cloned()
+    };
+    let Some(session_arc) = session_arc else {
+        return status_for_missing_session("validate_and_cull_orphans");
+    };
+    let mut session = session_arc.lock().unwrap();
+    session.last_used = next_clock();
+    let model_id = request.model_id.clone().or_else(|| Some(session.model_id.clone()));
+    let (orphans, delta_ops) = resize_ops::run_validate_and_cull_orphans(
+        &mut session,
+        &geometry,
+        request.preserve_manual,
+        model_id.as_deref(),
+        request.dry_run,
+    );
+    json!({
+        "status": STATUS_OK,
+        "version": session.version,
+        "orphans": orphans,
+        "delta": {
+            "version": session.version,
+            "ops": delta_ops,
+        },
+    })
+}
+
+fn handle_deduplicate_candidates(request: DeduplicateCandidatesRequest) -> Value {
+    let geometry = request
+        .cache_key
+        .as_deref()
+        .map(get_query_geometry)
+        .unwrap_or(None);
+    if request.cache_key.is_some() && geometry.is_none() {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for deduplicate_candidates",
+        );
+    }
+    let result =
+        candidate_ops::deduplicate_candidates(geometry.as_deref(), &request.candidates, &request.settings);
+    json!({ "status": STATUS_OK, "result": result })
+}
+
+fn handle_build_trunk(request: BuildTrunkRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for build_trunk",
+        );
+    };
+    let result = trunk_builder::build_trunk(&geometry, &request.request);
+    json!({ "status": STATUS_OK, "result": result })
+}
+
+fn handle_build_auto_braced_snapshot(request: BuildAutoBracedSnapshotRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let outcome = locked_session_mut("build_auto_braced_snapshot", request.session_id, |session| {
+        let out = auto_brace::run_build_auto_braced_snapshot(
+            session,
+            &request.settings,
+            &request.options,
+            &geometry,
+        );
+        json!({
+            "status": STATUS_OK,
+            "version": out.delta.version,
+            "generatedBraceCount": out.generated_brace_count,
+            "removedBraceCount": out.removed_brace_count,
+            "skippedSupportCount": out.skipped_support_count,
+            "changed": out.changed,
+            "autoBraceStatus": out.status,
+            "delta": out.delta,
+        })
+    });
+    match outcome {
+        Ok(json) => json,
+        Err(response) => response,
+    }
+}
+
+fn handle_add_stress_braces(request: AddStressBracesRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let outcome = locked_session_mut("add_stress_braces", request.session_id, |session| {
+        let out = auto_brace::run_add_stress_braces(session, &request.options, &geometry);
+        let mut reasons = serde_json::Map::new();
+        for (key, value) in out.reasons {
+            reasons.insert(key, json!(value));
+        }
+        json!({
+            "status": STATUS_OK,
+            "version": out.delta.version,
+            "added": out.added,
+            "skipped": out.skipped,
+            "changed": out.changed,
+            "reasons": reasons,
+            "bracedEntityIds": out.braced_entity_ids,
+            "delta": out.delta,
+        })
+    });
+    match outcome {
+        Ok(json) => json,
+        Err(response) => response,
+    }
+}
+
+fn handle_check_host_shafts_blocked(request: CheckHostShaftsBlockedRequest) -> Value {
+    let Some(geometry) = fetch_geometry_for_session(request.session_id) else {
+        return geometry_unavailable(request.session_id);
+    };
+    let session_arc = {
+        let sessions = SESSIONS.lock().unwrap();
+        sessions.get(&request.session_id).cloned()
+    };
+    let Some(session_arc) = session_arc else {
+        return status_for_missing_session("check_host_shafts_blocked");
+    };
+    let mut session = session_arc.lock().unwrap();
+    session.last_used = next_clock();
+    let blocked_ids =
+        resize_ops::run_check_host_shafts_blocked(&session, &geometry, &request.trunk_ids);
+    json!({
+        "status": STATUS_OK,
+        "blockedIds": blocked_ids,
+    })
+}
+
 fn fetch_geometry_for_session(session_id: u32) -> Option<Arc<PreparedGeometry>> {
     let session_arc = {
         let sessions = SESSIONS.lock().unwrap();
@@ -473,59 +872,13 @@ impl Session {
         ops.push(op);
     }
 
-    /// Apply a sync batch: native draft and tip index stay lockstep with the JS
-    /// mutation log. Validation runs against a clone so a bad op leaves the
-    /// session untouched.
+    /// Apply a sync batch in place: validates all ops first so errors leave
+    /// the session untouched, while preserving warm incremental spatial caches.
     fn apply_sync_ops(&mut self, ops: &[DeltaOpDto]) -> Result<(), Value> {
-        let mut draft = self.draft.clone_for_sync();
-        let mut tip_index = self.tip_index.clone();
-        for op in ops {
-            draft
-                .apply_sync_op(op, &self.settings)
-                .map_err(|message| error_response(STATUS_BAD_REQUEST, &message))?;
-            apply_delta_to_tip_index_for_sync(
-                &mut tip_index,
-                &draft,
-                op,
-                &self.settings,
-            )?;
-        }
-        self.draft = draft;
-        self.tip_index = tip_index;
-        Ok(())
+        self.draft
+            .validate_and_apply_sync_ops(ops, &mut self.tip_index, &self.settings)
+            .map_err(|message| error_response(STATUS_BAD_REQUEST, &message))
     }
-}
-
-fn apply_delta_to_tip_index_for_sync(
-    tip_index: &mut TipSpatialIndex,
-    draft: &NativeDraft,
-    op: &DeltaOpDto,
-    settings: &SessionSettings,
-) -> Result<(), Value> {
-    match op.kind.as_str() {
-        "removeEntity" => {
-            tip_index.remove_by_entity_id(&op.id);
-        }
-        "replaceEntity" | "addEntity" => {
-            if let Some(type_id) = op.type_id.as_deref() {
-                if let Some(entity_value) = draft.entity_json_for_tip_index(type_id, &op.id) {
-                    tip_index.register_entity_json(
-                        type_id,
-                        &entity_value,
-                        settings.tip_contact_diameter_mm,
-                    );
-                }
-            }
-        }
-        "addPrimitive" | "replacePrimitive" | "removePrimitive" => {}
-        other => {
-            return Err(error_response(
-                STATUS_BAD_REQUEST,
-                &format!("unsupported delta op '{other}' in sync"),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Convenience entry used by integration tests and the Tauri command.
