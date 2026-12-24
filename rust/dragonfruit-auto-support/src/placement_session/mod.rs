@@ -277,6 +277,24 @@ struct DeduplicateCandidatesRequest {
     settings: candidate_ops::CandidateDedupSettingsDto,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerateCandidatesRequest {
+    #[serde(default)]
+    cache_key: Option<String>,
+    islands: Vec<candidate_ops::CandidateIslandDto>,
+    settings: candidate_ops::CandidateGenerationSettingsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilterSupportedCandidatesRequest {
+    #[serde(default)]
+    cache_key: Option<String>,
+    candidates: Vec<candidate_ops::SupportedFilterCandidateDto>,
+    existing_tips: Vec<protocol::Vec3>,
+}
+
 fn error_response(status: u32, message: &str) -> Value {
     json!({ "status": status, "error": message })
 }
@@ -373,6 +391,14 @@ fn handle_request(bytes: &[u8]) -> Value {
         },
         "deduplicate_candidates" => match parse_request::<DeduplicateCandidatesRequest>(&value) {
             Ok(request) => handle_deduplicate_candidates(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "generate_candidates" => match parse_request::<GenerateCandidatesRequest>(&value) {
+            Ok(request) => handle_generate_candidates(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "filter_supported_candidates" => match parse_request::<FilterSupportedCandidatesRequest>(&value) {
+            Ok(request) => handle_filter_supported_candidates(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
         other => error_response(STATUS_BAD_REQUEST, &format!("unknown op '{other}'")),
@@ -752,6 +778,65 @@ fn handle_deduplicate_candidates(request: DeduplicateCandidatesRequest) -> Value
     }
     let result =
         candidate_ops::deduplicate_candidates(geometry.as_deref(), &request.candidates, &request.settings);
+    json!({ "status": STATUS_OK, "result": result })
+}
+
+fn handle_generate_candidates(mut request: GenerateCandidatesRequest) -> Value {
+    let decode_island = |island: &mut candidate_ops::CandidateIslandDto| -> bool {
+        island
+            .contact_voxels
+            .as_mut()
+            .is_none_or(|vox| vox.decode_base64_payload())
+    };
+    for island in &mut request.islands {
+        if !decode_island(island) {
+            return error_response(
+                STATUS_BAD_REQUEST,
+                "invalid base64 footprint in generate_candidates",
+            );
+        }
+    }
+    for island in &mut request.settings.micro_attractors {
+        if !decode_island(island) {
+            return error_response(
+                STATUS_BAD_REQUEST,
+                "invalid base64 micro-attractor footprint in generate_candidates",
+            );
+        }
+    }
+    let geometry = request
+        .cache_key
+        .as_deref()
+        .map(get_query_geometry)
+        .unwrap_or(None);
+    if request.cache_key.is_some() && geometry.is_none() {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for generate_candidates",
+        );
+    }
+    let result =
+        candidate_ops::generate_candidates(geometry.as_deref(), &request.islands, &request.settings);
+    json!({ "status": STATUS_OK, "result": result })
+}
+
+fn handle_filter_supported_candidates(request: FilterSupportedCandidatesRequest) -> Value {
+    let geometry = request
+        .cache_key
+        .as_deref()
+        .map(get_query_geometry)
+        .unwrap_or(None);
+    if request.cache_key.is_some() && geometry.is_none() {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for filter_supported_candidates",
+        );
+    }
+    let result = candidate_ops::filter_already_supported(
+        geometry.as_deref(),
+        &request.candidates,
+        &request.existing_tips,
+    );
     json!({ "status": STATUS_OK, "result": result })
 }
 

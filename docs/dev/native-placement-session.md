@@ -36,7 +36,10 @@ back or issuing one RPC per candidate.
 | `nativeBuildAutoBracedSnapshot` | Runs the full auto-bracing engine (Voronoi groups, ladder/zigzag patterns, kickstand generation, reconciliation) and returns counts plus the draft delta. |
 | `buildNativeTrunk` | Builds a root, trunk segments, contact cone and route from a placement (or runs the native router first), returning the full JS-compatible trunk build result. |
 | `deduplicateCandidatesNative` | Runs candidate deduplication (influence/restack, crowd suppression, bridge checks, floor rays) and returns retained IDs plus field updates. |
-| `routeNativeTrunksBatch` | Routes a batch of V3 trunks in parallel via Rayon and returns route results for the JS cache. |
+| `generateCandidatesNative` | Runs island pruning, overhang/micro snapping, footprint sampling, pair splitting, standoff/trivial-ledge filters, support-blocker culling and priority scoring in the native session; returns candidates and updated claimed micro ids. Footprints travel as little-endian `Float32` base64 and fall back to JS above the synchronous payload guard. |
+| `filterAlreadySupportedNative` | Buckets existing support contacts on the 6 mm XY grid and filters candidates already covered within 3 mm (using native solid-surface bridge checks); falls back to the JS filter when native geometry is unavailable. |
+| `resolveNativeSurfaceNormalSingle` / `resolveNativeSurfaceNormalsBatch` | Resolves placement surface normals and leaf-cap anchors in Rust; single queries cover placement cache misses, batches prewarm the worker normal cache via Rayon. |
+| `routeNativeTrunksBatch` | Routes a batch of V3 trunks in parallel via Rayon and returns route results for the JS cache; also serves individual `calculateSmartPlacementV3` cache misses when native RPC/precompute is available. |
 | `applyPlacementDelta` | Applies a native delta to the JS owned draft in op order, keeping the JS `PlacedTipSpatialIndex` and `settingsCodeHex` in lockstep. |
 
 The request/response DTOs are concrete interfaces exported from the same module
@@ -85,7 +88,7 @@ Rust lives in `rust/dragonfruit-auto-support/src/placement_session/`:
 | `resize_ops.rs` | Port of `validateAndCullOrphans` and `isHostShaftBlocked`, including parallel shaft clearance checks. |
 | `trunk_router.rs` | Port of `calculateSmartPlacementV3` and escape-joint routing, exposed as a Rayon-parallel trunk batch. |
 | `trunk_builder.rs` | Port of `buildTrunkData` / `buildTrunkDataFromPlacement`: joint-chain normalization, root/segment/socket construction, contact-cone recompute, model-entry validation, and route result assembly. |
-| `candidate_ops.rs` | Native candidate-sampling kernels, starting with the `deduplicateCandidates` spatial/restack/bridge algorithm. |
+| `candidate_ops.rs` | Native candidate kernels: `deduplicateCandidates` spatial/restack/bridge algorithm, `generateCandidates` pruning/micro-snap/sampling and the cantilever standoff measurement. |
 | `auto_brace.rs` | Auto-bracing port: support samples, rung anchors, mesh clearance, Voronoi grouping, two-axis pair selection, kickstand generation, ladder/zigzag patterns, post-ladder reconciliation, and the targeted stress-brace pass. |
 
 `handle_bytes` accepts one JSON request object and always returns one JSON
@@ -111,6 +114,8 @@ response object:
 | `build_auto_braced_snapshot` | `sessionId`, `settings` (pattern/distance/interval/seed/span/remove), `options` (`modelId`, `grid`, `braceMaxZ`, kickstand root profile) | `version`, `generatedBraceCount`, `removedBraceCount`, `skippedSupportCount`, `changed`, `autoBraceStatus`, `delta` |
 | `build_trunk` | `cacheKey`, `request` (tip, profile, route or precomputed placement, overrides, settings code) | `status`, `result` (`root`, `trunk`, `route`, optional `error`/`warning`) |
 | `deduplicate_candidates` | `cacheKey` (optional), `candidates`, `settings` (radius/crowd policy) | `status`, `result` (`retainedIds`, `updates`) |
+| `generate_candidates` | `cacheKey`, `islands`, `settings` (resolved placement policy, layer height, micro attractors, claimed micro ids, blocked triangles) | `status`, `result` (`candidates`, `claimedMicroIds`) |
+| `filter_supported_candidates` | `cacheKey` (optional), `candidates` (`id`, `tipPos`), `existingTips` | `status`, `result` (`retainedIds`) |
 
 Status codes: `0` ok, `1` missing session or version mismatch, `2` bad request
 or unknown op, `3` geometry unavailable (native precompute not installed for the

@@ -13,7 +13,8 @@ import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands
 import { smallIslandTipDiameterMm } from './parameterSizing';
 import { TIP_COVERAGE_RADIUS_MM, coverageRadiusForRegion, hasSolidSurfaceBridge } from './coverage';
 import { baseOverhangWindowMm, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
-import { isSupportBlockedContact } from './supportBlockers';
+import { getSupportBlockedTriangles, isSupportBlockedContact } from './supportBlockers';
+import { generateCandidatesNative } from './nativePlacementSession';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { extractSphericalCapDescriptor } from '../PlacementLogic/PlacementNormalSynthesis';
 import { closestSurfaceNormal } from './closestSurfaceNormal';
@@ -687,6 +688,32 @@ export function generateCandidates(
     if (!islands || islands.length === 0) return [];
 
     const policy = resolveIslandPlacementPolicy({ ...settings, layerHeightMm: prune?.layerHeightMm });
+
+    if (prune?.mesh && prune.microAttractors !== undefined) {
+        const nativeMeshZ = prune.microAttractors.length > 0 && prune.mesh
+            ? meshWorldZBounds(prune.mesh)
+            : null;
+        const native = generateCandidatesNative(prune.mesh, {
+            islands,
+            policy,
+            settings,
+            layerHeightMm: prune.layerHeightMm,
+            microAttractors: prune.microAttractors,
+            claimedMicroIds: prune.claimedMicroIds ?? new Set<string>(),
+            modelMinZ: nativeMeshZ ? nativeMeshZ.minZ : 0,
+            baseWindowMm: nativeMeshZ ? baseOverhangWindowMm(nativeMeshZ.heightMm) : undefined,
+            smallIslandTipDiameterMm: smallIslandTipDiameterMm(),
+            blockedTriangleIndices: prune.modelId
+                ? [...getSupportBlockedTriangles(prune.modelId)]
+                : [],
+        });
+        if (native) {
+            if (prune.claimedMicroIds) {
+                for (const id of native.claimedMicroIds) prune.claimedMicroIds.add(id);
+            }
+            return native.candidates as CandidatePoint[];
+        }
+    }
 
     // Filter
     // Note: grounded/plate-contact filtering is handled upstream by the

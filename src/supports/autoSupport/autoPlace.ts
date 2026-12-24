@@ -157,6 +157,7 @@ import {
     createNativePlacementSession,
     createNativePlacementSessionAsync,
     deduplicateCandidatesNative,
+    filterAlreadySupportedNative,
     destroyNativePlacementSession,
     destroyNativePlacementSessionAsync,
     isNativePlacementSessionAvailable,
@@ -172,6 +173,7 @@ import {
     nativeResolveCrossOrphans,
     nativeRootMerge,
     nativeValidateAndCullOrphans,
+    resolveNativeSurfaceNormalSingle,
     resolveNativeSurfaceNormalsBatch,
     routeNativeTrunksBatch,
     syncNativePlacementDraft,
@@ -183,6 +185,7 @@ import {
     type PlacementSessionHandle,
     type PlacementSessionSettings,
     type ResolveNormalQueryDto,
+    type ResolvedNormalDto,
 } from './nativePlacementSession';
 import { getNativeRunDiagnostics } from './nativeDiagnostics';
 import { createOwnedDraft, draftAddEntity, draftAdditionsSince, draftAddPrimitive, draftCommitSupport, draftMutationsSince, draftRemoveEntity, draftRemovePrimitive, draftReplaceEntity, draftVersion, bumpDraftVersion, isDraftCacheSafe, isOwnedDraft, sealOwnedDraft, type DraftAdditiveMutation, type DraftMutationLogEntry } from './supportDraft';
@@ -735,6 +738,86 @@ function readNativeVec3(value: unknown): Vec3 | null {
     return null;
 }
 
+function nativeNormalDtoToSurface(r: ResolvedNormalDto): ResolvedSurfaceNormal | null {
+    const point = readNativeVec3(r.point);
+    const normal = readNativeVec3(r.normal);
+    if (!point || !normal) return null;
+    const rawNormal = r.rawNormal !== undefined ? readNativeVec3(r.rawNormal) : null;
+    let capAnchor: LeafCapAnchor | undefined;
+    if (r.capAnchor) {
+        const nMean = readNativeVec3(r.capAnchor.nMean);
+        const baseNormal = readNativeVec3(r.capAnchor.baseNormal);
+        const tipPos = readNativeVec3(r.capAnchor.tipPos);
+        if (
+            nMean
+            && baseNormal
+            && tipPos
+            && Number.isFinite(r.capAnchor.thetaSpreadRad)
+            && Number.isFinite(r.capAnchor.rimSlackRad)
+            && Number.isFinite(r.capAnchor.thetaCapRad)
+            && Number.isFinite(r.capAnchor.coneAngleLimitRad)
+            && Number.isFinite(r.capAnchor.downwardTriCount)
+        ) {
+            capAnchor = {
+                nMean,
+                baseNormal,
+                thetaSpreadRad: r.capAnchor.thetaSpreadRad,
+                rimSlackRad: r.capAnchor.rimSlackRad,
+                thetaCapRad: r.capAnchor.thetaCapRad,
+                coneAngleLimitRad: r.capAnchor.coneAngleLimitRad,
+                isConcave: r.capAnchor.isConcave,
+                downwardTriCount: r.capAnchor.downwardTriCount,
+                tipPos,
+            };
+        }
+    }
+    return {
+        point,
+        normal,
+        hit: r.hit,
+        ...(rawNormal ? { rawNormal } : {}),
+        ...(r.synthesisRegime ? { synthesisRegime: r.synthesisRegime as PlacementNormalRegime } : {}),
+        ...(capAnchor ? { capAnchor } : {}),
+        ...(r.faceIndex !== undefined ? { faceIndex: r.faceIndex } : {}),
+    };
+}
+
+function buildSurfaceNormalNativeSettings(
+    autoSettings: Partial<AutoSupportSettings> | undefined,
+    mode: string,
+    extractCap: boolean,
+    leafRimSlackDeg: number,
+): PlacementSessionSettings {
+    const appSettings = getSettings();
+    const devTools = appSettings.devTools;
+    const band = activeSizingBand(autoSettings);
+    return {
+        shaftDiameterMm: band.shaftDiameterMm,
+        tipContactDiameterMm: band.tipContactDiameterMm,
+        tipBodyDiameterMm: appSettings.tip.bodyDiameterMm,
+        tipLengthMm: band.tipLengthMm,
+        tipPenetrationMm: band.tipPenetrationMm,
+        rootsDiameterMm: band.rootDiameterMm,
+        rootsDiskHeightMm: band.rootDiskHeightMm,
+        rootsConeHeightMm: band.rootConeHeightMm,
+        tipConeAngleMode: appSettings.tip.coneAngleMode ?? 'normal',
+        tipAdaptiveConeAngleOffsetDeg: appSettings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        memberHostShaftRatio: autoSettings?.memberHostShaftRatio ?? 1,
+        normalSynthesisMode: mode,
+        leafCapOrbit: extractCap,
+        leafRimSlackDeg,
+        edgeSafeguards: true,
+        gridEnabled: Boolean(appSettings.grid?.enabled),
+        gridMinBranchAngleDeg: appSettings.grid?.minBranchAngleDeg ?? DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG,
+        maxMemberAngleFromVerticalDeg: memberMaxAngleFromVerticalDeg(false),
+        normalSampleRadiusScale: devTools?.normalSampleRadiusScale ?? null,
+        normalFlatThresholdDeg: devTools?.normalFlatThresholdDeg ?? null,
+        normalCreaseThresholdDeg: devTools?.normalCreaseThresholdDeg ?? null,
+        normalDeadbandScale: devTools?.normalDeadbandScale ?? null,
+        blockedTriangleIndices: [],
+    };
+}
+
 function prefetchSurfaceNormalsForTips(
     mesh: THREE.Mesh | undefined,
     autoSettings: Partial<AutoSupportSettings> | undefined,
@@ -775,35 +858,9 @@ function prefetchSurfaceNormalsForTips(
         });
     }
     if (queries.length < 8) return;
-    const appSettings = getSettings();
-    const devTools = appSettings.devTools;
     const results = resolveNativeSurfaceNormalsBatch(
         mesh,
-        {
-            shaftDiameterMm: band.shaftDiameterMm,
-            tipContactDiameterMm: band.tipContactDiameterMm,
-            tipBodyDiameterMm: appSettings.tip.bodyDiameterMm,
-            tipLengthMm: band.tipLengthMm,
-            tipPenetrationMm: band.tipPenetrationMm,
-            rootsDiameterMm: band.rootDiameterMm,
-            rootsDiskHeightMm: band.rootDiskHeightMm,
-            rootsConeHeightMm: band.rootConeHeightMm,
-            tipConeAngleMode: appSettings.tip.coneAngleMode ?? 'normal',
-            tipAdaptiveConeAngleOffsetDeg: appSettings.tip.adaptiveConeAngleOffsetDeg ?? 30,
-            memberHostShaftRatio: autoSettings?.memberHostShaftRatio ?? 1,
-            normalSynthesisMode: mode,
-            leafCapOrbit: extractCap,
-            leafRimSlackDeg,
-            edgeSafeguards: true,
-            gridEnabled: Boolean(appSettings.grid?.enabled),
-            gridMinBranchAngleDeg: appSettings.grid?.minBranchAngleDeg ?? DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG,
-            maxMemberAngleFromVerticalDeg: memberMaxAngleFromVerticalDeg(false),
-            normalSampleRadiusScale: devTools?.normalSampleRadiusScale ?? null,
-            normalFlatThresholdDeg: devTools?.normalFlatThresholdDeg ?? null,
-            normalCreaseThresholdDeg: devTools?.normalCreaseThresholdDeg ?? null,
-            normalDeadbandScale: devTools?.normalDeadbandScale ?? null,
-            blockedTriangleIndices: [],
-        },
+        buildSurfaceNormalNativeSettings(autoSettings, mode, extractCap, leafRimSlackDeg),
         queries,
     );
     if (!results || results.length !== uncachedKeys.length) return;
@@ -812,49 +869,8 @@ function prefetchSurfaceNormalsForTips(
         surfaceNormalResolveCache.set(mesh, bucket);
     }
     for (let i = 0; i < results.length; i++) {
-        const r = results[i];
-        const point = readNativeVec3(r.point);
-        const normal = readNativeVec3(r.normal);
-        if (!point || !normal) continue;
-        const rawNormal = r.rawNormal !== undefined ? readNativeVec3(r.rawNormal) : null;
-        let capAnchor: LeafCapAnchor | undefined;
-        if (r.capAnchor) {
-            const nMean = readNativeVec3(r.capAnchor.nMean);
-            const baseNormal = readNativeVec3(r.capAnchor.baseNormal);
-            const tipPos = readNativeVec3(r.capAnchor.tipPos);
-            if (
-                nMean
-                && baseNormal
-                && tipPos
-                && Number.isFinite(r.capAnchor.thetaSpreadRad)
-                && Number.isFinite(r.capAnchor.rimSlackRad)
-                && Number.isFinite(r.capAnchor.thetaCapRad)
-                && Number.isFinite(r.capAnchor.coneAngleLimitRad)
-                && Number.isFinite(r.capAnchor.downwardTriCount)
-            ) {
-                capAnchor = {
-                    nMean,
-                    baseNormal,
-                    thetaSpreadRad: r.capAnchor.thetaSpreadRad,
-                    rimSlackRad: r.capAnchor.rimSlackRad,
-                    thetaCapRad: r.capAnchor.thetaCapRad,
-                    coneAngleLimitRad: r.capAnchor.coneAngleLimitRad,
-                    isConcave: r.capAnchor.isConcave,
-                    downwardTriCount: r.capAnchor.downwardTriCount,
-                    tipPos,
-                };
-            }
-        }
-        const entry: ResolvedSurfaceNormal = {
-            point,
-            normal,
-            hit: r.hit,
-            ...(rawNormal ? { rawNormal } : {}),
-            ...(r.synthesisRegime ? { synthesisRegime: r.synthesisRegime as PlacementNormalRegime } : {}),
-            ...(capAnchor ? { capAnchor } : {}),
-            ...(r.faceIndex !== undefined ? { faceIndex: r.faceIndex } : {}),
-        };
-        bucket.set(uncachedKeys[i], entry);
+        const entry = nativeNormalDtoToSurface(results[i]);
+        if (entry) bucket.set(uncachedKeys[i], entry);
     }
 }
 
@@ -893,6 +909,31 @@ function resolveSurfaceNormalUncached(
 ): ResolvedSurfaceNormal {
     if (!mesh) {
         return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
+    }
+
+    const nativeMode = synthesisOptions?.mode ?? 'raw';
+    const nativeExtractCap = capOptions?.extractCap === true;
+    const nativeRimSlackDeg = capOptions?.leafRimSlackDeg ?? 0;
+    const nativeNormal = resolveNativeSurfaceNormalSingle(
+        mesh,
+        buildSurfaceNormalNativeSettings(
+            getSettings().autoSupport,
+            nativeMode,
+            nativeExtractCap,
+            nativeRimSlackDeg,
+        ),
+        {
+            target: [tipPos.x, tipPos.y, tipPos.z],
+            normalSynthesisMode: nativeMode,
+            contactRadiusMm: synthesisOptions?.contactRadiusMm ?? 0.14,
+            extractCap: nativeExtractCap,
+            leafRimSlackDeg: nativeRimSlackDeg,
+            anchorAtRadiusZero: capOptions?.anchorAtRadiusZero === true,
+        },
+    );
+    if (nativeNormal) {
+        const converted = nativeNormalDtoToSurface(nativeNormal);
+        if (converted) return converted;
     }
 
     const anchorAtRadiusZero = capOptions?.anchorAtRadiusZero === true;
@@ -1231,6 +1272,16 @@ export function filterAlreadySupported(
     existingTips.push(...collectContactPositions(snapshot, modelId));
 
     if (existingTips.length === 0) return candidates;
+
+    const nativeRetained = filterAlreadySupportedNative(
+        mesh,
+        candidates.map((c) => ({ id: c.id, tipPos: c.tipPos })),
+        existingTips,
+    );
+    if (nativeRetained) {
+        const keep = new Set(nativeRetained);
+        return candidates.filter((c) => keep.has(c.id));
+    }
 
     // The 3 mm coverage cutoff only reaches tips in the candidate's own cell
     // or the eight neighbors at 6 mm cells. Bucket once so dense forests do
@@ -2784,7 +2835,7 @@ function predictionFanTipsForCandidates(
             )
         ) {
             const capped = { ...candidate, tipPos, tipNormal };
-            applyContactTipCap(capped, sdf, autoSettings.tipContactMarginScale, autoSettings);
+            applyContactTipCap(capped, sdf, autoSettings.tipContactMarginScale, autoSettings, mesh);
             if (capped.tipDiameterMm !== undefined
                 && (tipDiameterMm === undefined || capped.tipDiameterMm < tipDiameterMm)) {
                 tipDiameterMm = capped.tipDiameterMm;
@@ -3822,6 +3873,7 @@ function placeOneCandidate(
             getOrCreateSDFCache(mesh),
             auto.tipContactMarginScale,
             auto,
+            mesh,
         );
         if (capped.tipDiameterMm !== undefined
             && (candidate.tipDiameterMm === undefined || capped.tipDiameterMm < candidate.tipDiameterMm)) {
@@ -12738,6 +12790,7 @@ export function computeAutoSupportPlan(
                         perturbationSdf,
                         autoSettings.tipContactMarginScale,
                         autoSettings,
+                        resolvedMesh,
                     );
                     preResolvedCandidates.add(perturbedCandidate);
                     const retryRes = placeOneCandidate(

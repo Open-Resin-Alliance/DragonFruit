@@ -65,6 +65,10 @@ import {
     getSupportPathfindingDebugEnabled,
     setSupportPathfindingDebugSnapshot,
 } from '../PlacementLogic/Pathfinding/pathfindingDebugState';
+import {
+    routeNativeTrunksBatch,
+    type NativeTrunkRouteRequestDto,
+} from '../autoSupport/nativePlacementSession';
 
 /**
  * What one placement asks the geometry, counted. The router's cost is the
@@ -664,6 +668,56 @@ function chainHoldsShapeRule(points: Vec3[], clearanceMm: number): boolean {
  * that cannot reach the plate in one diagonal is not a trunk, and the caller
  * has the cavity fallback for exactly that case.
  */
+function routeNativeTrunk(
+    input: SmartPlacementV3Input,
+    context?: SmartPlacementV3Context,
+): TrunkPlacementResult | null {
+    if (getSupportPathfindingDebugEnabled()) return null;
+    const settings = getSettings();
+    const scoped = getScopedTipConeOverrides();
+    const request: NativeTrunkRouteRequestDto = {
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile: input.tipProfile,
+        rootsTopZ: input.rootsTopZ,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        rootsDiameterMm: settings.roots.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        gridEnabled: Boolean(settings.grid.enabled),
+        gridSpacingMm: settings.grid.spacingMm,
+        minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+        coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        ignoreGrid: Boolean(context?.ignoreGrid),
+        ...(scoped?.maxConeAxisDeviationDeg !== undefined
+            ? { scopedMaxConeAxisDeviationDeg: scoped.maxConeAxisDeviationDeg }
+            : {}),
+        ...(scoped?.minAllowedSurfaceAngleFromUpDeg !== undefined
+            ? { scopedMinAllowedSurfaceAngleFromUpDeg: scoped.minAllowedSurfaceAngleFromUpDeg }
+            : {}),
+    };
+    const results = routeNativeTrunksBatch(input.mesh, [request]);
+    const r = results?.[0];
+    if (!r) return null;
+    routerStats.jointProbes += r.probes ?? 0;
+    routerStats.rootsChecks += r.rootsChecks ?? 0;
+    routerStats.rootsSamples += r.rootsSamples ?? 0;
+    return {
+        basePos: r.basePos,
+        socketPos: r.socketPos,
+        ...(r.unsnappedBottomPos ? { unsnappedBottomPos: r.unsnappedBottomPos } : {}),
+        snappedNodeKey: r.snappedNodeKey ?? null,
+        joints: r.joints ?? [],
+        constructionJoints: r.constructionJoints ?? [],
+        ...(r.error !== undefined ? { error: r.error as TrunkPlacementResult['error'] } : {}),
+        ...(r.warning !== undefined ? { warning: r.warning as TrunkPlacementResult['warning'] } : {}),
+        ...(r.angle !== undefined ? { angle: r.angle } : {}),
+        ...(r.coneAxis !== undefined ? { coneAxis: r.coneAxis } : {}),
+        gridIgnored: Boolean(r.gridIgnored),
+    };
+}
+
 export function calculateSmartPlacementV3(
     input: SmartPlacementV3Input,
     context?: SmartPlacementV3Context,
@@ -698,6 +752,8 @@ export function calculateSmartPlacementV3(
             return cached.result;
         }
     }
+    const nativeRouted = routeNativeTrunk(input, context);
+    if (nativeRouted) return nativeRouted;
     perfMark('router:standard');
     const standard = calculateStandardPlacement(input);
     perfMeasure('router:standard', 'router:standard');

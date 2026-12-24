@@ -146,16 +146,22 @@ export function applyContactTipCap(
     sdf: SDFCache,
     tipContactMarginScaleOverride?: number,
     autoSettings?: Partial<AutoSupportSettings>,
+    mesh?: THREE.Mesh,
 ): void {
     const ceilingMm = candidate.tipDiameterMm ?? activeSizingBand(autoSettings).tipContactDiameterMm;
     if (ceilingMm <= smallIslandTipDiameterMm()) return;
-    const freeWidthMm = localFreeWidthMm(
-        sdf,
-        candidate.tipPos.x,
-        candidate.tipPos.y,
-        candidate.tipPos.z,
-        candidate.tipNormal,
-    );
+    const nativeWidths = mesh
+        ? computeNativeLocalFreeWidthsBatch(mesh, [candidate], CONTACT_WIDTH_PROBE_MM)
+        : null;
+    const freeWidthMm = nativeWidths
+        ? nativeWidths[0]
+        : localFreeWidthMm(
+            sdf,
+            candidate.tipPos.x,
+            candidate.tipPos.y,
+            candidate.tipPos.z,
+            candidate.tipNormal,
+        );
     if (freeWidthMm <= 0) return;
     const marginScale = tipContactMarginScaleOverride !== undefined
         ? tipContactMarginScaleOverride
@@ -176,7 +182,7 @@ function computeNativeLocalFreeWidthsBatch(
     candidates: ReadonlyArray<CandidatePoint>,
     reach: number,
 ): Float64Array | null {
-    if (candidates.length < 4 || candidates.length > 50_000 || !canUseNativeRpc() || !hasWarmSDFCache(mesh)) {
+    if (candidates.length === 0 || candidates.length > 50_000 || !canUseNativeRpc() || !hasWarmSDFCache(mesh)) {
         return null;
     }
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;

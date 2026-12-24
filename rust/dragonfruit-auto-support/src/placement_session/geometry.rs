@@ -610,6 +610,15 @@ pub(crate) fn nearest_surface_distance(
     nearest_surface(geom, point, max_distance).map(|hit| hit.dist_sq.sqrt())
 }
 
+/// Outward normal of the triangle nearest `point` (`closestSurfaceNormal`).
+pub(crate) fn nearest_surface_normal(
+    geom: &PreparedGeometry,
+    point: Vec3,
+) -> Option<Vec3> {
+    let hit = nearest_surface(geom, point, f64::INFINITY)?;
+    face_normal(geom, hit.face).map(|(normal, _)| normal)
+}
+
 /// Exact signed distance at a world point (`SDFCache.exactSignedDistanceAt`).
 pub(crate) fn exact_signed_distance_at(geom: &PreparedGeometry, p: Vec3, max_distance: f64) -> f64 {
     let hit = match nearest_surface(geom, p, max_distance) {

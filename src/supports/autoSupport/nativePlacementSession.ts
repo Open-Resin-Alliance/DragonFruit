@@ -20,6 +20,8 @@ import {
     type SupportTypeId,
 } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
+import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import type { AutoSupportSettings, ResolvedIslandPlacementPolicy } from './settings';
 import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
 import { applySizingOverridesToSettings } from './parameterSizing';
 import {
@@ -1588,6 +1590,27 @@ export interface ResolvedNormalDto {
  * Returns `null` when the native placement session is unavailable or the batch
  * is too small to amortize the sync Worker→Rust RPC round trip.
  */
+export function resolveNativeSurfaceNormalSingle(
+    mesh: THREE.Mesh | undefined,
+    settings: PlacementSessionSettings,
+    query: ResolveNormalQueryDto,
+): ResolvedNormalDto | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'resolve_normals_batch',
+        cacheKey,
+        settings,
+        queries: [query],
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.results)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return (response.results[0] as ResolvedNormalDto | undefined) ?? null;
+}
+
 export function resolveNativeSurfaceNormalsBatch(
     mesh: THREE.Mesh | undefined,
     settings: PlacementSessionSettings,
@@ -1749,6 +1772,37 @@ export function deduplicateCandidatesNative(
     return response.result as NativeCandidateDedupResultDto;
 }
 
+export interface NativeSupportedFilterCandidate {
+    id: string;
+    tipPos: { x: number; y: number; z: number };
+}
+
+export function filterAlreadySupportedNative(
+    mesh: THREE.Mesh | undefined,
+    candidates: readonly NativeSupportedFilterCandidate[],
+    existingTips: readonly { x: number; y: number; z: number }[],
+): string[] | null {
+    if (!mesh || candidates.length === 0 || existingTips.length === 0) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'filter_supported_candidates',
+        cacheKey,
+        candidates: candidates.map((candidate) => ({
+            id: candidate.id,
+            tipPos: vec3Tuple(candidate.tipPos),
+        })),
+        existingTips: existingTips.map((tip) => vec3Tuple(tip)),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { retainedIds?: unknown };
+    if (!Array.isArray(result.retainedIds)) return null;
+    return result.retainedIds as string[];
+}
+
 export function buildNativeTrunk(
     mesh: THREE.Mesh | undefined,
     request: NativeTrunkBuildRequestDto,
@@ -1872,6 +1926,169 @@ export function nativeCheckHostShaftsBlocked(
         return null;
     }
     return response.blockedIds as string[];
+}
+
+export interface NativeGenerateCandidatesRequest {
+    islands: readonly DetectedIsland[];
+    policy: ResolvedIslandPlacementPolicy;
+    settings: Pick<AutoSupportSettings, 'minIslandAreaMm2' | 'gridAreaThresholdMm2' | 'prioritizeIntersection'>;
+    layerHeightMm?: number;
+    microAttractors: readonly DetectedIsland[];
+    claimedMicroIds: ReadonlySet<string>;
+    modelMinZ: number;
+    baseWindowMm?: number;
+    smallIslandTipDiameterMm: number;
+    blockedTriangleIndices: readonly number[];
+}
+
+export interface NativeGeneratedCandidate {
+    id: string;
+    islandId: string;
+    tipPos: { x: number; y: number; z: number };
+    tipNormal: { x: number; y: number; z: number };
+    modelId: string;
+    source: string;
+    islandAreaMm2: number;
+    zHeight: number;
+    priority: number;
+    tipDiameterMm?: number;
+    interior?: boolean;
+    isStart?: boolean;
+    prominenceMm?: number;
+    coveredByOverhangId?: string;
+    backsOverhangRegion?: boolean;
+    peakAreaMm2?: number;
+    unmergedSpanMm?: number;
+    isDetached?: boolean;
+    snappedMicroIslandId?: string;
+}
+
+export interface NativeGenerateCandidatesResult {
+    candidates: NativeGeneratedCandidate[];
+    claimedMicroIds: string[];
+}
+
+function float32BufferToBase64(values: Float32Array, length: number): string | null {
+    if (length <= 0 || typeof btoa !== 'function') return null;
+    const bytes = new Uint8Array(values.buffer, values.byteOffset, length * 4);
+    let binary = '';
+    const chunk = 0x4000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+    }
+    return btoa(binary);
+}
+
+function serializeIslandForCandidateGeneration(island: DetectedIsland): Record<string, unknown> {
+    const vox = island.contactVoxels;
+    const n = vox ? Math.min(vox.count, Math.floor(vox.xy.length / 2)) : 0;
+    return {
+        id: island.id,
+        source: island.source,
+        contact: vec3Tuple([island.contact.x, island.contact.y, island.contact.z]),
+        baseZ: island.baseZ,
+        ...(island.interior !== undefined ? { interior: island.interior } : {}),
+        ...(island.startIsland ? { startIsland: true } : {}),
+        ...(island.areaMm2 !== undefined ? { areaMm2: island.areaMm2 } : {}),
+        ...(island.peakAreaMm2 !== undefined ? { peakAreaMm2: island.peakAreaMm2 } : {}),
+        ...(island.isDetached ? { isDetached: true } : {}),
+        ...(island.overhangAngleDeg !== undefined ? { overhangAngleDeg: island.overhangAngleDeg } : {}),
+        ...(island.maxZ !== undefined ? { maxZ: island.maxZ } : {}),
+        ...(island.steepFlat ? { steepFlat: true } : {}),
+        ...(island.surfaceNormal
+            ? { surfaceNormal: vec3Tuple([island.surfaceNormal.x, island.surfaceNormal.y, island.surfaceNormal.z]) }
+            : {}),
+        ...(island.layerSpan ? { layerSpan: [island.layerSpan[0], island.layerSpan[1]] } : {}),
+        ...(island.contactVoxels && n > 0 ? (() => {
+            const xyBase64 = float32BufferToBase64(vox!.xy, n * 2);
+            const zBase64 = vox!.z ? float32BufferToBase64(vox!.z, n) : null;
+            return {
+                contactVoxels: {
+                    count: n,
+                    ...(xyBase64
+                        ? { xyBase64 }
+                        : { xy: Array.from(vox!.xy.subarray(0, n * 2)) }),
+                    ...(zBase64
+                        ? { zBase64 }
+                        : vox!.z
+                            ? { z: Array.from(vox!.z.subarray(0, n)) }
+                            : {}),
+                },
+            };
+        })() : {}),
+        ...(island.maxCantileverStandoffMm !== undefined
+            ? { maxCantileverStandoffMm: island.maxCantileverStandoffMm }
+            : {}),
+        ...(island.coreBackedFraction !== undefined
+            ? { coreBackedFraction: island.coreBackedFraction }
+            : {}),
+        ...(island.prominenceMm !== undefined ? { prominenceMm: island.prominenceMm } : {}),
+        ...(island.class !== undefined ? { class: island.class } : {}),
+        ...(island.matchedWith !== undefined && island.matchedWith !== null
+            ? { matchedWith: island.matchedWith }
+            : {}),
+        ...(island.subApexes?.length
+            ? { subApexes: island.subApexes.map((ap) => vec3Tuple([ap.x, ap.y, ap.z])) }
+            : {}),
+        ...(island.coveredByOverhangId !== undefined
+            ? { coveredByOverhangId: island.coveredByOverhangId }
+            : {}),
+        ...(island.persistenceMm !== undefined ? { persistenceMm: island.persistenceMm } : {}),
+        ...(island.basinAreaMm2 !== undefined ? { basinAreaMm2: island.basinAreaMm2 } : {}),
+    };
+}
+
+const NATIVE_CANDIDATE_VOXEL_LIMIT = 2_000_000;
+
+export function generateCandidatesNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeGenerateCandidatesRequest,
+): NativeGenerateCandidatesResult | null {
+    if (!mesh || !canUseNativeRpc()) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const allIslands = [...request.islands, ...request.microAttractors];
+    let voxelCount = 0;
+    for (const island of allIslands) voxelCount += island.contactVoxels?.count ?? 0;
+    if (voxelCount > NATIVE_CANDIDATE_VOXEL_LIMIT) return null;
+    const policy = request.policy;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'generate_candidates',
+        cacheKey,
+        islands: request.islands.map(serializeIslandForCandidateGeneration),
+        settings: {
+            minIslandAreaMm2: request.settings.minIslandAreaMm2,
+            gridAreaThresholdMm2: request.settings.gridAreaThresholdMm2,
+            prioritizeIntersection: request.settings.prioritizeIntersection,
+            supportAllIslands: policy.supportAllIslands,
+            supportAllMinimaIslands: policy.supportAllMinimaIslands,
+            suppressTrivialOverhangLedges: policy.suppressTrivialOverhangLedges,
+            sOverhang: policy.sOverhang,
+            minProminenceMm: policy.minProminenceMm,
+            crowdRadiusXyMm: policy.crowdRadiusXyMm,
+            crowdRadiusZMm: policy.crowdRadiusZMm,
+            layerHeightMm: request.layerHeightMm && request.layerHeightMm > 0
+                ? request.layerHeightMm
+                : policy.layerHeightMm,
+            resinModulusMpa: policy.resinModulusMpa,
+            smallIslandTipDiameterMm: request.smallIslandTipDiameterMm,
+            modelMinZ: request.modelMinZ,
+            ...(request.baseWindowMm !== undefined ? { baseWindowMm: request.baseWindowMm } : {}),
+            microAttractors: request.microAttractors.map(serializeIslandForCandidateGeneration),
+            claimedMicroIds: [...request.claimedMicroIds],
+            blockedTriangleIndices: [...request.blockedTriangleIndices],
+        },
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as Partial<NativeGenerateCandidatesResult>;
+    if (!Array.isArray(result.candidates) || !Array.isArray(result.claimedMicroIds)) return null;
+    return {
+        candidates: result.candidates,
+        claimedMicroIds: result.claimedMicroIds,
+    };
 }
 
 export function applyPlacementDelta(
