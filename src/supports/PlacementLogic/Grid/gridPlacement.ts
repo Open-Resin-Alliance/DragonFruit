@@ -32,6 +32,7 @@ import {
 } from '../../autoSupport/nativePlacementSession';
 import type { NativeGridAttachmentDecision } from '../../autoSupport/nativePlacementSession';
 import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
+import { resolveGridHostSearchNative } from '../../autoSupport/nativeGridSearch';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
 import { buildLeafData } from '../../SupportTypes/Leaf/leafBuilder';
@@ -1210,6 +1211,81 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             spacingMm,
             nodeKey,
         );
+
+    // One native call resolves the host index, node/near-host attachment, and
+    // neighbour search. The JS branches below stay as the fallback when native
+    // geometry/RPC is unavailable.
+    let precomputedNeighborDecision: GridPlacementDecision | null | undefined;
+    if (mesh) {
+        const nativeSearch = resolveGridHostSearchNative(mesh, {
+            hosts: trunks.map((host) => ({
+                hostTypeId: host.hostTypeId,
+                hostId: host.hostId,
+                hostEntity: host.entity as unknown as Record<string, unknown>,
+                hostRootPos: host.root.transform.pos,
+            })),
+            spacingMm,
+            nodeKey,
+            tipPos,
+            tipNormal,
+            modelId,
+            minAngleDeg,
+            attachStepMm,
+            ...(tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm }
+                : {}),
+            settings: buildGridAttachmentSettings(settings),
+        });
+        if (nativeSearch) {
+            if (nativeSearch.outcome === 'attachment' && nativeSearch.attachment) {
+                const hit = nativeSearch.attachment;
+                return nativeDecisionToPlacement(
+                    hit.nodeKey,
+                    hit.hostTypeId as SupportTypeId,
+                    hit.hostId,
+                    hit.decision,
+                );
+            }
+            if (nativeSearch.outcome === 'noHostSegment') {
+                return {
+                    kind: 'reject',
+                    nodeKey,
+                    reason: 'NO_HOST_SEGMENT',
+                    trunkBuild: withResolvedSnappedRoute(snappedCandidate, {
+                        snappedRootPos: getResolvedSnappedRootPos(snappedCandidate.route, snappedCandidate.root.transform.pos),
+                        snappedNodeKey: nodeKey,
+                        snappedValidity: 'hard_invalid',
+                        validity: 'hard_invalid',
+                        error: 'TOO_CLOSE_TO_EXISTING',
+                    }),
+                };
+            }
+            if (nativeSearch.outcome === 'occupiedNoAttachment') {
+                return {
+                    kind: 'reject',
+                    nodeKey,
+                    reason: 'NO_VALID_ATTACHMENT',
+                    trunkBuild: withResolvedSnappedRoute(snappedCandidate, {
+                        snappedRootPos: getResolvedSnappedRootPos(snappedCandidate.route, snappedCandidate.root.transform.pos),
+                        snappedNodeKey: nodeKey,
+                        snappedValidity: getDefaultSnappedValidity(snappedCandidate.route),
+                        error: snappedCandidate.route.error ?? 'TOO_CLOSE_TO_EXISTING',
+                    }),
+                };
+            }
+            if (nativeSearch.outcome === 'freeNode') {
+                precomputedNeighborDecision = nativeSearch.neighborDecision
+                    ? nativeDecisionToPlacement(
+                        nativeSearch.neighborDecision.nodeKey,
+                        nativeSearch.neighborDecision.hostTypeId as SupportTypeId,
+                        nativeSearch.neighborDecision.hostId,
+                        nativeSearch.neighborDecision.decision,
+                    )
+                    : null;
+            }
+        }
+    }
+
     if (nodeHosts.length === 0) {
         // The node is free by key, but a trunk may still be standing on it: a
         // root between nodes is keyed to a neighbour. When one is there, this is
@@ -1295,18 +1371,20 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             };
         }
 
-        const neighborDecision = findNeighborAttachment({
-            nodeKey,
-            hostsByNode,
-            tipPos,
-            tipNormal,
-            modelId,
-            minAngleDeg,
-            settings,
-            attachStepMm,
-            mesh,
-            tipContactDiameterMm,
-        });
+        const neighborDecision = precomputedNeighborDecision !== undefined
+            ? precomputedNeighborDecision
+            : findNeighborAttachment({
+                nodeKey,
+                hostsByNode,
+                tipPos,
+                tipNormal,
+                modelId,
+                minAngleDeg,
+                settings,
+                attachStepMm,
+                mesh,
+                tipContactDiameterMm,
+            });
         if (neighborDecision) {
             return neighborDecision;
         }

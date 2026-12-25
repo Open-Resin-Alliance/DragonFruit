@@ -1100,6 +1100,216 @@ fn native_placement_geometry_ops_work_on_box_fixture() {
 }
 
 #[test]
+fn native_gap_fill_candidates_cover_clusters_micro_snap_span_perimeter_recipe() {
+    let fixture = load_fixture("fan_parity.json");
+    let mesh = &fixture["meshes"]["box"];
+    prepare_mesh(mesh);
+    let cache_key = mesh["cacheKey"].as_str().expect("cacheKey");
+
+    let mut xy = Vec::new();
+    let mut z = Vec::new();
+    for iy in -4..=4 {
+        for ix in -4..=4 {
+            xy.push(ix as f64 * 0.25);
+            xy.push(iy as f64 * 0.25);
+            z.push(10.0);
+        }
+    }
+    let count = xy.len() / 2;
+    let footprint = json!({ "count": count, "xy": xy, "z": z });
+    let surface_normal = json!({ "x": 0.0, "y": 0.0, "z": -1.0 });
+
+    let region = |id: &str, interior: bool, loops: Value| {
+        json!({
+            "id": id,
+            "source": "overhang",
+            "contact": { "x": 0.0, "y": 0.0, "z": 10.0 },
+            "baseZ": 10.0,
+            "interior": interior,
+            "areaMm2": 4.0,
+            "overhangAngleDeg": 0.0,
+            "surfaceNormal": surface_normal,
+            "contactVoxels": footprint,
+            "perimeterLoops": loops,
+        })
+    };
+
+    let first = call(json!({
+        "op": "build_gap_fill_candidates",
+        "cacheKey": cache_key,
+        "regions": [
+            {
+                "island": region("o0", false, json!([[
+                    [-1.0, -1.0, 10.0],
+                    [1.0, -1.0, 10.0],
+                    [1.0, 1.0, 10.0],
+                    [-1.0, 1.0, 10.0],
+                ]])),
+                "radiusMm": 1.6,
+                "checkPerPointStandoff": false,
+                "regionStandoffLimit": 0.0,
+                "spanCacheHas": false,
+            },
+            {
+                "island": region("int0", true, json!([])),
+                "radiusMm": 1.6,
+                "checkPerPointStandoff": false,
+                "regionStandoffLimit": 0.0,
+                "spanCacheHas": false,
+            },
+        ],
+        "tips": [],
+        "settings": {
+            "areaPerSupportMm2": 20.0,
+            "coverageTarget": 0.95,
+            "minCandidatesPerRegion": 0,
+            "includeNonOverhang": false,
+            "source": "overhang",
+            "layerHeightMm": 0.05,
+            "microAttractors": [{
+                "id": "m1",
+                "source": "minima",
+                "contact": { "x": 0.25, "y": 0.25, "z": 10.0 },
+                "baseZ": 10.0,
+                "coveredByOverhangId": "o0",
+            }],
+            "claimedMicroIds": [],
+        },
+    }));
+    assert_eq!(first["status"], 0, "{first}");
+    let result = &first["result"];
+    let candidates = result["candidates"].as_array().expect("candidates");
+    assert_eq!(result["claimedMicroIds"], json!(["m1"]), "{result}");
+    assert_eq!(
+        result["regions"].as_array().map(|items| items.len()),
+        Some(2),
+        "{result}"
+    );
+    assert_eq!(result["regions"][0]["emitted"], true, "{result}");
+    assert_eq!(result["regions"][1]["emitted"], false, "{result}");
+    assert_eq!(result["regions"][1]["id"], "int0", "{result}");
+    assert_eq!(
+        result["regions"][0]["spanCacheWrite"]["entry"],
+        json!({
+            "tipCount": 0,
+            "cell": { "x": -1.0, "y": -1.0, "z": 10.0 },
+            "spanMm": 10.0,
+        }),
+        "{result}"
+    );
+
+    let snapped = &candidates[0];
+    assert_eq!(snapped["id"], "gap-o0-0.25-0.25", "{snapped}");
+    assert_eq!(snapped["snappedMicroIslandId"], "m1", "{snapped}");
+    assert_eq!(snapped["gridPoint"], true, "{snapped}");
+    assert_eq!(snapped["priority"], 0.0, "{snapped}");
+    assert_eq!(snapped["modelId"], "", "{snapped}");
+    assert_eq!(snapped["islandAreaMm2"], 20.0, "{snapped}");
+    assert_eq!(snapped["tipNormal"], surface_normal, "{snapped}");
+    assert_eq!(
+        snapped["tipPos"],
+        json!({ "x": 0.25, "y": 0.25, "z": 10.0 }),
+        "{snapped}"
+    );
+
+    let span = candidates
+        .iter()
+        .find(|candidate| candidate["id"] == "span-o0--1.00--1.00")
+        .unwrap_or_else(|| panic!("missing span candidate in {result}"));
+    assert_eq!(
+        span["tipPos"],
+        json!({ "x": -1.0, "y": -1.0, "z": 10.0 }),
+        "{span}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate["id"].as_str().is_some_and(|id| id.starts_with("perim-o0-"))),
+        "perimeter stage should emit on the rectangle loop: {result}"
+    );
+
+    let recipe = call(json!({
+        "op": "build_gap_fill_candidates",
+        "cacheKey": cache_key,
+        "regions": [{
+            "island": region("r1", false, json!([])),
+            "radiusMm": 1.6,
+            "checkPerPointStandoff": false,
+            "regionStandoffLimit": 0.0,
+            "spanCacheHas": false,
+        }],
+        "tips": [],
+        "settings": {
+            "areaPerSupportMm2": 20.0,
+            "coverageTarget": 0.0,
+            "minCandidatesPerRegion": 3,
+            "includeNonOverhang": false,
+            "source": "overhang",
+            "layerHeightMm": 0.05,
+        },
+    }));
+    assert_eq!(recipe["status"], 0, "{recipe}");
+    let recipe_candidates = recipe["result"]["candidates"].as_array().expect("candidates");
+    assert_eq!(recipe_candidates.len(), 3, "{recipe}");
+    assert_eq!(recipe_candidates[0]["id"], "span-r1--1.00--1.00", "{recipe}");
+    assert_eq!(
+        recipe_candidates
+            .iter()
+            .filter(|candidate| candidate["id"].as_str().is_some_and(|id| id.starts_with("recipe-r1-")))
+            .count(),
+        2,
+        "{recipe}"
+    );
+
+    let settled = call(json!({
+        "op": "build_gap_fill_candidates",
+        "cacheKey": cache_key,
+        "regions": [{
+            "island": region("r2", false, json!([])),
+            "radiusMm": 1.6,
+            "checkPerPointStandoff": false,
+            "regionStandoffLimit": 0.0,
+            "spanCacheHas": true,
+            "spanCacheEntry": {
+                "tipCount": 0,
+                "cell": { "x": 5.0, "y": 5.0, "z": 10.0 },
+                "spanMm": 3.0,
+            },
+        }],
+        "tips": [],
+        "settings": {
+            "areaPerSupportMm2": 20.0,
+            "coverageTarget": 0.95,
+            "minCandidatesPerRegion": 0,
+            "includeNonOverhang": false,
+            "source": "overhang",
+            "layerHeightMm": 0.05,
+        },
+    }));
+    assert_eq!(settled["status"], 0, "{settled}");
+    let settled_candidates = settled["result"]["candidates"].as_array().expect("candidates");
+    assert_eq!(settled_candidates.len(), 1, "{settled}");
+    assert_eq!(settled_candidates[0]["id"], "gap-r2-0.00-0.00", "{settled}");
+    assert!(
+        settled["result"]["regions"][0].get("spanCacheWrite").is_none(),
+        "settled short span cache must not trigger a rewrite: {settled}"
+    );
+
+    let missing_geometry = call(json!({
+        "op": "build_gap_fill_candidates",
+        "cacheKey": "missing-cache-key",
+        "regions": [],
+        "tips": [],
+        "settings": {
+            "areaPerSupportMm2": 20.0,
+            "coverageTarget": 0.95,
+            "source": "overhang",
+        },
+    }));
+    assert_eq!(missing_geometry["status"], 3, "{missing_geometry}");
+}
+
+#[test]
 fn malformed_and_unknown_requests_return_json_status_two() {
     let malformed: Value = serde_json::from_slice(&handle_bytes(b"{not json")).unwrap();
     assert_eq!(malformed["status"], 2);

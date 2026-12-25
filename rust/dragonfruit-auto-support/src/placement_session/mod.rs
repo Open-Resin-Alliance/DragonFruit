@@ -15,11 +15,18 @@ mod grid_perimeter;
 pub mod grid_attach;
 mod contact_perturbation;
 mod gap_fill;
+mod merge_host;
+mod grid_search;
+mod cavity_bridge;
+mod merge_attachment;
+mod place_preflight;
+mod merge_member;
 pub mod phase_ops;
 pub mod protocol;
 pub mod resize_ops;
 pub mod root_merge;
 pub mod settings;
+mod tip_conflict;
 pub mod tip_index;
 pub mod trunk_builder;
 pub mod trunk_router;
@@ -702,6 +709,139 @@ fn handle_request(bytes: &[u8]) -> Value {
         "cluster_uncovered_cells" => {
             match parse_request::<gap_fill::ClusterUncoveredCellsRequest>(&value) {
                 Ok(request) => gap_fill::handle_cluster_uncovered_cells(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "build_gap_fill_candidates" => {
+            match parse_request::<gap_fill::BuildGapFillCandidatesRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for build_gap_fill_candidates",
+                        );
+                    };
+                    gap_fill::handle_build_gap_fill_candidates(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "find_merge_host" => match parse_request::<merge_host::FindMergeHostRequest>(&value) {
+            Ok(request) => merge_host::handle_find_merge_host(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "find_merge_host_full" => {
+            match parse_request::<merge_host::FindMergeHostFullRequest>(&value) {
+                Ok(request) => {
+                    let session_id = request.session_id;
+                    match locked_session_mut("find_merge_host_full", session_id, |session| {
+                        merge_host::handle_find_merge_host_full(session, request)
+                    }) {
+                        Ok(response) => response,
+                        Err(response) => response,
+                    }
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "find_tip_conflict" => {
+            match parse_request::<tip_conflict::FindTipConflictRequest>(&value) {
+                Ok(request) => tip_conflict::handle_find_tip_conflict(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "resolve_grid_host_search" => {
+            match parse_request::<grid_search::ResolveGridHostSearchRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for resolve_grid_host_search",
+                        );
+                    };
+                    grid_search::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "build_cavity_bridge" => {
+            match parse_request::<cavity_bridge::BuildCavityBridgeRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for build_cavity_bridge",
+                        );
+                    };
+                    cavity_bridge::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "probe_angled_bridge" => {
+            match parse_request::<cavity_bridge::ProbeAngledBridgeRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for probe_angled_bridge",
+                        );
+                    };
+                    cavity_bridge::handle_probe_angled_bridge(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "find_merge_attachment_knot" => {
+            match parse_request::<merge_attachment::FindMergeAttachmentKnotRequest>(&value) {
+                Ok(request) => merge_attachment::handle_find_merge_attachment_knot(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "preflight_place_candidate" => {
+            match parse_request::<place_preflight::PreflightPlaceCandidateRequest>(&value) {
+                Ok(request) => place_preflight::handle_preflight_place_candidate(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "preflight_place_candidates_batch" => {
+            match parse_request::<place_preflight::PreflightPlaceCandidatesBatchRequest>(&value) {
+                Ok(request) => place_preflight::handle_preflight_place_candidates_batch(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "build_merge_member" => {
+            match parse_request::<merge_member::BuildMergeMemberRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for build_merge_member",
+                        );
+                    };
+                    merge_member::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "resolve_merge_member" => {
+            match parse_request::<merge_member::ResolveMergeMemberRequest>(&value) {
+                Ok(request) => {
+                    let session_id = request.session_id;
+                    let geometry = get_query_geometry(&request.cache_key);
+                    match locked_session_mut("resolve_merge_member", session_id, |session| {
+                        let Some(geometry) = geometry.as_deref() else {
+                            return error_response(
+                                STATUS_GEOMETRY,
+                                "native geometry is not prepared for resolve_merge_member",
+                            );
+                        };
+                        merge_member::handle_resolve_merge_member(session, geometry, request)
+                    }) {
+                        Ok(response) => response,
+                        Err(response) => response,
+                    }
+                }
                 Err(error) => error_response(STATUS_BAD_REQUEST, &error),
             }
         }

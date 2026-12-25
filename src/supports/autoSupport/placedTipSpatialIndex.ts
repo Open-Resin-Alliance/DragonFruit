@@ -5,9 +5,62 @@ import {
     type SupportTypeId,
 } from '../supportTypeRegistry';
 import type { SupportOrigin, SupportState, Vec3 } from '../types';
+import {
+    canUseNativeTipConflict,
+    findTipConflictNative,
+    type NativeTipConflictEntry,
+} from './nativeTipConflict';
 import { draftRemoveEntity, draftRemovePrimitive } from './supportDraft';
 
 export const CELL_SIZE_MM = 0.5;
+/** Guard against cell-boundary rounding in bounded nearby snapshot bounds. */
+const NEARBY_SNAPSHOT_MARGIN_MM = 1e-6;
+
+function matchesNativeTipConflict(entry: PlacedTipEntry, matched: NativeTipConflictEntry): boolean {
+    return entry.id === matched.id
+        && entry.kind === matched.kind
+        && (entry.entityId ?? null) === (matched.entityId ?? null)
+        && entry.pos.x === matched.pos.x
+        && entry.pos.y === matched.pos.y
+        && entry.pos.z === matched.pos.z
+        && entry.radiusMm === matched.radiusMm
+        && (entry.origin ?? null) === (matched.origin ?? null)
+        && Boolean(entry.isPreExisting) === Boolean(matched.isPreExisting);
+}
+
+/**
+ * Map the native match back to the exact stored JS entry (preserving identity,
+ * stored normal and optional-property presence). Construction is only a
+ * defensive fallback for an impossible native mismatch.
+ */
+function resolveNativeTipConflict(
+    candidates: readonly PlacedTipEntry[],
+    matched: NativeTipConflictEntry | null,
+): PlacedTipEntry | null {
+    if (matched === null) return null;
+    for (const entry of candidates) {
+        if (matchesNativeTipConflict(entry, matched)) return entry;
+    }
+    for (const entry of candidates) {
+        if (entry.id === matched.id
+            && entry.pos.x === matched.pos.x
+            && entry.pos.y === matched.pos.y
+            && entry.pos.z === matched.pos.z) {
+            return entry;
+        }
+    }
+    const fallback: PlacedTipEntry = {
+        id: matched.id,
+        kind: matched.kind as PlacedTipEntry['kind'],
+        pos: { x: matched.pos.x, y: matched.pos.y, z: matched.pos.z },
+        normal: { x: matched.normal.x, y: matched.normal.y, z: matched.normal.z },
+        radiusMm: matched.radiusMm,
+    };
+    if (matched.entityId !== undefined) fallback.entityId = matched.entityId;
+    if (matched.origin !== undefined) fallback.origin = matched.origin as SupportOrigin;
+    if (matched.isPreExisting !== undefined) fallback.isPreExisting = matched.isPreExisting;
+    return fallback;
+}
 
 export interface PlacedTipEntry {
     id: string;
@@ -27,6 +80,8 @@ export interface TipConflictFindOptions {
 }
 
 const FALLBACK_NORMAL: Vec3 = { x: 0, y: 0, z: -1 };
+/** Above this many nearby entries the RPC+JSON cost exceeds the JS scan. */
+const MAX_NATIVE_TIP_CONFLICT_ENTRIES = 2048;
 
 function isFiniteVec3(v: Vec3 | undefined): v is Vec3 {
     return Boolean(v)
@@ -89,15 +144,66 @@ export class PlacedTipSpatialIndex {
         this.entryCount++;
     }
 
+    private snapshotEntry(entry: PlacedTipEntry): PlacedTipEntry {
+        return {
+            ...entry,
+            pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+            normal: { x: entry.normal.x, y: entry.normal.y, z: entry.normal.z },
+        };
+    }
+
     snapshotEntries(): PlacedTipEntry[] {
         const out: PlacedTipEntry[] = [];
         for (const bucket of this.grid.values()) {
             for (const entry of bucket) {
-                out.push({
-                    ...entry,
-                    pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
-                    normal: { x: entry.normal.x, y: entry.normal.y, z: entry.normal.z },
-                });
+                out.push(this.snapshotEntry(entry));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Snapshot only entries within the 3D Euclidean radius around `origin`.
+     * Grid buckets are restricted to the covering XY cell rectangle; when that
+     * rectangle is larger than the populated grid, scanning the buckets is
+     * cheaper. Returned entries are copies with the same fields as
+     * `snapshotEntries`.
+     */
+    snapshotEntriesNear(origin: Vec3, radiusMm: number): PlacedTipEntry[] {
+        if (this.entryCount === 0
+            || !isFiniteVec3(origin)
+            || !Number.isFinite(radiusMm)
+            || radiusMm < 0) {
+            return [];
+        }
+        const radius = radiusMm + NEARBY_SNAPSHOT_MARGIN_MM;
+        const radiusSq = radius * radius;
+        const minCx = Math.floor((origin.x - radius) / CELL_SIZE_MM);
+        const maxCx = Math.floor((origin.x + radius) / CELL_SIZE_MM);
+        const minCy = Math.floor((origin.y - radius) / CELL_SIZE_MM);
+        const maxCy = Math.floor((origin.y + radius) / CELL_SIZE_MM);
+
+        const out: PlacedTipEntry[] = [];
+        const collect = (bucket: readonly PlacedTipEntry[] | undefined): void => {
+            if (!bucket) return;
+            for (const entry of bucket) {
+                const dx = entry.pos.x - origin.x;
+                const dy = entry.pos.y - origin.y;
+                const dz = entry.pos.z - origin.z;
+                if (dx * dx + dy * dy + dz * dz <= radiusSq) {
+                    out.push(this.snapshotEntry(entry));
+                }
+            }
+        };
+
+        const cellCount = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+        if (cellCount > this.grid.size) {
+            for (const bucket of this.grid.values()) collect(bucket);
+        } else {
+            for (let cx = minCx; cx <= maxCx; cx++) {
+                for (let cy = minCy; cy <= maxCy; cy++) {
+                    collect(this.grid.get(hashCellKey(cx, cy)));
+                }
             }
         }
         return out;
@@ -151,6 +257,34 @@ export class PlacedTipSpatialIndex {
         );
         const cx = Math.floor(pos.x / CELL_SIZE_MM);
         const cy = Math.floor(pos.y / CELL_SIZE_MM);
+
+        if (canUseNativeTipConflict()) {
+            const candidates: PlacedTipEntry[] = [];
+            let overflow = false;
+            outer: for (let dx = -cellSpan; dx <= cellSpan; dx++) {
+                for (let dy = -cellSpan; dy <= cellSpan; dy++) {
+                    const bucket = this.grid.get(hashCellKey(cx + dx, cy + dy));
+                    if (!bucket) continue;
+                    for (const entry of bucket) {
+                        if (candidates.length >= MAX_NATIVE_TIP_CONFLICT_ENTRIES) {
+                            overflow = true;
+                            break outer;
+                        }
+                        candidates.push(entry);
+                    }
+                }
+            }
+            if (!overflow && candidates.length > 0) {
+                const native = findTipConflictNative({
+                    pos,
+                    normal,
+                    radiusMm,
+                    options,
+                    entries: candidates,
+                });
+                if (native) return resolveNativeTipConflict(candidates, native.entry);
+            }
+        }
 
         let best: PlacedTipEntry | null = null;
         let bestTan = Infinity;

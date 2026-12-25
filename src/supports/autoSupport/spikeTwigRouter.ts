@@ -9,6 +9,7 @@ import {
     type ProbeAngledShortBridgeResult,
 } from '../PlacementLogic/shortBridgeProbe';
 import { leafConeCrossesSupports } from './leafConsolidation';
+import { probeAngledBridgeNative } from './nativeCavityBridge';
 import type { PlacedTipSpatialIndex } from './placedTipSpatialIndex';
 import { MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
 import type { CandidatePoint } from './types';
@@ -339,6 +340,48 @@ export function classifyAndRouteSpikeTwig(
 
     // G4: Clear lower-wall short-bridge probe (`twigRadiusMm` matches buildTwig physical radius).
     const twigRadiusMm = (tipDiameterMm * 0.9) * 0.5;
+    const maxSpanMm = Math.min(stickVsTwigCutoffMm, 5.0);
+    const nativeOutcome = probeAngledBridgeNative(mesh, {
+        tipPos,
+        tipNormal: g2AxisNormal,
+        modelId: candidate.modelId,
+        twigRadiusMm,
+        minSpanMm: 0.8,
+        maxSpanMm,
+        minDropZMm: 0.50,
+        maxCantDeg: 45,
+        requireInteriorBacking: true,
+        ...(tipIndex ? { tipIndex } : {}),
+        draft,
+        tipContactDiameterMm: tipDiameterMm,
+        origin: 'spike',
+    });
+    if (nativeOutcome.status === 'result') {
+        const nativeBridge = nativeOutcome.result;
+        const spanMm = Math.hypot(
+            tipPos.x - nativeBridge.bPos.x,
+            tipPos.y - nativeBridge.bPos.y,
+            tipPos.z - nativeBridge.bPos.z,
+        );
+        const dropZ = tipPos.z - nativeBridge.bPos.z;
+        const cantDeg = spanMm > 1e-9
+            ? Math.acos(Math.max(-1, Math.min(1, dropZ / spanMm))) * (180 / Math.PI)
+            : 0;
+        return {
+            kind: 'twig',
+            tipDiameterMm,
+            bridge: {
+                bPos: nativeBridge.bPos,
+                bNormal: nativeBridge.bNormal,
+                spanMm,
+                cantDeg,
+            },
+            axisNormal: g2AxisNormal,
+        };
+    }
+    if (nativeOutcome.status === 'none') {
+        return { kind: 'spike_open_fallback', failedGate: 'G4', tipDiameterMm };
+    }
     const bridge = probeAngledShortBridge({
         mesh,
         sdf,
@@ -346,7 +389,7 @@ export function classifyAndRouteSpikeTwig(
         aNormal: g2AxisNormal,
         twigRadiusMm,
         minSpanMm: 0.8,
-        maxSpanMm: Math.min(stickVsTwigCutoffMm, 5.0),
+        maxSpanMm,
         minDropZMm: 0.50,
         maxCantDeg: 45,
         requireInteriorBacking: true,

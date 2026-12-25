@@ -6,7 +6,10 @@ import { hasSolidSurfaceBridge } from './coverage';
 import type { PlacedTipSpatialIndex } from './placedTipSpatialIndex';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { isSurfaceContactValid } from '../PlacementLogic/contactConeInvariant';
-import { generateContactPerturbationsNative } from './nativePlacementSession';
+import {
+    generateContactPerturbationsNative,
+    isNativePlacementSessionAvailable,
+} from './nativePlacementSession';
 import { synthesizePlacementNormal,
     type PlacementNormalSynthesisOptions,
     type PlacementNormalSynthesisResult,
@@ -48,6 +51,44 @@ const AZIMUTHS_12: ReadonlyArray<readonly [number, number]> = Array.from({ lengt
     const a = (i * Math.PI) / 6;
     return [Math.cos(a), Math.sin(a)] as const;
 });
+
+function maxPerturbationOffsetMm(effTipDia: number, extendedSearch: boolean): number {
+    return extendedSearch
+        ? Math.max(0.42, 1.50 * effTipDia)
+        : Math.max(0.18, 0.65 * effTipDia);
+}
+
+/**
+ * Maximum 3D distance between a candidate contact and a conflicting tip entry
+ * under native `TipSpatialIndex::find_conflict` thresholds:
+ * `|d_perp| <= max(0.22, 0.75*(r1+r2))` and
+ * `d_tan < max(0.24, 1.10*(r1+r2))` (relaxed packing is tighter).
+ */
+function perturbationTipConflictReachMm(tipRadiusMm: number, maxEntryRadiusMm: number): number {
+    const maxRadiusSum = tipRadiusMm + maxEntryRadiusMm;
+    const perpBound = Math.max(0.22, 0.75 * maxRadiusSum);
+    const tanBound = Math.max(0.24, 1.10 * maxRadiusSum);
+    return Math.hypot(perpBound, tanBound);
+}
+
+/**
+ * Conservative 3D radius around `originPos` containing every placed tip entry
+ * that native `generate_contact_perturbations` can match for any candidate it
+ * evaluates: candidates lie within `maxOffsetMm` of the origin, and conflicting
+ * entries lie within the conflict reach of a candidate.
+ */
+export function perturbationTipSnapshotRadiusMm(
+    tipDiameterMm: number,
+    extendedSearch: boolean,
+    maxTipRadiusMm: number,
+): number {
+    const effTipDia = Math.max(0.20, tipDiameterMm);
+    const maxEntryRadiusMm = Number.isFinite(maxTipRadiusMm) && maxTipRadiusMm > 0
+        ? maxTipRadiusMm
+        : 0;
+    return maxPerturbationOffsetMm(effTipDia, extendedSearch)
+        + perturbationTipConflictReachMm(0.5 * effTipDia, maxEntryRadiusMm);
+}
 
 const _invMat = new THREE.Matrix4();
 const _normMat = new THREE.Matrix3();
@@ -160,7 +201,23 @@ export function generateDiskCoveringPerturbations(
     const maxCandidates = options.maxCandidates ?? (extendedSearch ? 10 : 6);
     if (maxCandidates <= 0) return [];
 
+    const effTipDia = Math.max(0.20, tipDiameterMm);
+    const maxOffsetMm = maxPerturbationOffsetMm(effTipDia, extendedSearch);
+    const tipRadius = 0.5 * effTipDia;
+
     if (mesh) {
+        const nativeTipEntries = tipIndex && isNativePlacementSessionAvailable(mesh)
+            ? tipIndex.snapshotEntriesNear(
+                originPos,
+                maxOffsetMm + perturbationTipConflictReachMm(tipRadius, tipIndex.maxTipRadiusMm),
+            ).map((entry) => ({
+                id: entry.id,
+                ...(entry.entityId !== undefined ? { entityId: entry.entityId } : {}),
+                pos: entry.pos,
+                normal: entry.normal,
+                radiusMm: entry.radiusMm,
+            }))
+            : undefined;
         const native = generateContactPerturbationsNative(mesh, {
             originPos,
             tipDiameterMm,
@@ -168,17 +225,7 @@ export function generateDiskCoveringPerturbations(
             extendedSearch,
             relaxedConflictPacking,
             ...(excludeEntityIds ? { excludeEntityIds: [...excludeEntityIds] } : {}),
-            ...(tipIndex
-                ? {
-                    tipEntries: tipIndex.snapshotEntries().map((entry) => ({
-                        id: entry.id,
-                        ...(entry.entityId !== undefined ? { entityId: entry.entityId } : {}),
-                        pos: entry.pos,
-                        normal: entry.normal,
-                        radiusMm: entry.radiusMm,
-                    })),
-                }
-                : {}),
+            ...(nativeTipEntries ? { tipEntries: nativeTipEntries } : {}),
             ...(synthesisOptions
                 ? {
                     synthesisOptions: {
@@ -214,10 +261,6 @@ export function generateDiskCoveringPerturbations(
         }
     }
 
-    const effTipDia = Math.max(0.20, tipDiameterMm);
-    const maxOffsetMm = extendedSearch
-        ? Math.max(0.42, 1.50 * effTipDia)
-        : Math.max(0.18, 0.65 * effTipDia);
     const minDzMm = extendedSearch ? -0.16 : -0.14;
     const maxDzMm = extendedSearch ? Math.max(0.34, 0.85 * maxOffsetMm) : 0.24;
     const rings = extendedSearch
@@ -235,7 +278,6 @@ export function generateDiskCoveringPerturbations(
     if (tris.length === 0) return [];
 
     const sdf = getOrCreateSDFCache(mesh);
-    const tipRadius = 0.5 * effTipDia;
     const scored: PerturbedSurfaceContact[] = [];
 
     const evaluateCandidate = (bestPos: Vec3, bestRawNormal: Vec3): void => {

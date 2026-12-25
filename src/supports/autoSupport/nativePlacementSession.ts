@@ -2964,6 +2964,136 @@ function serializeIslandForCandidateGeneration(island: DetectedIsland): Record<s
 
 const NATIVE_CANDIDATE_VOXEL_LIMIT = 2_000_000;
 
+export interface NativeGapFillSpanCacheEntry {
+    tipCount: number;
+    cell: { x: number; y: number; z: number };
+    spanMm: number;
+}
+
+export interface NativeGapFillRegionRequest {
+    island: DetectedIsland;
+    radiusMm: number;
+    checkPerPointStandoff: boolean;
+    regionStandoffLimit: number;
+    spanCacheHas: boolean;
+    spanCacheEntry: NativeGapFillSpanCacheEntry | null;
+}
+
+export interface NativeBuildGapFillCandidatesRequest {
+    regions: readonly NativeGapFillRegionRequest[];
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>;
+    settings: {
+        areaPerSupportMm2: number;
+        coverageTarget: number;
+        minClusterMm2?: number;
+        minCandidatesPerRegion: number;
+        includeNonOverhang: boolean;
+        source: string;
+        idPrefix?: string;
+        layerHeightMm: number;
+        microAttractors: readonly DetectedIsland[];
+        claimedMicroIds: ReadonlySet<string> | readonly string[];
+    };
+}
+
+export interface NativeGapFillCandidate {
+    id: string;
+    tipPos: { x: number; y: number; z: number };
+    tipNormal: { x: number; y: number; z: number };
+    modelId: string;
+    source: string;
+    islandAreaMm2: number;
+    zHeight: number;
+    priority: number;
+    gridPoint: boolean;
+    interior?: boolean;
+    snappedMicroIslandId?: string;
+}
+
+export interface NativeGapFillSpanCacheWrite {
+    entry: NativeGapFillSpanCacheEntry | null;
+}
+
+export interface NativeGapFillRegionResult {
+    id: string;
+    emitted: boolean;
+    spanCacheWrite?: NativeGapFillSpanCacheWrite;
+}
+
+export interface NativeBuildGapFillCandidatesResult {
+    candidates: NativeGapFillCandidate[];
+    claimedMicroIds: string[];
+    regions: NativeGapFillRegionResult[];
+}
+
+export function buildGapFillCandidatesNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeBuildGapFillCandidatesRequest,
+): NativeBuildGapFillCandidatesResult | null {
+    if (!mesh || !canUseNativeRpc() || request.regions.length === 0) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const idPrefix = request.settings.idPrefix;
+    let voxelCount = 0;
+    for (const region of request.regions) voxelCount += region.island.contactVoxels?.count ?? 0;
+    if (voxelCount > NATIVE_CANDIDATE_VOXEL_LIMIT) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'build_gap_fill_candidates',
+        cacheKey,
+        regions: request.regions.map((region) => {
+            const cached = region.spanCacheEntry;
+            return {
+                island: serializeIslandForCandidateGeneration(region.island),
+                radiusMm: region.radiusMm,
+                checkPerPointStandoff: region.checkPerPointStandoff,
+                regionStandoffLimit: region.regionStandoffLimit,
+                spanCacheHas: region.spanCacheHas,
+                ...(region.spanCacheHas && cached
+                    ? {
+                        spanCacheEntry: {
+                            tipCount: cached.tipCount,
+                            cell: vec3Tuple([cached.cell.x, cached.cell.y, cached.cell.z]),
+                            spanMm: cached.spanMm,
+                        },
+                    }
+                    : {}),
+            };
+        }),
+        tips: request.tips.map((tip) => vec3Tuple([tip.x, tip.y, tip.z])),
+        settings: {
+            areaPerSupportMm2: request.settings.areaPerSupportMm2,
+            coverageTarget: request.settings.coverageTarget,
+            ...(request.settings.minClusterMm2 !== undefined
+                ? { minClusterMm2: request.settings.minClusterMm2 }
+                : {}),
+            minCandidatesPerRegion: request.settings.minCandidatesPerRegion,
+            includeNonOverhang: request.settings.includeNonOverhang,
+            source: request.settings.source,
+            ...(idPrefix ? { idPrefix } : {}),
+            layerHeightMm: request.settings.layerHeightMm,
+            microAttractors: request.settings.microAttractors.map(serializeIslandForCandidateGeneration),
+            claimedMicroIds: [...request.settings.claimedMicroIds],
+        },
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as Partial<NativeBuildGapFillCandidatesResult>;
+    if (
+        !Array.isArray(result.candidates)
+        || !Array.isArray(result.claimedMicroIds)
+        || !Array.isArray(result.regions)
+    ) {
+        return null;
+    }
+    return {
+        candidates: result.candidates,
+        claimedMicroIds: result.claimedMicroIds,
+        regions: result.regions,
+    };
+}
+
 export function generateCandidatesNative(
     mesh: THREE.Mesh | undefined,
     request: NativeGenerateCandidatesRequest,

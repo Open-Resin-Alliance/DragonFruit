@@ -10,7 +10,7 @@ import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, MAX_FREE_SPAN_MM, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { evaluateNativeRegionCoverage, evaluateNativeRegionCoverageBatch } from './nativeCoverage';
-import { clusterUncoveredCellsNative } from './nativePlacementSession';
+import { buildGapFillCandidatesNative, clusterUncoveredCellsNative } from './nativePlacementSession';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -1746,6 +1746,69 @@ export function buildGapFillCandidates(
         )
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
+    if (mesh && overhangIslands.length > 0) {
+        const native = buildGapFillCandidatesNative(mesh, {
+            regions: overhangIslands.map((region) => {
+                const radiusMm = options.radiusMm ?? coverageRadiusForRegion(region);
+                const checkPerPointStandoff = Boolean(
+                    minCandidatesPerRegion === 0
+                    && !placementPolicy.supportAllIslands
+                    && placementPolicy.suppressTrivialOverhangLedges
+                    && !region.steepFlat
+                    && !region.interior
+                    && !region.isDetached
+                    && !region.startIsland
+                    && (
+                        (region.coreBackedFraction ?? 0) >= 0.25
+                        || (region.maxCantileverStandoffMm !== undefined && (region.areaMm2 ?? 0) <= 25)
+                    ),
+                );
+                const regionStandoffLimit = checkPerPointStandoff
+                    ? placementPolicy.maxSelfSupportingLedgeMm(region.overhangAngleDeg ?? 0)
+                    : 0;
+                const spanCacheHas = options.spanCache?.has(region) ?? false;
+                const spanCacheEntry = spanCacheHas ? options.spanCache!.get(region) ?? null : null;
+                return {
+                    island: region,
+                    radiusMm,
+                    checkPerPointStandoff,
+                    regionStandoffLimit,
+                    spanCacheHas,
+                    spanCacheEntry,
+                };
+            }),
+            tips,
+            settings: {
+                areaPerSupportMm2: settings.areaPerSupportMm2,
+                coverageTarget,
+                ...(options.minClusterMm2 !== undefined ? { minClusterMm2: options.minClusterMm2 } : {}),
+                minCandidatesPerRegion,
+                includeNonOverhang: options.includeNonOverhang ?? false,
+                source: candidateSource,
+                ...(idPrefix ? { idPrefix } : {}),
+                layerHeightMm,
+                microAttractors: sortedMicros,
+                claimedMicroIds: claimedMicros,
+            },
+        });
+        if (native) {
+            if (options.claimedMicroIds) {
+                for (const id of native.claimedMicroIds) options.claimedMicroIds.add(id);
+            }
+            if (options.spanCache) {
+                for (let i = 0; i < overhangIslands.length; i++) {
+                    const write = native.regions[i]?.spanCacheWrite;
+                    if (write) options.spanCache.set(overhangIslands[i], write.entry ?? null);
+                }
+            }
+            if (options.onRegionEmitted) {
+                for (let i = 0; i < overhangIslands.length; i++) {
+                    if (native.regions[i]?.emitted) options.onRegionEmitted(overhangIslands[i]);
+                }
+            }
+            return native.candidates as CandidatePoint[];
+        }
+    }
     const sharedSpanIndex = mesh ? cachedHoldingTipIndex(tips) : null;
     let sharedPlanTipIndex: TipIndex | null = null;
     if (mesh) {

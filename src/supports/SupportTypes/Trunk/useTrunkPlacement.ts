@@ -2,7 +2,6 @@ import { useCallback, useState, useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { MeshBVH } from 'three-mesh-bvh';
 import { addKnot, addRoot, addSupportEntityWithHistory, asOneSupportEdit, getSnapshot, updateKnot } from '../../state';
-import { addAction } from '../../history/actionTypes';
 import { useInteractionStatus } from '../../interaction/useInteractionStatus';
 import { getSupportNavigationActive } from '../../interaction/navigationActiveStore';
 import { buildTrunkData, type TrunkBuildResult } from './trunkBuilder';
@@ -33,6 +32,7 @@ import {
     type SphericalCapDescriptor,
 } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { isPointSolidViaBvhRayParity, probeAngledShortBridge } from '../../PlacementLogic/shortBridgeProbe';
+import { buildCavityBridgeNative } from '../../autoSupport/nativeCavityBridge';
 import { modelGeometryOf } from '../../autoSupport/meshStore';
 import {
     measureHorizontalCrossSectionAtZ,
@@ -814,6 +814,36 @@ export function buildCavityBridge(
 ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null {
     const mode: ManualCavityBridgeMode = options?.mode ?? 'auto';
     const settings = getSettings();
+    // One native entry for every mode. Native `unavailable` (cold mesh for the
+    // manual preview modes, RPC error, malformed response, ...) falls through
+    // to the JS path below unchanged; native `none` is authoritative.
+    const native = buildCavityBridgeNative(mesh, {
+        tipPos,
+        tipNormal,
+        modelId,
+        mode,
+        isPreview: options?.isPreview === true,
+        ...(options?.probeNormal !== undefined ? { probeNormal: options.probeNormal } : {}),
+        ...(options?.wasGrazedSteepFlank === true ? { wasGrazedSteepFlank: true } : {}),
+        ...(options?.residualFlankCapMm !== undefined
+            ? { residualFlankCapMm: options.residualFlankCapMm }
+            : {}),
+        ...(sizing
+            ? {
+                shaftDiameterMm: sizing.shaftDiameterMm,
+                tipContactDiameterMm: sizing.tipContactDiameterMm,
+                ...(sizing.origin !== undefined ? { origin: sizing.origin as never } : {}),
+            }
+            : {}),
+    });
+    if (native.status === 'result') {
+        return {
+            kind: native.result.kind,
+            entity: native.result.entity,
+            supportData: supportDataForEntity(native.result.kind, native.result.entity),
+        };
+    }
+    if (native.status === 'none') return null;
     const cutoff = settings.meshToMesh?.stickVsTwigCutoffMm ?? 5;
     const BELOW_EPS_MM = 0.1;
     const FLOOR_Z_MIN = 0.35;
