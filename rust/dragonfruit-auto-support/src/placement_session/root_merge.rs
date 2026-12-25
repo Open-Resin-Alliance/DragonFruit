@@ -87,9 +87,7 @@ struct Bounds {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 struct IndexedMember {
-    id: String,
     type_id: &'static str,
-    origin: Option<String>,
     segment_ids: Vec<String>,
     tip: Option<Vec3>,
     tip_diameter_mm: Option<f64>,
@@ -1743,9 +1741,7 @@ fn build_root_merge_index(draft: &NativeDraft, model_id: &str) -> RootMergeIndex
             continue;
         }
         let member = IndexedMember {
-            id: leaf.id.clone(),
             type_id: "leaf",
-            origin: leaf.origin.clone(),
             segment_ids: Vec::new(),
             tip: Some(leaf.contact_cone.pos),
             tip_diameter_mm: leaf.contact_cone.profile.max_contact_diameter_mm,
@@ -1767,9 +1763,7 @@ fn build_root_merge_index(draft: &NativeDraft, model_id: &str) -> RootMergeIndex
             continue;
         }
         let member = IndexedMember {
-            id: branch.id.clone(),
             type_id: "branch",
-            origin: branch.origin.clone(),
             segment_ids: branch.segments.iter().map(|seg| seg.id.clone()).collect(),
             tip: branch.contact_cone.as_ref().map(|cone| cone.pos),
             tip_diameter_mm: branch

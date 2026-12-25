@@ -990,7 +990,6 @@ const AUTO_BRACE_MIN_AXIS_SEPARATION_DEG: f64 = 45.0;
 const AUTO_BRACE_MIN_ZIGZAG_RISE_MM: f64 = 1.0;
 const AUTO_BRACE_MIN_PAIR_SPAN_MM: f64 = 0.7;
 const MIN_HEIGHT_FOR_MANDATORY_BRACING_MM: f64 = 15.0;
-const BRACE_MAX_CLEARANCE_WHISKER_SCALE: f64 = 0.0;
 
 #[derive(Clone, Debug)]
 struct EdgeRef {
@@ -1893,7 +1892,6 @@ fn kickstand_has_shape_error(build: &KickstandBuild) -> bool {
     }
     points.push(build.host_knot.pos);
     for pair in points.windows(2) {
-        let run = sub(points[1], points[0]);
         let run = Vec3::new(
             pair[1].x - pair[0].x,
             pair[1].y - pair[0].y,
@@ -1909,10 +1907,6 @@ fn kickstand_has_shape_error(build: &KickstandBuild) -> bool {
         }
     }
     false
-}
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
 fn build_kickstand_passes_clearance(
@@ -2147,9 +2141,6 @@ fn generate_required_kickstands(
                 .as_deref()
                 .and_then(|rid| draft.roots.get(rid))
             else {
-                continue;
-            };
-            let Some(host_kind) = Some("trunk") else {
                 continue;
             };
             let model_id = trunk
@@ -2671,10 +2662,6 @@ fn compare_voronoi_ids(
     a.cmp(b)
 }
 
-fn voronoi_bucket_key(ix: i64, iy: i64) -> (i64, i64) {
-    (ix, iy)
-}
-
 fn build_voronoi_adjacency(
     nodes: &[VoronoiNode],
     max_neighbor_distance_mm: f64,
@@ -3050,19 +3037,6 @@ fn dry_run_pair_has_valid_tier(
         }
     }
     false
-}
-
-fn brace_anchor_for_existing(
-    draft: &NativeDraft,
-    segment_owner_model: &HashMap<String, String>,
-) -> HashMap<String, String> {
-    let mut owner = segment_owner_model.clone();
-    for (id, root) in draft.roots.iter() {
-        owner.entry(id.to_string()).or_insert_with(|| {
-            root.model_id.clone().unwrap_or_default()
-        });
-    }
-    owner
 }
 
 fn build_auto_maps_diff(
@@ -3951,7 +3925,7 @@ pub(crate) fn run_build_auto_braced_snapshot(
                 t_counts.get(trunk_id).copied().unwrap_or(0) < 2
                     && s_counts.get(sb_id).copied().unwrap_or(0) < 2
             };
-            let mut add_edge = |e: EdgeRef,
+            let add_edge = |e: EdgeRef,
                                 pairs: &mut Vec<EdgeRef>,
                                 existing_ids: &mut HashSet<String>,
                                 t_counts: &mut HashMap<String, usize>,

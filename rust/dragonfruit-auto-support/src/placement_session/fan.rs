@@ -295,15 +295,6 @@ impl EvaluatedFanOutcome {
     pub(crate) fn is_ok(&self) -> bool {
         matches!(self, Self::Attach(_) | Self::DryRunSuccess(_))
     }
-
-    pub(crate) fn into_refusal(self) -> FanPlaceResultDto {
-        match self {
-            Self::Refused(r) => r,
-            Self::DryRunSuccess(r) => r,
-            Self::Attach(EvaluatedAttachment::Leaf { result, .. })
-            | Self::Attach(EvaluatedAttachment::Branch { result, .. }) => result,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1745,25 +1736,6 @@ fn min_plan_distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     (a.x + dx * t - p.x).hypot(a.y + dy * t - p.y)
 }
 
-fn build_knots_by_shaft(draft: &NativeDraft) -> HashMap<String, Vec<KnotEntity>> {
-    let mut knots_by_shaft: HashMap<String, Vec<KnotEntity>> = HashMap::new();
-    for knot in draft.knots.values() {
-        knots_by_shaft
-            .entry(knot.parent_shaft_id.clone())
-            .or_default()
-            .push(knot.clone());
-    }
-    for list in knots_by_shaft.values_mut() {
-        list.sort_by(|a, b| {
-            js_cmp_f64(a.t.unwrap_or(0.0), b.t.unwrap_or(0.0))
-                .then_with(|| js_cmp_f64(a.pos.z, b.pos.z))
-                .then_with(|| js_cmp_f64(a.pos.x, b.pos.x))
-                .then_with(|| js_cmp_f64(a.pos.y, b.pos.y))
-        });
-    }
-    knots_by_shaft
-}
-
 fn hosted_knot_direction(knot: Option<&KnotEntity>, tip: Option<Vec3>) -> (f64, f64) {
     match (knot, tip) {
         (Some(knot), Some(tip)) => {
@@ -1778,57 +1750,6 @@ fn hosted_knot_direction(knot: Option<&KnotEntity>, tip: Option<Vec3>) -> (f64, 
         }
         _ => (0.0, 0.0),
     }
-}
-
-fn build_hosted_by_knot(
-    draft: &NativeDraft,
-    model_id: &str,
-) -> HashMap<String, Vec<HostedKnotMember>> {
-    let mut hosted: HashMap<String, Vec<HostedKnotMember>> = HashMap::new();
-    // SHAFT_HOSTED_MEMBER_TYPES order: leaf, branch.
-    for (leaf_id, leaf) in draft.leaves.iter() {
-        if leaf.model_id != model_id {
-            continue;
-        }
-        let knot_id = leaf.parent_knot_id.as_str();
-        if knot_id.is_empty() {
-            continue;
-        }
-        let knot = draft.knots.get(knot_id);
-        let (dir_x, dir_y) = hosted_knot_direction(knot, Some(leaf.contact_cone.pos));
-        hosted
-            .entry(knot_id.to_string())
-            .or_default()
-            .push(HostedKnotMember {
-                member_id: leaf_id.to_string(),
-                dir_x,
-                dir_y,
-            });
-    }
-    for (branch_id, branch) in draft.branches.iter() {
-        if branch.model_id.as_deref() != Some(model_id) {
-            continue;
-        }
-        let Some(knot_id) = branch
-            .parent_knot_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-        else {
-            continue;
-        };
-        let knot = draft.knots.get(knot_id);
-        let tip = branch.contact_cone.as_ref().map(|c| c.pos);
-        let (dir_x, dir_y) = hosted_knot_direction(knot, tip);
-        hosted
-            .entry(knot_id.to_string())
-            .or_default()
-            .push(HostedKnotMember {
-                member_id: branch_id.to_string(),
-                dir_x,
-                dir_y,
-            });
-    }
-    hosted
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4322,16 +4243,6 @@ fn evaluate_fan_leaf_inner(
             }
         }
     }
-}
-
-pub(crate) fn fan_leaf_to_host_native(
-    session: &mut Session,
-    call: &FanLeafCall<'_>,
-    geom: &PreparedGeometry,
-    ops: &mut Vec<DeltaOpDto>,
-) -> FanPlaceResultDto {
-    let mut sink = DeltaSink::Direct(ops);
-    fan_leaf_to_host_native_impl(session, call, geom, &mut sink, None)
 }
 
 /// Calls the fan kernel with a caller-owned collision cache, so repeated

@@ -100,26 +100,12 @@ fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
-#[inline]
-fn is_finite(v: f64) -> bool {
-    v.is_finite()
-}
-
 /// `THREE.Vector3.prototype.normalize` — divide by `length() || 1`.
 #[inline]
 fn three_normalize(v: Vec3) -> Vec3 {
     let l = len_sq(v).sqrt();
     let s = if l == 0.0 || l.is_nan() { 1.0 } else { l };
     Vec3::new(v.x / s, v.y / s, v.z / s)
-}
-
-/// `normalizeVectorOrFallback` from `ConeAxisPolicy.ts` (threshold `1e-6`).
-#[inline]
-fn normalize_vector_or_fallback(v: Vec3, fallback: Vec3) -> Vec3 {
-    if len_sq(v) < 0.000001 {
-        return three_normalize(fallback);
-    }
-    three_normalize(v)
 }
 
 /// `normalizeOrFallback` from `ConeAxisPolicy.ts` (threshold `1e-10`).
@@ -150,10 +136,6 @@ fn normalize_into_fb(src: Vec3, fallback: Vec3) -> Vec3 {
         return three_normalize(fallback);
     }
     mul(src, 1.0 / l.sqrt())
-}
-
-fn mvec(p: Vec3) -> MVec3 {
-    MVec3::new(p.x as f32, p.y as f32, p.z as f32)
 }
 
 #[inline]
@@ -386,7 +368,7 @@ fn ray_all_hits(geom: &PreparedGeometry, origin: Vec3, dir: Vec3) -> Vec<RayHit>
 }
 
 /// First upward ray hit whose face belongs to `allowed`, as `(z, face)`.
-pub fn triangle_surface_hit(
+pub(crate) fn triangle_surface_hit(
     geom: &PreparedGeometry,
     x: f64,
     y: f64,
@@ -406,13 +388,13 @@ pub fn triangle_surface_hit(
 }
 
 /// Outward world normal of one prepared face.
-pub fn face_outward_normal(geom: &PreparedGeometry, face: u32) -> Option<Vec3> {
+pub(crate) fn face_outward_normal(geom: &PreparedGeometry, face: u32) -> Option<Vec3> {
     face_normal(geom, face).map(|(normal, _)| normal)
 }
 
 /// `synthesizePlacementNormal` with explicit options (dev overrides included).
 #[allow(clippy::too_many_arguments)]
-pub fn synthesize_surface_normal(
+pub(crate) fn synthesize_surface_normal(
     geom: &PreparedGeometry,
     world_point: Vec3,
     raw_world_normal: Vec3,
@@ -868,7 +850,7 @@ const CONTACT_CONE_COLLISION_SAMPLE_STEP_MM: f64 = 0.2;
 const TIP_WINDOW_SAMPLE_STEP_MM: f64 = 0.025;
 
 /// `isShaftBlocked` / `SDFCache.segmentBlocked`.
-pub fn is_shaft_blocked(geom: &PreparedGeometry, start: Vec3, end: Vec3, radius_mm: f64) -> bool {
+pub(crate) fn is_shaft_blocked(geom: &PreparedGeometry, start: Vec3, end: Vec3, radius_mm: f64) -> bool {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let dz = end.z - start.z;
@@ -1066,7 +1048,7 @@ pub(crate) fn is_tip_window_axis_clear_sdf(
 }
 
 /// `isUnresolvedTipInsideMesh`: buried-tip test with the minima thin-rim guard.
-pub fn is_unresolved_tip_inside_mesh(
+pub(crate) fn is_unresolved_tip_inside_mesh(
     geom: &PreparedGeometry,
     pos: Vec3,
     is_minima: bool,
@@ -1091,7 +1073,7 @@ pub fn is_unresolved_tip_inside_mesh(
 }
 
 /// `isSurfaceContactValid`.
-pub fn is_surface_contact_valid(geom: &PreparedGeometry, pos: Vec3, outward_normal: Vec3) -> bool {
+pub(crate) fn is_surface_contact_valid(geom: &PreparedGeometry, pos: Vec3, outward_normal: Vec3) -> bool {
     let l = hypot3(outward_normal);
     if !(l > 1e-9) {
         return false;
@@ -1105,39 +1087,6 @@ pub fn is_surface_contact_valid(geom: &PreparedGeometry, pos: Vec3, outward_norm
         add(pos, mul(outward_normal, s)),
         f64::INFINITY,
     ) >= 0.05
-}
-
-/// `maxClearConeBodyRadiusMm`.
-pub fn max_clear_cone_body_radius_mm(
-    geom: &PreparedGeometry,
-    cone_start: Vec3,
-    socket_pos: Vec3,
-    r_contact: f64,
-    safety_mm: f64,
-) -> f64 {
-    let dx = socket_pos.x - cone_start.x;
-    let dy = socket_pos.y - cone_start.y;
-    let dz = socket_pos.z - cone_start.z;
-    let length = (dx * dx + dy * dy + dz * dz).sqrt();
-    if length <= 1e-6 {
-        return f64::INFINITY;
-    }
-    let t0 = 1.0f64.min(contact_cone_tip_ignore_mm(r_contact) / length);
-    let steps = 1usize.max((((1.0 - t0) * length) / 0.1).ceil() as usize);
-    let mut bound = f64::INFINITY;
-    for i in 0..=steps {
-        let t = t0 + ((1.0 - t0) * i as f64) / steps as f64;
-        if t <= 1e-9 {
-            continue;
-        }
-        let d = exact_signed_distance_at(
-            geom,
-            Vec3::new(cone_start.x + dx * t, cone_start.y + dy * t, cone_start.z + dz * t),
-            f64::INFINITY,
-        );
-        bound = bound.min((d - safety_mm - r_contact * (1.0 - t)) / t);
-    }
-    bound.max(0.0)
 }
 
 /// `contactConeSweepOf`.
@@ -1160,7 +1109,7 @@ fn contact_cone_sweep_of(cone: &ContactConeEntity, socket_pos: Option<Vec3>) -> 
 }
 
 /// Frustum clearance for an already-resolved cone sweep; `None` when the mesh has no triangles.
-pub fn is_cone_sweep_frustum_clear(
+pub(crate) fn is_cone_sweep_frustum_clear(
     geom: &PreparedGeometry,
     start: Vec3,
     end: Vec3,
@@ -1181,7 +1130,7 @@ pub fn is_cone_sweep_frustum_clear(
 
 /// Extract and build a leaf cap anchor at a contact, matching
 /// `extractSphericalCapDescriptor` + `buildLeafCapAnchor`.
-pub fn extract_leaf_cap_anchor_at(
+pub(crate) fn extract_leaf_cap_anchor_at(
     geom: &PreparedGeometry,
     world_point: Vec3,
     raw_normal: Vec3,
@@ -1199,7 +1148,7 @@ pub fn extract_leaf_cap_anchor_at(
 }
 
 /// `isContactConeFrustumClearOnMesh`; `None` when the mesh has no BVH.
-pub fn is_contact_cone_frustum_clear_on_mesh(
+pub(crate) fn is_contact_cone_frustum_clear_on_mesh(
     geom: &PreparedGeometry,
     cone: &ContactConeEntity,
     socket_pos: Option<Vec3>,
@@ -1537,7 +1486,7 @@ const LEGACY_CLAMPED_MAX_STANDOFF_MM: f64 = 0.35;
 const SAFE_B_MIN_CORNER_SPREAD_RAD: f64 = 35.0 * PI / 180.0;
 
 /// `computeThinWallMaxSafePenetrationMm`.
-pub fn compute_thin_wall_max_safe_penetration_mm(
+pub(crate) fn compute_thin_wall_max_safe_penetration_mm(
     geom: &PreparedGeometry,
     world_point: Vec3,
     surface_normal: Vec3,
@@ -1742,7 +1691,7 @@ fn resolve_collision_aware_disk_thickness(
 /// `recomputeContactConeWithStatus` (`ContactDiskInteraction.ts`) plus the
 /// disk-thickness resolver and contact-cone invariant gates.
 #[allow(clippy::too_many_arguments)]
-pub fn recompute_contact_cone_with_status(
+pub(crate) fn recompute_contact_cone_with_status(
     cone: &ContactConeEntity,
     next_contact_pos: Vec3,
     next_surface_normal: Vec3,
@@ -1997,7 +1946,7 @@ pub fn recompute_contact_cone_with_status(
 }
 
 /// `recomputeContactConeForMovedDisk`.
-pub fn recompute_contact_cone_for_moved_disk(
+pub(crate) fn recompute_contact_cone_for_moved_disk(
     cone: &ContactConeEntity,
     next_contact_pos: Vec3,
     next_surface_normal: Vec3,
@@ -2064,13 +2013,6 @@ impl BoundedPool {
             worst_dist: -1.0,
             worst_tri_idx: -1,
         }
-    }
-
-    fn reset(&mut self) {
-        self.count = 0;
-        self.worst_slot = 0;
-        self.worst_dist = -1.0;
-        self.worst_tri_idx = -1;
     }
 
     fn push(&mut self, nx: f64, ny: f64, nz: f64, dist: f64, area: f64, tri_index: i64) -> i64 {
@@ -2523,6 +2465,7 @@ fn evaluate_coplanar_clusters(
     (out, regime)
 }
 
+#[allow(dead_code)]
 struct SynthesisResult {
     normal: Vec3,
     regime: &'static str,
@@ -2531,6 +2474,7 @@ struct SynthesisResult {
     is_concave: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct SphericalCapDescriptor {
     n_mean: Vec3,
@@ -3217,7 +3161,7 @@ fn resolve_at_hit(
 /// `resolveSurfaceNormal` (`autoPlace.ts:676-944`) plus the full
 /// `PlacementNormalSynthesis` chain.
 #[allow(clippy::too_many_arguments)]
-pub fn resolve_surface_normal(
+pub(crate) fn resolve_surface_normal(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
     tip_pos: Vec3,
@@ -3488,8 +3432,9 @@ fn build_branch_cone_cache_key(
 }
 
 /// `resolveBranchConePlacement` (`branchBuilder.ts:193`) over the prepared mesh.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn resolve_branch_cone_placement(
+pub(crate) fn resolve_branch_cone_placement(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
     tip_pos: Vec3,
@@ -3657,7 +3602,7 @@ pub struct BranchConePrewarmSpec {
 
 /// Populate `cache` in parallel across CPU cores via Rayon for every unique
 /// `(tip, normal, shaft_diameter, tip_profile)` not already present.
-pub fn prewarm_branch_cones_par(
+pub(crate) fn prewarm_branch_cones_par(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
     specs: &[BranchConePrewarmSpec],
@@ -3831,7 +3776,7 @@ pub fn compute_hosted_branch_waypoints(
 }
 
 /// `hostedBranchSegmentsBlockedBySDF` (`autoPlace.ts:1370`).
-pub fn hosted_branch_segments_blocked_by_sdf(
+pub(crate) fn hosted_branch_segments_blocked_by_sdf(
     geom: &PreparedGeometry,
     knot_pos: Vec3,
     placement: &BranchConePlacementResult,
@@ -3888,7 +3833,7 @@ fn segment_diameter_or(diameter: f64, default: f64) -> f64 {
 }
 
 /// `branchCollidesWithSDF` (`autoPlace.ts:1203`).
-pub fn branch_collides_with_sdf(geom: &PreparedGeometry, branch: &HostEntity) -> bool {
+pub(crate) fn branch_collides_with_sdf(geom: &PreparedGeometry, branch: &HostEntity) -> bool {
     for seg in &branch.segments {
         let start = seg.bottom_joint.as_ref().map(|j| j.pos);
         let end = seg.top_joint.as_ref().map(|j| j.pos);
@@ -4801,45 +4746,6 @@ pub(crate) fn build_taper_path_index(draft: &NativeDraft) -> TaperPathIndex {
     index
 }
 
-fn query_taper_path_index(
-    index: &TaperPathIndex,
-    min: Vec3,
-    max: Vec3,
-) -> Vec<usize> {
-    let (x0, y0, z0) = taper_cell(min.x, min.y, min.z);
-    let (x1, y1, z1) = taper_cell(max.x, max.y, max.z);
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for ix in x0..=x1 {
-        for iy in y0..=y1 {
-            for iz in z0..=z1 {
-                let Some(list) = index.buckets.get(&(ix, iy, iz)) else {
-                    continue;
-                };
-                for &idx in list {
-                    if !seen.insert(idx) {
-                        continue;
-                    }
-                    let Some(r) = index.records[idx].as_ref() else {
-                        continue;
-                    };
-                    if r.max.x < min.x
-                        || r.min.x > max.x
-                        || r.max.y < min.y
-                        || r.min.y > max.y
-                        || r.max.z < min.z
-                        || r.min.z > max.z
-                    {
-                        continue;
-                    }
-                    out.push(idx);
-                }
-            }
-        }
-    }
-    out
-}
-
 fn closest_pair_segments(
     p1: Vec3,
     p2: Vec3,
@@ -5239,7 +5145,7 @@ pub fn member_departure_angle_from_vertical_deg(knot_pos: Vec3, first_joint_pos:
 }
 
 /// `isSupportBlockedContactPoint` (`supportBlockers.ts:235`).
-pub fn is_support_blocked_contact_point(
+pub(crate) fn is_support_blocked_contact_point(
     geom: &PreparedGeometry,
     settings: &SessionSettings,
     pos: Vec3,
@@ -5261,7 +5167,7 @@ pub fn is_support_blocked_contact_point(
 }
 
 /// `contactConeCollides` (`autoPlace.ts:1094`).
-pub fn contact_cone_collides(
+pub(crate) fn contact_cone_collides(
     geom: &PreparedGeometry,
     knot_pos: Vec3,
     cone: &ContactConeEntity,

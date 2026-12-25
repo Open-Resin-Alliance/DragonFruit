@@ -85,7 +85,7 @@ fn segment_sweeps_mesh_exact(
 }
 
 /// Exact port of `isHostShaftBlocked` (`autoPlace.ts:7089`).
-pub fn is_host_shaft_blocked_native(
+pub(crate) fn is_host_shaft_blocked_native(
     geom: &PreparedGeometry,
     entity: &HostEntity,
     shaft_origin: Option<Vec3>,
@@ -144,7 +144,7 @@ pub fn is_host_shaft_blocked_native(
 
 /// Rayon-parallel batch check of trunk shaft clearance (used by the Phase 4
 /// forest resize clearance guard).
-pub fn run_check_host_shafts_blocked(
+pub(crate) fn run_check_host_shafts_blocked(
     session: &Session,
     geom: &PreparedGeometry,
     trunk_ids: &[String],
@@ -259,7 +259,7 @@ struct SegLookupEntry<'a> {
 
 /// Exact Rayon-parallel port of `validateAndCullOrphans` (`autoPlace.ts:7340`)
 /// when no hollow-cavity tester is present.
-pub fn run_validate_and_cull_orphans(
+pub(crate) fn run_validate_and_cull_orphans(
     session: &mut Session,
     geom: &PreparedGeometry,
     preserve_manual: bool,

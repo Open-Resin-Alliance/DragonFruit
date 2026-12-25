@@ -618,7 +618,7 @@ fn resolve_base(
 }
 
 /// Exact port of `calculateSmartPlacementV3` (`SmartPlacementV3.ts`).
-pub fn calculate_smart_placement_v3(
+pub(crate) fn calculate_smart_placement_v3(
     geom: &PreparedGeometry,
     req: &TrunkRouteRequestDto,
 ) -> TrunkRouteResultDto {
@@ -1049,7 +1049,7 @@ pub fn calculate_smart_placement_v3(
 }
 
 /// Evaluate a batch of trunk routes in parallel across all CPU cores via Rayon.
-pub fn route_trunks_batch_par(
+pub(crate) fn route_trunks_batch_par(
     geom: &PreparedGeometry,
     requests: &[TrunkRouteRequestDto],
 ) -> Vec<TrunkRouteResultDto> {

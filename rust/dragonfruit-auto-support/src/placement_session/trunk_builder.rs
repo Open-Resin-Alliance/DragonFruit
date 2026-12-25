@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::geometry::{self, PreparedGeometry};
 use super::protocol::{
-    ContactConeEntity, RootEntity, SegmentEntity, SupportTipProfile, Vec3,
+    ContactConeEntity, SegmentEntity, SupportTipProfile, Vec3,
 };
 use super::trunk_router::{self, TrunkRouteRequestDto, TrunkRouteResultDto};
 use crate::PreparedGeometry as GeometryRef;
