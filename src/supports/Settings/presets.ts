@@ -216,6 +216,7 @@ const DETAIL_PRESET: SupportPreset = {
             areaPerSupportMm2: 16,
             sizingBand: { ...SIZING_BANDS.detail },
             structureStyle: 'tree',
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
@@ -256,6 +257,7 @@ const STRUCTURE_PRESET: SupportPreset = {
         },
         autoSupport: {
             ...createDefaultAutoSupportSettings(),
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
@@ -325,6 +327,7 @@ const ANCHOR_PRESET: SupportPreset = {
             areaPerSupportMm2: 5,
             sizingBand: { ...SIZING_BANDS.anchor },
             structureStyle: 'tree',
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
             islandCoverageSlider: 0.30,
             supportAllIslands: false,
             supportAllMinimaIslands: false,
