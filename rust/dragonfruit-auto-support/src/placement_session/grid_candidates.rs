@@ -593,6 +593,7 @@ struct EmitState<'a> {
     anchor_band_top: f64,
     check_per_point_standoff: bool,
     is_compact_near_plate: bool,
+    birth_zone_active: bool,
     resolved_min_z: f64,
     resolved_window_mm: f64,
     raw_surface_normal: Vec3,
@@ -769,6 +770,9 @@ impl EmitState<'_> {
                 synthesis_regime = Some(regime);
             }
         }
+        let root_tip_dia_mm = (self.settings.band_tip_diameter_mm * 1.3 * 1000.0).round() / 1000.0;
+        let tip_diameter_mm = (self.birth_zone_active && (emit_z - self.island.base_z) <= 1.0)
+            .then_some(root_tip_dia_mm);
         let id_x = if emit_x.abs() < 0.005 { 0.0 } else { emit_x };
         let id_y = if emit_y.abs() < 0.005 { 0.0 } else { emit_y };
         self.candidates.push(GeneratedCandidateDto {
@@ -781,7 +785,7 @@ impl EmitState<'_> {
             island_area_mm2: self.settings.area_per_support_mm2,
             z_height: emit_z,
             priority,
-            tip_diameter_mm: None,
+            tip_diameter_mm,
             interior: self.island.interior,
             is_start: None,
             prominence_mm: None,
@@ -971,9 +975,10 @@ pub(crate) fn generate_grid_candidates(
         }
 
         let mut birth_zone_active = false;
+        let is_bottom_root = (island.base_z - resolved_min_z) <= 5.0;
         let mut birth_contour_pixels: Vec<Vec3> = Vec::new();
         let mut birth_contour_fallback: Vec<Vec3> = Vec::new();
-        if area >= 16.0
+        if area >= 6.0
             && (!island.steep_flat
                 || island.overhang_angle_deg.unwrap_or(90.0) <= 55.0)
             && voxels.count > 0
@@ -998,9 +1003,9 @@ pub(crate) fn generate_grid_candidates(
                     b_min_y = b_min_y.min(vy);
                     b_max_y = b_max_y.max(vy);
                 }
-                if (0.22..=0.48).contains(&dz) {
+                if (0.15..=0.55).contains(&dz) {
                     birth_contour_pixels.push(Vec3::new(vx, vy, vz));
-                } else if (0.18..=0.55).contains(&dz) {
+                } else if dz > 0.55 && dz <= 0.95 {
                     birth_contour_fallback.push(Vec3::new(vx, vy, vz));
                 }
             }
@@ -1031,6 +1036,7 @@ pub(crate) fn generate_grid_candidates(
             anchor_band_top,
             check_per_point_standoff,
             is_compact_near_plate,
+            birth_zone_active,
             resolved_min_z,
             resolved_window_mm,
             raw_surface_normal,
@@ -1470,7 +1476,9 @@ pub(crate) fn generate_grid_candidates(
         }
         if birth_zone_active {
             let mut contour_pool = if !birth_contour_pixels.is_empty() {
-                birth_contour_pixels
+                let mut combined = birth_contour_pixels;
+                combined.extend(birth_contour_fallback);
+                combined
             } else {
                 birth_contour_fallback
             };
@@ -1487,20 +1495,30 @@ pub(crate) fn generate_grid_candidates(
                 }
                 let sort_by_y = (c_max_y - c_min_y) >= (c_max_x - c_min_x);
                 contour_pool.sort_by(|a, b| {
-                    if sort_by_y {
-                        a.y.partial_cmp(&b.y)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
-                    } else {
-                        a.x.partial_cmp(&b.x)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
-                    }
+                    a.z.partial_cmp(&b.z)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| {
+                            if sort_by_y {
+                                a.y.partial_cmp(&b.y)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                    .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
+                            } else {
+                                a.x.partial_cmp(&b.x)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                    .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
+                            }
+                        })
                 });
-                let min_dist_sq = (0.65 * spacing) * (0.65 * spacing);
+                let min_dist = if is_bottom_root {
+                    0.95_f64.max(0.45 * spacing)
+                } else {
+                    1.15_f64.max(0.55 * spacing)
+                };
+                let min_dist_sq = min_dist * min_dist;
+                let max_contour = if is_bottom_root { 12usize } else { 8usize };
                 let mut contour_emitted = 0usize;
                 for p in contour_pool {
-                    if contour_emitted >= 8 {
+                    if contour_emitted >= max_contour {
                         break;
                     }
                     let covered = state.region_emitted_xy.iter().any(|(ex, ey)| {

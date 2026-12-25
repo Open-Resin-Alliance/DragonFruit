@@ -147,7 +147,15 @@ export const INITIAL_ISLAND_RING_RADIUS_MM = 1.25;
 export const INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM = 2.0;
 export const INITIAL_ISLAND_RING_COUNT = 4;
 export const INITIAL_ISLAND_LOWEST_BAND_MM = 1.5;
+export const INITIAL_ISLAND_INNER_RING_RADIUS_MM = 0.85;
+export const INITIAL_ISLAND_INNER_RING_COUNT = 6;
+export const INITIAL_ISLAND_DEDUP_RADIUS_MM = 0.70;
 export const REINFORCEMENT_DEDUP_RADIUS_MM = 0.9;
+
+/** Contact disc multiplier for rapidly expanding island-root supports. */
+export const ISLAND_ROOT_TIP_SCALE = 1.3;
+/** Height band (mm) above an island's baseZ treated as its root zone. */
+export const ISLAND_ROOT_ZONE_MM = 1.0;
 
 /** Minima reinforcement: least rise (mm) at the ring radius for a contact to
  *  count as the feature's flank. Below it the surface around the minima is flat

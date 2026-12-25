@@ -18,7 +18,7 @@ import type { SupportTypeId } from '../supportTypeRegistry';
 import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { memberShaftDiameterMm } from '../constants';
 import * as THREE from 'three';
-import { quantizeToScale } from '@/utils/math';
+import { quantizeToScale, round } from '@/utils/math';
 
 /**
  * Diagnostics to 2dp. NOT interchangeable with `round(v, 2)`: that rounds the
@@ -326,6 +326,7 @@ import {
     FAN_LINK_TIP_INSET_MM,
     CONSOLIDATION_BRANCH_MIN_HEIGHT_MM,
     ANCHOR_HEIGHT_THRESHOLD_MM,
+    ISLAND_ROOT_TIP_SCALE,
     MAX_LEAF_SPAN_BEFORE_BRANCH_MM,
     MAX_LEAF_FALLBACK_SPAN_MM,
     MERGE_HOST_LOAD_WEIGHT,
@@ -13164,6 +13165,18 @@ export function computeAutoSupportPlan(
             },
         );
         if (points.length > 0) {
+            const rootTipDiameterMm = round(
+                activeSizingBand(autoSettings).tipContactDiameterMm * ISLAND_ROOT_TIP_SCALE,
+                3,
+            );
+            const reinforcedIslandIds = new Set(points.map((p) => p.islandId));
+            for (const c of candidates) {
+                if (!c.isStart) continue;
+                const matchId = c.islandId ?? c.id;
+                if (reinforcedIslandIds.has(matchId) || reinforcedIslandIds.has(c.id)) {
+                    c.tipDiameterMm = Math.max(c.tipDiameterMm ?? 0, rootTipDiameterMm);
+                }
+            }
             const reinforcementCandidates: CandidatePoint[] = points.map((p, i) => ({
                 id: `reinf-${p.islandId}-${i}`,
                 tipPos: { x: p.x, y: p.y, z: p.z },
@@ -13171,6 +13184,7 @@ export function computeAutoSupportPlan(
                 modelId,
                 source: 'reinforcement',
                 islandAreaMm2: 0.05,
+                tipDiameterMm: rootTipDiameterMm,
                 zHeight: p.z,
                 priority: 0,
             }));

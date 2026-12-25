@@ -5,6 +5,9 @@ import * as THREE from 'three';
 import { computeMinimaReinforcementPoints } from '../autoSupport/minimaReinforcement';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import {
+    INITIAL_ISLAND_DEDUP_RADIUS_MM,
+    INITIAL_ISLAND_INNER_RING_COUNT,
+    INITIAL_ISLAND_INNER_RING_RADIUS_MM,
     INITIAL_ISLAND_RING_COUNT,
     INITIAL_ISLAND_RING_RADIUS_MM,
     MINIMA_RING_COUNT,
@@ -115,20 +118,31 @@ test('non-detached voxel islands are skipped while initial start islands get tig
         startIsland: true,
     };
     const primaryPts = computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 });
-    assert.equal(primaryPts.length, INITIAL_ISLAND_RING_COUNT, 'primary initial start gets 4 tight dots on flat underside');
+    assert.equal(primaryPts.length, INITIAL_ISLAND_INNER_RING_COUNT, 'primary initial start gets 6 tight inner dots on flat underside');
+    for (const p of primaryPts) {
+        const dist = Math.hypot(p.x, p.y);
+        assert.ok(
+            Math.abs(dist - INITIAL_ISLAND_INNER_RING_RADIUS_MM) < 1e-6,
+            `primary start dot sits on inner ring (r=${dist.toFixed(3)})`,
+        );
+    }
 
     const secondaryStart: DetectedIsland = {
         ...primaryStart,
         id: 's1',
     };
     const secondaryPts = computeMinimaReinforcementPoints([secondaryStart], box, settings, { lowestZMm: 10 });
-    assert.equal(secondaryPts.length, MINIMA_RING_COUNT, 'secondary start above lowest band gets 3 dots');
+    assert.equal(secondaryPts.length, INITIAL_ISLAND_RING_COUNT, 'secondary start above lowest band gets 4 tight dots');
 
     const blockedPts = computeMinimaReinforcementPoints([primaryStart], box, settings, {
         lowestZMm: 20,
-        existingContacts: [{ x: INITIAL_ISLAND_RING_RADIUS_MM, y: 0, z: 20 }],
+        existingContacts: [{ x: INITIAL_ISLAND_INNER_RING_RADIUS_MM, y: 0, z: 20 }],
     });
-    assert.equal(blockedPts.length, INITIAL_ISLAND_RING_COUNT - 1, 'existing contact within 0.9 mm suppresses only that direction');
+    assert.equal(
+        blockedPts.length,
+        INITIAL_ISLAND_INNER_RING_COUNT - 1,
+        `existing contact within ${INITIAL_ISLAND_DEDUP_RADIUS_MM} mm suppresses only that direction`,
+    );
 });
 
 test('a minima tip ends up held by its own tip plus a ring of contacts', () => {

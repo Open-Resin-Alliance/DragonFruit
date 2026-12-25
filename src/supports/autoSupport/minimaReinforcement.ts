@@ -3,10 +3,14 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from './settings';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
+    INITIAL_ISLAND_DEDUP_RADIUS_MM,
+    INITIAL_ISLAND_INNER_RING_COUNT,
+    INITIAL_ISLAND_INNER_RING_RADIUS_MM,
     INITIAL_ISLAND_LOWEST_BAND_MM,
     INITIAL_ISLAND_RING_COUNT,
     INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM,
     INITIAL_ISLAND_RING_RADIUS_MM,
+    ISLAND_ROOT_ZONE_MM,
     MINIMA_RING_COUNT,
     MINIMA_RING_MIN_RISE_MM,
     MINIMA_RING_RADIUS_MM,
@@ -60,20 +64,20 @@ export function computeMinimaReinforcementPoints(
     const existing = options?.existingContacts ?? [];
     const points: MinimaReinforcementPoint[] = [];
 
-    const isTooClose = (x: number, y: number, z: number): boolean => {
+    const isTooClose = (x: number, y: number, z: number, minDistSq: number): boolean => {
         for (let k = 0; k < existing.length; k++) {
             const c = existing[k];
             const dx = c.x - x;
             const dy = c.y - y;
             const dz = c.z - z;
-            if (dx * dx + dy * dy + dz * dz < dedupSq) return true;
+            if (dx * dx + dy * dy + dz * dz < minDistSq) return true;
         }
         for (let k = 0; k < points.length; k++) {
             const p = points[k];
             const dx = p.x - x;
             const dy = p.y - y;
             const dz = p.z - z;
-            if (dx * dx + dy * dy + dz * dz < dedupSq) return true;
+            if (dx * dx + dy * dy + dz * dz < minDistSq) return true;
         }
         return false;
     };
@@ -107,12 +111,19 @@ export function computeMinimaReinforcementPoints(
             const isPrimaryInitial = isStart
                 && Number.isFinite(lowestStartZ)
                 && (island.contact.z - lowestStartZ <= INITIAL_ISLAND_LOWEST_BAND_MM);
-            const ringCount = isPrimaryInitial ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT;
-            const radii = isPrimaryInitial
-                ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
+            const ringCount = isPrimaryInitial
+                ? INITIAL_ISLAND_INNER_RING_COUNT
                 : isStart
-                    ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
+                    ? INITIAL_ISLAND_RING_COUNT
+                    : MINIMA_RING_COUNT;
+            const radii = isPrimaryInitial
+                ? [INITIAL_ISLAND_INNER_RING_RADIUS_MM, INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
+                : isStart
+                    ? [INITIAL_ISLAND_INNER_RING_RADIUS_MM, INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
                     : [INITIAL_ISLAND_RING_RADIUS_MM, MINIMA_RING_RADIUS_MM];
+            const islandDedupSq = isStart
+                ? INITIAL_ISLAND_DEDUP_RADIUS_MM * INITIAL_ISLAND_DEDUP_RADIUS_MM
+                : dedupSq;
             const minRiseMm = isPrimaryInitial
                 ? -0.05
                 : isStart
@@ -125,7 +136,9 @@ export function computeMinimaReinforcementPoints(
                 const cosA = Math.cos(angle);
                 const sinA = Math.sin(angle);
                 for (const radius of radii) {
-                    const maxRiseMm = Math.max(isStart ? 0.5 : 0, radius * selfSupportTan);
+                    const maxRiseMm = isStart && radius <= INITIAL_ISLAND_INNER_RING_RADIUS_MM
+                        ? Math.min(ISLAND_ROOT_ZONE_MM, Math.max(0.5, radius * selfSupportTan))
+                        : Math.max(isStart ? 0.5 : 0, radius * selfSupportTan);
                     raycaster.far = maxRiseMm + 0.12;
                     const x = cx + cosA * radius;
                     const y = cy + sinA * radius;
@@ -136,7 +149,7 @@ export function computeMinimaReinforcementPoints(
                     const rise = firstHit.point.z - cz;
                     if (rise < minRiseMm || rise > maxRiseMm) continue;
                     if (calculateRawWorldNormal(firstHit).z >= -0.15) continue;
-                    if (isTooClose(x, y, firstHit.point.z)) continue;
+                    if (isTooClose(x, y, firstHit.point.z, islandDedupSq)) break;
                     points.push({ islandId: island.id, x, y, z: firstHit.point.z });
                     break;
                 }

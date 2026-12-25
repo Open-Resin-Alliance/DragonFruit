@@ -405,6 +405,7 @@ export function sizeParameters(
     const keepFullTipContact =
         candidate.source === 'minima'
         || candidate.source === 'stabilization'
+        || candidate.source === 'reinforcement'
         || candidate.nearBase === true;
     const angleFactor = keepFullTipContact ? 1.0 : clamp(0.6 + 0.4 * nz, 0.6, 1.0);
     // Per-point override (small-island shrunk tip) bypasses the band and

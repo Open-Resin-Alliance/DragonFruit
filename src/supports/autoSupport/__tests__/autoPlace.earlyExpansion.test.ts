@@ -9,7 +9,12 @@ import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCacheP
 import { resetKickstandsInState, resetStore } from '../../state';
 import type { SupportState } from '../../types';
 import { computeAutoSupportPlan } from '../autoPlace';
+import { ISLAND_ROOT_TIP_SCALE } from '../constants';
+import { generateGridCandidates } from '../gridPlacement';
 import { setModelMesh } from '../meshStore';
+import { activeSizingBand, sizeParameters } from '../parameterSizing';
+import { createDefaultAutoSupportSettings } from '../settings';
+import { round } from '@/utils/math';
 
 initializeBVH();
 
@@ -283,7 +288,7 @@ test('O9.2: 20° tilted rounded & sharp 36x14 mm soles densify early birth-zone 
     }
 });
 
-test('O9.2: small < 6 mm² miniature overhang island receives 0 extra birth-zone supports', () => {
+test('O9.2: small < 6 mm² miniature overhang island receives 0 extra birth-zone supports (only start inner-ring reinforcement)', () => {
     resetStore();
     resetKickstandsInState();
     const modelId = 'o9-2-mini-overhang';
@@ -300,13 +305,81 @@ test('O9.2: small < 6 mm² miniature overhang island receives 0 extra birth-zone
         );
         assert.ok(plan, 'mini overhang plan should be created');
         const tips = collectAllTips(plan.support);
+        const reinfCount = plan.analytics?.forestReport?.diagnostics?.candidatesBySource?.reinforcement ?? 0;
+        assert.equal(reinfCount, 2, 'tilted start corner picks up 2 inner-ring flank reinforcement points');
         assert.equal(
             tips.length,
-            6,
-            `small < 6 mm² miniature overhang must receive 0 extra birth-zone supports (expected 6 baseline tips, got ${tips.length})`,
+            8,
+            `small < 6 mm² miniature overhang gets only its 2 start-island reinforcement contacts beyond baseline (got ${tips.length})`,
         );
     } finally {
         clearSDFCacheForMesh(mesh.uuid);
         mesh.geometry.dispose();
     }
+});
+
+test('island-root densification boosts root/reinforcement discs by 1.3x and densifies 6–16 mm² expanding feet', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const bandTip = activeSizingBand(settings).tipContactDiameterMm;
+    const expectedRootTip = round(bandTip * ISLAND_ROOT_TIP_SCALE, 3);
+
+    // Sloped reinforcement candidate keeps full band tip without angleFactor thinning.
+    const slopedReinf = sizeParameters(
+        {
+            id: 'reinf-test',
+            tipPos: { x: 0, y: 0, z: 10 },
+            tipNormal: { x: 0.7, y: 0, z: -0.71 },
+            modelId: 'm',
+            source: 'reinforcement',
+            islandAreaMm2: 0.05,
+            zHeight: 10,
+            priority: 0,
+        },
+        1,
+        undefined,
+        settings,
+    );
+    assert.ok(
+        slopedReinf.tipContactDiameterMm !== undefined && slopedReinf.tipContactDiameterMm >= bandTip,
+        `reinforcement tip ${slopedReinf.tipContactDiameterMm} should not shrink below band tip ${bandTip}`,
+    );
+
+    // Medium 10 mm² expanding foot (below the old 16 mm² cutoff) triggers birth-zone
+    // densification and 1.3x contact discs, denser near the bottom than elevated.
+    const voxels: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 4.0; x += 0.25) {
+        for (let y = -1.25; y <= 1.25; y += 0.25) {
+            voxels.push({ x, y, z: 5.0 + x * 0.30 });
+        }
+    }
+    const makeFoot = (baseZ: number, id: string): DetectedIsland => ({
+        id,
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, baseZ),
+        baseZ,
+        maxZ: baseZ + 1.2,
+        areaMm2: 10.0,
+        overhangAngleDeg: 17,
+        surfaceNormal: { x: 0.29, y: 0, z: -0.96 },
+        contactVoxels: footprintFromPoints(voxels.map((v) => ({ x: v.x, y: v.y, z: baseZ + (v.z - 5.0) }))),
+    });
+
+    const bottomCandidates = generateGridCandidates([makeFoot(5.0, 'o-foot-low')], settings, undefined, 'm', false, 0, 5.0);
+    const elevatedCandidates = generateGridCandidates([makeFoot(25.0, 'o-foot-high')], settings, undefined, 'm', false, 0, 5.0);
+
+    const bottomBoosted = bottomCandidates.filter((c) => c.tipDiameterMm === expectedRootTip);
+    const elevatedBoosted = elevatedCandidates.filter((c) => c.tipDiameterMm === expectedRootTip);
+
+    assert.ok(
+        bottomBoosted.length >= 2,
+        `bottom 10 mm² expanding foot should get 1.3x (${expectedRootTip} mm) root contacts, got ${bottomBoosted.length}`,
+    );
+    assert.ok(
+        elevatedBoosted.length >= 2,
+        `elevated 10 mm² expanding foot should get 1.3x (${expectedRootTip} mm) root contacts, got ${elevatedBoosted.length}`,
+    );
+    assert.ok(
+        bottomCandidates.length >= elevatedCandidates.length,
+        `bottom foot (${bottomCandidates.length}) should be at least as dense as elevated foot (${elevatedCandidates.length})`,
+    );
 });

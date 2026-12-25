@@ -1,8 +1,13 @@
 import { VoxelFootprintBuilder, cellKey, footprintBounds, footprintToPoints, footprintX, footprintY, footprintZ, type VoxelFootprint } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { round } from '@/utils/math';
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint, PlacementNormalRegime, PlacementNormalSynthesisMode } from './types';
 import {
+    ANCHOR_HEIGHT_THRESHOLD_MM,
+    ISLAND_ROOT_TIP_SCALE,
+    ISLAND_ROOT_ZONE_MM,
+    OVERHANG_GRID_MIN_AREA_MM2,
     OVERHANG_SELF_SUPPORT_ANGLE_DEG,
     GRID_SPACING_MIN_FACTOR,
     SLOPE_RELAX_RAMP_START,
@@ -1430,11 +1435,13 @@ export function generateGridCandidates(
             return false;
         };
 
-        // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm²).
+        // Birth-zone rapid early-layer XY expansion detector (regions >= 6 mm²).
         let birthZoneActive = false;
+        const isBottomRoot = (island.baseZ - resolvedMinZ) <= ANCHOR_HEIGHT_THRESHOLD_MM;
+        const rootTipDiaMm = round(bandTipDia * ISLAND_ROOT_TIP_SCALE, 3);
         const birthContourPixels: Array<{ x: number; y: number; z: number }> = [];
         const birthContourFallback: Array<{ x: number; y: number; z: number }> = [];
-        if ((island.areaMm2 ?? 0) >= 16.0 && (!island.steepFlat || (island.overhangAngleDeg ?? 90) <= LEADING_EDGE_TILT_MAX_ANGLE_DEG) && voxels.count > 0) {
+        if ((island.areaMm2 ?? 0) >= OVERHANG_GRID_MIN_AREA_MM2 && (!island.steepFlat || (island.overhangAngleDeg ?? 90) <= LEADING_EDGE_TILT_MAX_ANGLE_DEG) && voxels.count > 0) {
             let bMinX = Infinity;
             let bMaxX = -Infinity;
             let bMinY = Infinity;
@@ -1453,9 +1460,9 @@ export function generateGridCandidates(
                     if (vy < bMinY) bMinY = vy;
                     if (vy > bMaxY) bMaxY = vy;
                 }
-                if (dz >= 0.22 && dz <= 0.48) {
+                if (dz >= 0.15 && dz <= 0.55) {
                     birthContourPixels.push({ x: vx, y: vy, z: vz });
-                } else if (dz >= 0.18 && dz <= 0.55) {
+                } else if (dz > 0.55 && dz <= 0.95) {
                     birthContourFallback.push({ x: vx, y: vy, z: vz });
                 }
             }
@@ -1473,6 +1480,7 @@ export function generateGridCandidates(
             kind: 'grid' | 'fill',
             faceIndex?: number | null,
             priority = 0,
+            forceRootTip = false,
         ) => {
             let emitX = x;
             let emitY = y;
@@ -1551,6 +1559,7 @@ export function generateGridCandidates(
                 tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
                 synthesisRegime = synth.regime;
             }
+            const isRootZoneContact = forceRootTip || (birthZoneActive && (emitZ - island.baseZ) <= ISLAND_ROOT_ZONE_MM);
             emittedForRegion++;
             candidates.push({
                 id: `${kind}-${island.id}-${emitX.toFixed(2)}-${emitY.toFixed(2)}`,
@@ -1560,6 +1569,7 @@ export function generateGridCandidates(
                 ...(synthesisRegime ? { synthesisRegime } : {}),
                 ...(mesh && emitFaceIndex != null ? { preResolved: true } : {}),
                 ...(snappedMicroIslandId ? { snappedMicroIslandId } : {}),
+                ...(isRootZoneContact ? { tipDiameterMm: rootTipDiaMm } : {}),
                 modelId: '',
                 source: 'overhang',
                 islandAreaMm2: settings.areaPerSupportMm2,
@@ -1941,7 +1951,9 @@ export function generateGridCandidates(
         }
 
         if (birthZoneActive) {
-            const contourPool = birthContourPixels.length > 0 ? birthContourPixels : birthContourFallback;
+            const contourPool = birthContourPixels.length > 0
+                ? [...birthContourPixels, ...birthContourFallback]
+                : birthContourFallback;
             if (contourPool.length > 0) {
                 let cMinX = Infinity;
                 let cMaxX = -Infinity;
@@ -1954,11 +1966,18 @@ export function generateGridCandidates(
                     if (p.y > cMaxY) cMaxY = p.y;
                 }
                 const sortByY = (cMaxY - cMinY) >= (cMaxX - cMinX);
-                contourPool.sort((a, b) => (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y));
-                const minDistSq = (0.65 * spacing) ** 2;
+                contourPool.sort((a, b) =>
+                    (a.z - b.z)
+                    || (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y),
+                );
+                const minDistMm = isBottomRoot
+                    ? Math.max(0.95, 0.45 * spacing)
+                    : Math.max(1.15, 0.55 * spacing);
+                const minDistSq = minDistMm * minDistMm;
+                const maxContour = isBottomRoot ? 12 : 8;
                 let contourEmitted = 0;
                 for (const p of contourPool) {
-                    if (contourEmitted >= 8) break;
+                    if (contourEmitted >= maxContour) break;
                     let covered = false;
                     for (const existing of regionEmittedXY) {
                         const dx = p.x - existing.x;
@@ -1971,7 +1990,7 @@ export function generateGridCandidates(
                     if (covered) continue;
                     const s = surfaceAt(p.x, p.y);
                     if (!s || isNearPinnedAnchor(p.x, p.y, s.z)) continue;
-                    emitPoint(p.x, p.y, s.z, 'fill', s.faceIndex);
+                    emitPoint(p.x, p.y, s.z, 'fill', s.faceIndex, 0, true);
                     contourEmitted++;
                 }
             }
