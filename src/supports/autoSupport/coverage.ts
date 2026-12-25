@@ -656,7 +656,7 @@ function visitVoxelCoverage(
         return;
     }
 
-    const index = new TipIndex(tips, radiusMm);
+    const index = cachedPlanTipIndex(tips, radiusMm);
     const flatRegion = (region.overhangAngleDeg ?? 0) <= 5;
     const regionAngleDeg = region.overhangAngleDeg ?? 0;
     let minTipZ = Infinity;

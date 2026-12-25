@@ -107,8 +107,57 @@ const confirmedGeometryKeys = new Map<string, string>();
 const confirmedCavityMeshKeys = new Map<string, string>();
 const confirmedIslandsKeys = new Map<string, string>();
 const confirmedNativePrecomputeKeys = new Map<string, string>();
-const islandsArrayIdentityIds = new WeakMap<readonly DetectedIsland[], number>();
-let nextIslandsArrayIdentityId = 1;
+const objectIdentityIds = new WeakMap<object, number>();
+let nextObjectIdentityId = 1;
+const objectId = (obj: object | undefined | null): number => {
+    if (!obj) return 0;
+    let id = objectIdentityIds.get(obj);
+    if (id === undefined) {
+        id = nextObjectIdentityId++;
+        objectIdentityIds.set(obj, id);
+    }
+    return id;
+};
+
+const hashStringMix = (h: number, str: string): number => {
+    for (let i = 0; i < str.length; i++) {
+        h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+    }
+    return h;
+};
+
+const islandsContentKey = (islands: readonly DetectedIsland[]): string => {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < islands.length; i++) {
+        const isl = islands[i];
+        h1 = hashStringMix(h1, isl.id);
+        h1 = Math.imul(h1 ^ objectId(isl.contactVoxels), 16777619);
+        h1 = Math.imul(h1 ^ objectId(isl.perimeterLoops), 16777619);
+        h1 = Math.imul(h1 ^ objectId(isl.triangleIds), 16777619);
+        h1 = Math.imul(h1 ^ (isl.subApexes?.length ?? 0), 16777619);
+        h1 = Math.imul(
+            h1
+                ^ (isl.grounded ? 1 : 0)
+                ^ (isl.isDetached ? 2 : 0)
+                ^ (isl.startIsland ? 4 : 0)
+                ^ (isl.interior ? 8 : 0),
+            16777619,
+        );
+        if (isl.source) h1 = hashStringMix(h1, isl.source);
+        if (isl.class) h1 = hashStringMix(h1, isl.class);
+        if (isl.coveredByOverhangId) h1 = hashStringMix(h1, isl.coveredByOverhangId);
+        h2 = Math.imul(h2 ^ Math.round((isl.areaMm2 ?? 0) * 1000), 2246822507);
+        h2 = Math.imul(h2 ^ Math.round(isl.baseZ * 1000), 3266489909);
+        h2 = Math.imul(h2 ^ Math.round((isl.maxZ ?? 0) * 1000), 2246822507);
+        h2 = Math.imul(h2 ^ Math.round((isl.overhangAngleDeg ?? 0) * 100), 3266489909);
+        h2 = Math.imul(h2 ^ Math.round(isl.contact.x * 1000), 2246822507);
+        h2 = Math.imul(h2 ^ Math.round(isl.contact.y * 1000), 3266489909);
+        h2 = Math.imul(h2 ^ Math.round(isl.contact.z * 1000), 2246822507);
+        h2 = Math.imul(h2 ^ (isl.prominenceMm !== undefined ? Math.round(isl.prominenceMm * 1000) : 0), 3266489909);
+    }
+    return `${islands.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+};
 
 const clearWorkerSessionCaches = (): void => {
     confirmedMeshKeys.clear();
@@ -155,12 +204,7 @@ const encodeIslandsForWorker = (
     targetModelId: string,
     islands: readonly DetectedIsland[],
 ): { islands?: SerializedIsland[]; islandsKey?: string } => {
-    let id = islandsArrayIdentityIds.get(islands);
-    if (id === undefined) {
-        id = nextIslandsArrayIdentityId++;
-        islandsArrayIdentityIds.set(islands, id);
-    }
-    const islandsKey = `${id}:${islands.length}`;
+    const islandsKey = islandsContentKey(islands);
     if (worker && confirmedIslandsKeys.get(targetModelId) === islandsKey) {
         return { islands: undefined, islandsKey };
     }

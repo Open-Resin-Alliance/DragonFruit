@@ -60,6 +60,8 @@ import {
   type ToppleRiskReport,
   type UnsupportedIslandBreakdown,
 } from '@/supports/autoSupport';
+import { getActiveMaterialProfile } from '@/features/profiles/profileStore';
+import { modelCavityGeometryOf } from '@/supports/autoSupport/meshStore';
 import { analyzeSupportState } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import { getHomeSupportCollectionsSnapshot } from '@/features/supports/supportSnapshotHelpers';
 import { getSettings } from '@/supports/Settings/state';
@@ -75,7 +77,23 @@ import type { SupportTypeId } from '@/supports/supportTypeRegistry';
 import { AUTO_SUPPORT_SECTION_CARD } from './autoSupportPanelTabs';
 
 const REINFORCE_HISTORY_LABEL = msg`Reinforce overloaded supports`;
-const AUTO_REFRESH_DEBOUNCE_MS = 300;
+const AUTO_REFRESH_DEBOUNCE_MS = 120;
+
+interface LastAnalyzedEntry {
+  pose: string | null;
+  mesh: THREE.Mesh | null;
+  cavity: THREE.BufferGeometry | null;
+  hasScanned: boolean | undefined;
+  islandsKey: string;
+  areaPerSupportMm2: number;
+  layerHeightMm: number | undefined;
+  tensileStrengthMpa: number | undefined;
+  refs: StructuralRefs;
+  frame: SupportFrameStressReport;
+  printability: PrintabilityReport;
+}
+
+const lastAnalyzedByModelId = new Map<string, LastAnalyzedEntry>();
 
 interface SupportAnalysisUiState {
   running: boolean;
@@ -746,6 +764,12 @@ function SupportStressPanelImpl({
     const snapshot = getSnapshot();
     const refs = captureStructuralRefs(snapshot);
     const pose = poseKey ?? null;
+    const analysisMesh = getModelMesh(activeModelId);
+    const analysisCavity = analysisMesh ? modelCavityGeometryOf(analysisMesh) : null;
+    const analysisAreaPerSupportMm2 = getSettings().autoSupport.areaPerSupportMm2;
+    const analysisMaterial = getActiveMaterialProfile();
+    const analysisLayerHeightMm = analysisMaterial?.layerHeightMm;
+    const analysisTensileStrengthMpa = analysisMaterial?.tensileStrengthMpa;
     setAnalysis({ running: true, phase: 'Preparing model', done: 0, total: 1, error: null });
     // The previous report describes the pre-edit geometry. Never let it stay
     // on screen as a current verdict while this run is pending or if it fails.
@@ -802,15 +826,54 @@ function SupportStressPanelImpl({
     lastOwnReportRef.current = nextReport;
     setModelFrameStress(activeModelId, nextReport);
     setModelPrintability(activeModelId, result.printability);
+    lastAnalyzedByModelId.set(activeModelId, {
+      pose,
+      mesh: analysisMesh,
+      cavity: analysisCavity,
+      hasScanned,
+      islandsKey,
+      areaPerSupportMm2: analysisAreaPerSupportMm2,
+      layerHeightMm: analysisLayerHeightMm,
+      tensileStrengthMpa: analysisTensileStrengthMpa,
+      refs: currentRefs,
+      frame: nextReport,
+      printability: result.printability,
+    });
     if (result.topple) setModelToppleRisk(activeModelId, result.topple);
     else clearModelToppleRisk(activeModelId);
     setAnalysis({ running: false, phase: '', done: 0, total: 0, error: null });
-  }, [activeModelId, poseKey, poseDragMomentMm3, toppleCoverageNeeded]);
+  }, [activeModelId, poseKey, hasScanned, islandsKey, poseDragMomentMm3, toppleCoverageNeeded]);
 
   // Evaluate the model, pose, or scan on the worker; support edits go through
   // the debounced subscription below.
   React.useEffect(() => {
     if (!activeModelId || !modelMesh) return;
+    const prev = lastAnalyzedByModelId.get(activeModelId);
+    const snap = getFrameStressSnapshot();
+    const curFrame = snap.byModelId[activeModelId];
+    const curPrintability = snap.printabilityByModelId[activeModelId];
+    const curRefs = captureStructuralRefs(getSnapshot());
+    const curCavity = modelCavityGeometryOf(modelMesh);
+    const curArea = getSettings().autoSupport.areaPerSupportMm2;
+    const curMaterial = getActiveMaterialProfile();
+    if (
+      prev
+      && curFrame === prev.frame
+      && curPrintability === prev.printability
+      && prev.pose === (poseKey ?? null)
+      && prev.mesh === modelMesh
+      && prev.cavity === curCavity
+      && prev.hasScanned === hasScanned
+      && prev.islandsKey === islandsKey
+      && prev.areaPerSupportMm2 === curArea
+      && prev.layerHeightMm === curMaterial?.layerHeightMm
+      && prev.tensileStrengthMpa === curMaterial?.tensileStrengthMpa
+      && sameStructuralRefs(prev.refs, curRefs)
+    ) {
+      lastSolvedRefsRef.current = curRefs;
+      lastOwnReportRef.current = curFrame;
+      return;
+    }
     // The analysis is a worker request whose first write puts the panel into
     // its running state; it belongs to this effect, not a render body.
     // eslint-disable-next-line react-hooks/set-state-in-effect

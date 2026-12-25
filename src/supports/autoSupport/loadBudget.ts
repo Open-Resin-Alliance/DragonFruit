@@ -72,15 +72,20 @@ export interface LoadBudgetInput {
 }
 
 /** Index of the footprint cells one island occupies, or null when it carries none. */
+const footprintCellsCache = new WeakMap<object, Set<number>>();
+
 function footprintCells(island: DetectedIsland): Set<number> | null {
     const footprint = island.contactVoxels;
     if (!footprint || footprint.count === 0) return null;
+    const cached = footprintCellsCache.get(footprint as object);
+    if (cached) return cached;
     const cells = new Set<number>();
     for (let i = 0; i < footprint.count; i++) {
         const cx = Math.round(footprintX(footprint, i) / FOOTPRINT_CELL_MM);
         const cy = Math.round(footprintY(footprint, i) / FOOTPRINT_CELL_MM);
         cells.add((cx + 32768) * 65536 + (cy + 32768));
     }
+    footprintCellsCache.set(footprint as object, cells);
     return cells;
 }
 
