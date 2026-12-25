@@ -188,7 +188,7 @@ pub const STATUS_SESSION: u32 = 1;
 pub const STATUS_BAD_REQUEST: u32 = 2;
 pub const STATUS_GEOMETRY: u32 = 3;
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LeafCapAnchorDto {
     pub n_mean: Vec3,
@@ -202,7 +202,7 @@ pub struct LeafCapAnchorDto {
     pub tip_pos: Vec3,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportTipProfile {
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
@@ -241,7 +241,7 @@ impl SupportTipProfile {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactConeEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,7 +267,7 @@ fn fallback_cone_normal() -> Vec3 {
     Vec3::new(0.0, 0.0, -1.0)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JointEntity {
     pub id: String,
@@ -276,7 +276,7 @@ pub struct JointEntity {
     pub diameter: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentEntity {
     pub id: String,
@@ -294,7 +294,7 @@ pub struct SegmentEntity {
     pub control_point2: Option<Vec3>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootEntity {
     pub id: String,
@@ -310,7 +310,7 @@ pub struct RootEntity {
     pub diameter: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnotEntity {
     pub id: String,
@@ -377,7 +377,7 @@ pub struct LeafEntity {
     pub settings_code_hex: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BraceEntity {
     pub id: String,
@@ -393,14 +393,14 @@ pub struct BraceEntity {
     pub debug_section: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BraceProfileDto {
     #[serde(default)]
     pub diameter: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KickstandEntity {
     pub id: String,
@@ -426,7 +426,7 @@ pub struct KickstandEntity {
     pub profile: Option<KickstandProfileDto>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KickstandProfileDto {
     #[serde(default)]

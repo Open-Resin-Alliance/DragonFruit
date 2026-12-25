@@ -5,9 +5,11 @@ import * as THREE from 'three';
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { generateGridCandidates } from '../autoSupport/gridPlacement';
-import { applyContactTipCap, localFreeWidthMm } from '../autoSupport/contactTipCap';
+import { applyContactTipCap, applyContactTipCaps, localFreeWidthMm } from '../autoSupport/contactTipCap';
 import { sizeParameters, smallIslandTipDiameterMm, activeSizingBand } from '../autoSupport/parameterSizing';
 import { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
+import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { setNativeRpcTransport, setNativeSolverEnabled } from '../autoSupport/nativeRpcClient';
 import { createDefaultAutoSupportSettings, AUTO_SUPPORT_CONSTRAINTS, SIZING_BANDS } from '../autoSupport/settings';
 import { setSettings, getSettings, updateAutoSupportSettings } from '../Settings/state';
 import { createPreset, deletePreset } from '../Settings/presets';
@@ -336,3 +338,74 @@ test('computeAutoSupportPlan caps standalone trunks and hosted members on a slop
     }
 });
 
+
+test('single applyContactTipCap uses the JS local free width without a native call', () => {
+    const mesh = ribMesh(0.4);
+    const sdf = sdfFor(mesh);
+    const candidate = makeCandidate({ tipDiameterMm: 1.0 });
+    const control = makeCandidate({ tipDiameterMm: 1.0 });
+    getOrCreateSDFCache(mesh).installNativeQueryContext('tip-cap-single');
+    let calls = 0;
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport(() => {
+        calls += 1;
+        return null;
+    }, { singleItemOps: false });
+    try {
+        applyContactTipCap(candidate, sdf, undefined, undefined, mesh);
+        applyContactTipCap(control, sdf);
+        assert.equal(calls, 0, 'single candidate cap must not issue a sync native RPC');
+        assert.equal(candidate.tipDiameterMm, control.tipDiameterMm);
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('applyContactTipCaps uses native only for batches with at least 8 eligible candidates', () => {
+    const mesh = ribMesh(0.4);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.installNativeQueryContext('tip-cap-batch');
+    const marginScale = getSettings().autoSupport?.tipContactMarginScale
+        ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue;
+    const expectedNativeTarget = Math.round(Math.max(0.3 * marginScale, smallIslandTipDiameterMm()) * 1000) / 1000;
+    let calls = 0;
+
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport((_command, request) => {
+        calls += 1;
+        const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+        const keyLen = view.getUint32(4, true);
+        const keyEnd = (8 + keyLen + 7) & ~7;
+        const count = view.getUint32(keyEnd + 8, true);
+        const out = new Uint8Array(8 + count * 8);
+        const rv = new DataView(out.buffer);
+        rv.setUint32(0, 0, true);
+        rv.setUint32(4, count, true);
+        for (let i = 0; i < count; i += 1) rv.setFloat64(8 + i * 8, 0.3, true);
+        return out;
+    }, { singleItemOps: false });
+
+    try {
+        const seven = Array.from({ length: 7 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        const controls = Array.from({ length: 7 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        applyContactTipCaps(seven, mesh);
+        for (const control of controls) applyContactTipCap(control, sdf);
+        assert.equal(calls, 0, '7 eligible candidates stay on the JS path');
+        for (let i = 0; i < seven.length; i += 1) {
+            assert.equal(seven[i].tipDiameterMm, controls[i].tipDiameterMm);
+        }
+
+        const eight = Array.from({ length: 8 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        applyContactTipCaps(eight, mesh);
+        assert.equal(calls, 1, '8 eligible candidates use the native batch');
+        for (const candidate of eight) {
+            assert.equal(candidate.tipDiameterMm, expectedNativeTarget);
+        }
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});

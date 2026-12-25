@@ -148,20 +148,18 @@ export function applyContactTipCap(
     autoSettings?: Partial<AutoSupportSettings>,
     mesh?: THREE.Mesh,
 ): void {
+    void mesh; // Kept in the signature for callers; the single-item path stays on JS.
     const ceilingMm = candidate.tipDiameterMm ?? activeSizingBand(autoSettings).tipContactDiameterMm;
     if (ceilingMm <= smallIslandTipDiameterMm()) return;
-    const nativeWidths = mesh
-        ? computeNativeLocalFreeWidthsBatch(mesh, [candidate], CONTACT_WIDTH_PROBE_MM)
-        : null;
-    const freeWidthMm = nativeWidths
-        ? nativeWidths[0]
-        : localFreeWidthMm(
-            sdf,
-            candidate.tipPos.x,
-            candidate.tipPos.y,
-            candidate.tipPos.z,
-            candidate.tipNormal,
-        );
+    // Always probe the JS distance field: a single-item native round-trip costs
+    // more than the local probe on the placement hot path.
+    const freeWidthMm = localFreeWidthMm(
+        sdf,
+        candidate.tipPos.x,
+        candidate.tipPos.y,
+        candidate.tipPos.z,
+        candidate.tipNormal,
+    );
     if (freeWidthMm <= 0) return;
     const marginScale = tipContactMarginScaleOverride !== undefined
         ? tipContactMarginScaleOverride
@@ -258,7 +256,9 @@ export function applyContactTipCaps(
     }
     if (eligible.length === 0) return;
 
-    const nativeWidths = computeNativeLocalFreeWidthsBatch(mesh, eligible, CONTACT_WIDTH_PROBE_MM);
+    const nativeWidths = eligible.length >= 8
+        ? computeNativeLocalFreeWidthsBatch(mesh, eligible, CONTACT_WIDTH_PROBE_MM)
+        : null;
     for (let i = 0; i < eligible.length; i += 1) {
         const candidate = eligible[i];
         const ceilingMm = candidate.tipDiameterMm ?? bandTipMm;

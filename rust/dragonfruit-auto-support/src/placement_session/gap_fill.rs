@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dragonfruit_mesh_core::mesh::Vec3 as MeshVec3;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -614,7 +615,16 @@ pub(crate) fn build_gap_fill_candidates(
     let mut out: Vec<GapFillCandidateDto> = Vec::new();
     let mut region_results = Vec::with_capacity(request.regions.len());
 
-    for entry in &request.regions {
+    struct PrecomputedRegion {
+        radius: f64,
+        region_angle_deg: f64,
+        coverage: f64,
+        clusters: Vec<UncoveredClusterDto>,
+        span_cell: Option<SpanCell>,
+        span_cache_write: Option<GapFillSpanCacheWriteDto>,
+    }
+
+    let precompute = |entry: &GapFillRegionDto| -> Option<PrecomputedRegion> {
         let region = &entry.island;
         if (region.source != "overhang" && !settings.include_non_overhang)
             || region.interior == Some(true)
@@ -623,12 +633,7 @@ pub(crate) fn build_gap_fill_candidates(
                 .as_ref()
                 .is_none_or(|voxels| voxels.count == 0)
         {
-            region_results.push(GapFillRegionResultDto {
-                id: region.id.clone(),
-                emitted: false,
-                span_cache_write: None,
-            });
-            continue;
+            return None;
         }
         let radius = entry.radius_mm;
         let region_angle_deg = region.overhang_angle_deg.unwrap_or(0.0);
@@ -642,32 +647,10 @@ pub(crate) fn build_gap_fill_candidates(
             && (cached_span.is_none()
                 || cached_span.is_some_and(|cached| cached.span_mm < HIGH_LEVERAGE_SPAN_MM)
                 || cached_span.is_some_and(|cached| cached.tip_count == tips.len()));
-        let Some(query) = coverage_query_for_region(region, radius, !span_already_settled) else {
-            region_results.push(GapFillRegionResultDto {
-                id: region.id.clone(),
-                emitted: false,
-                span_cache_write: None,
-            });
-            continue;
-        };
+        let query = coverage_query_for_region(region, radius, !span_already_settled)?;
         let coverage_output = coverage::evaluate_coverage_query(geom, &tips_mesh, &query);
         let coverage = coverage_output.coverage as f64;
-        let region_out_start = out.len();
-        let mut emitted_points: Vec<Vec3> = Vec::new();
-        let normal = region.surface_normal.unwrap_or(Vec3::new(0.0, 0.0, -1.0));
-        let is_wall_backed_point = |point: Vec3| -> bool {
-            entry.check_per_point_standoff
-                && entry.region_standoff_limit > 0.0
-                && measure_candidate_standoff_mm(
-                    point,
-                    normal,
-                    geom,
-                    settings.layer_height_mm,
-                ) <= entry.region_standoff_limit
-        };
-        let tip_index = TipBucketIndex::new(tips, radius);
-
-        if coverage < settings.coverage_target {
+        let clusters = if coverage < settings.coverage_target {
             let mut cells = Vec::with_capacity(coverage_output.uncovered_count);
             for index in 0..coverage_output.uncovered_count {
                 let z = coverage_output.uncovered_z[index];
@@ -684,15 +667,93 @@ pub(crate) fn build_gap_fill_candidates(
                     MIN_GAP_CLUSTER_MM2
                 },
             );
-            let clusters = cluster_uncovered_cells(&ClusterUncoveredCellsRequest {
+            cluster_uncovered_cells(&ClusterUncoveredCellsRequest {
                 region_overhang_angle_deg: region_angle_deg,
                 region_base_z: region.base_z,
                 cells,
                 min_cluster_mm2,
                 layer_height_mm: settings.layer_height_mm,
                 min_cluster_span_mm: HIGH_LEVERAGE_SPAN_MM,
+            })
+        } else {
+            Vec::new()
+        };
+
+        let mut span_cache_write: Option<GapFillSpanCacheWriteDto> = None;
+        let span_cell: Option<SpanCell> = if has_cached_span
+            && (cached_span.is_none()
+                || cached_span.is_some_and(|cached| cached.span_mm < HIGH_LEVERAGE_SPAN_MM))
+        {
+            None
+        } else if has_cached_span
+            && cached_span.is_some_and(|cached| cached.tip_count == tips.len())
+        {
+            cached_span.map(|cached| SpanCell {
+                cell: cached.cell,
+                span_mm: cached.span_mm,
+            })
+        } else {
+            let span = span_from_coverage(&coverage_output);
+            span_cache_write = Some(GapFillSpanCacheWriteDto {
+                entry: span.as_ref().map(|span| GapFillSpanCacheEntryDto {
+                    tip_count: tips.len(),
+                    cell: span.cell,
+                    span_mm: span.span_mm,
+                }),
             });
-            for cluster in clusters {
+            span
+        };
+
+        Some(PrecomputedRegion {
+            radius,
+            region_angle_deg,
+            coverage,
+            clusters,
+            span_cell,
+            span_cache_write,
+        })
+    };
+
+    let precomputed: Vec<Option<PrecomputedRegion>> = if request.regions.len() >= 2 {
+        request.regions.par_iter().map(precompute).collect()
+    } else {
+        request.regions.iter().map(precompute).collect()
+    };
+
+    let mut tip_indices_by_radius: HashMap<u64, TipBucketIndex<'_>> = HashMap::new();
+
+    for (entry, pre_opt) in request.regions.iter().zip(precomputed) {
+        let region = &entry.island;
+        let Some(pre) = pre_opt else {
+            region_results.push(GapFillRegionResultDto {
+                id: region.id.clone(),
+                emitted: false,
+                span_cache_write: None,
+            });
+            continue;
+        };
+        let radius = pre.radius;
+        let region_angle_deg = pre.region_angle_deg;
+        let coverage = pre.coverage;
+        let region_out_start = out.len();
+        let mut emitted_points: Vec<Vec3> = Vec::new();
+        let normal = region.surface_normal.unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+        let is_wall_backed_point = |point: Vec3| -> bool {
+            entry.check_per_point_standoff
+                && entry.region_standoff_limit > 0.0
+                && measure_candidate_standoff_mm(
+                    point,
+                    normal,
+                    geom,
+                    settings.layer_height_mm,
+                ) <= entry.region_standoff_limit
+        };
+        let tip_index = tip_indices_by_radius
+            .entry(radius.to_bits())
+            .or_insert_with(|| TipBucketIndex::new(tips, radius));
+
+        if coverage < settings.coverage_target {
+            for cluster in pre.clusters {
                 let mut emit_pos = Vec3::new(cluster.x, cluster.y, cluster.z);
                 let mut snapped_micro_island_id: Option<String> = None;
                 if !sorted_micros.is_empty() {
@@ -718,7 +779,7 @@ pub(crate) fn build_gap_fill_candidates(
                             radius,
                             region_angle_deg,
                             geom,
-                            &tip_index,
+                            tip_index,
                         ) {
                             continue;
                         }
@@ -757,31 +818,8 @@ pub(crate) fn build_gap_fill_candidates(
             }
         }
 
-        let mut span_cache_write: Option<GapFillSpanCacheWriteDto> = None;
-        let span_cell: Option<SpanCell> = if has_cached_span
-            && (cached_span.is_none()
-                || cached_span.is_some_and(|cached| cached.span_mm < HIGH_LEVERAGE_SPAN_MM))
-        {
-            None
-        } else if has_cached_span
-            && cached_span.is_some_and(|cached| cached.tip_count == tips.len())
-        {
-            cached_span.map(|cached| SpanCell {
-                cell: cached.cell,
-                span_mm: cached.span_mm,
-            })
-        } else {
-            let span = span_from_coverage(&coverage_output);
-            span_cache_write = Some(GapFillSpanCacheWriteDto {
-                entry: span.as_ref().map(|span| GapFillSpanCacheEntryDto {
-                    tip_count: tips.len(),
-                    cell: span.cell,
-                    span_mm: span.span_mm,
-                }),
-            });
-            span
-        };
-        if let Some(span) = span_cell {
+        let span_cache_write = pre.span_cache_write;
+        if let Some(span) = pre.span_cell {
             if span.span_mm >= HIGH_LEVERAGE_SPAN_MM {
                 let cell = span.cell;
                 let near = emitted_points
@@ -823,7 +861,7 @@ pub(crate) fn build_gap_fill_candidates(
                                 radius,
                                 region_angle_deg,
                                 geom,
-                                &tip_index,
+                                tip_index,
                             )
                         {
                             continue;

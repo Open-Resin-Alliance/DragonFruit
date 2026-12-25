@@ -33,18 +33,37 @@ export type SyncNativeRpcTransport = (
     responseBytes: number,
 ) => Uint8Array | null;
 
+export interface SyncNativeRpcTransportOptions {
+    /**
+     * Allow synchronous single-item native RPCs. Disabled for the desktop
+     * worker transport (and the Node benchmark, which mirrors it): every sync
+     * call crosses WebView2/Tauri IPC, so per-candidate checks and builders
+     * must fall back to JS while whole-phase/batched ops stay native.
+     */
+    singleItemOps?: boolean;
+}
+
 const FRAME_MAGIC = 0x31465341; // "ASF1"
 const FRAME_RESPONSE_HEADER_BYTES = 16;
 const FRAME_REQUEST_HEADER_BYTES = 24;
 
 let transport: SyncNativeRpcTransport | null = null;
+let singleItemOpsEnabled = true;
 let nativeSolverEnabled = false;
 let keyCounter = 0;
 const uploadedFrameSystemKeys = new Set<string>();
 
-export function setNativeRpcTransport(next: SyncNativeRpcTransport | null): void {
+export function setNativeRpcTransport(
+    next: SyncNativeRpcTransport | null,
+    options?: SyncNativeRpcTransportOptions,
+): void {
     transport = next;
+    singleItemOpsEnabled = next !== null && options?.singleItemOps !== false;
     uploadedFrameSystemKeys.clear();
+}
+
+export function isSingleItemNativeRpcEnabled(): boolean {
+    return singleItemOpsEnabled;
 }
 
 export function setNativeSolverEnabled(enabled: boolean): void {

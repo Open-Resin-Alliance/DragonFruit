@@ -724,7 +724,7 @@ impl EmitState<'_> {
                 let n = raw_surface_normal;
                 let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
                 let angle_deg = if len > 1e-6 {
-                    (n.z.abs().min(1.0) / len).acos().to_degrees()
+                    (n.z.abs() / len).min(1.0).acos().to_degrees()
                 } else {
                     self.island.overhang_angle_deg.unwrap_or(0.0)
                 };

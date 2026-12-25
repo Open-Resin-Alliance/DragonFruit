@@ -125,18 +125,35 @@ export function createNativeNodeBridge(): NativeNodeBridge {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
+    let sharedResponseBuffer: SharedArrayBuffer | null = null;
     const syncCall = (command: string, request: Uint8Array, responseBytes: number): Uint8Array | null => {
-        const responseBuffer = new SharedArrayBuffer(8 + responseBytes);
+        const requiredBytes = 8 + Math.max(0, responseBytes);
+        let responseBuffer = sharedResponseBuffer;
+        if (!responseBuffer || responseBuffer.byteLength < requiredBytes) {
+            responseBuffer = new SharedArrayBuffer(requiredBytes);
+            sharedResponseBuffer = responseBuffer;
+        }
         const header = new Int32Array(responseBuffer, 0, 2);
+        Atomics.store(header, 0, 0);
+        Atomics.store(header, 1, 0);
         worker.postMessage({ type: 'rpc', command, request, responseBuffer });
         const waited = Atomics.wait(header, 0, 0, 30_000);
-        if (waited === 'timed-out' || Atomics.load(header, 0) !== 1) return null;
+        if (waited === 'timed-out') {
+            sharedResponseBuffer = null;
+            return null;
+        }
+        if (Atomics.load(header, 0) !== 1) return null;
         const length = Atomics.load(header, 1);
         if (length <= 0 || length > responseBytes) return null;
         return new Uint8Array(responseBuffer, 8, length).slice();
     };
 
-    setNativeRpcTransport(syncCall);
+    // Mirror the desktop worker: sync per-item RPCs are disabled by default
+    // because each one pays a full cross-process round trip. Set the env flag
+    // to exercise the native single-item wrappers while debugging.
+    setNativeRpcTransport(syncCall, {
+        singleItemOps: process.env.DRAGONFRUIT_NATIVE_SINGLE_ITEM_RPC === '1',
+    });
     setNativeSolverEnabled(true);
 
     const precomputeMesh = (mesh: THREE.Mesh, modelId: string, cacheKey: string): NativeAutoSupportPrecompute => {

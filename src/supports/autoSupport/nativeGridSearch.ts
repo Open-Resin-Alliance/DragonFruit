@@ -9,7 +9,7 @@
  */
 import type * as THREE from 'three';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 import type {
     NativeGridAttachmentDecision,
     NativeGridAttachmentHost,
@@ -157,7 +157,7 @@ export function resolveGridHostSearchNative(
     mesh: THREE.Mesh | undefined,
     request: NativeResolveGridHostSearchRequest,
 ): NativeGridSearchResult | null {
-    if (!mesh || !canUseNativeRpc() || request.hosts.length === 0) return null;
+    if (!mesh || !canUseNativeRpc() || !isSingleItemNativeRpcEnabled() || request.hosts.length === 0) return null;
     let cacheKey: string | undefined;
     try {
         cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;

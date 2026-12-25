@@ -3,7 +3,7 @@ import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
 import type { SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import type { Vec3 } from '../types';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 export interface NativeBranchConePlacementResult {
     pos: Vec3;
@@ -203,7 +203,7 @@ export function solveNativeBranchConePlacement(args: {
     edgeSafeguards?: boolean;
     manual: boolean;
 }): NativeBranchConePlacementResult | null {
-    if (args.edgeSafeguards || !args.mesh || !canUseNativeRpc()) return null;
+    if (args.edgeSafeguards || !args.mesh || !canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return null;
     const cacheKey = nativeQueryCacheKey(args.mesh);
     if (!cacheKey) return null;
 

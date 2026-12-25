@@ -6,6 +6,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use rayon::prelude::*;
+
 use super::draft::{NativeDraft, OrderedMap};
 use super::geometry::{self, PreparedGeometry};
 use super::protocol::{
@@ -427,7 +429,33 @@ fn pair_key(a: &str, b: &str) -> String {
     format!("{first}|{second}")
 }
 
-fn line_passes_mesh_clearance(
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ClearanceKey {
+    dia: u64,
+    ax: u64,
+    ay: u64,
+    az: u64,
+    bx: u64,
+    by: u64,
+    bz: u64,
+}
+
+impl ClearanceKey {
+    #[inline]
+    fn new(pos_a: Vec3, pos_b: Vec3, diameter_mm: f64) -> Self {
+        Self {
+            dia: diameter_mm.to_bits(),
+            ax: pos_a.x.to_bits(),
+            ay: pos_a.y.to_bits(),
+            az: pos_a.z.to_bits(),
+            bx: pos_b.x.to_bits(),
+            by: pos_b.y.to_bits(),
+            bz: pos_b.z.to_bits(),
+        }
+    }
+}
+
+fn line_passes_mesh_clearance_uncached(
     geom: &PreparedGeometry,
     geom_model_id: &str,
     pos_a: Vec3,
@@ -435,7 +463,6 @@ fn line_passes_mesh_clearance(
     model_id: &str,
     diameter_mm: f64,
     allowed_model_ids: Option<&HashSet<String>>,
-    cache: &mut HashMap<String, bool>,
 ) -> bool {
     let primary_allowed = allowed_model_ids.map_or(true, |allowed| allowed.contains(model_id));
     if !primary_allowed || model_id != geom_model_id {
@@ -447,21 +474,6 @@ fn line_passes_mesh_clearance(
     let length_sq = dx * dx + dy * dy + dz * dz;
     if length_sq < 0.01 {
         return true;
-    }
-    let key = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        model_id,
-        diameter_mm.to_bits(),
-        pos_a.x.to_bits(),
-        pos_a.y.to_bits(),
-        pos_a.z.to_bits(),
-        pos_b.x.to_bits(),
-        pos_b.y.to_bits(),
-        pos_b.z.to_bits(),
-        length_sq.to_bits()
-    );
-    if let Some(&hit) = cache.get(&key) {
-        return hit;
     }
     let radius = diameter_mm / 2.0;
     let seg_min_x = pos_a.x.min(pos_b.x) - radius;
@@ -479,7 +491,6 @@ fn line_passes_mesh_clearance(
         || seg_max_z < bmin.z as f64
         || seg_min_z > bmax.z as f64
     {
-        cache.insert(key, true);
         return true;
     }
     let seg_length = length_sq.sqrt();
@@ -504,7 +515,6 @@ fn line_passes_mesh_clearance(
         geometry::ray_any_hit(geom, origin, dir, 0.0, far)
     };
     if cast_ray(Vec3::zero()) {
-        cache.insert(key, false);
         return false;
     }
     for (u, v) in WHISKER_OFFSETS {
@@ -514,12 +524,48 @@ fn line_passes_mesh_clearance(
             (perp1.z * u + perp2.z * v) * radius,
         );
         if cast_ray(offset) {
-            cache.insert(key, false);
             return false;
         }
     }
-    cache.insert(key, true);
     true
+}
+
+fn line_passes_mesh_clearance(
+    geom: &PreparedGeometry,
+    geom_model_id: &str,
+    pos_a: Vec3,
+    pos_b: Vec3,
+    model_id: &str,
+    diameter_mm: f64,
+    allowed_model_ids: Option<&HashSet<String>>,
+    cache: &mut HashMap<ClearanceKey, bool>,
+) -> bool {
+    let primary_allowed = allowed_model_ids.map_or(true, |allowed| allowed.contains(model_id));
+    if !primary_allowed || model_id != geom_model_id {
+        return true;
+    }
+    let dx = pos_b.x - pos_a.x;
+    let dy = pos_b.y - pos_a.y;
+    let dz = pos_b.z - pos_a.z;
+    let length_sq = dx * dx + dy * dy + dz * dz;
+    if length_sq < 0.01 {
+        return true;
+    }
+    let key = ClearanceKey::new(pos_a, pos_b, diameter_mm);
+    if let Some(&hit) = cache.get(&key) {
+        return hit;
+    }
+    let passed = line_passes_mesh_clearance_uncached(
+        geom,
+        geom_model_id,
+        pos_a,
+        pos_b,
+        model_id,
+        diameter_mm,
+        allowed_model_ids,
+    );
+    cache.insert(key, passed);
+    passed
 }
 
 fn take_brace_knot(
@@ -703,7 +749,7 @@ pub(crate) fn run_add_stress_braces(
     let mut added = 0u32;
     let mut skipped = 0u32;
     let mut braced_entity_ids: Vec<String> = Vec::new();
-    let mut clearance_cache: HashMap<String, bool> = HashMap::new();
+    let mut clearance_cache: HashMap<ClearanceKey, bool> = HashMap::new();
     let geom_model_id = session.model_id.clone();
 
     for request in &options.requests {
@@ -1068,7 +1114,7 @@ fn build_group_pairs(
     grid: Option<&super::protocol::AutoBracingGridDto>,
     min_span: f64,
     ladder_filter: Option<LadderFilter>,
-    dry_run_valid: Option<&mut dyn FnMut(&SupportSample, &SupportSample) -> bool>,
+    dry_run_valid: Option<&(dyn Fn(&SupportSample, &SupportSample) -> bool + Sync)>,
 ) -> Vec<EdgeRef> {
     if group.len() < 2 {
         return Vec::new();
@@ -1160,34 +1206,58 @@ fn build_group_pairs(
         parent.insert(id.to_string(), root.clone());
         root
     }
+    let sample_idx_by_id: HashMap<&str, usize> = group
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.support_id.as_str(), i))
+        .collect();
     let mut added_edges: HashSet<usize> = HashSet::new();
     let mut edge_valid_state = vec![0i8; edges.len()];
     let mut result: Vec<EdgeRef> = Vec::new();
-    let make_valid_fn = |dry: &Option<&mut dyn FnMut(&SupportSample, &SupportSample) -> bool>| {
-        dry.is_some()
-    };
-    let has_dry = make_valid_fn(&dry_run_valid);
-    let mut dry_run_valid = dry_run_valid;
     let mut is_edge_valid = |ei: usize, edges: &[EdgeRef], group: &[SupportSample]| -> bool {
-        if !has_dry {
+        let Some(f) = dry_run_valid else {
             return true;
-        }
+        };
         let state = edge_valid_state[ei];
         if state != 0 {
             return state > 0;
         }
-        let edge = &edges[ei];
-        let a = group.iter().find(|s| s.support_id == edge.a_id);
-        let b = group.iter().find(|s| s.support_id == edge.b_id);
-        let valid = match (a, b) {
-            (Some(a), Some(b)) => {
-                let f = dry_run_valid.as_deref_mut().expect("dry run callback");
-                f(a, b)
+        let end = (ei + 64).min(edges.len());
+        let pending: Vec<usize> = (ei..end)
+            .filter(|&idx| edge_valid_state[idx] == 0)
+            .collect();
+        if pending.len() >= 4 {
+            let results: Vec<(usize, bool)> = pending
+                .par_iter()
+                .map(|&idx| {
+                    let edge = &edges[idx];
+                    let valid = match (
+                        sample_idx_by_id.get(edge.a_id.as_str()),
+                        sample_idx_by_id.get(edge.b_id.as_str()),
+                    ) {
+                        (Some(&ai), Some(&bi)) => f(&group[ai], &group[bi]),
+                        _ => false,
+                    };
+                    (idx, valid)
+                })
+                .collect();
+            for (idx, valid) in results {
+                edge_valid_state[idx] = if valid { 1 } else { -1 };
             }
-            _ => false,
-        };
-        edge_valid_state[ei] = if valid { 1 } else { -1 };
-        valid
+        } else {
+            for idx in pending {
+                let edge = &edges[idx];
+                let valid = match (
+                    sample_idx_by_id.get(edge.a_id.as_str()),
+                    sample_idx_by_id.get(edge.b_id.as_str()),
+                ) {
+                    (Some(&ai), Some(&bi)) => f(&group[ai], &group[bi]),
+                    _ => false,
+                };
+                edge_valid_state[idx] = if valid { 1 } else { -1 };
+            }
+        }
+        edge_valid_state[ei] > 0
     };
 
     // 1. MST
@@ -1300,7 +1370,62 @@ struct BracePlacer<'a> {
     knot_ids: &'a mut UniqueIdFactory,
     brace_ids: &'a mut UniqueIdFactory,
     braced_axes_by_support: &'a mut HashMap<String, Vec<f64>>,
-    clearance_cache: &'a mut HashMap<String, bool>,
+    clearance_cache: &'a mut HashMap<ClearanceKey, bool>,
+}
+
+fn resolve_brace_anchors(
+    low_s: &SupportSample,
+    high_s: &SupportSample,
+    settings: &AutoBracingSettingsDto,
+    at_z: f64,
+    min_rise_mm: f64,
+    ignore_max_distance: bool,
+) -> Option<(AnchorPoint, AnchorPoint)> {
+    let low_anchor = resolve_anchor_at_z(low_s, at_z)?;
+    let same_tier_anchor = resolve_anchor_at_z(high_s, at_z)?;
+    let mut dz_guess = min_rise_mm.max(hypot2(
+        same_tier_anchor.pos.x - low_anchor.pos.x,
+        same_tier_anchor.pos.y - low_anchor.pos.y,
+    ));
+    for _ in 0..3 {
+        let anchor = resolve_anchor_at_z(high_s, at_z + dz_guess)?;
+        let h_dist = hypot2(anchor.pos.x - low_anchor.pos.x, anchor.pos.y - low_anchor.pos.y);
+        let next_guess = min_rise_mm.max(h_dist);
+        if (next_guess - dz_guess).abs() < 0.01 {
+            dz_guess = next_guess;
+            break;
+        }
+        dz_guess = next_guess;
+        if dz_guess < EPS {
+            return None;
+        }
+    }
+    if !ignore_max_distance && dz_guess > settings.max_brace_length_mm + EPS {
+        return None;
+    }
+    if at_z + dz_guess >= low_s.top_reference_z - 0.1
+        || at_z + dz_guess >= high_s.top_reference_z - 0.1
+    {
+        return None;
+    }
+    let high_anchor = resolve_anchor_at_z(high_s, at_z + dz_guess)?;
+    if brace_at_z_within_canopy(low_s, low_anchor.pos.z)
+        || brace_at_z_within_canopy(high_s, high_anchor.pos.z)
+    {
+        return None;
+    }
+    let dx = high_anchor.pos.x - low_anchor.pos.x;
+    let dy = high_anchor.pos.y - low_anchor.pos.y;
+    let dz = high_anchor.pos.z - low_anchor.pos.z;
+    let horizontal_span = hypot2(dx, dy);
+    let span3d = hypot3(dx, dy, dz);
+    if !ignore_max_distance
+        && (horizontal_span > settings.max_brace_length_mm + EPS
+            || span3d > settings.max_brace_length_mm * std::f64::consts::SQRT_2 + 0.5)
+    {
+        return None;
+    }
+    Some((low_anchor, high_anchor))
 }
 
 impl BracePlacer<'_> {
@@ -1315,58 +1440,16 @@ impl BracePlacer<'_> {
         allow_diagonal: bool,
     ) {
         let _ = allow_diagonal;
-        let Some(low_anchor) = resolve_anchor_at_z(low_s, at_z) else {
+        let Some((low_anchor, high_anchor)) = resolve_brace_anchors(
+            low_s,
+            high_s,
+            self.settings,
+            at_z,
+            min_rise_mm,
+            ignore_max_distance,
+        ) else {
             return;
         };
-        let Some(same_tier_anchor) = resolve_anchor_at_z(high_s, at_z) else {
-            return;
-        };
-        let mut dz_guess = min_rise_mm.max(hypot2(
-            same_tier_anchor.pos.x - low_anchor.pos.x,
-            same_tier_anchor.pos.y - low_anchor.pos.y,
-        ));
-        for _ in 0..3 {
-            let Some(anchor) = resolve_anchor_at_z(high_s, at_z + dz_guess) else {
-                return;
-            };
-            let h_dist = hypot2(anchor.pos.x - low_anchor.pos.x, anchor.pos.y - low_anchor.pos.y);
-            let next_guess = min_rise_mm.max(h_dist);
-            if (next_guess - dz_guess).abs() < 0.01 {
-                dz_guess = next_guess;
-                break;
-            }
-            dz_guess = next_guess;
-            if dz_guess < EPS {
-                return;
-            }
-        }
-        if !ignore_max_distance && dz_guess > self.settings.max_brace_length_mm + EPS {
-            return;
-        }
-        if at_z + dz_guess >= low_s.top_reference_z - 0.1
-            || at_z + dz_guess >= high_s.top_reference_z - 0.1
-        {
-            return;
-        }
-        let Some(high_anchor) = resolve_anchor_at_z(high_s, at_z + dz_guess) else {
-            return;
-        };
-        if brace_at_z_within_canopy(low_s, low_anchor.pos.z)
-            || brace_at_z_within_canopy(high_s, high_anchor.pos.z)
-        {
-            return;
-        }
-        let dx = high_anchor.pos.x - low_anchor.pos.x;
-        let dy = high_anchor.pos.y - low_anchor.pos.y;
-        let dz = high_anchor.pos.z - low_anchor.pos.z;
-        let horizontal_span = hypot2(dx, dy);
-        let span3d = hypot3(dx, dy, dz);
-        if !ignore_max_distance
-            && (horizontal_span > self.settings.max_brace_length_mm + EPS
-                || span3d > self.settings.max_brace_length_mm * std::f64::consts::SQRT_2 + 0.5)
-        {
-            return;
-        }
         if !line_passes_mesh_clearance(
             self.geom,
             self.geom_model_id,
@@ -1421,6 +1504,8 @@ impl BracePlacer<'_> {
         if is_auto_braceable_shaft_kind(&low_s.support_kind)
             && is_auto_braceable_shaft_kind(&high_s.support_kind)
         {
+            let dx = high_anchor.pos.x - low_anchor.pos.x;
+            let dy = high_anchor.pos.y - low_anchor.pos.y;
             let angle = dy.atan2(dx).rem_euclid(std::f64::consts::PI);
             for id in [&low_s.support_id, &high_s.support_id] {
                 self.braced_axes_by_support
@@ -2037,7 +2122,7 @@ fn generate_required_kickstands(
     }
 
     let mut generated: Vec<KickstandBuild> = Vec::new();
-    let mut kickstand_clearance_cache: HashMap<String, bool> = HashMap::new();
+    let mut kickstand_clearance_cache: HashMap<ClearanceKey, bool> = HashMap::new();
     for pass_index in 0..2u32 {
         let is_cleanup = pass_index == 1;
         let trunk_entries: Vec<(usize, String, HostEntity)> = draft
@@ -2898,7 +2983,6 @@ fn dry_run_pair_has_valid_tier(
     geom: &PreparedGeometry,
     geom_model_id: &str,
     active_models: &HashSet<String>,
-    cache: &mut HashMap<String, bool>,
 ) -> bool {
     let overlap_low = a.bottom_reference_z.max(b.bottom_reference_z);
     let overlap_high = a.top_reference_z.min(b.top_reference_z) - BRACE_CANOPY_KEEP_OUT_MM;
@@ -2953,7 +3037,7 @@ fn dry_run_pair_has_valid_tier(
         {
             continue;
         }
-        if line_passes_mesh_clearance(
+        if line_passes_mesh_clearance_uncached(
             geom,
             geom_model_id,
             low_anchor.pos,
@@ -2961,7 +3045,6 @@ fn dry_run_pair_has_valid_tier(
             &a.model_id,
             settings.brace_diameter_mm,
             Some(active_models),
-            cache,
         ) {
             return true;
         }
@@ -2990,7 +3073,6 @@ fn build_auto_maps_diff(
     target_kickstands: &OrderedMap<KickstandEntity>,
 ) -> Vec<DeltaOpDto> {
     let mut ops = Vec::new();
-    let value_eq = |a: &serde_json::Value, b: &serde_json::Value| a == b;
     for (id, _) in draft.roots.iter() {
         if !target_roots.contains_key(id) {
             ops.push(DeltaOpDto::remove_primitive("roots", id));
@@ -3012,23 +3094,22 @@ fn build_auto_maps_diff(
         }
     }
     for (id, root) in target_roots.iter() {
-        let new_value = serde_json::to_value(root).expect("root serializes");
         match draft.roots.get(id) {
             None => ops.push(DeltaOpDto {
                 kind: "addPrimitive".into(),
                 collection_key: Some("roots".into()),
                 id: id.to_string(),
                 type_id: None,
-                entity: Some(new_value),
+                entity: Some(serde_json::to_value(root).expect("root serializes")),
                 settings_override: None,
             }),
-            Some(existing) if !value_eq(&serde_json::to_value(existing).unwrap(), &new_value) => {
+            Some(existing) if existing != root => {
                 ops.push(DeltaOpDto {
                     kind: "replacePrimitive".into(),
                     collection_key: Some("roots".into()),
                     id: id.to_string(),
                     type_id: None,
-                    entity: Some(new_value),
+                    entity: Some(serde_json::to_value(root).expect("root serializes")),
                     settings_override: None,
                 });
             }
@@ -3036,23 +3117,22 @@ fn build_auto_maps_diff(
         }
     }
     for (id, knot) in target_knots.iter() {
-        let new_value = serde_json::to_value(knot).expect("knot serializes");
         match draft.knots.get(id) {
             None => ops.push(DeltaOpDto {
                 kind: "addPrimitive".into(),
                 collection_key: Some("knots".into()),
                 id: id.to_string(),
                 type_id: None,
-                entity: Some(new_value),
+                entity: Some(serde_json::to_value(knot).expect("knot serializes")),
                 settings_override: None,
             }),
-            Some(existing) if !value_eq(&serde_json::to_value(existing).unwrap(), &new_value) => {
+            Some(existing) if existing != knot => {
                 ops.push(DeltaOpDto {
                     kind: "replacePrimitive".into(),
                     collection_key: Some("knots".into()),
                     id: id.to_string(),
                     type_id: None,
-                    entity: Some(new_value),
+                    entity: Some(serde_json::to_value(knot).expect("knot serializes")),
                     settings_override: None,
                 });
             }
@@ -3060,23 +3140,22 @@ fn build_auto_maps_diff(
         }
     }
     for (id, brace) in target_braces.iter() {
-        let new_value = serde_json::to_value(brace).expect("brace serializes");
         match draft.braces.get(id) {
             None => ops.push(DeltaOpDto {
                 kind: "addEntity".into(),
                 collection_key: Some("braces".into()),
                 id: id.to_string(),
                 type_id: Some("brace".into()),
-                entity: Some(new_value),
+                entity: Some(serde_json::to_value(brace).expect("brace serializes")),
                 settings_override: None,
             }),
-            Some(existing) if !value_eq(&serde_json::to_value(existing).unwrap(), &new_value) => {
+            Some(existing) if existing != brace => {
                 ops.push(DeltaOpDto {
                     kind: "replaceEntity".into(),
                     collection_key: Some("braces".into()),
                     id: id.to_string(),
                     type_id: Some("brace".into()),
-                    entity: Some(new_value),
+                    entity: Some(serde_json::to_value(brace).expect("brace serializes")),
                     settings_override: None,
                 });
             }
@@ -3084,23 +3163,22 @@ fn build_auto_maps_diff(
         }
     }
     for (id, kickstand) in target_kickstands.iter() {
-        let new_value = serde_json::to_value(kickstand).expect("kickstand serializes");
         match draft.kickstands.get(id) {
             None => ops.push(DeltaOpDto {
                 kind: "addEntity".into(),
                 collection_key: Some("kickstands".into()),
                 id: id.to_string(),
                 type_id: Some("kickstand".into()),
-                entity: Some(new_value),
+                entity: Some(serde_json::to_value(kickstand).expect("kickstand serializes")),
                 settings_override: None,
             }),
-            Some(existing) if !value_eq(&serde_json::to_value(existing).unwrap(), &new_value) => {
+            Some(existing) if existing != kickstand => {
                 ops.push(DeltaOpDto {
                     kind: "replaceEntity".into(),
                     collection_key: Some("kickstands".into()),
                     id: id.to_string(),
                     type_id: Some("kickstand".into()),
-                    entity: Some(new_value),
+                    entity: Some(serde_json::to_value(kickstand).expect("kickstand serializes")),
                     settings_override: None,
                 });
             }
@@ -3434,9 +3512,8 @@ pub(crate) fn run_build_auto_braced_snapshot(
             .push(sample.clone());
     }
     let mut model_pairs: HashMap<String, Vec<EdgeRef>> = HashMap::new();
-    let mut dry_cache: HashMap<String, bool> = HashMap::new();
     for (model, samples) in &model_trunks {
-        let mut dry = |a: &SupportSample, b: &SupportSample| {
+        let dry = |a: &SupportSample, b: &SupportSample| {
             dry_run_pair_has_valid_tier(
                 a,
                 b,
@@ -3445,7 +3522,6 @@ pub(crate) fn run_build_auto_braced_snapshot(
                 geom,
                 &geom_model_id,
                 &active_models,
-                &mut dry_cache,
             )
         };
         let pairs = build_group_pairs(
@@ -3454,7 +3530,7 @@ pub(crate) fn run_build_auto_braced_snapshot(
             grid,
             auto_bracing_min_pair_span(settings),
             Some(ladder_filter),
-            Some(&mut dry),
+            Some(&dry),
         );
         model_pairs.insert(model.clone(), pairs);
     }
@@ -3997,7 +4073,7 @@ pub(crate) fn run_build_auto_braced_snapshot(
 
     let mut generated_braces: Vec<BraceEntity> = Vec::new();
     let mut braced_axes_by_support: HashMap<String, Vec<f64>> = HashMap::new();
-    let mut clearance_cache: HashMap<String, bool> = HashMap::new();
+    let mut clearance_cache: HashMap<ClearanceKey, bool> = HashMap::new();
     for (model, pairs) in &model_pairs {
         let samples = model_trunks.get(model).cloned().unwrap_or_default();
         let max_z = samples
@@ -4015,6 +4091,111 @@ pub(crate) fn run_build_auto_braced_snapshot(
             .iter()
             .map(|sample| (sample.support_id.clone(), sample))
             .collect();
+        if model == &geom_model_id && active_models.contains(model) {
+            let mut seen_keys: HashSet<ClearanceKey> = HashSet::new();
+            let mut pending: Vec<(ClearanceKey, Vec3, Vec3)> = Vec::new();
+            let mut enqueue_pair = |low_id: &str, high_id: &str, at_z: f64, min_rise: f64| {
+                let (Some(low), Some(high)) = (sample_map.get(low_id).copied(), sample_map.get(high_id).copied()) else {
+                    return;
+                };
+                let Some((low_anchor, high_anchor)) =
+                    resolve_brace_anchors(low, high, settings, at_z, min_rise, false)
+                else {
+                    return;
+                };
+                let key = ClearanceKey::new(low_anchor.pos, high_anchor.pos, settings.brace_diameter_mm);
+                if !clearance_cache.contains_key(&key) && seen_keys.insert(key) {
+                    pending.push((key, low_anchor.pos, high_anchor.pos));
+                }
+            };
+            if settings.initial_pattern == "zigZag" {
+                for (edge_index, edge) in pairs.iter().enumerate() {
+                    if !(edge.h_dist > 0.0) {
+                        continue;
+                    }
+                    let rise = edge.h_dist.max(AUTO_BRACE_MIN_ZIGZAG_RISE_MM);
+                    let (mut low, mut high) = if edge_index % 2 == 0 {
+                        (edge.a_id.as_str(), edge.b_id.as_str())
+                    } else {
+                        (edge.b_id.as_str(), edge.a_id.as_str())
+                    };
+                    let mut z = settings.initial_distance_mm;
+                    for _ in 0..200 {
+                        if z >= max_z {
+                            break;
+                        }
+                        enqueue_pair(low, high, z, rise);
+                        z += rise;
+                        std::mem::swap(&mut low, &mut high);
+                    }
+                }
+            } else {
+                if settings.repeating_pattern == "zigZag" {
+                    for (edge_index, edge) in pairs.iter().enumerate() {
+                        if !(edge.h_dist > 0.0) {
+                            continue;
+                        }
+                        let rise = edge.h_dist.max(AUTO_BRACE_MIN_ZIGZAG_RISE_MM);
+                        let (mut low, mut high) = if edge_index % 2 == 0 {
+                            (edge.a_id.as_str(), edge.b_id.as_str())
+                        } else {
+                            (edge.b_id.as_str(), edge.a_id.as_str())
+                        };
+                        let mut z = settings.initial_distance_mm + settings.pattern_interval_mm;
+                        for _ in 0..200 {
+                            if z >= max_z {
+                                break;
+                            }
+                            enqueue_pair(low, high, z, rise);
+                            z += rise;
+                            std::mem::swap(&mut low, &mut high);
+                        }
+                    }
+                }
+                let mut ladder: Vec<f64> = vec![settings.initial_distance_mm];
+                let mut curr = settings.initial_distance_mm + settings.pattern_interval_mm;
+                while curr <= max_z {
+                    ladder.push(curr);
+                    curr += settings.pattern_interval_mm;
+                }
+                for (tier_index, anchor_z) in ladder.iter().enumerate() {
+                    let pattern = if tier_index == 0 {
+                        settings.initial_pattern.as_str()
+                    } else {
+                        settings.repeating_pattern.as_str()
+                    };
+                    if pattern == "zigZag" {
+                        continue;
+                    }
+                    for edge in pairs {
+                        enqueue_pair(&edge.a_id, &edge.b_id, *anchor_z, 0.0);
+                        if pattern == "crossDiagonal" {
+                            enqueue_pair(&edge.b_id, &edge.a_id, *anchor_z, 0.0);
+                        }
+                    }
+                }
+            }
+            if pending.len() >= 8 {
+                let results: Vec<(ClearanceKey, bool)> = pending
+                    .par_iter()
+                    .map(|&(key, pos_a, pos_b)| {
+                        let passed = line_passes_mesh_clearance_uncached(
+                            geom,
+                            &geom_model_id,
+                            pos_a,
+                            pos_b,
+                            model,
+                            settings.brace_diameter_mm,
+                            Some(&active_models),
+                        );
+                        (key, passed)
+                    })
+                    .collect();
+                for (key, passed) in results {
+                    clearance_cache.insert(key, passed);
+                }
+            }
+        }
         let mut placer = BracePlacer {
             settings,
             geom,

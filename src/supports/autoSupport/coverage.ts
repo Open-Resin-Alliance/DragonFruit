@@ -11,6 +11,7 @@ import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, MAX_FREE_SPAN_MM, longestFreeSp
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { evaluateNativeRegionCoverage, evaluateNativeRegionCoverageBatch } from './nativeCoverage';
 import { buildGapFillCandidatesNative, clusterUncoveredCellsNative } from './nativePlacementSession';
+import { isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -1746,7 +1747,7 @@ export function buildGapFillCandidates(
         )
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
-    if (mesh && overhangIslands.length > 0) {
+    if (mesh && (overhangIslands.length >= 2 || (overhangIslands.length === 1 && isSingleItemNativeRpcEnabled()))) {
         const native = buildGapFillCandidatesNative(mesh, {
             regions: overhangIslands.map((region) => {
                 const radiusMm = options.radiusMm ?? coverageRadiusForRegion(region);

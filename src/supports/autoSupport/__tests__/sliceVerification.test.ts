@@ -13,7 +13,7 @@ import { createDefaultSettings } from '../../Settings/types';
 import { createEmptySupportCollections } from '../../supportTypeRegistry';
 import type { SupportState } from '../../types';
 import { buildCavityBridge } from '../../SupportTypes/Trunk/useTrunkPlacement';
-import { buildForestReport, closeResidualSliceIslands, commitAutoPlacePlan, computeAutoSupportPlan, forestReportToText, preFanResidualSliceIslandsNative, type ResidentResidualClosureSession } from '../autoPlace';
+import { buildForestReport, closeResidualSliceIslands, commitAutoPlacePlan, computeAutoSupportPlan, forestReportToText, preFanResidualSliceIslandsNative, type PreFannedResidualClosureData, type ResidentResidualClosureSession } from '../autoPlace';
 import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { collectSupportTips } from '../coverage';
 import { deduplicateCandidates, generateCandidates } from '../candidateGeneration';
@@ -477,6 +477,171 @@ test('closeResidualSliceIslands closes residual detached island while preserving
         assert.ok(
             reportText.includes('predate the slice-closure additions'),
             `expected stale-analytics note in report:\n${reportText}`,
+        );
+    } finally {
+        setSettings(prevSettings);
+    }
+});
+
+test('closeResidualSliceIslands retains entities placed by preFanResidualSliceIslandsNative', () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    try {
+        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        box.translate(0, 0, 12);
+        box.computeVertexNormals();
+        accelerateGeometry(box);
+        const mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+
+        const baseIsland = mapResidualToDetectedIsland({
+            id: 'v-base',
+            source: 'voxel',
+            contact: { x: 2, y: 2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.05,
+            isDetached: true,
+        });
+        const basePlan = computeAutoSupportPlan(
+            [baseIsland],
+            'slice-prefan-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(basePlan);
+
+        const prefannedIsland = mapResidualToDetectedIsland({
+            id: 'rv-prefan',
+            source: 'voxel',
+            contact: { x: 1, y: 1, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.03,
+            isDetached: true,
+        });
+        const fallbackIsland = mapResidualToDetectedIsland({
+            id: 'rv-fallback',
+            source: 'voxel',
+            contact: { x: -2, y: -2, z: 10 },
+            baseZ: 10,
+            areaMm2: 0.03,
+            isDetached: true,
+        });
+
+        const hostTrunk = Object.values(basePlan.support.trunks)[0];
+        assert.ok(hostTrunk, 'expected base trunk');
+        const preFannedKnotId = 'slice-close-rv-prefan-knot';
+        const preFannedLeafId = 'slice-close-rv-prefan-leaf';
+        const preFannedSupport: SupportState = {
+            ...basePlan.support,
+            knots: {
+                ...basePlan.support.knots,
+                [preFannedKnotId]: {
+                    id: preFannedKnotId,
+                    parentShaftId: hostTrunk.segments[0].id,
+                    t: 0.7,
+                    pos: { x: 2, y: 2, z: 7 },
+                },
+            },
+            leaves: {
+                ...basePlan.support.leaves,
+                [preFannedLeafId]: {
+                    id: preFannedLeafId,
+                    typeId: 'leaf',
+                    modelId: 'slice-prefan-model',
+                    origin: 'island',
+                    generatedBy: 'autoSupport',
+                    parentKnotId: preFannedKnotId,
+                    contactCone: {
+                        id: 'cone-prefan',
+                        pos: { x: 1, y: 1, z: 10 },
+                        normal: { x: 0, y: 0, z: -1 },
+                        surfaceNormal: { x: 0, y: 0, z: -1 },
+                        profile: {
+                            type: 'disk',
+                            contactDiameterMm: 0.3,
+                            bodyDiameterMm: 0.8,
+                            lengthMm: 1.5,
+                            penetrationMm: 0.05,
+                            diskThicknessMm: 0.1,
+                            maxStandoffMm: 1.5,
+                            standoffAngleThreshold: Math.PI / 4,
+                        },
+                    },
+                },
+            },
+        };
+        const preFanned: PreFannedResidualClosureData = {
+            plan: {
+                ...basePlan,
+                support: preFannedSupport,
+                result: {
+                    ...basePlan.result,
+                    placed: {
+                        ...basePlan.result.placed,
+                        leaf: basePlan.result.placed.leaf + 1,
+                    },
+                    changed: true,
+                },
+            },
+            resolvedClosures: [
+                {
+                    island: prefannedIsland,
+                    resolved: { hit: true, point: { x: 1, y: 1, z: 10 }, normal: { x: 0, y: 0, z: -1 } },
+                    keepDiscreteAnchor: false,
+                    primaryPos: { x: 1, y: 1, z: 10 },
+                },
+                {
+                    island: fallbackIsland,
+                    resolved: { hit: true, point: { x: -2, y: -2, z: 10 }, normal: { x: 0, y: 0, z: -1 } },
+                    keepDiscreteAnchor: false,
+                    primaryPos: { x: -2, y: -2, z: 10 },
+                },
+            ],
+            results: [
+                {
+                    ok: true,
+                    kind: 'leaf',
+                    hostTypeId: 'trunk',
+                    hostId: hostTrunk.id,
+                    entityId: preFannedLeafId,
+                    distMm: 1.4,
+                    angleDeg: 25,
+                    draft: preFannedSupport,
+                },
+                { ok: false, reason: 'noHost' },
+            ],
+            placedHere: 1,
+        };
+
+        const closed = closeResidualSliceIslands(
+            basePlan,
+            [prefannedIsland, fallbackIsland],
+            'slice-prefan-model',
+            mesh,
+            { debugSkipAutoBracing: true },
+            undefined,
+            preFanned,
+        );
+        assert.equal(closed.placed, 2);
+        assert.equal(closed.unresolved.length, 0);
+        assert.ok(
+            closed.plan.support.leaves[preFannedLeafId],
+            'pre-fanned leaf must remain in the closed support state',
+        );
+        assert.ok(
+            closed.plan.support.knots[preFannedKnotId],
+            'pre-fanned knot must remain in the closed support state',
+        );
+        assert.equal(
+            basePlan.support.leaves[preFannedLeafId],
+            undefined,
+            'original plan.support must not be mutated',
         );
     } finally {
         setSettings(prevSettings);

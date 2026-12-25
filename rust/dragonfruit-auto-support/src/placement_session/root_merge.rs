@@ -355,12 +355,11 @@ pub(crate) fn run_root_merge(
     let leaf_merge_radius_mm = options
         .fan_radius_mm
         .min(MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
-    let base_reach_mm = options.fan_radius_mm.max(MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
 
     let pair_footprints: Vec<SpatialFootprint2D> = pairs
         .iter()
         .map(|pair| {
-            let pad = base_reach_mm + 4.0;
+            let pad = ROOT_MERGE_RADIUS_MM + 1.5;
             let mut fp = SpatialFootprint2D::from_point(pair.victim_root, pad);
             fp.include_point(pair.survivor_root, pad);
             if let Some(victim) = session.draft.trunks.get(&pair.victim_id) {
@@ -1064,6 +1063,87 @@ fn evaluate_pair_readonly(
         EvaluatedFanOutcome::DryRunSuccess(_) => WavePairOutcome::NeedSequential { host_ids },
         EvaluatedFanOutcome::Attach(attachment) => {
             if vtopo.contacts.len() > 1 {
+                for secondary in &vtopo.contacts[1..] {
+                    let mut sec_outcome = try_merge_attach_readonly(
+                        ro_env,
+                        local,
+                        geom,
+                        options,
+                        model_id,
+                        grid_host_ids,
+                        &excluded,
+                        &initial_exhausted,
+                        secondary,
+                        &survivor_pool,
+                        leaf_merge_radius_mm,
+                        "nearest",
+                        Some(&initial_exhausted),
+                    );
+                    if !sec_outcome.is_ok() && options.fan_radius_mm > leaf_merge_radius_mm {
+                        sec_outcome = try_merge_attach_readonly(
+                            ro_env,
+                            local,
+                            geom,
+                            options,
+                            model_id,
+                            grid_host_ids,
+                            &excluded,
+                            &initial_exhausted,
+                            secondary,
+                            &survivor_pool,
+                            options.fan_radius_mm,
+                            "steepest",
+                            Some(&initial_exhausted),
+                        );
+                    }
+                    if !sec_outcome.is_ok() && all_model_trunk_samples.len() > survivor_pool.len() {
+                        let mut near_all_excl = initial_exhausted.clone();
+                        near_all_excl.insert(pair.survivor_id.clone());
+                        let near_all = try_merge_attach_readonly(
+                            ro_env,
+                            local,
+                            geom,
+                            options,
+                            model_id,
+                            grid_host_ids,
+                            &excluded,
+                            &initial_exhausted,
+                            secondary,
+                            &all_model_trunk_samples,
+                            leaf_merge_radius_mm,
+                            "nearest",
+                            Some(&near_all_excl),
+                        );
+                        if near_all.is_ok() {
+                            sec_outcome = near_all;
+                        } else if options.fan_radius_mm > leaf_merge_radius_mm {
+                            let steep_all = try_merge_attach_readonly(
+                                ro_env,
+                                local,
+                                geom,
+                                options,
+                                model_id,
+                                grid_host_ids,
+                                &excluded,
+                                &initial_exhausted,
+                                secondary,
+                                &all_model_trunk_samples,
+                                options.fan_radius_mm,
+                                "steepest",
+                                Some(&near_all_excl),
+                            );
+                            if steep_all.is_ok() {
+                                sec_outcome = steep_all;
+                            }
+                        }
+                    }
+                    if let EvaluatedFanOutcome::Refused(res) = sec_outcome {
+                        return WavePairOutcome::Refused {
+                            reason: res.reason.unwrap_or_else(|| "noHost".into()),
+                            host_ids,
+                        };
+                    }
+                }
                 return WavePairOutcome::NeedSequential { host_ids };
             }
             // Post-pass leaf frustum collision check (matches `run_pair_merge_pass`).

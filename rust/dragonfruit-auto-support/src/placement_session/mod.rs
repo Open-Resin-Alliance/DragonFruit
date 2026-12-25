@@ -14,6 +14,7 @@ pub mod grid_candidates;
 mod grid_perimeter;
 pub mod grid_attach;
 mod contact_perturbation;
+mod dogleg;
 mod gap_fill;
 mod merge_host;
 mod grid_search;
@@ -706,6 +707,20 @@ fn handle_request(bytes: &[u8]) -> Value {
                 Err(error) => error_response(STATUS_BAD_REQUEST, &error),
             }
         }
+        "generate_contact_perturbations_batch" => {
+            match parse_request::<contact_perturbation::GeneratePerturbationsBatchRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for generate_contact_perturbations_batch",
+                        );
+                    };
+                    contact_perturbation::handle_batch(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
         "cluster_uncovered_cells" => {
             match parse_request::<gap_fill::ClusterUncoveredCellsRequest>(&value) {
                 Ok(request) => gap_fill::handle_cluster_uncovered_cells(request),
@@ -774,6 +789,38 @@ fn handle_request(bytes: &[u8]) -> Value {
                         );
                     };
                     cavity_bridge::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "find_offset_silhouette_routes_batch" => {
+            match parse_request::<dogleg::DoglegRoutesBatchRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for find_offset_silhouette_routes_batch",
+                        );
+                    };
+                    let routes = dogleg::find_offset_silhouette_routes_batch(&geometry, &request);
+                    json!({
+                        "status": STATUS_OK,
+                        "routes": routes,
+                    })
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "build_cavity_bridges_batch" => {
+            match parse_request::<cavity_bridge::BuildCavityBridgesBatchRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for build_cavity_bridges_batch",
+                        );
+                    };
+                    cavity_bridge::handle_batch(&geometry, request)
                 }
                 Err(error) => error_response(STATUS_BAD_REQUEST, &error),
             }

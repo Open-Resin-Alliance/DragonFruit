@@ -817,6 +817,70 @@ fn native_placement_geometry_ops_work_on_box_fixture() {
     );
     assert_eq!(triangle_candidates["result"]["candidates"][0]["preResolved"], true);
 
+    let encode_f32_b64 = |values: &[f32]| -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as usize;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+            out.push(TABLE[b0 >> 2] as char);
+            out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[b2 & 0x3f] as char
+            } else {
+                '='
+            });
+        }
+        out
+    };
+    let mut interior_request = grid_candidates_request.clone();
+    interior_request["islands"][0]["id"] = json!("o12");
+    interior_request["islands"][0]["interior"] = json!(true);
+    interior_request["islands"][0]["areaMm2"] = json!(16.29);
+    interior_request["islands"][0]["overhangAngleDeg"] = json!(28.0);
+    interior_request["islands"][0]["baseZ"] = json!(20.0);
+    interior_request["islands"][0]["contact"] = json!([0.0, 0.0, 20.0]);
+    interior_request["islands"][0]["triangleIds"] =
+        json!([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    interior_request["islands"][0]["perimeterLoops"] = json!([[
+        [-2.25, -2.25, 20.0],
+        [2.25, -2.25, 20.0],
+        [2.25, 2.25, 20.0],
+        [-2.25, 2.25, 20.0]
+    ]]);
+    interior_request["islands"][0]["contactVoxels"] = json!({
+        "count": 4,
+        "xyBase64": encode_f32_b64(&[-2.25, -2.25, 2.25, -2.25, 2.25, 2.25, -2.25, 2.25]),
+        "zBase64": encode_f32_b64(&[20.0, 20.0, 20.0, 20.0]),
+    });
+    let interior_candidates = call(interior_request);
+    assert_eq!(interior_candidates["status"], 0, "{interior_candidates}");
+    let interior_fill_count = interior_candidates["result"]["candidates"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|c| {
+                    c["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("fill-o12-"))
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    assert!(
+        interior_fill_count >= 3,
+        "expected >= 3 fill-o12-* boundary points, got {interior_fill_count}: {interior_candidates}"
+    );
+
     let grid_attachment = call(json!({
         "op": "select_grid_attachment",
         "cacheKey": cache_key,

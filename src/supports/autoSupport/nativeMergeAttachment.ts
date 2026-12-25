@@ -8,7 +8,7 @@
  * exactly. Any transport failure, disabled bridge or malformed response returns
  * null so the caller keeps the JS scan unchanged.
  */
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
 const FIND_MERGE_ATTACHMENT_KNOT_OP = 'find_merge_attachment_knot';
@@ -99,7 +99,7 @@ function parseKnot(value: unknown): NativeMergeAttachmentKnot | null {
 export function findMergeAttachmentKnotNative(
     input: NativeFindMergeAttachmentKnotInput,
 ): NativeMergeAttachmentResult | null {
-    if (!canUseNativeRpc() || input.segments.length === 0) return null;
+    if (!canUseNativeRpc() || !isSingleItemNativeRpcEnabled() || input.segments.length === 0) return null;
 
     let bytes: Uint8Array | null;
     try {

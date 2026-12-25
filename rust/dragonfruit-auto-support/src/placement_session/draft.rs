@@ -1238,6 +1238,15 @@ impl NativeDraft {
         };
 
         for op in ops {
+            if matches!(op.kind.as_str(), "addEntity" | "replaceEntity" | "removeEntity")
+                && is_stump_entity_op(op)
+            {
+                // Stumps are not part of the native snapshot model. The JS
+                // sync stream still advances its draft version across stump
+                // mutations, so ignore their add/replace/remove ops here
+                // without failing the whole atomic sync batch.
+                continue;
+            }
             match op.kind.as_str() {
                 "addEntity" | "replaceEntity" => {
                     let replace = op.kind == "replaceEntity";
@@ -1504,6 +1513,9 @@ impl NativeDraft {
         _settings: &SessionSettings,
     ) -> Result<(), String> {
         match op.kind.as_str() {
+            "addEntity" if is_stump_entity_op(op) => Ok(()),
+            "replaceEntity" if is_stump_entity_op(op) => Ok(()),
+            "removeEntity" if is_stump_entity_op(op) => Ok(()),
             "addEntity" => self.apply_entity_op(op, false),
             "replaceEntity" => self.apply_entity_op(op, true),
             "removeEntity" => self.apply_remove_entity(op),
@@ -2748,6 +2760,12 @@ impl EntityCollection {
     }
 }
 
+/// Stumps are load-bearing standalone entities that the native draft mirror
+/// deliberately does not store; their sync ops are accepted as no-ops.
+fn is_stump_entity_op(op: &DeltaOpDto) -> bool {
+    op.collection_key.as_deref() == Some("stumps") || op.type_id.as_deref() == Some("stump")
+}
+
 fn resolve_entity_collection(op: &DeltaOpDto) -> Result<EntityCollection, String> {
     let by_key = match op.collection_key.as_deref() {
         Some(key) => Some(
@@ -3002,6 +3020,63 @@ mod tests {
         assert_eq!(draft.knots.get("k1").unwrap().parent_shaft_id, "seg-1");
         let remove_unknown = op("removePrimitive", Some("knots"), "nope", None, None);
         assert!(draft.apply_sync_op(&remove_unknown, &settings).is_err());
+    }
+
+    #[test]
+    fn validate_and_apply_sync_ops_ignores_stump_ops_without_aborting_batch() {
+        let settings = SessionSettings::default();
+        let mut draft = NativeDraft::default();
+        let mut tip_index = TipSpatialIndex::new();
+        let stump = || {
+            Some(json!({
+                "id": "stump-1",
+                "modelId": "m",
+                "contactCone": {
+                    "pos": {"x": 2.0, "y": 3.0, "z": 4.0},
+                    "normal": {"x": 0.0, "y": 0.0, "z": -1.0},
+                    "profile": {"bodyDiameterMm": 0.8, "contactDiameterMm": 0.28}
+                }
+            }))
+        };
+        let ops = vec![
+            op("addEntity", Some("stumps"), "stump-1", Some("stump"), stump()),
+            op("replaceEntity", Some("stumps"), "stump-1", Some("stump"), stump()),
+            op("removeEntity", Some("stumps"), "stump-1", Some("stump"), None),
+            // A remove-only stump op must also be ignored, not fail as unknown.
+            op("removeEntity", Some("stumps"), "stump-gone", None, None),
+            op("replaceEntity", None, "stump-by-type", Some("stump"), stump()),
+            op(
+                "addEntity",
+                Some("leaves"),
+                "leaf-1",
+                Some("leaf"),
+                Some(leaf_json("leaf-1", "m", "k1")),
+            ),
+        ];
+
+        draft
+            .validate_and_apply_sync_ops(&ops, &mut tip_index, &settings)
+            .expect("stump ops are ignored without failing the sync batch");
+        assert!(draft.leaves.contains_key("leaf-1"));
+        assert_eq!(draft.leaves.len(), 1);
+        assert_eq!(tip_index.len(), 1, "the non-stump leaf tip is indexed");
+
+        // Atomicity is unchanged for genuinely unsupported collections.
+        let before = draft.leaves.len();
+        let bad = vec![
+            op(
+                "addEntity",
+                Some("leaves"),
+                "leaf-2",
+                Some("leaf"),
+                Some(leaf_json("leaf-2", "m", "k1")),
+            ),
+            op("addEntity", Some("bogus"), "bogus-1", None, Some(json!({}))),
+        ];
+        assert!(draft
+            .validate_and_apply_sync_ops(&bad, &mut tip_index, &settings)
+            .is_err());
+        assert_eq!(draft.leaves.len(), before, "failed batch leaves draft untouched");
     }
 
     #[test]

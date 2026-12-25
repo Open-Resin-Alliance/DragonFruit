@@ -9,7 +9,7 @@
  * response returns null so the caller keeps the JS scoring loop unchanged.
  */
 import { SUPPORT_TYPES, type SupportTypeId } from '../supportTypeRegistry';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
 const FIND_MERGE_HOST_OP = 'find_merge_host';
@@ -149,7 +149,7 @@ function decodeMergeHostResponse(bytes: Uint8Array): NativeMergeHostQueryResult 
 export function findMergeHostFullNative(
     input: NativeFindMergeHostFullInput,
 ): NativeMergeHostQueryResult | null {
-    if (!canUseNativeRpc()) return null;
+    if (!canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return null;
     let bytes: Uint8Array | null;
     try {
         bytes = callNativeSyncRpc(
@@ -182,7 +182,7 @@ export function findMergeHostFullNative(
  * malformed, or no candidate is in reach; callers fall back to their JS loop.
  */
 export function findMergeHostNative(input: NativeFindMergeHostInput): NativeMergeHostMatch | null {
-    if (!canUseNativeRpc() || input.candidates.length === 0) return null;
+    if (!canUseNativeRpc() || !isSingleItemNativeRpcEnabled() || input.candidates.length === 0) return null;
 
     let bytes: Uint8Array | null;
     try {

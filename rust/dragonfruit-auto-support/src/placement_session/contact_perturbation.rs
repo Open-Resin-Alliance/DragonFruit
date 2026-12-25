@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -68,6 +69,32 @@ pub struct GeneratePerturbationsRequest {
     pub tip_entries: Option<Vec<TipEntryDto>>,
     #[serde(default)]
     pub synthesis_options: Option<SynthesisOptionsDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePerturbationsBatchItem {
+    pub origin_pos: Vec3,
+    pub tip_diameter_mm: f64,
+    #[serde(default)]
+    pub max_candidates: Option<usize>,
+    #[serde(default)]
+    pub extended_search: bool,
+    #[serde(default)]
+    pub relaxed_conflict_packing: bool,
+    #[serde(default)]
+    pub exclude_entity_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePerturbationsBatchRequest {
+    pub cache_key: String,
+    #[serde(default)]
+    pub tip_entries: Option<Vec<TipEntryDto>>,
+    #[serde(default)]
+    pub synthesis_options: Option<SynthesisOptionsDto>,
+    pub items: Vec<GeneratePerturbationsBatchItem>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,16 +169,40 @@ fn collect_nearby_downward_triangles(
     out
 }
 
-pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequest) -> Value {
-    let origin = request.origin_pos;
-    let extended = request.extended_search;
-    let max_candidates = request
+fn build_tip_index(entries: Option<&[TipEntryDto]>) -> Option<TipSpatialIndex> {
+    entries.map(|entries| {
+        let mut index = TipSpatialIndex::new();
+        for entry in entries {
+            index.insert(PlacedTipEntry {
+                id: entry.id.clone(),
+                entity_id: entry.entity_id.clone(),
+                kind: "candidate".to_string(),
+                pos: entry.pos,
+                normal: entry.normal,
+                radius_mm: entry.radius_mm,
+                origin: None,
+                is_pre_existing: false,
+            });
+        }
+        index
+    })
+}
+
+fn generate_for_item(
+    geom: &PreparedGeometry,
+    tip_index: Option<&TipSpatialIndex>,
+    synthesis_options: Option<&SynthesisOptionsDto>,
+    item: &GeneratePerturbationsBatchItem,
+) -> Vec<PerturbedContactDto> {
+    let origin = item.origin_pos;
+    let extended = item.extended_search;
+    let max_candidates = item
         .max_candidates
         .unwrap_or(if extended { 10 } else { 6 });
     if max_candidates == 0 {
-        return json!({ "status": STATUS_OK, "result": { "candidates": [] } });
+        return Vec::new();
     }
-    let eff_tip_dia = 0.20_f64.max(request.tip_diameter_mm);
+    let eff_tip_dia = 0.20_f64.max(item.tip_diameter_mm);
     let max_offset_mm = if extended {
         0.42_f64.max(1.50 * eff_tip_dia)
     } else {
@@ -196,34 +247,17 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
         max_dz_mm,
     );
     if tris.is_empty() {
-        return json!({ "status": STATUS_OK, "result": { "candidates": [] } });
+        return Vec::new();
     }
 
-    let mut tip_index: Option<TipSpatialIndex> = request.tip_entries.as_ref().map(|entries| {
-        let mut index = TipSpatialIndex::new();
-        for entry in entries {
-            index.insert(PlacedTipEntry {
-                id: entry.id.clone(),
-                entity_id: entry.entity_id.clone(),
-                kind: "candidate".to_string(),
-                pos: entry.pos,
-                normal: entry.normal,
-                radius_mm: entry.radius_mm,
-                origin: None,
-                is_pre_existing: false,
-            });
-        }
-        index
-    });
     let exclude_ids: HashSet<String> =
-        request.exclude_entity_ids.iter().cloned().collect();
+        item.exclude_entity_ids.iter().cloned().collect();
     let tip_radius = 0.5 * eff_tip_dia;
     let mut scored: Vec<PerturbedContactDto> = Vec::new();
 
     let evaluate_candidate = |best_pos: Vec3,
                               best_raw_normal: Vec3,
-                              scored: &mut Vec<PerturbedContactDto>,
-                              tip_index: &mut Option<TipSpatialIndex>| {
+                              scored: &mut Vec<PerturbedContactDto>| {
         if best_raw_normal.z >= -0.04 {
             return;
         }
@@ -253,7 +287,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
         }
         let mut synth_normal = best_raw_normal;
         let mut synthesis_regime = None;
-        if let Some(options) = &request.synthesis_options {
+        if let Some(options) = synthesis_options {
             let (normal, regime) = geometry::synthesize_surface_normal(
                 geom,
                 best_pos,
@@ -271,7 +305,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
         if synth_normal.z >= -0.04 {
             return;
         }
-        if let Some(index) = tip_index.as_ref() {
+        if let Some(index) = tip_index {
             let conflict = index.find_conflict(
                 best_pos,
                 synth_normal,
@@ -279,7 +313,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
                 &TipConflictOptions {
                     exclude_entity_ids: exclude_ids.clone(),
                     allow_colocated_brace: false,
-                    relaxed_protected_packing: request.relaxed_conflict_packing,
+                    relaxed_protected_packing: item.relaxed_conflict_packing,
                 },
             );
             if conflict.is_some() {
@@ -338,7 +372,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
                 }
             }
             if let (Some(pos), Some(normal)) = (best_pos, best_raw_normal) {
-                evaluate_candidate(pos, normal, &mut scored, &mut tip_index);
+                evaluate_candidate(pos, normal, &mut scored);
             }
         }
     }
@@ -363,7 +397,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
             if offset3d > max_offset_mm || dz < min_dz_mm || dz > max_dz_mm {
                 continue;
             }
-            evaluate_candidate(pos, tri.normal, &mut scored, &mut tip_index);
+            evaluate_candidate(pos, tri.normal, &mut scored);
         }
     }
 
@@ -393,7 +427,7 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
         deduped.push(item);
     }
 
-    let selected = if deduped.len() <= max_candidates {
+    if deduped.len() <= max_candidates {
         deduped
     } else {
         let mut selected: Vec<PerturbedContactDto> = Vec::new();
@@ -432,10 +466,44 @@ pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequ
             selected.push(item.clone());
         }
         selected
-    };
+    }
+}
 
+pub(crate) fn handle(geom: &PreparedGeometry, request: GeneratePerturbationsRequest) -> Value {
+    let tip_index = build_tip_index(request.tip_entries.as_deref());
+    let item = GeneratePerturbationsBatchItem {
+        origin_pos: request.origin_pos,
+        tip_diameter_mm: request.tip_diameter_mm,
+        max_candidates: request.max_candidates,
+        extended_search: request.extended_search,
+        relaxed_conflict_packing: request.relaxed_conflict_packing,
+        exclude_entity_ids: request.exclude_entity_ids,
+    };
+    let selected = generate_for_item(
+        geom,
+        tip_index.as_ref(),
+        request.synthesis_options.as_ref(),
+        &item,
+    );
     json!({
         "status": STATUS_OK,
         "result": { "candidates": selected }
+    })
+}
+
+pub(crate) fn handle_batch(
+    geom: &PreparedGeometry,
+    request: GeneratePerturbationsBatchRequest,
+) -> Value {
+    let tip_index = build_tip_index(request.tip_entries.as_deref());
+    let synthesis_options = request.synthesis_options.as_ref();
+    let results: Vec<Vec<PerturbedContactDto>> = request
+        .items
+        .par_iter()
+        .map(|item| generate_for_item(geom, tip_index.as_ref(), synthesis_options, item))
+        .collect();
+    json!({
+        "status": STATUS_OK,
+        "results": results,
     })
 }

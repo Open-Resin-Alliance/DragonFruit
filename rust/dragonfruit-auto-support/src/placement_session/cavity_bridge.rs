@@ -109,6 +109,7 @@ use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -455,9 +456,25 @@ pub struct CavityStickEntityDto {
 // ---------------------------------------------------------------------------
 
 /// Execute one `build_cavity_bridge` request against prepared geometry.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildCavityBridgesBatchRequest {
+    pub cache_key: String,
+    pub items: Vec<BuildCavityBridgeRequest>,
+}
+
 pub fn handle(geometry: &PreparedGeometry, request: BuildCavityBridgeRequest) -> Value {
     let bridge = build_cavity_bridge(geometry, &request);
     json!({ "status": STATUS_OK, "result": { "bridge": bridge } })
+}
+
+pub fn handle_batch(geometry: &PreparedGeometry, request: BuildCavityBridgesBatchRequest) -> Value {
+    let results: Vec<Option<CavityBridgeResult>> = request
+        .items
+        .par_iter()
+        .map(|item| build_cavity_bridge(geometry, item))
+        .collect();
+    json!({ "status": STATUS_OK, "results": results })
 }
 
 /// Run `buildCavityBridge` for the requested mode.

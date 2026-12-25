@@ -21,7 +21,7 @@ import type * as THREE from 'three';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { getSettings } from '../Settings/state';
 import type { SupportSettings } from '../Settings/types';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
 import { AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
 import type { AutoSupportSettings } from './settings';
@@ -438,6 +438,7 @@ export function preflightPlaceCandidateNative(
     input: NativePlacePreflightInput,
     cacheContext?: NativePlacePreflightCacheContext,
 ): NativePlacePreflightResult | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     const cacheKey = resolvePreflightCacheKey(mesh);
     if (!cacheKey) return null;
 

@@ -9,7 +9,7 @@
  * malformed response returns `null` and the caller keeps its JS bucket loop.
  */
 import type { Vec3 } from '../types';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
 const FIND_TIP_CONFLICT_OP = 'find_tip_conflict';
@@ -150,7 +150,7 @@ function parseResult(value: unknown): NativeTipConflictResult | null {
  * so `PlacedTipSpatialIndex.findConflict` can run its JS loop unchanged.
  */
 export function findTipConflictNative(input: NativeTipConflictInput): NativeTipConflictResult | null {
-    if (!canUseNativeRpc()) return null;
+    if (!canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return null;
     if (!isFiniteVec3(input.pos)) return null;
     if (input.entries.length === 0) return { entry: null };
 

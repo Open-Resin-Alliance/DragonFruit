@@ -22,7 +22,7 @@ import {
 import type { SupportState } from '../types';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import type { AutoSupportSettings, ResolvedIslandPlacementPolicy } from './settings';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 import { applySizingOverridesToSettings } from './parameterSizing';
 import {
     registerEntityTips,
@@ -30,6 +30,7 @@ import {
     type PlacedTipSpatialIndex,
 } from './placedTipSpatialIndex';
 import {
+    createOwnedDraft,
     draftAddEntity,
     draftAddPrimitive,
     draftMutationsSince,
@@ -38,12 +39,37 @@ import {
     draftReplaceEntity,
     draftReplacePrimitive,
     draftVersion,
+    isOwnedDraft,
+    sealOwnedDraft,
     type DraftMutationLogEntry,
 } from './supportDraft';
 
 export const PLACEMENT_SESSION_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
+
+/**
+ * Per-item native ops that cross the sync RPC once per candidate or contact.
+ * On desktop each call is a WebView2 round trip, so when the transport
+ * disables single-item ops these fall back to JS while batch/coarse session
+ * operations stay native.
+ */
+const SINGLE_ITEM_SESSION_OPS: Record<string, true> = {
+    check_trunk_blocked: true,
+    check_grid_trunk_collision: true,
+    generate_contact_perturbations: true,
+    check_contact_blocked: true,
+    check_unresolved_tip: true,
+    compute_thin_wall_probe: true,
+    build_branch: true,
+    extract_leaf_cap_anchor: true,
+    select_grid_attachment: true,
+    try_build_grid_leaf: true,
+    build_leaf: true,
+    check_surface_contact: true,
+    check_cone_frustum: true,
+    build_trunk: true,
+};
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 
@@ -521,6 +547,11 @@ function errorDetail(response: SessionResponseBase): string {
 }
 
 function sendRequest<T extends SessionResponseBase>(request: Record<string, unknown>): T | null {
+    if (!isSingleItemNativeRpcEnabled()
+        && typeof request.op === 'string'
+        && SINGLE_ITEM_SESSION_OPS[request.op] === true) {
+        return null;
+    }
     let bytes: Uint8Array | null;
     try {
         bytes = callNativeSyncRpc(
@@ -798,6 +829,7 @@ export function buildDraftSnapshotDto(
     state: SupportState,
     modelId: string,
     settings?: PlacementSessionSettings,
+    options?: { omitBraces?: boolean },
 ): PlacementSessionDraft {
     // The mirror holds every model's entities; the session filters per op.
     void modelId;
@@ -806,22 +838,35 @@ export function buildDraftSnapshotDto(
         getSupportTypeDescriptor(typeId).location.key;
 
     const roots = collectionValues(state, 'roots').map(toRootDto);
-    const knots = collectionValues(state, 'knots').map(toKnotDto);
     const hostDtos = (typeId: SupportTypeId): PlacementSessionHostDto[] =>
         collectionValues(state, collectionKey(typeId)).map((entity) => toHostDto(typeId, entity));
+    const branchDtos = hostDtos('branch');
+    const leafDtos = collectionValues(state, collectionKey('leaf')).map(toLeafDto);
+    const omitBraces = options?.omitBraces === true;
+    let knots = collectionValues(state, 'knots').map(toKnotDto);
+    if (omitBraces) {
+        const usedKnotIds = new Set<string>();
+        for (const leaf of leafDtos) {
+            if (leaf.parentKnotId) usedKnotIds.add(leaf.parentKnotId);
+        }
+        for (const branch of branchDtos) {
+            if (branch.parentKnotId) usedKnotIds.add(branch.parentKnotId);
+        }
+        knots = knots.filter((knot) => usedKnotIds.has(knot.id));
+    }
 
     return {
         roots,
         knots,
         hosts: {
             trunk: hostDtos('trunk'),
-            branch: hostDtos('branch'),
+            branch: branchDtos,
             stick: hostDtos('stick'),
             twig: hostDtos('twig'),
         },
-        leaves: collectionValues(state, collectionKey('leaf')).map(toLeafDto),
-        braces: collectionValues(state, collectionKey('brace')).map(toBraceDto),
-        kickstands: collectionValues(state, collectionKey('kickstand')).map(toKickstandDto),
+        leaves: leafDtos,
+        braces: omitBraces ? [] : collectionValues(state, collectionKey('brace')).map(toBraceDto),
+        kickstands: omitBraces ? [] : collectionValues(state, collectionKey('kickstand')).map(toKickstandDto),
     };
 }
 
@@ -930,6 +975,10 @@ function mapDraftMutations(
     for (const mutation of mutations) {
         if (mutation.kind === 'invalidate') return { ok: false };
         const collectionKey = mutation.collectionKey;
+        // Stumps are not part of the native draft mirror. Skip their
+        // no-op mutation entries while still advancing the session to the
+        // draft's final version below.
+        if (collectionKey === 'stumps') continue;
         const id = mutation.id;
         const collection = collections[collectionKey] ?? {};
         const existing = collection[id];
@@ -999,18 +1048,18 @@ export function syncNativePlacementDraft(
     modelId: string,
 ): boolean {
     const toVersion = draftVersion(state);
+    if (handle.version === toVersion) return true;
     const mutations = draftMutationsSince(state, handle.version);
     if (mutations === null) {
-        return resetNativePlacementDraft(handle, state, settings, modelId, toVersion);
-    }
-    if (mutations.length === 0) {
-        if (handle.version === toVersion) return true;
         return resetNativePlacementDraft(handle, state, settings, modelId, toVersion);
     }
     const mapped = mapDraftMutations(state, mutations);
     if (!mapped.ok) {
         return resetNativePlacementDraft(handle, state, settings, modelId, toVersion);
     }
+    // No-op mutations (skipped stumps, transient add+remove pairs) still send
+    // an empty sync so the session version advances in lockstep without a
+    // full reset_draft snapshot.
     const response = sendRequest<RawSessionResponse>({
         op: 'sync',
         sessionId: handle.id,
@@ -1408,11 +1457,12 @@ export async function resetNativePlacementDraftAsync(
     settings: PlacementSessionSettings,
     modelId: string,
     version: number,
+    options?: { omitBraces?: boolean },
 ): Promise<boolean> {
     const response = await invokeSessionAsync<RawSessionResponse>(invoke, {
         op: 'reset_draft',
         sessionId: handle.id,
-        draft: buildDraftSnapshotDto(state, modelId, settings),
+        draft: buildDraftSnapshotDto(state, modelId, settings, options),
         version,
     });
     if (!response || response.status !== 0) return false;
@@ -1595,6 +1645,7 @@ export function resolveNativeSurfaceNormalSingle(
     settings: PlacementSessionSettings,
     query: ResolveNormalQueryDto,
 ): ResolvedNormalDto | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1646,6 +1697,7 @@ export function checkTrunkBlockedNative(
     shaftDiameterMm: number,
     clearanceMm?: number,
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || segments.length === 0 || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1682,6 +1734,7 @@ export function checkGridTrunkCollisionNative(
     mesh: THREE.Mesh | undefined,
     request: NativeCheckGridTrunkCollisionRequest,
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1745,6 +1798,7 @@ export function generateContactPerturbationsNative(
     mesh: THREE.Mesh | undefined,
     request: NativeGeneratePerturbationsRequest,
 ): NativePerturbedContact[] | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1800,6 +1854,138 @@ export function generateContactPerturbationsNative(
     const result = response.result as { candidates?: unknown };
     if (!Array.isArray(result.candidates)) return null;
     return result.candidates as NativePerturbedContact[];
+}
+
+export interface NativeGeneratePerturbationsBatchItem {
+    originPos: { x: number; y: number; z: number };
+    tipDiameterMm: number;
+    maxCandidates?: number;
+    extendedSearch?: boolean;
+    relaxedConflictPacking?: boolean;
+    excludeEntityIds?: readonly string[];
+}
+
+export interface NativeGeneratePerturbationsBatchRequest {
+    tipEntries?: readonly NativePerturbationTipEntry[];
+    synthesisOptions?: NativePerturbationSynthesisOptions;
+    items: readonly NativeGeneratePerturbationsBatchItem[];
+}
+
+export interface NativeDoglegRouteQueryItem {
+    socketPos: { x: number; y: number; z: number };
+    shaftRadiusMm: number;
+    maxAngleFromVerticalDeg: number;
+    rootTopZMm?: number;
+}
+
+export interface NativeDoglegRoutesBatchRequest {
+    items: readonly NativeDoglegRouteQueryItem[];
+    existingRoots: ReadonlyArray<{ x: number; y: number }>;
+    grid?: { enabled: boolean; spacingMm: number };
+    minTrunkSpacingMm: number;
+}
+
+export interface NativeDoglegEscapeRoute {
+    basePos: { x: number; y: number; z: number };
+    bendJoint: { x: number; y: number; z: number };
+}
+
+export function findOffsetSilhouetteRoutesBatchNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeDoglegRoutesBatchRequest,
+): Array<NativeDoglegEscapeRoute | null> | null {
+    if (request.items.length < 2) return null;
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'find_offset_silhouette_routes_batch',
+        cacheKey,
+        items: request.items.map((item) => ({
+            socketPos: vec3Tuple(item.socketPos),
+            shaftRadiusMm: item.shaftRadiusMm,
+            maxAngleFromVerticalDeg: item.maxAngleFromVerticalDeg,
+            ...(item.rootTopZMm !== undefined ? { rootTopZMm: item.rootTopZMm } : {}),
+        })),
+        existingRoots: request.existingRoots.map((r) => [r.x, r.y]),
+        ...(request.grid ? { grid: request.grid } : {}),
+        minTrunkSpacingMm: request.minTrunkSpacingMm,
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.routes)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.routes.map((entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const r = entry as {
+            basePos?: { x: number; y: number; z: number };
+            bendJoint?: { x: number; y: number; z: number };
+        };
+        if (!r.basePos || !r.bendJoint) return null;
+        return { basePos: r.basePos, bendJoint: r.bendJoint };
+    });
+}
+
+export function generateContactPerturbationsBatchNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeGeneratePerturbationsBatchRequest,
+): NativePerturbedContact[][] | null {
+    if (request.items.length < 2) return null;
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'generate_contact_perturbations_batch',
+        cacheKey,
+        ...(request.tipEntries
+            ? {
+                tipEntries: request.tipEntries.map((entry) => ({
+                    id: entry.id,
+                    ...(entry.entityId !== undefined ? { entityId: entry.entityId } : {}),
+                    pos: vec3Tuple(entry.pos),
+                    normal: vec3Tuple(entry.normal),
+                    radiusMm: entry.radiusMm,
+                })),
+            }
+            : {}),
+        ...(request.synthesisOptions
+            ? {
+                synthesisOptions: {
+                    mode: request.synthesisOptions.mode,
+                    contactRadiusMm: request.synthesisOptions.contactRadiusMm,
+                    ...(request.synthesisOptions.sampleRadiusScale !== undefined
+                        ? { sampleRadiusScale: request.synthesisOptions.sampleRadiusScale }
+                        : {}),
+                    ...(request.synthesisOptions.flatThresholdDeg !== undefined
+                        ? { flatThresholdDeg: request.synthesisOptions.flatThresholdDeg }
+                        : {}),
+                    ...(request.synthesisOptions.creaseThresholdDeg !== undefined
+                        ? { creaseThresholdDeg: request.synthesisOptions.creaseThresholdDeg }
+                        : {}),
+                    ...(request.synthesisOptions.deadbandScale !== undefined
+                        ? { deadbandScale: request.synthesisOptions.deadbandScale }
+                        : {}),
+                },
+            }
+            : {}),
+        items: request.items.map((item) => ({
+            originPos: vec3Tuple(item.originPos),
+            tipDiameterMm: item.tipDiameterMm,
+            ...(item.maxCandidates !== undefined
+                ? { maxCandidates: item.maxCandidates }
+                : {}),
+            extendedSearch: item.extendedSearch ?? false,
+            relaxedConflictPacking: item.relaxedConflictPacking ?? false,
+            ...(item.excludeEntityIds
+                ? { excludeEntityIds: [...item.excludeEntityIds] }
+                : {}),
+        })),
+    });
+    if (!response || response.status !== 0 || !Array.isArray(response.results)) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    return response.results as NativePerturbedContact[][];
 }
 
 export interface NativeClusterUncoveredCellsRequest {
@@ -1899,6 +2085,7 @@ export function isSupportBlockedContactNative(
     knownFaceIndex: number | null | undefined,
     blockedTriangleIndices: readonly number[],
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || blockedTriangleIndices.length === 0 || !isNativePlacementSessionAvailable(mesh)) {
         return null;
     }
@@ -1924,6 +2111,7 @@ export function isUnresolvedTipInsideNative(
     tipPos: { x: number; y: number; z: number },
     isMinima: boolean,
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1947,6 +2135,7 @@ export function computeThinWallProbeNative(
     surfaceNormal: { x: number; y: number; z: number },
     maxProbeMm: number,
 ): { value: number | null } | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -1970,6 +2159,7 @@ export function buildNativeBranch(
     mesh: THREE.Mesh | undefined,
     request: NativeBuildBranchRequest,
 ): { branch: Record<string, unknown>; blocked: boolean } | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2043,6 +2233,7 @@ export function extractLeafCapAnchorNative(
     contactRadiusMm: number,
     leafRimSlackDeg: number,
 ): { anchor: NativeBuildLeafCapAnchorDto | null } | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2139,6 +2330,7 @@ export function selectGridAttachmentNative(
     mesh: THREE.Mesh | undefined,
     request: NativeSelectGridAttachmentRequest,
 ): { decision: NativeGridAttachmentDecision | null } | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2301,6 +2493,7 @@ export function tryBuildGridLeafNative(
     mesh: THREE.Mesh | undefined,
     request: NativeTryBuildGridLeafRequest,
 ): { leaf: Record<string, unknown> | null } | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2351,6 +2544,7 @@ export function buildNativeLeaf(
     mesh: THREE.Mesh | undefined,
     request: NativeBuildLeafRequest,
 ): Record<string, unknown> | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2407,6 +2601,7 @@ export function checkSurfaceContactValidNative(
     pos: { x: number; y: number; z: number },
     normal: { x: number; y: number; z: number },
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2428,6 +2623,7 @@ export function checkConeFrustumClearNative(
     mesh: THREE.Mesh | undefined,
     sweep: NativeConeSweepDto,
 ): boolean | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2620,6 +2816,7 @@ export function buildNativeTrunk(
     mesh: THREE.Mesh | undefined,
     request: NativeTrunkBuildRequestDto,
 ): NativeTrunkBuildResultDto | null {
+    if (!isSingleItemNativeRpcEnabled()) return null;
     if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
     const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
     if (!cacheKey) return null;
@@ -2663,6 +2860,7 @@ export function routeNativeTrunksBatch(
     mesh: THREE.Mesh | undefined,
     requests: readonly NativeTrunkRouteRequestDto[],
 ): NativeTrunkRouteResultDto[] | null {
+    if (requests.length === 1 && !isSingleItemNativeRpcEnabled()) return null;
     if (requests.length === 0 || !isNativePlacementSessionAvailable(mesh) || !mesh) {
         return null;
     }
@@ -3153,7 +3351,8 @@ export function applyPlacementDelta(
     settings?: SupportSettings,
 ): SupportState {
     if (!delta || !Array.isArray(delta.ops) || delta.ops.length === 0) return draft;
-    let next = draft;
+    const wasOwned = isOwnedDraft(draft);
+    let next = !wasOwned && delta.ops.length > 1 ? createOwnedDraft(draft) : draft;
 
     for (const op of delta.ops) {
         switch (op.kind) {
@@ -3200,6 +3399,9 @@ export function applyPlacementDelta(
             default:
                 throw new Error(`unsupported placement delta op '${op.kind}'`);
         }
+    }
+    if (!wasOwned && isOwnedDraft(next)) {
+        return sealOwnedDraft(next);
     }
     return next;
 }

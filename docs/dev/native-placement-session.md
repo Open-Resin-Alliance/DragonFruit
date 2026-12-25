@@ -73,21 +73,31 @@ The request/response DTOs are concrete interfaces exported from the same module
 (`PlacementSessionDraft`, `PlacementSessionFanPlaceJob`,
 `PlacementSessionRootMergeOptions`, `PlacementSessionDeltaOp`, and friends).
 Requests travel as UTF-8 JSON over the worker's sync native RPC bridge with a
-`PLACEMENT_SESSION_RESPONSE_MAX_BYTES` response capacity; a null transport or
-non-zero status makes the client return `null` so the caller falls back to JS.
+`PLACEMENT_SESSION_RESPONSE_MAX_BYTES` response capacity. The desktop worker
+(and the Node benchmark bridge, which mirrors it) reuses one `SharedArrayBuffer`
+response buffer across sequential calls (growing only when required; a timed-out
+call drops it so a late reply cannot overwrite the next request) and sets
+`singleItemOps: false` on its transport. Per-item ops — entity builders,
+contact/normal probes, per-candidate merge/tip/grid queries and single preflight
+— then return `null` before touching the bridge so the JS fallback runs, while
+whole-phase and batch ops remain native. A null transport or non-zero status
+makes the client return `null` so the caller falls back to JS. Single-item
+wrappers stay enabled for tests and for transports that opt in.
 
 ## Planner lifecycle
 
 `computeAutoSupportPlan` in `src/supports/autoSupport/autoPlace.ts` creates the
 session lazily on the first native-eligible op. Before calling a native op it
 runs `syncNativePlacementDraft`; after a successful result it applies the delta
-with `applyPlacementDelta` and mirrors the JS log line. Any transport failure or
-null response destroys the session, logs `native placement session failed;
-falling back to JS`, and runs the existing JS function for the remainder of the
-run. The session is destroyed in the wrapper's `finally` path so registry
-entries never leak on success or error. Trunk route prefetch seeds the JS
-`nativeTrunkRouteCache` from one `route_trunks_batch` call; the cache is cleared
-in the same `finally` path.
+with `applyPlacementDelta` and mirrors the JS log line. Stump mutations are not
+mirrored by the native draft and are skipped as no-ops without aborting or
+resetting the sync stream; an empty sync still advances the session version.
+A failed native operation destroys that handle (transient discard) and the next
+bulk phase may recreate it; permanent fallback is reserved for a missing bridge,
+precompute cache or failed session creation. Per-candidate merge misses and
+disabled single-item ops keep the session alive and fall back to JS for that
+step. Trunk route prefetch seeds the JS `nativeTrunkRouteCache` from one
+`route_trunks_batch` call; caches are cleared in the wrapper's `finally` path.
 
 Residual slice closure runs on the main thread where the worker's sync RPC
 transport is unavailable. Each verification run creates a resident native
@@ -159,9 +169,12 @@ response object:
 | `preflight_place_candidate` | `cacheKey`, model id, candidate tip/source/flags/diameter, preResolved flag, synthesis options, cap band/floor/margin, blocker triangles/normal overrides | `status`, `result` (resolved tip/normal/hit, raw normal/regime/face, cap applied/diameter, blocked/buried flags, optional reject reason) |
 | `preflight_place_candidates_batch` | shared cache/model/synthesis/cap/settings plus ordered candidate items (each with preflight input + optional per-item synthesis/cap/settings overrides) | `status`, `results` (ordered array of single preflight results) |
 | `build_cavity_bridge` | `cacheKey`, tip pos/normal, model id, optional shaft/tip diameters/origin/idSeed, cavity-bridge settings snapshot | `status`, `result` (`bridge`: `{kind, entity}` or null) |
+| `build_cavity_bridges_batch` | `cacheKey`, ordered `items` (each with `build_cavity_bridge` inputs) | `status`, `results` (ordered `{bridge}` entries, Rayon-parallel) |
 | `probe_angled_bridge` | `cacheKey`, tip pos/normal, model id, twig radius/contact diameter, draft snapshot, bounded tip entries/exclusions, probe span/drop/cant/offset/radius/angle settings | `status`, `result` (`bridge`: `{kind:'twig', entity, bPos, bNormal}` or null) |
 | `check_grid_trunk_collision` | `cacheKey`, trunk entity, root pos, shaft diameter, root disk/cone heights, base-flare enabled/height | `status`, `result` (`blocked`) |
 | `generate_contact_perturbations` | `cacheKey`, origin pos, tip diameter, max candidates/extended/relaxed flags, exclude ids, tip entries snapshot, synthesis options | `status`, `result` (`candidates` with pos/raw/synth normals, regime, offset, score) |
+| `generate_contact_perturbations_batch` | `cacheKey`, shared `tipEntries`/`synthesisOptions`, ordered `items` (`originPos`, `tipDiameterMm`, `maxCandidates`, `extendedSearch`, `relaxedConflictPacking`, optional `excludeEntityIds`) | `status`, `results` (ordered arrays of perturbation candidates, Rayon-parallel) |
+| `find_offset_silhouette_routes_batch` | `cacheKey`, ordered `items` (`socketPos`, `shaftRadiusMm`, `maxAngleFromVerticalDeg`, optional `rootTopZMm`), `existingRoots`, optional `grid`, `minTrunkSpacingMm` | `status`, `routes` (ordered `{basePos, bendJoint}` or null, Rayon-parallel; wrapped by `findOffsetSilhouetteRoutesBatchNative`) |
 | `cluster_uncovered_cells` | region overhang angle/base Z, uncovered cells, min cluster area, layer height, min cluster span | `status`, `result` (`clusters` with x/y/z) |
 | `build_gap_fill_candidates` | `cacheKey`, `regions` (serialized island, resolved radius, per-point standoff gate, span-cache state), `tips`, `settings` (coverage target, cluster floor, candidate floor, source/id prefix, layer height, micro attractors, claimed micro ids) | `status`, `result` (`candidates`, `claimedMicroIds`, per-region `emitted` and optional `spanCacheWrite`) |
 | `extract_leaf_cap_anchor` | `cacheKey`, `tipPos`, `normal`, `contactRadiusMm`, `leafRimSlackDeg` | `status`, `result` (`anchor` or null) |

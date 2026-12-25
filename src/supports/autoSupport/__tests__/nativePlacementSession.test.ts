@@ -10,12 +10,29 @@ import type { SupportState } from '../../types';
 import {
     applyPlacementDelta,
     buildDraftSnapshotDto,
+    buildNativeBranch,
+    buildNativeLeaf,
+    buildNativeTrunk,
+    checkConeFrustumClearNative,
+    checkGridTrunkCollisionNative,
+    checkSurfaceContactValidNative,
+    checkTrunkBlockedNative,
+    computeThinWallProbeNative,
     createNativePlacementSession,
     destroyNativePlacementSession,
+    extractLeafCapAnchorNative,
+    generateContactPerturbationsNative,
     isNativePlacementSessionAvailable,
+    isSupportBlockedContactNative,
+    isUnresolvedTipInsideNative,
     nativeFanPlaceBatch,
     nativeRootMerge,
+    nativeValidateAndCullOrphans,
+    resolveNativeSurfaceNormalSingle,
+    resolveNativeSurfaceNormalsBatch,
+    selectGridAttachmentNative,
     syncNativePlacementDraft,
+    tryBuildGridLeafNative,
     type PlacementSessionDelta,
     type PlacementSessionHandle,
     type PlacementSessionRootMergeOptions,
@@ -24,7 +41,43 @@ import {
 import { setNativeRpcTransport, setNativeSolverEnabled } from '../nativeRpcClient';
 import { applySizingOverridesToSettings } from '../parameterSizing';
 import { seedTipIndexFromSupportState } from '../placedTipSpatialIndex';
-import { createOwnedDraft, draftMutationsSince, draftVersion } from '../supportDraft';
+import {
+    createOwnedDraft,
+    draftAddEntity,
+    draftMutationsSince,
+    draftRemoveEntity,
+    draftReplaceEntity,
+    draftVersion,
+    isOwnedDraft,
+} from '../supportDraft';
+
+function testSessionSettings(): PlacementSessionSettings {
+    return {
+        shaftDiameterMm: 1,
+        tipContactDiameterMm: 0.28,
+        tipBodyDiameterMm: 1,
+        tipLengthMm: 2.5,
+        tipPenetrationMm: 0.05,
+        rootsDiameterMm: 2.4,
+        rootsDiskHeightMm: 0.4,
+        rootsConeHeightMm: 1.2,
+        tipConeAngleMode: 'normal',
+        tipAdaptiveConeAngleOffsetDeg: 30,
+        memberHostShaftRatio: 0.7,
+        normalSynthesisMode: 'bisector',
+        leafCapOrbit: true,
+        leafRimSlackDeg: 0,
+        edgeSafeguards: true,
+        gridEnabled: false,
+        gridMinBranchAngleDeg: 60,
+        maxMemberAngleFromVerticalDeg: 45,
+        normalSampleRadiusScale: 1,
+        normalFlatThresholdDeg: 5,
+        normalCreaseThresholdDeg: 0,
+        normalDeadbandScale: 1,
+        blockedTriangleIndices: [],
+    };
+}
 
 function emptyState(): SupportState {
     return {
@@ -213,6 +266,11 @@ test('buildDraftSnapshotDto includes kernel fields and omits unrelated entity fi
     };
 
     const dto = buildDraftSnapshotDto(state, 'm');
+
+    const leanDto = buildDraftSnapshotDto(state, 'm', undefined, { omitBraces: true });
+    assert.deepEqual(leanDto.braces, []);
+    assert.deepEqual(leanDto.kickstands, []);
+    assert.deepEqual(leanDto.knots.map((k) => k.id), ['knot-1']);
 
     assert.deepEqual(dto.roots, [
         { id: 'root-1', modelId: 'm', pos: [1, 2, 3], diskHeight: 0.4, coneHeight: 1.2, diameter: 2.4 },
@@ -472,6 +530,177 @@ test('applyPlacementDelta mutates the owned draft and tip index in lockstep', ()
     assert.equal(newTip?.radiusMm, referenceTip?.radiusMm);
 });
 
+test('draft sync skips stump mutations and no-op pairs without reset_draft', () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const requests: Array<Record<string, unknown>> = [];
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport((_command, requestBytes) => {
+        const body = JSON.parse(decoder.decode(requestBytes)) as Record<string, unknown>;
+        requests.push(body);
+        if (body.op === 'sync') {
+            return encoder.encode(JSON.stringify({ status: 0, version: body.toVersion }));
+        }
+        return encoder.encode(JSON.stringify({ status: 2, error: `unexpected op ${String(body.op)}` }));
+    });
+    try {
+        const draft = createOwnedDraft(emptyState());
+        const handle: PlacementSessionHandle = { id: 1, version: 0, cacheKey: 'stumps-key' };
+        draftAddEntity(draft, 'stump', { id: 's1', modelId: 'm' } as never);
+        draftReplaceEntity(draft, 'stump', { id: 's1', modelId: 'm' } as never);
+        draftAddEntity(draft, 'leaf', { id: 'l1', modelId: 'm', parentKnotId: 'k1' } as never);
+        draftAddEntity(draft, 'stump', { id: 's2', modelId: 'm' } as never);
+        draftRemoveEntity(draft, 'stump', 's2');
+        assert.equal(draftVersion(draft), 5);
+
+        assert.equal(
+            syncNativePlacementDraft(handle, draft, testSessionSettings(), 'm'),
+            true,
+        );
+        assert.equal(requests.length, 1, 'stump sync must not fall back to reset_draft');
+        assert.equal(requests[0].op, 'sync');
+        assert.equal(requests[0].fromVersion, 0);
+        assert.equal(requests[0].toVersion, 5);
+        const ops = requests[0].ops as Array<Record<string, unknown>>;
+        assert.equal(ops.length, 1, 'only the non-stump leaf mutation streams');
+        assert.equal(ops[0].kind, 'addEntity');
+        assert.equal(ops[0].collectionKey, 'leaves');
+        assert.equal(ops[0].id, 'l1');
+        assert.equal(handle.version, 5);
+
+        // A transient add+remove leaf pair is also a no-op streamed by an empty sync.
+        draftAddEntity(draft, 'leaf', { id: 'l2', modelId: 'm', parentKnotId: 'k1' } as never);
+        draftRemoveEntity(draft, 'leaf', 'l2');
+        assert.equal(draftVersion(draft), 7);
+        assert.equal(
+            syncNativePlacementDraft(handle, draft, testSessionSettings(), 'm'),
+            true,
+        );
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1].op, 'sync');
+        assert.equal(requests[1].fromVersion, 5);
+        assert.equal(requests[1].toVersion, 7);
+        assert.deepEqual(requests[1].ops, []);
+        assert.equal(handle.version, 7);
+        assert.equal(requests.some((request) => request.op === 'reset_draft'), false);
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+    }
+});
+
+test('single-item session ops return null while batch and coarse ops stay native', () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const geometry = new THREE.BoxGeometry(2, 2, 2).toNonIndexed();
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    getOrCreateSDFCache(mesh).installNativeQueryContext('single-item-quarantine-key');
+    const seenOps: string[] = [];
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport((_command, requestBytes) => {
+        const body = JSON.parse(decoder.decode(requestBytes)) as {
+            op?: string;
+            queries?: unknown[];
+            jobs?: unknown[];
+        };
+        seenOps.push(body.op ?? '');
+        if (body.op === 'resolve_normals_batch') {
+            return encoder.encode(JSON.stringify({
+                status: 0,
+                results: (body.queries ?? []).map(() => ({
+                    point: [0, 0, 0],
+                    normal: [0, 0, -1],
+                    hit: true,
+                })),
+            }));
+        }
+        if (body.op === 'fan_place_batch') {
+            return encoder.encode(JSON.stringify({
+                status: 0,
+                version: 0,
+                results: (body.jobs ?? []).map(() => ({ ok: false, reason: 'noHost' })),
+                delta: { version: 0, ops: [] },
+            }));
+        }
+        if (body.op === 'validate_and_cull_orphans') {
+            return encoder.encode(JSON.stringify({
+                status: 0,
+                version: 0,
+                orphans: [],
+                delta: { version: 0, ops: [] },
+            }));
+        }
+        return encoder.encode(JSON.stringify({ status: 2, error: 'unexpected op' }));
+    }, { singleItemOps: false });
+
+    try {
+        const settings = testSessionSettings();
+        const handle: PlacementSessionHandle = { id: 3, version: 0, cacheKey: 'single-item-quarantine-key' };
+
+        assert.equal(resolveNativeSurfaceNormalSingle(mesh, settings, {
+            target: [0, 0, 1],
+            normalSynthesisMode: 'raw',
+            contactRadiusMm: 0.14,
+        }), null);
+        assert.equal(checkTrunkBlockedNative(mesh, [{
+            start: { x: 0, y: 0, z: 0 },
+            end: { x: 0, y: 0, z: 1 },
+        }], 1), null);
+        assert.equal(checkGridTrunkCollisionNative(mesh, {} as never), null);
+        assert.equal(generateContactPerturbationsNative(mesh, {} as never), null);
+        assert.equal(isSupportBlockedContactNative(mesh, { x: 0, y: 0, z: 0 }, null, [0]), null);
+        assert.equal(isUnresolvedTipInsideNative(mesh, { x: 0, y: 0, z: 0 }, false), null);
+        assert.equal(computeThinWallProbeNative(
+            mesh,
+            { x: 0, y: 0, z: 0 },
+            { x: 0, y: 0, z: -1 },
+            1,
+        ), null);
+        assert.equal(buildNativeBranch(mesh, {} as never), null);
+        assert.equal(extractLeafCapAnchorNative(
+            mesh,
+            { x: 0, y: 0, z: 0 },
+            { x: 0, y: 0, z: -1 },
+            0.14,
+            0,
+        ), null);
+        assert.equal(selectGridAttachmentNative(mesh, {} as never), null);
+        assert.equal(tryBuildGridLeafNative(mesh, {} as never), null);
+        assert.equal(buildNativeLeaf(mesh, {} as never), null);
+        assert.equal(checkSurfaceContactValidNative(
+            mesh,
+            { x: 0, y: 0, z: 0 },
+            { x: 0, y: 0, z: -1 },
+        ), null);
+        assert.equal(checkConeFrustumClearNative(mesh, {} as never), null);
+        assert.equal(buildNativeTrunk(mesh, {} as never), null);
+        assert.deepEqual(seenOps, [], 'no single-item op may reach the transport');
+
+        const queries = Array.from({ length: 8 }, () => ({
+            target: [0, 0, 1] as [number, number, number],
+            normalSynthesisMode: 'raw',
+            contactRadiusMm: 0.14,
+        }));
+        const normals = resolveNativeSurfaceNormalsBatch(mesh, settings, queries);
+        assert.equal(normals?.length, 8);
+        const fan = nativeFanPlaceBatch(handle, []);
+        assert.deepEqual(fan?.results, []);
+        const culled = nativeValidateAndCullOrphans(handle, { modelId: 'm' });
+        assert.deepEqual(culled?.orphans, []);
+        assert.deepEqual(seenOps, [
+            'resolve_normals_batch',
+            'fan_place_batch',
+            'validate_and_cull_orphans',
+        ]);
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+        clearAllSDFCaches();
+        geometry.dispose();
+    }
+});
+
 test('native placement session client returns null without throwing when the bridge is unavailable', () => {
     setNativeRpcTransport(null);
     setNativeSolverEnabled(false);
@@ -553,4 +782,76 @@ test('native placement session client returns null without throwing when the bri
     }
     assert.equal(warnings.length, 1, 'failure warns once');
     assert.match(warnings[0], /native placement session request failed/);
+});
+
+test('applyPlacementDelta seals unowned input and stays fast on large batches', () => {
+    const input = emptyState();
+    const ops: PlacementSessionDelta['ops'] = [];
+    for (let i = 0; i < 2000; i++) {
+        ops.push({
+            kind: 'addPrimitive',
+            collectionKey: 'knots',
+            id: `k-${i}`,
+            entity: { id: `k-${i}`, parentShaftId: 's-0', t: 0.5, pos: { x: i, y: 0, z: 1 } },
+        });
+    }
+    for (let i = 0; i < 1000; i++) {
+        ops.push({
+            kind: 'addEntity',
+            typeId: 'brace',
+            collectionKey: 'braces',
+            id: `b-${i}`,
+            entity: {
+                id: `b-${i}`,
+                modelId: 'm',
+                startKnotId: `k-${i}`,
+                endKnotId: `k-${i + 1}`,
+                diameter: 0.8,
+            },
+        });
+    }
+    const delta: PlacementSessionDelta = { version: ops.length, ops };
+    const started = performance.now();
+    const result = applyPlacementDelta(input, delta, null, 0.28);
+    const elapsedMs = performance.now() - started;
+
+    assert.equal(Object.keys(input.knots).length, 0);
+    assert.equal(Object.keys(input.braces).length, 0);
+    assert.equal(Object.keys(result.knots).length, 2000);
+    assert.equal(Object.keys(result.braces).length, 1000);
+    assert.equal(isOwnedDraft(result), false);
+    assert.ok(elapsedMs < 500, `expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('applyPlacementDelta mutates owned draft in place and advances draftVersion', () => {
+    const owned = createOwnedDraft(emptyState());
+    const delta: PlacementSessionDelta = {
+        version: 2,
+        ops: [
+            {
+                kind: 'addPrimitive',
+                collectionKey: 'knots',
+                id: 'k-0',
+                entity: { id: 'k-0', parentShaftId: 's-0', t: 0.5, pos: { x: 0, y: 0, z: 1 } },
+            },
+            {
+                kind: 'addEntity',
+                typeId: 'brace',
+                collectionKey: 'braces',
+                id: 'b-0',
+                entity: {
+                    id: 'b-0',
+                    modelId: 'm',
+                    startKnotId: 'k-0',
+                    endKnotId: 'k-0',
+                    diameter: 0.8,
+                },
+            },
+        ],
+    };
+    const result = applyPlacementDelta(owned, delta, null, 0.28);
+
+    assert.equal(result, owned);
+    assert.equal(isOwnedDraft(result), true);
+    assert.equal(draftVersion(result), 2);
 });

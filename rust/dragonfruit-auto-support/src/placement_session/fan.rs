@@ -1006,15 +1006,7 @@ pub(crate) fn run_fan_place_batch(
 
         let (wave, remaining) = pick_disjoint_wave_indices(
             &live_pending,
-            |idx| {
-                let job = &jobs[idx];
-                let reach = job
-                    .fan_radius_mm
-                    .max(job.grid_host_fan_radius_mm)
-                    .max(job.shaft_pool_radius_mm.unwrap_or(0.0))
-                    .max(job.fallback_shaft_pool_radius_mm.unwrap_or(0.0));
-                SpatialFootprint2D::from_point(job.target, reach + 3.0)
-            },
+            |idx| SpatialFootprint2D::from_point(jobs[idx].target, 2.5),
             |idx| jobs[idx].group_key.as_deref(),
             128,
         );

@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import type { Branch, Knot, Leaf, SupportOrigin, Vec3 } from '../types';
 import type { SizeOverrides } from './parameterSizing';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
 const BUILD_MERGE_MEMBER_OP = 'build_merge_member';
@@ -324,7 +324,7 @@ export function buildMergeMemberNative(
     mesh: THREE.Mesh | undefined,
     input: NativeBuildMergeMemberInput,
 ): NativeBuildMergeMemberResult | null {
-    if (!mesh || !canUseNativeRpc()) return null;
+    if (!mesh || !canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return null;
     let cacheKey: string | undefined;
     try {
         cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;

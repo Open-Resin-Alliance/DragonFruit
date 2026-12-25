@@ -14,7 +14,7 @@
 import { SUPPORT_TYPES, type SupportTypeId } from '../supportTypeRegistry';
 import type { Branch, Knot, Leaf, Vec3 } from '../types';
 import type { SizeOverrides } from './parameterSizing';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 import type { NativeMergeHostMatch } from './nativeMergeHost';
 import type { NativeMergeAttachmentKnot } from './nativeMergeAttachment';
 import type {
@@ -372,7 +372,7 @@ function parseResult(raw: unknown): NativeResolveMergeMemberResult | null {
 export function resolveMergeMemberNative(
     input: NativeResolveMergeMemberInput,
 ): NativeResolveMergeMemberResult | null {
-    if (!canUseNativeRpc()) return null;
+    if (!canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return null;
     let bytes: Uint8Array | null;
     try {
         bytes = callNativeSyncRpc(

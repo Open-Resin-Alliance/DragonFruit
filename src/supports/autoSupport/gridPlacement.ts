@@ -1185,6 +1185,7 @@ export function generateGridCandidates(
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
 
+    let nativeFallbackSummary: { nativeCandidates: CandidatePoint[] } | null = null;
     if (mesh && !(worldGrid?.enabled && (worldGrid.spacingMm ?? 0) > 0)) {
         const nativeRequest: NativeGenerateGridCandidatesRequest = {
             islands: overhangIslands,
@@ -1227,10 +1228,16 @@ export function generateGridCandidates(
         };
         const nativeGrid = generateGridCandidatesNative(mesh, nativeRequest);
         if (nativeGrid) {
-            if (claimedMicroIds) {
-                for (const id of nativeGrid.claimedMicroIds) claimedMicroIds.add(id);
+            const nativeCandidates = nativeGrid.candidates as unknown as CandidatePoint[];
+            if (overhangIslands.length >= 4 && nativeCandidates.length <= overhangIslands.length) {
+                nativeFallbackSummary = { nativeCandidates };
+            } else {
+                if (claimedMicroIds) {
+                    for (const id of nativeGrid.claimedMicroIds) claimedMicroIds.add(id);
+                }
+                applyContactTipCaps(nativeCandidates, mesh, settings.tipContactMarginScale, settings);
+                return nativeCandidates;
             }
-            return nativeGrid.candidates as unknown as CandidatePoint[];
         }
     }
 
@@ -1983,6 +1990,43 @@ export function generateGridCandidates(
                 );
             }
         }
+    }
+
+    if (nativeFallbackSummary && candidates.length > nativeFallbackSummary.nativeCandidates.length) {
+        const countByIsland = (list: CandidatePoint[]): Map<string, number> => {
+            const counts = new Map<string, number>();
+            for (const c of list) {
+                const m = /^(?:grid|fill)-([^-]+)-/.exec(c.id);
+                if (m) counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
+            }
+            return counts;
+        };
+        const nativeCounts = countByIsland(nativeFallbackSummary.nativeCandidates);
+        const jsCounts = countByIsland(candidates);
+        const sample: Array<Record<string, unknown>> = [];
+        for (const island of overhangIslands) {
+            const nativeCount = nativeCounts.get(island.id) ?? 0;
+            const jsCount = jsCounts.get(island.id) ?? 0;
+            if (jsCount > nativeCount) {
+                sample.push({
+                    id: island.id,
+                    interior: Boolean(island.interior),
+                    areaMm2: island.areaMm2 ?? 0,
+                    triIds: island.triangleIds?.length ?? 0,
+                    loops: island.perimeterLoops?.length ?? 0,
+                    voxels: island.contactVoxels?.count ?? 0,
+                    nativeCount,
+                    jsCount,
+                });
+                if (sample.length >= 3) break;
+            }
+        }
+        console.warn('[AutoSupport] native grid_candidates under-emitted', {
+            eligible: overhangIslands.length,
+            native: nativeFallbackSummary.nativeCandidates.length,
+            js: candidates.length,
+            sample,
+        });
     }
 
     // Cap every lattice/ring contact by the local free width at its contact,

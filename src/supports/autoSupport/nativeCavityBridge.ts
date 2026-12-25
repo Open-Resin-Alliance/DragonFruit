@@ -26,12 +26,34 @@ import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
 import type { Stick, SupportOrigin, SupportState, Twig } from '../types';
 import { buildDraftSnapshotDto, type PlacementSessionDraft } from './nativePlacementSession';
 import type { PlacedTipEntry, PlacedTipSpatialIndex } from './placedTipSpatialIndex';
-import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
+import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
 
 const PLACEMENT_SESSION_COMMAND = 'auto_support_placement_session_raw';
 const BUILD_CAVITY_BRIDGE_OP = 'build_cavity_bridge';
+const BUILD_CAVITY_BRIDGES_BATCH_OP = 'build_cavity_bridges_batch';
 const PROBE_ANGLED_BRIDGE_OP = 'probe_angled_bridge';
 const CAVITY_BRIDGE_RESPONSE_MAX_BYTES = 256 * 1024;
+const CAVITY_BRIDGE_BATCH_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+const cavityBridgePrefetchCache = new Map<string, NativeCavityBridgeResult | null>();
+
+function cavityBridgeCacheKey(input: NativeBuildCavityBridgeInput): string {
+    const q = (v: number) => v.toFixed(4);
+    const mode = input.mode ?? 'auto';
+    const tipDia = input.tipContactDiameterMm !== undefined ? q(input.tipContactDiameterMm) : '';
+    return `${input.modelId}|${mode}|${q(input.tipPos.x)},${q(input.tipPos.y)},${q(input.tipPos.z)}|${q(input.tipNormal.x)},${q(input.tipNormal.y)},${q(input.tipNormal.z)}|${tipDia}`;
+}
+
+export function clearNativeCavityBridgeCache(): void {
+    cavityBridgePrefetchCache.clear();
+}
+
+export function seedNativeCavityBridgeCache(
+    input: NativeBuildCavityBridgeInput,
+    result: NativeCavityBridgeResult | null,
+): void {
+    cavityBridgePrefetchCache.set(cavityBridgeCacheKey(input), result);
+}
 /** Above this many nearby tip entries the RPC cost exceeds the JS probe. */
 const MAX_PROBE_ANGLED_TIP_ENTRIES = 2048;
 /** Safety pad on the bounded draft window against JS/Rust rounding. */
@@ -291,7 +313,14 @@ export function buildCavityBridgeNative(
     mesh: THREE.Mesh | undefined,
     input: NativeBuildCavityBridgeInput,
 ): NativeCavityBridgeOutcome {
-    if (!mesh || !canUseNativeRpc()) return { status: 'unavailable' };
+    if (cavityBridgePrefetchCache.size > 0) {
+        const key = cavityBridgeCacheKey(input);
+        if (cavityBridgePrefetchCache.has(key)) {
+            const cached = cavityBridgePrefetchCache.get(key) ?? null;
+            return cached ? { status: 'result', result: cached } : { status: 'none' };
+        }
+    }
+    if (!mesh || !canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return { status: 'unavailable' };
     const mode = input.mode ?? 'auto';
     const warmSdfCache = hasWarmSDFCache(mesh);
     // A cold mesh has no pooled SDF entry and therefore no native query
@@ -349,6 +378,78 @@ export function buildCavityBridgeNative(
     const bridge = parseBridge(result.bridge);
     if (!bridge) return { status: 'unavailable' };
     return { status: 'result', result: bridge };
+}
+
+export function buildCavityBridgesBatchNative(
+    mesh: THREE.Mesh | undefined,
+    inputs: readonly NativeBuildCavityBridgeInput[],
+): Array<NativeCavityBridgeResult | null> | null {
+    if (inputs.length < 2 || !mesh || !canUseNativeRpc()) return null;
+    const warmSdfCache = hasWarmSDFCache(mesh);
+    let cacheKey: string | undefined;
+    try {
+        cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    } catch {
+        return null;
+    }
+    if (!cacheKey) return null;
+
+    const baseSettings = liveCavityBridgeSettings();
+    const scanFrontFaceOnly = scanFrontFaceOnlyFor(mesh, baseSettings);
+    const items = inputs.map((input) => {
+        const settings = input.settings
+            ? { ...baseSettings, ...input.settings, scanFrontFaceOnly: scanFrontFaceOnlyFor(mesh, { ...baseSettings, ...input.settings }) }
+            : { ...baseSettings, scanFrontFaceOnly };
+        return {
+            cacheKey,
+            tipPos: [input.tipPos.x, input.tipPos.y, input.tipPos.z],
+            tipNormal: [input.tipNormal.x, input.tipNormal.y, input.tipNormal.z],
+            modelId: input.modelId,
+            mode: input.mode ?? 'auto',
+            isPreview: input.isPreview === true,
+            wasGrazedSteepFlank: input.wasGrazedSteepFlank === true,
+            hasWarmSdfCache: warmSdfCache,
+            ...(input.probeNormal !== undefined
+                ? { probeNormal: [input.probeNormal.x, input.probeNormal.y, input.probeNormal.z] }
+                : {}),
+            ...(input.residualFlankCapMm !== undefined
+                ? { residualFlankCapMm: input.residualFlankCapMm }
+                : {}),
+            ...(input.shaftDiameterMm !== undefined
+                ? { shaftDiameterMm: input.shaftDiameterMm }
+                : {}),
+            ...(input.tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm: input.tipContactDiameterMm }
+                : {}),
+            ...(input.origin !== undefined ? { origin: input.origin } : {}),
+            idSeed: input.idSeed ?? createIdSeed(),
+            settings,
+        };
+    });
+
+    const bytes = callNativeSyncRpc(
+        PLACEMENT_SESSION_COMMAND,
+        TEXT_ENCODER.encode(JSON.stringify({
+            op: BUILD_CAVITY_BRIDGES_BATCH_OP,
+            cacheKey,
+            items,
+        })),
+        CAVITY_BRIDGE_BATCH_RESPONSE_MAX_BYTES,
+    );
+    if (!bytes) return null;
+    let decoded: RawSessionResponse;
+    try {
+        decoded = JSON.parse(TEXT_DECODER.decode(bytes)) as RawSessionResponse;
+    } catch {
+        return null;
+    }
+    if (!decoded || decoded.status !== 0 || !Array.isArray(decoded.results)) {
+        if (decoded && decoded.status !== 0) {
+            warnOnce(decoded.error ?? `status ${decoded.status}`);
+        }
+        return null;
+    }
+    return decoded.results.map((raw) => (raw === null ? null : parseBridge(raw)));
 }
 
 function parseVec3(raw: unknown): NativeCavityBridgeVec3 | null {
@@ -1012,7 +1113,7 @@ export function probeAngledBridgeNative(
     mesh: THREE.Mesh | undefined,
     input: NativeProbeAngledBridgeInput,
 ): NativeProbeAngledBridgeOutcome {
-    if (!mesh || !canUseNativeRpc()) return { status: 'unavailable' };
+    if (!mesh || !canUseNativeRpc() || !isSingleItemNativeRpcEnabled()) return { status: 'unavailable' };
     let cacheKey: string | undefined;
     try {
         cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
