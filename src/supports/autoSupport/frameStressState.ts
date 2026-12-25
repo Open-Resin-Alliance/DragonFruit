@@ -4,12 +4,20 @@ import type { PrintabilityReport } from './printability';
 import type { ToppleRiskReport } from './toppleRisk';
 import { extractRepresentativeLayers, type RepresentativeLayerProfile } from './tractionOptimization';
 
+export interface SliceVerificationSnapshot {
+    collections: Readonly<Record<string, unknown>>;
+    verified: boolean;
+    unresolvedCount: number;
+}
+
 export interface FrameStressStoreSnapshot {
     byModelId: Record<string, SupportFrameStressReport>;
     /** Live printability verdicts, keyed the same way as the frame reports. */
     printabilityByModelId: Record<string, PrintabilityReport>;
     /** Solved-demand topple margin from the last placement run, per model. */
     toppleRiskByModelId: Record<string, ToppleRiskReport>;
+    /** Native slice verification result bound to the exact support collection refs it verified. */
+    sliceVerificationByModelId: Record<string, SliceVerificationSnapshot>;
     overlayEnabled: boolean;
 }
 
@@ -17,6 +25,7 @@ let currentSnapshot: FrameStressStoreSnapshot = {
     byModelId: {},
     printabilityByModelId: {},
     toppleRiskByModelId: {},
+    sliceVerificationByModelId: {},
     overlayEnabled: false,
 };
 
@@ -101,6 +110,41 @@ export function clearModelToppleRisk(modelId?: string): void {
     const next = { ...currentSnapshot.toppleRiskByModelId };
     delete next[modelId];
     currentSnapshot = { ...currentSnapshot, toppleRiskByModelId: next };
+    emit();
+}
+
+export function isSliceVerifiedClosedForCollections(
+    record: SliceVerificationSnapshot | undefined,
+    collections: Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+    if (!record || !record.verified || record.unresolvedCount !== 0 || !collections) return false;
+    const keys = Object.keys(record.collections);
+    if (keys.length === 0) return false;
+    return keys.every((key) => record.collections[key] === collections[key]);
+}
+
+export function setModelSliceVerification(modelId: string, record: SliceVerificationSnapshot): void {
+    currentSnapshot = {
+        ...currentSnapshot,
+        sliceVerificationByModelId: {
+            ...currentSnapshot.sliceVerificationByModelId,
+            [modelId]: record,
+        },
+    };
+    emit();
+}
+
+export function clearModelSliceVerification(modelId?: string): void {
+    if (!modelId) {
+        if (Object.keys(currentSnapshot.sliceVerificationByModelId).length === 0) return;
+        currentSnapshot = { ...currentSnapshot, sliceVerificationByModelId: {} };
+        emit();
+        return;
+    }
+    if (!currentSnapshot.sliceVerificationByModelId[modelId]) return;
+    const next = { ...currentSnapshot.sliceVerificationByModelId };
+    delete next[modelId];
+    currentSnapshot = { ...currentSnapshot, sliceVerificationByModelId: next };
     emit();
 }
 

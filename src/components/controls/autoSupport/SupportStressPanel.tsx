@@ -31,12 +31,14 @@ import {
   classifyToppleRisk,
   clearModelFrameStress,
   clearModelPrintability,
+  clearModelSliceVerification,
   clearModelToppleRisk,
   FLOATING_Z_THRESHOLD_MM,
   getFrameStressSnapshot,
   getModelMesh,
   hasPairedPrintability,
   HIGH_LEVERAGE_SPAN_MM,
+  isSliceVerifiedClosedForCollections,
   coverageCheckStatus,
   reinforceOverloadedFrameMembers,
   setHoveredStressLayerZ,
@@ -954,9 +956,28 @@ function SupportStressPanelImpl({
     }),
     [islands, activeModelId, supportSnap],
   );
-  const islandsRowColor = islandBreakdown.critical > 0
+  const prevPoseKeyRef = React.useRef<{ modelId: string | undefined; poseKey: string | undefined }>({
+    modelId: activeModelId,
+    poseKey,
+  });
+  React.useEffect(() => {
+    const prev = prevPoseKeyRef.current;
+    prevPoseKeyRef.current = { modelId: activeModelId, poseKey };
+    if (activeModelId && prev.modelId === activeModelId && prev.poseKey !== poseKey) {
+      clearModelSliceVerification(activeModelId);
+    }
+  }, [activeModelId, poseKey]);
+
+  const sliceVerification = activeModelId
+    ? stressSnap.sliceVerificationByModelId[activeModelId]
+    : undefined;
+  const sliceVerifiedClosed = isSliceVerifiedClosedForCollections(
+    sliceVerification,
+    supportSnap as unknown as Readonly<Record<string, unknown>>,
+  );
+  const islandsRowColor = (islandBreakdown.minima > 0 || (!sliceVerifiedClosed && islandBreakdown.critical > 0))
     ? 'var(--danger)'
-    : islandBreakdown.minorResidualVoxel > 0
+    : (!sliceVerifiedClosed && islandBreakdown.minorResidualVoxel > 0)
       ? '#f59e0b'
       : 'var(--success)';
 
@@ -971,8 +992,9 @@ function SupportStressPanelImpl({
       hasScan: hasScanned,
       unsupportedIslands: islandBreakdown.total,
       islandBreakdown,
+      sliceVerifiedClosed,
     }),
-    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown],
+    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown, sliceVerifiedClosed],
   );
 
   const issueSubtitle = formatPrimaryIssueSubtitle(
@@ -991,9 +1013,10 @@ function SupportStressPanelImpl({
         hasScan: hasScanned,
         unsupportedIslands: islandBreakdown.total,
         islandBreakdown,
+        sliceVerifiedClosed,
       })
       : ''),
-    [showStressReport, activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown],
+    [showStressReport, activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandBreakdown, sliceVerifiedClosed],
   );
 
   const handleCopyReport = React.useCallback(() => {

@@ -660,13 +660,14 @@ export function distributeRigidBodyPeelLoads(
 
     const active = new Uint8Array(n);
     active.fill(1);
+    let activeCount = n;
 
-    for (let pass = 0; pass < 4; pass++) {
+    const solveActivePlane = (): { w0: number; alpha: number; beta: number; ok: boolean } => {
         let sK = 0, sKx = 0, sKy = 0, sKxx = 0, sKxy = 0, sKyy = 0;
-        let activeCount = 0;
+        let count = 0;
         for (let i = 0; i < n; i++) {
             if (!active[i]) continue;
-            activeCount++;
+            count++;
             const k = stiffness[i];
             const dx = tips[i].x - copX;
             const dy = tips[i].y - copY;
@@ -677,15 +678,14 @@ export function distributeRigidBodyPeelLoads(
             sKxy += k * dx * dy;
             sKyy += k * dy * dy;
         }
-        if (activeCount === 0 || sK <= 0) break;
+        if (count === 0 || sK <= 0) return { w0: 0, alpha: 0, beta: 0, ok: false };
+        if (count === 1) return { w0: totalForceN / sK, alpha: 0, beta: 0, ok: true };
 
-        // Small Tikhonov regularization handles single-point or collinear tip groups safely.
-        const reg = 1e-4 * Math.max(1e-6, (sK + sKxx + sKyy) / 3);
+        const reg = 1e-8 * Math.max(1e-6, (sK + sKxx + sKyy) / 3);
         const a00 = sK, a01 = sKx, a02 = sKy;
         const a11 = sKxx + reg, a12 = sKxy;
         const a22 = sKyy + reg;
 
-        // Solve 3x3 symmetric system [A]{w0, alpha, beta} = [totalForceN, 0, 0] via Gaussian elimination.
         const M = [
             [a00, a01, a02, totalForceN],
             [a01, a11, a12, 0],
@@ -710,27 +710,79 @@ export function distributeRigidBodyPeelLoads(
         const beta = M[2][3] / (Math.abs(M[2][2]) > 1e-12 ? M[2][2] : 1e-12);
         const alpha = (M[1][3] - M[1][2] * beta) / (Math.abs(M[1][1]) > 1e-12 ? M[1][1] : 1e-12);
         const w0 = (M[0][3] - M[0][1] * alpha - M[0][2] * beta) / (Math.abs(M[0][0]) > 1e-12 ? M[0][0] : 1e-12);
+        return { w0, alpha, beta, ok: Number.isFinite(w0) && Number.isFinite(alpha) && Number.isFinite(beta) };
+    };
 
-        let anyNegative = false;
-        let remainingActive = 0;
+    const maxOuter = Math.max(16, Math.min(n * 2, 1024));
+    const maxReactivations = Math.min(n, 32);
+    let reactivations = 0;
+
+    for (let pass = 0; pass < maxOuter; pass++) {
+        const { w0, alpha, beta, ok } = solveActivePlane();
+        if (!ok) break;
+
+        let maxAbsPhi = 1e-12;
+        let minPhi = 0;
+        let minPhiIdx = -1;
+        let fSum = 0;
+        let mX = 0;
+        let mY = 0;
+        let maxLever = 1;
         for (let i = 0; i < n; i++) {
+            const dx = tips[i].x - copX;
+            const dy = tips[i].y - copY;
+            const phi = w0 + alpha * dx + beta * dy;
+            const absPhi = Math.abs(phi);
+            if (absPhi > maxAbsPhi) maxAbsPhi = absPhi;
+            const d = Math.hypot(dx, dy);
+            if (d > maxLever) maxLever = d;
             if (!active[i]) {
                 loads[i] = 0;
                 continue;
             }
-            const dx = tips[i].x - copX;
-            const dy = tips[i].y - copY;
-            const fi = stiffness[i] * (w0 + alpha * dx + beta * dy);
-            if (fi < 0) {
-                active[i] = 0;
-                loads[i] = 0;
-                anyNegative = true;
-            } else {
-                loads[i] = fi;
-                remainingActive++;
+            const fi = stiffness[i] * phi;
+            loads[i] = fi;
+            fSum += fi;
+            mX += fi * dy;
+            mY += fi * dx;
+            if (phi < minPhi) {
+                minPhi = phi;
+                minPhiIdx = i;
             }
         }
-        if (!anyNegative || remainingActive === 0) break;
+
+        const phiTol = 1e-9 * maxAbsPhi;
+        if (minPhiIdx >= 0 && minPhi < -phiTol && activeCount > 1) {
+            active[minPhiIdx] = 0;
+            loads[minPhiIdx] = 0;
+            activeCount--;
+            continue;
+        }
+
+        // KKT dual check: if the active set closes both force and first moment,
+        // re-activate the most positive dropped contact so a rotated neutral axis
+        // cannot shrink the hull unnecessarily.
+        const momentBalanced = Math.hypot(mX, mY) <= 1e-4 * Math.max(1, totalForceN) * maxLever
+            && Math.abs(fSum - totalForceN) <= 1e-4 * Math.max(1, totalForceN);
+        if (momentBalanced && reactivations < maxReactivations) {
+            let maxInactivePhi = phiTol;
+            let maxInactiveIdx = -1;
+            for (let i = 0; i < n; i++) {
+                if (active[i]) continue;
+                const phi = w0 + alpha * (tips[i].x - copX) + beta * (tips[i].y - copY);
+                if (phi > maxInactivePhi) {
+                    maxInactivePhi = phi;
+                    maxInactiveIdx = i;
+                }
+            }
+            if (maxInactiveIdx >= 0) {
+                active[maxInactiveIdx] = 1;
+                activeCount++;
+                reactivations++;
+                continue;
+            }
+        }
+        break;
     }
 
     let sum = 0;
@@ -1513,7 +1565,7 @@ function selectCriticalLayers(
     const eligibleIndices: number[] = [];
     for (let i = 0; i < profile.layers.length; i++) {
         const l = profile.layers[i];
-        if (l.zMm >= minTipZ - 0.5 && l.areaMm2 > 0.05) eligibleIndices.push(i);
+        if (l.zMm >= minTipZ - 0.5 && l.zMm <= maxTipZ + 1.0 && l.areaMm2 > 0.05) eligibleIndices.push(i);
     }
     if (eligibleIndices.length === 0) {
         const lastIdx = profile.layers.length - 1;
@@ -1558,9 +1610,15 @@ function selectCriticalLayers(
         if (bestJumpPos >= 0) chosenIndices.add(bestJumpPos);
     }
 
-    // 3. Highest layer below/near the top of supports
-    const lastPos = eligibleIndices.length - 1;
-    if (chosenIndices.size < maxCriticalLayers && !chosenIndices.has(lastPos)) {
+    // 3. Highest layer below/near the top of supports (skip self-supporting spires far above the highest contact).
+    let lastPos = -1;
+    for (let pos = eligibleIndices.length - 1; pos >= 0; pos--) {
+        if (profile.layers[eligibleIndices[pos]].zMm <= maxTipZ + 1.0) {
+            lastPos = pos;
+            break;
+        }
+    }
+    if (lastPos >= 0 && chosenIndices.size < maxCriticalLayers && !chosenIndices.has(lastPos)) {
         chosenIndices.add(lastPos);
     }
 
@@ -1915,9 +1973,7 @@ export function solveSupportFrameStress(
     };
 
     const solveCG = (): boolean => {
-        // 350 iterations is plenty at the old 1200-node ceiling; a 4500-node
-        // frame needs a deeper Krylov space to reach the same residual.
-        const iterCap = freeNodeCount > 1200 ? 500 : 350;
+        const iterCap = freeNodeCount > 1200 ? 1000 : 800;
         const maxIter = options?.maxCgIterations !== undefined
             ? Math.max(1, Math.floor(options.maxCgIterations))
             : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
@@ -2050,29 +2106,34 @@ export function solveSupportFrameStress(
             const tipForces = allForces.slice(0, rigidInput.length);
             const plateForces = allForces.slice(rigidInput.length);
             // Plate adhesion is the same Stefan film: its capacity is the mean
-            // layer pressure over the plate footprint. If the stiffness solve
-            // gives the plate more than that, the excess is a real support
-            // load, not a free anchor. Scale the plate share down to its cap
-            // and move exactly the excess to the tips, so vertical and lateral
-            // drag read the same allocation.
+            // layer pressure over the plate footprint. When clamped, re-solve
+            // the support tips against the remaining force and first moment so
+            // capping the plate does not invent a spurious moment residual.
             if (plateAreaMm2 > 0) {
                 const plateLoadN = plateForces.reduce((sum, force) => sum + Math.max(0, force), 0);
                 const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
                 const plateCapacityN = plateAreaMm2 * Math.max(meanPressureNPerMm2, TOPPLE_ADHESION_THRESHOLD_MPA);
                 if (plateLoadN > plateCapacityN + 1e-9) {
-                    const excessN = plateLoadN - plateCapacityN;
                     if (plateLoadN > 1e-12) {
                         const plateScale = Math.max(0, plateCapacityN) / plateLoadN;
                         for (let pi = 0; pi < plateForces.length; pi++) plateForces[pi] *= plateScale;
                     }
-                    const supportTotalN = tipForces.reduce((sum, force) => sum + Math.max(0, force), 0);
-                    if (supportTotalN > 1e-12) {
-                        for (let ti = 0; ti < tipForces.length; ti++) {
-                            if (tipForces[ti] > 0) tipForces[ti] += excessN * (tipForces[ti] / supportTotalN);
-                        }
-                    } else if (tipForces.length > 0) {
-                        const share = excessN / tipForces.length;
-                        for (let ti = 0; ti < tipForces.length; ti++) tipForces[ti] += share;
+                    let clampedPlateN = 0;
+                    let clampedPlateMx = 0;
+                    let clampedPlateMy = 0;
+                    for (let pi = 0; pi < plateForces.length; pi++) {
+                        const f = plateForces[pi];
+                        clampedPlateN += f;
+                        clampedPlateMx += f * plateInput[pi].y;
+                        clampedPlateMy += f * plateInput[pi].x;
+                    }
+                    const remForceN = layer.peelForceN - clampedPlateN;
+                    if (remForceN > 1e-12 && rigidInput.length > 0) {
+                        const remCopX = (layer.peelForceN * layer.copX - clampedPlateMy) / remForceN;
+                        const remCopY = (layer.peelForceN * layer.copY - clampedPlateMx) / remForceN;
+                        tipForces.set(distributeRigidBodyPeelLoads(rigidInput, remForceN, remCopX, remCopY));
+                    } else if (remForceN <= 1e-12) {
+                        tipForces.fill(0);
                     }
                 }
             }
@@ -2102,9 +2163,15 @@ export function solveSupportFrameStress(
                 worstPeelMomentResidualXNmm = momentResidual.momentResidualXNmm;
                 worstPeelMomentResidualYNmm = momentResidual.momentResidualYNmm;
             }
+            let leverRadiusMm = 1;
+            for (let ci = 0; ci < balanceContacts.length; ci++) {
+                const c = balanceContacts[ci];
+                const d = Math.hypot(c.x - layer.copX, c.y - layer.copY);
+                if (d > leverRadiusMm) leverRadiusMm = d;
+            }
             const balanceToleranceNmm = 1e-3
                 * Math.max(1, layer.peelForceN)
-                * Math.max(1, Math.hypot(layer.copX, layer.copY));
+                * leverRadiusMm;
             if (momentResidual.momentResidualNmm > balanceToleranceNmm) {
                 peelMomentsBalanced = false;
             }

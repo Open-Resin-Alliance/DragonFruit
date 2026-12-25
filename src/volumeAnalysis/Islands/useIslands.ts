@@ -1677,11 +1677,11 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     [structuralMergedIslands],
   );
 
-  const structuralIslands = useMemo(() => {
+  const structuralAnnotatedIslands = useMemo(() => {
     if (!consolidateVoxel && showOverhangs) {
-      return applyFilter(annotatedIslands.map((i) => ({ ...i })), DEFAULT_FILTER_TOGGLES);
+      return annotatedIslands;
     }
-    const annotated = annotateAndCountSupports(
+    return annotateAndCountSupports(
       structuralMergedIslands!,
       structuralContactGrid!,
       mappedSupportTips,
@@ -1689,7 +1689,6 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       areaPerSupport,
       layerHeightMm,
     );
-    return applyFilter(annotated, DEFAULT_FILTER_TOGGLES);
   }, [
     consolidateVoxel,
     showOverhangs,
@@ -1701,6 +1700,11 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     areaPerSupport,
     layerHeightMm,
   ]);
+
+  const structuralIslands = useMemo(
+    () => applyFilter(structuralAnnotatedIslands.map((i) => ({ ...i })), DEFAULT_FILTER_TOGGLES),
+    [structuralAnnotatedIslands],
+  );
 
   const clear = useCallback(() => {
     setVoxelIslands([]);
@@ -1965,6 +1969,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     dragTotalMm3,
     filteredIslands,
     orderedIslands,
+    structuralAnnotatedIslands,
     structuralIslands,
     voxelOnlyPucks,
     minimaOnlyPucks,

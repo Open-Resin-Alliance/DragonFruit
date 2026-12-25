@@ -155,6 +155,7 @@ export function summarizeUnsupportedIslands(
 
     for (const island of filtered) {
         if (island.source === 'overhang') continue;
+        if (island.grounded === true) continue;
         if (island.supported === true || (island.supportCount ?? 0) > 0) continue;
         if (
             island.source === 'minima'

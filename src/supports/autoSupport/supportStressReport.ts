@@ -54,6 +54,8 @@ export interface SupportStressReportInput {
     unsupportedIslands?: number;
     /** Optional categorized breakdown separating detached/minima, >0.5mm² voxel, and minor voxel islands. */
     islandBreakdown?: UnsupportedIslandBreakdown;
+    /** True when the native slice rasterizer verified 0 remaining detached islands on this exact snapshot. */
+    sliceVerifiedClosed?: boolean;
 }
 
 const GRAZING_RESIDUAL_MAX_AREA_MM2 = 0.01;
@@ -168,9 +170,10 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
     // scan reported fails the verdict; the area names the size, the count names
     // the pieces. Exempt grazing sub-pixel residuals (< 0.01 mm² at <= 1% uncovered).
     const grazingSubPixelOnly = isGrazingSubPixelResidualOnly(input);
+    const sliceClosed = input.sliceVerifiedClosed === true;
     if (scanned) {
         if (input.islandBreakdown) {
-            if (input.islandBreakdown.structuralCritical > 0) {
+            if (input.islandBreakdown.minima > 0 || (!sliceClosed && input.islandBreakdown.structuralCritical > 0)) {
                 return {
                     level: 'critical',
                     primaryIssue: 'unsupportedIslands',
@@ -178,7 +181,7 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
                     overloadedCount,
                 };
             }
-            if (input.islandBreakdown.largeResidualVoxel > 0) {
+            if (!sliceClosed && input.islandBreakdown.largeResidualVoxel > 0) {
                 return {
                     level: 'critical',
                     primaryIssue: 'largeVoxelIslands',
@@ -186,7 +189,7 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
                     overloadedCount,
                 };
             }
-        } else if ((input.unsupportedIslands ?? 0) > 0 && !grazingSubPixelOnly) {
+        } else if (!sliceClosed && (input.unsupportedIslands ?? 0) > 0) {
             return {
                 level: 'critical',
                 primaryIssue: 'unsupportedIslands',
@@ -238,6 +241,7 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
     }
     if (
         scanned
+        && !sliceClosed
         && input.islandBreakdown
         && input.islandBreakdown.minorResidualVoxel > 0
         && !grazingSubPixelOnly
@@ -402,7 +406,8 @@ export function supportStressReportToText(input: SupportStressReportInput): stri
         const b = input.islandBreakdown;
         lines.push(
             `  Islands: ${b.total} unsupported (${b.detached} detached · ${b.minima} minima · `
-            + `${b.residualVoxel} voxel, ${b.largeResidualVoxel} >0.5mm²)`,
+            + `${b.residualVoxel} voxel, ${b.largeResidualVoxel} >0.5mm²)`
+            + (input.sliceVerifiedClosed ? ' [slice-verified closed]' : ''),
         );
     }
     if (frame) {

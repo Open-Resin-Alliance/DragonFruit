@@ -119,13 +119,14 @@ export function runSupportAnalysis(
     payload: AutoPlaceWorkerPayload,
     mesh: THREE.Mesh | undefined,
     onProgress?: (progress: SupportAnalysisProgress) => void,
+    cavityMesh?: THREE.Mesh,
 ): SupportAnalysisResult {
     const layerHeightMm = payload.layerHeightMm;
     const tensileStrengthMpa = payload.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA;
 
     onProgress?.({ phase: 'Sampling layers', done: 0, total: 1 });
     const profile = mesh
-        ? getCachedRepresentativeLayers(mesh, layerHeightMm, undefined, { includeGrowth: false })
+        ? getCachedRepresentativeLayers(mesh, layerHeightMm, cavityMesh, { includeGrowth: false })
         : undefined;
     onProgress?.({ phase: 'Sampling layers', done: 1, total: 1 });
 

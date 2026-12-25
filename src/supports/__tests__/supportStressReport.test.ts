@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { HIGH_LEVERAGE_SPAN_MM, type PrintabilityReport } from '../autoSupport/printability';
+import { isSliceVerifiedClosedForCollections } from '../autoSupport/frameStressState';
 import type { SupportFrameStressReport } from '../autoSupport/supportGraphStress';
 import {
     summarizeSupportStress,
@@ -469,4 +470,60 @@ test('supportStressReportToText renders full, printability-only, and empty repor
     }
     assert.ok(fullA.includes('3 reinforced'));
     assert.ok(fullA.includes('trunk trunk-11 (member)'));
+});
+
+test('sliceVerifiedClosed clears scan-time detached/voxel islands while keeping minima and snapshot invalidation strict', () => {
+    const breakdown = {
+        detached: 1,
+        minima: 0,
+        residualVoxel: 1,
+        minorResidualVoxel: 1,
+        largeResidualVoxel: 0,
+        structuralCritical: 1,
+        critical: 1,
+        total: 2,
+        maxResidualVoxelAreaMm2: 0.25,
+    };
+    const closed = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 2,
+        islandBreakdown: breakdown,
+        sliceVerifiedClosed: true,
+    });
+    assert.equal(closed.level, 'ready');
+    assert.equal(closed.primaryIssue, 'none');
+
+    const text = supportStressReportToText({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 2,
+        islandBreakdown: breakdown,
+        sliceVerifiedClosed: true,
+    });
+    assert.ok(text.includes('[slice-verified closed]'));
+
+    const withMinima = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 2,
+        islandBreakdown: { ...breakdown, minima: 1, structuralCritical: 2, critical: 2 },
+        sliceVerifiedClosed: true,
+    });
+    assert.equal(withMinima.level, 'critical');
+    assert.equal(withMinima.primaryIssue, 'unsupportedIslands');
+
+    const trunks = {};
+    const branches = {};
+    const record = { collections: { trunks, branches }, verified: true, unresolvedCount: 0 };
+    assert.equal(isSliceVerifiedClosedForCollections(record, { trunks, branches }), true);
+    assert.equal(isSliceVerifiedClosedForCollections(record, { trunks, branches: {} }), false);
+    assert.equal(isSliceVerifiedClosedForCollections({ ...record, unresolvedCount: 1 }, { trunks, branches }), false);
+    assert.equal(isSliceVerifiedClosedForCollections({ ...record, verified: false }, { trunks, branches }), false);
 });

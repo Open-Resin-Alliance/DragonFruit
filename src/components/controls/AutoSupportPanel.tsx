@@ -14,7 +14,7 @@ import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
+import { clearModelFrameStress, clearModelPrintability, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
 import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { AutoPlaceStatus, SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
@@ -410,7 +410,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         setForestReportState(result.analytics.forestReport);
       }
       const fr = result.analytics.forestReport;
-      if (fr.frameStress && fr.printability) {
+      if ((fr.sliceVerification?.closedCount ?? 0) > 0) {
+        clearModelFrameStress(activeModelId);
+        clearModelPrintability(activeModelId);
+        clearModelToppleRisk(activeModelId);
+      } else if (fr.frameStress && fr.printability) {
         setModelAnalysisReports(activeModelId, {
           frame: fr.frameStress,
           printability: fr.printability,

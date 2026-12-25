@@ -500,3 +500,21 @@ test('a 94%-covered overhang with <0.5 mm² sliver stays ok even at >=4.0 mm cor
     assert.equal(report.regions[0].severity, 'ok');
     assert.equal(report.verdict, 'ready');
 });
+
+test('summarizeUnsupportedIslands ignores grounded islands from unfiltered structural lists', () => {
+    const groundedDetached: DetectedIsland = {
+        id: 'v-ground',
+        source: 'voxel',
+        class: 'voxelOnly',
+        isDetached: true,
+        grounded: true,
+        supported: false,
+        supportCount: 0,
+        contact: new THREE.Vector3(0, 0, 0),
+        baseZ: 0,
+        areaMm2: 12,
+    };
+    const breakdown = summarizeUnsupportedIslands([groundedDetached]);
+    assert.equal(breakdown.total, 0);
+    assert.equal(breakdown.detached, 0);
+});

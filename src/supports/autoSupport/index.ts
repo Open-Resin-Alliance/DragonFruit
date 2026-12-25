@@ -87,6 +87,9 @@ export {
   hasPairedPrintability,
   setModelToppleRisk,
   clearModelToppleRisk,
+  setModelSliceVerification,
+  clearModelSliceVerification,
+  isSliceVerifiedClosedForCollections,
   clearModelFrameStress,
   clearModelPrintability,
   getStressOverlayEnabled,
@@ -96,6 +99,7 @@ export {
   subscribeHoveredStressLayerZ,
   getCachedRepresentativeLayers,
   type FrameStressStoreSnapshot,
+  type SliceVerificationSnapshot,
 } from "./frameStressState";
 export {
   NOMINAL_PEEL_REFERENCE_AREA_MM2,

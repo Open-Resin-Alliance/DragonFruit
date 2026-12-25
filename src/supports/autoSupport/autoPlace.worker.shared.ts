@@ -629,8 +629,8 @@ export function runSupportAnalysisRequest(
     resetNativeRunDiagnostics();
     setNativeSolverEnabled(payload.nativeSolver === true);
     onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
-    const { mesh } = seedAutoPlaceEnvironment(payload, { requireBvh: false });
+    const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload, { requireBvh: false });
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
     const resolvedIslands = resolveWorkerIslands(payload.modelId, payload.islands, payload.islandsKey);
-    return runSupportAnalysis({ ...payload, islands: resolvedIslands }, mesh, onProgress);
+    return runSupportAnalysis({ ...payload, islands: resolvedIslands }, mesh, onProgress, cavityMesh);
 }

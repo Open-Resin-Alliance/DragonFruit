@@ -10326,7 +10326,7 @@ export function selectMomentRepairTarget(
         pos: {
             x: best.pos.x,
             y: best.pos.y,
-            z: layerZMm > 0 ? layerZMm : best.pos.z,
+            z: best.pos.z,
         },
         direction: { x: dirX, y: dirY },
         baselineDot: best.dot,
@@ -12032,11 +12032,13 @@ function placeSlenderStabilizerRungs(params: {
                     };
 
                     if (cand.tipNormal.z <= 0.02) {
+                        const stabilizerSizing = sizeParameters(candPt, autoSettings.sizeScale, modelCtx, autoSettings);
                         const straight = buildTrunkData({
                             tipPos: cand.tipPos,
                             tipNormal: cand.tipNormal,
                             modelId,
                             mesh: resolvedMesh,
+                            overrides: stabilizerSizing,
                             isPreview: false,
                             isSmallIsland: true,
                             ignoreGrid: !gridEnabled,
@@ -18598,9 +18600,11 @@ export function computeAutoSupportPlan(
             if (trunk.modelId !== modelId) continue;
             const prevTrunk = prevTrunks[tid];
             if (!prevTrunk || trunk === prevTrunk) continue;
-            const prevMaxDia = Math.max(0, ...prevTrunk.segments.map((s) => s.diameter ?? 0));
-            const nextMaxDia = Math.max(0, ...trunk.segments.map((s) => s.diameter ?? 0));
-            if (nextMaxDia <= prevMaxDia + 1e-4) continue;
+            const thickened = trunk.segments.some((s, i) => {
+                const prev = prevTrunk.segments.find((p) => p.id === s.id) ?? prevTrunk.segments[i];
+                return (s.diameter ?? 0) > (prev?.diameter ?? 0) + 1e-4;
+            });
+            if (!thickened) continue;
             thickenedIds.push(tid);
         }
         if (thickenedIds.length === 0) return { draft: targetDraft, revertedCount: 0 };
@@ -18951,11 +18955,28 @@ export function computeAutoSupportPlan(
                             }
 
                             const tryRung1Straight = (): { draft: SupportState; entityId: string; kind: SupportTypeId } | null => {
+                                const standaloneSizing = sizeParameters(
+                                    {
+                                        id: contact.id,
+                                        tipPos: contact.tipPos,
+                                        tipNormal,
+                                        modelId,
+                                        source: 'overhang',
+                                        islandAreaMm2: autoSettings.areaPerSupportMm2,
+                                        zHeight: contact.tipPos.z,
+                                        priority: 0,
+                                        ...(contact.tipDiameterMm !== undefined ? { tipDiameterMm: contact.tipDiameterMm } : {}),
+                                    },
+                                    autoSettings.sizeScale,
+                                    modelCtx,
+                                    autoSettings,
+                                );
                                 const built = buildTrunkData({
                                     tipPos: contact.tipPos,
                                     tipNormal,
                                     modelId,
                                     mesh: resolvedMesh ?? undefined,
+                                    overrides: standaloneSizing,
                                     isPreview: false,
                                     isSmallIsland: contact.tipDiameterMm !== undefined || contact.tipPos.z < 15,
                                     ignoreGrid: true,
@@ -20691,6 +20712,7 @@ export function computeAutoSupportPlan(
                     const structurallyAddressed = new Set<string>();
 
                     const requests: StressBraceRequest[] = [];
+                    const rockingTrunkIds = new Set<string>();
                     let promotedThisPass = 0;
                     let promotedTrunksThisPass = 0;
                     const promotionSkips: Partial<Record<string, number>> = {};
@@ -20711,11 +20733,26 @@ export function computeAutoSupportPlan(
                             if (!actionAutoOwned) continue;
                             if (action.kind === 'brace-rocking') {
                                 if (requests.length >= MAX_STRESS_BRACES_PER_PASS) continue;
-                                requests.push({
-                                    aEntityId: action.aEntityId,
-                                    bEntityId: action.bEntityId,
-                                    atZMm: action.layerZMm,
-                                });
+                                const aTrunkId = owningTrunkId(draft, action.aEntityId) ?? action.aEntityId;
+                                const bTrunkId = owningTrunkId(draft, action.bEntityId) ?? action.bEntityId;
+                                rockingTrunkIds.add(aTrunkId);
+                                rockingTrunkIds.add(bTrunkId);
+                                const pairSpanMm = Math.hypot(
+                                    action.aPos.x - action.bPos.x,
+                                    action.aPos.y - action.bPos.y,
+                                );
+                                if (bTrunkId !== aTrunkId && pairSpanMm <= autoBracingSettings.maxBraceLengthMm) {
+                                    requests.push({
+                                        aEntityId: aTrunkId,
+                                        bEntityId: bTrunkId,
+                                        atZMm: action.layerZMm,
+                                    });
+                                } else {
+                                    requests.push({ aEntityId: aTrunkId, atZMm: action.layerZMm });
+                                    if (bTrunkId !== aTrunkId && requests.length < MAX_STRESS_BRACES_PER_PASS) {
+                                        requests.push({ aEntityId: bTrunkId, atZMm: action.layerZMm });
+                                    }
+                                }
                             } else if (action.kind === 'brace-member') {
                                 if (memberAtReinforcementCap(draft, action.entityKind, action.entityId)) {
                                     cappedStrutTargets.push({ entityId: action.entityId, entityKind: action.entityKind });
@@ -20979,7 +21016,8 @@ export function computeAutoSupportPlan(
                         }
                         for (const [trunkId, target] of targetTrunks) {
                             if (kickstandsThisPass >= MAX_STRESS_KICKSTANDS_PER_PASS) break;
-                            if (target.entityIds.some((id) => bracedIds.has(id))) continue;
+                            const allowRockingButtress = pass > 0 && rockingOver && rockingTrunkIds.has(trunkId);
+                            if (!allowRockingButtress && target.entityIds.some((id) => bracedIds.has(id))) continue;
                             const buttress = buttressTrunkWithKickstand(
                                 draft,
                                 modelId,
@@ -21114,6 +21152,7 @@ export function computeAutoSupportPlan(
                         peakUtilPct: number;
                         momentDirection?: { x: number; y: number };
                         momentBaselineDot?: number;
+                        momentLayerZMm?: number;
                         maxSpawns?: number;
                     }
                     const flankSpawnTargets: FlankSpawnTarget[] = [];
@@ -21199,7 +21238,8 @@ export function computeAutoSupportPlan(
                                 peakUtilPct: frameStress.maxTipUtilizationPct,
                                 momentDirection: momentTarget.direction,
                                 momentBaselineDot: momentTarget.baselineDot,
-                                maxSpawns: 1,
+                                momentLayerZMm: frameStress.worstPeelMomentResidualZMm,
+                                maxSpawns: 2,
                             });
                         }
                     }
@@ -21219,7 +21259,10 @@ export function computeAutoSupportPlan(
                             const minSpacingSq = minSpacing * minSpacing;
 
                             const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
-                            for (const radius of [1.2, 1.8, 2.3]) {
+                            const probeRadii = target.momentDirection ? [1.2, 1.8, 2.3, 3.0] : [1.2, 1.8, 2.3];
+                            const maxDzMm = target.momentDirection ? 3.5 : 2.5;
+                            const maxLayerZMm = target.momentLayerZMm !== undefined ? target.momentLayerZMm + 0.5 : Infinity;
+                            for (const radius of probeRadii) {
                                 for (let k = 0; k < 12; k++) {
                                     const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
                                     const probe: Vec3 = {
@@ -21231,7 +21274,7 @@ export function computeAutoSupportPlan(
                                     if (!res.hit) continue;
                                     const rawNz = res.rawNormal?.z ?? res.normal.z;
                                     if (rawNz > -0.15) continue;
-                                    if (Math.abs(res.point.z - target.pos.z) > 2.5 || res.point.z < 0.4) continue;
+                                    if (Math.abs(res.point.z - target.pos.z) > maxDzMm || res.point.z > maxLayerZMm || res.point.z < 0.4) continue;
                                     if (cavityTester && cavityTester.distanceToSurface(res.point, modelId) <= 0.15) continue;
                                     let minD2 = Infinity;
                                     for (const et of existingTips) {

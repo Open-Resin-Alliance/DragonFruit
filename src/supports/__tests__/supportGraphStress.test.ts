@@ -477,11 +477,72 @@ test('peel moment residual flags an off-hull centre of pressure and closes for a
     assert.equal(repairTarget.entityId, 't-2', 'the corner furthest toward the pressure centre is chosen');
     assert.equal(repairTarget.pos.x, 10);
     assert.equal(repairTarget.pos.y, 10);
+    assert.equal(repairTarget.pos.z, 9, 'moment repair target keeps the hull-extreme tip Z');
     assert.equal(selectMomentRepairTarget(unbalanced.tipPoints, 0, 0, 10), null, 'balanced load needs no target');
 
     const balanced = solveSupportFrameStress(graph, profileFor(5, 5));
     assert.equal(balanced.peelMomentsBalanced, true);
     assert.ok(balanced.maxPeelMomentResidualNmm < 1e-6);
+
+    // Shifting the entire model and CoP away from world origin must not hide an imbalance.
+    const shift = 200;
+    const shiftedGraph = {
+        ...graph,
+        nodes: graph.nodes.map((node) => ({
+            ...node,
+            pos: { x: node.pos.x + shift, y: node.pos.y + shift, z: node.pos.z },
+        })),
+    };
+    const shiftedUnbalanced = solveSupportFrameStress(shiftedGraph, profileFor(shift + 10.05, shift + 10.05));
+    const nearOriginUnbalanced = solveSupportFrameStress(graph, profileFor(10.05, 10.05));
+    assert.equal(nearOriginUnbalanced.peelMomentsBalanced, false);
+    assert.equal(
+        shiftedUnbalanced.peelMomentsBalanced,
+        nearOriginUnbalanced.peelMomentsBalanced,
+        'peel moment balance check must be invariant to world-origin translation',
+    );
+    assert.ok(
+        Math.abs(shiftedUnbalanced.maxPeelMomentResidualNmm - nearOriginUnbalanced.maxPeelMomentResidualNmm) < 1e-3,
+        'moment residual magnitude must be invariant to world-origin translation',
+    );
+});
+
+test('selectCriticalLayers ignores self-supporting spire layers far above the highest support', () => {
+    const graph = {
+        nodes: [
+            { id: 't0', pos: { x: 0, y: 0, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 't0', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+            { id: 't1', pos: { x: 10, y: 0, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 't1', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+            { id: 't2', pos: { x: 5, y: 10, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 't2', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+        ],
+        members: [],
+        rootCount: 0,
+        tipCount: 3,
+        braceCount: 0,
+    };
+    const makeField = (x: number, y: number, area: number) => ({
+        minX: x - 0.5,
+        minY: y - 0.5,
+        cellMm: 1,
+        nx: 1,
+        ny: 1,
+        pressure: Float32Array.of(1),
+        peakPressureMm2: 1,
+        meanPressureMm2: 1,
+        integratedForceMm4: area,
+        maskAreaMm2: area,
+    });
+    const profile: RepresentativeLayerProfile = {
+        layers: [
+            { zMm: 20, areaMm2: 100, areaJumpRatio: 1, clusterSpanCount: 1, stefanField: makeField(5, 3, 100) },
+            // Self-supporting spire far above maxTipZ (20 mm) with an off-hull CoP.
+            { zMm: 50, areaMm2: 5, areaJumpRatio: 1, clusterSpanCount: 1, stefanField: makeField(25, 25, 5) },
+        ],
+        peakAreaMm2: 100,
+        sampledPlaneCount: 2,
+    };
+    const report = solveSupportFrameStress(graph, profile);
+    assert.equal(report.peelMomentsBalanced, true);
+    assert.ok(report.layerProfile.filter((l) => l.critical).every((l) => l.zMm <= 21));
 });
 
 test('3D beam frame solver quantifies bracing stiffness reduction under lateral peel load', () => {
@@ -1214,4 +1275,18 @@ test('a bounded cap override lets an at-cap trunk take one more step', () => {
         'the contact segment also takes the bounded step');
     assert.equal(reinforced.snapshot.trunks.tEx.contactCone?.profile.bodyDiameterMm, 1.4,
         'the cone body stays at the normal cap so it cannot rise above the tip');
+});
+
+test('distributeRigidBodyPeelLoads closes first moment on a heavily skewed active set', () => {
+    const tips: Array<{ x: number; y: number; contactDiameterMm: number }> = [];
+    for (let i = 0; i < 20; i++) {
+        tips.push({ x: (i % 5) * 0.4, y: Math.floor(i / 5) * 0.5 - 0.75, contactDiameterMm: 0.28 });
+    }
+    tips.push({ x: 12, y: -1, contactDiameterMm: 0.28 });
+    tips.push({ x: 12, y: 1, contactDiameterMm: 0.28 });
+
+    const loads = distributeRigidBodyPeelLoads(tips, 10, 9.5, 0);
+    const residual = peelMomentResidual(tips, loads, 10, 9.5, 0);
+    assert.ok(Math.abs(residual.residualForceN) < 1e-6, `force residual ${residual.residualForceN}`);
+    assert.ok(residual.momentResidualNmm < 1e-3, `moment residual ${residual.momentResidualNmm} N·mm`);
 });

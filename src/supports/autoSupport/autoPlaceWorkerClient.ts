@@ -14,6 +14,7 @@ import type { DetectedIsland, SubVolumeBranch } from '@/volumeAnalysis/Islands/t
 import { getSettings } from '../Settings/state';
 import { getActiveMaterialProfile, getActivePrinterProfile } from '@/features/profiles/profileStore';
 import { getSnapshot, getSupportCollectionsSnapshot } from '../state';
+import { setModelSliceVerification } from './frameStressState';
 import { getRaftStateSnapshot } from '../Rafts/Crenelated/RaftState';
 import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStore';
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
@@ -45,7 +46,7 @@ import {
     type SpeedRunContext,
 } from './speedDiagnostics';
 import * as THREE from 'three';
-import { getModelMesh, getModelSourceMesh } from './meshStore';
+import { getModelMesh, getModelSourceMesh, modelCavityGeometryOf } from './meshStore';
 import { resolvedSizingBandsForRun } from './parameterSizing';
 import { getSupportBlockedTriangles } from './supportBlockers';
 import type { AutoSupportSettings } from './settings';
@@ -634,6 +635,11 @@ export function buildSupportAnalysisPayload(
     const raftState = getRaftStateSnapshot();
     const primaryMesh = getModelMesh(modelId);
     const encoded = encodeMeshForWorker(modelId, primaryMesh);
+    const encodedCavity = encodeCavityForWorker(
+        modelId,
+        primaryMesh,
+        primaryMesh ? modelCavityGeometryOf(primaryMesh) : null,
+    );
     const encodedIslands = encodeIslandsForWorker(modelId, islands);
     const material = getActiveMaterialProfile();
     return {
@@ -649,6 +655,8 @@ export function buildSupportAnalysisPayload(
         ...(encoded.meshKey ? { meshKey: encoded.meshKey } : {}),
         ...(encoded.meshGeometryKey ? { meshGeometryKey: encoded.meshGeometryKey } : {}),
         ...(encoded.meshPose ? { meshPose: encoded.meshPose } : {}),
+        ...(encodedCavity.cavityMesh ? { cavityMesh: encodedCavity.cavityMesh } : {}),
+        ...(encodedCavity.cavityMeshKey !== undefined ? { cavityMeshKey: encodedCavity.cavityMeshKey } : {}),
         analysis,
         nativeSolver: isTauriRuntime(),
     };
@@ -713,6 +721,7 @@ async function verifyPlanBeforeCommit(
         const rasterGrid = activeRasterGrid();
         const verification = verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
             layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
+            maxPasses: 4,
             ...(rasterGrid ? { rasterGrid } : {}),
             settingsOverride,
         });
@@ -786,7 +795,17 @@ async function runInProcessWithVerification(
             ),
         )
         : verifiedPlan;
-    return commitAutoPlacePlan(planWithSpeed, beforeOverride);
+    const result = commitAutoPlacePlan(planWithSpeed, beforeOverride);
+    const sv = planWithSpeed?.analytics.forestReport?.sliceVerification;
+    if (sv) {
+        const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;
+        setModelSliceVerification(modelId, {
+            collections: { ...collections },
+            verified: sv.verified,
+            unresolvedCount: sv.unresolvedCount,
+        });
+    }
+    return result;
 }
 
 /**
@@ -934,7 +953,17 @@ export async function runAutoPlaceInWorker(
         );
     }
 
-    return commitAutoPlacePlan(plan, beforeOverride);
+    const result = commitAutoPlacePlan(plan, beforeOverride);
+    const sv = plan?.analytics.forestReport?.sliceVerification;
+    if (sv) {
+        const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;
+        setModelSliceVerification(modelId, {
+            collections: { ...collections },
+            verified: sv.verified,
+            unresolvedCount: sv.unresolvedCount,
+        });
+    }
+    return result;
     } finally {
         if (activeRunToken === token) activeRunToken = null;
     }

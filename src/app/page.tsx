@@ -10478,7 +10478,7 @@ export default function Home() {
                 activeModelId={scene.activeModelId ?? undefined}
                 hasScanned={islandsPoc.hasScanned}
                 poseKey={islandsPoc.poseKey}
-                islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
+                islands={islandsPoc.structuralAnnotatedIslands ?? islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
                 poseDragMomentMm3={islandsPoc.dragTotalMm3}
                 toppleCoverageNeeded={islandsPoc.toppleCoverage}
               />
