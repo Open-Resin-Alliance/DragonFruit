@@ -10,6 +10,7 @@ import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, MAX_FREE_SPAN_MM, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { evaluateNativeRegionCoverage, evaluateNativeRegionCoverageBatch } from './nativeCoverage';
+import { clusterUncoveredCellsNative } from './nativePlacementSession';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -1458,6 +1459,17 @@ function clusterUncoveredCells(
     minClusterSpanMm: number,
 ): Array<{ x: number; y: number; z: number }> {
     if (cells.length === 0) return [];
+    if (cells.length >= 200) {
+        const native = clusterUncoveredCellsNative({
+            regionOverhangAngleDeg: region.overhangAngleDeg ?? 0,
+            regionBaseZ: region.baseZ,
+            cells,
+            minClusterMm2,
+            layerHeightMm,
+            minClusterSpanMm,
+        });
+        if (native) return native;
+    }
 
     const visited = new Set<number>();
     const clusters: Array<{ x: number; y: number; z: number }> = [];

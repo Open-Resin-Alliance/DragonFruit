@@ -735,6 +735,315 @@ fn native_placement_geometry_ops_work_on_box_fixture() {
     assert_eq!(orbited_leaf["status"], 0, "{orbited_leaf}");
     assert!(orbited_leaf["result"]["leaf"]["contactCone"].is_object());
 
+    let grid_leaf = call(json!({
+        "op": "try_build_grid_leaf",
+        "cacheKey": cache_key,
+        "modelId": "box",
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "knotId": "k1",
+        "knotPos": [1.0, 0.0, 8.0],
+        "shaftDiameterMm": 1.0,
+        "maxAngleDeg": 80.0,
+        "settingsTipContactDiameterMm": 0.28,
+        "settingsTipLengthMm": 2.0,
+        "settingsTipPenetrationMm": 0.05,
+    }));
+    assert_eq!(grid_leaf["status"], 0, "{grid_leaf}");
+    assert!(grid_leaf["result"].get("leaf").is_some());
+
+    let grid_candidates_request = json!({
+        "op": "generate_grid_candidates",
+        "cacheKey": cache_key,
+        "islands": [{
+            "id": "o1",
+            "source": "overhang",
+            "contact": [0.0, 0.0, 20.0],
+            "baseZ": 20.0,
+            "areaMm2": 16.0,
+            "overhangAngleDeg": 0.0,
+            "surfaceNormal": [0.0, 0.0, -1.0],
+            "contactVoxels": {
+                "count": 4,
+                "xy": [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+            },
+        }],
+        "settings": {
+            "areaPerSupportMm2": 4.0,
+            "gridAreaThresholdMm2": 4.0,
+            "overhangSelfSupportAngleDeg": 45.0,
+            "flatDensityBoost": 0.85,
+            "slopeRelaxFactor": 1.3,
+            "suctionAreaExponent": 0.0,
+            "tipInfluenceRadiusMm": 0.5,
+            "bandTipDiameterMm": 0.28,
+            "supportAllIslands": false,
+            "suppressTrivialOverhangLedges": true,
+            "sOverhang": 0.5,
+            "layerHeightMm": 0.05,
+            "resinModulusMpa": 850.0,
+            "slenderPart": false,
+            "partThicknessMm": 0.0,
+            "modelMinZ": 0.0,
+            "baseWindowMm": 3.0,
+        },
+    });
+    let grid_candidates = call(grid_candidates_request.clone());
+    assert_eq!(grid_candidates["status"], 0, "{grid_candidates}");
+    assert!(
+        grid_candidates["result"]["candidates"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{grid_candidates}"
+    );
+    assert_eq!(grid_candidates["result"]["candidates"][0]["gridPoint"], true);
+
+    let mut triangle_request = grid_candidates_request.clone();
+    triangle_request["islands"][0]["triangleIds"] =
+        json!([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    triangle_request["islands"][0]["perimeterLoops"] = json!([[
+        [-1.0, -1.0, 20.0],
+        [1.0, -1.0, 20.0],
+        [1.0, 1.0, 20.0],
+        [-1.0, 1.0, 20.0]
+    ]]);
+    let triangle_candidates = call(triangle_request);
+    assert_eq!(triangle_candidates["status"], 0, "{triangle_candidates}");
+    assert!(
+        triangle_candidates["result"]["candidates"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{triangle_candidates}"
+    );
+    assert_eq!(triangle_candidates["result"]["candidates"][0]["preResolved"], true);
+
+    let grid_attachment = call(json!({
+        "op": "select_grid_attachment",
+        "cacheKey": cache_key,
+        "hostEntity": {
+            "id": "t1",
+            "modelId": "box",
+            "segments": [{
+                "id": "s1",
+                "diameter": 1.0,
+                "bottomJoint": { "id": "j0", "pos": [0.0, 0.0, 0.0], "diameter": 1.0 },
+                "topJoint": { "id": "j1", "pos": [0.0, 0.0, 8.0], "diameter": 1.0 },
+            }],
+        },
+        "hostRootPos": [0.0, 0.0, 0.0],
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "modelId": "box",
+        "minAngleDeg": 60.0,
+        "attachStepMm": 2.0,
+        "occupiedPoint": false,
+        "settings": {
+            "shaftDiameterMm": 1.0,
+            "shaftMaxAngleDeg": 80.0,
+            "memberHostShaftRatio": 0.7,
+            "tipContactDiameterMm": 0.28,
+            "tipBodyDiameterMm": 1.0,
+            "tipLengthMm": 2.5,
+            "tipPenetrationMm": 0.05,
+            "tipConeAngleMode": "normal",
+            "tipAdaptiveConeAngleOffsetDeg": 30.0,
+            "rootsDiskHeightMm": 0.4,
+            "rootsConeHeightMm": 1.2,
+            "baseFlareEnabled": false,
+            "leafCapOrbit": true,
+            "leafRimSlackDeg": 0.0,
+        },
+    }));
+    assert_eq!(grid_attachment["status"], 0, "{grid_attachment}");
+    assert_eq!(grid_attachment["result"]["decision"]["memberKind"], "leaf", "{grid_attachment}");
+
+    let grid_attachment_batch = call(json!({
+        "op": "select_grid_attachment_batch",
+        "cacheKey": cache_key,
+        "hosts": [{
+            "hostTypeId": "trunk",
+            "hostId": "t1",
+            "hostEntity": {
+                "id": "t1",
+                "modelId": "box",
+                "segments": [{
+                    "id": "s1",
+                    "diameter": 1.0,
+                    "bottomJoint": { "id": "j0", "pos": [0.0, 0.0, 0.0], "diameter": 1.0 },
+                    "topJoint": { "id": "j1", "pos": [0.0, 0.0, 8.0], "diameter": 1.0 },
+                }],
+            },
+            "hostRootPos": [0.0, 0.0, 0.0],
+        }],
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "modelId": "box",
+        "minAngleDeg": 60.0,
+        "attachStepMm": 2.0,
+        "occupiedPoint": false,
+        "settings": {
+            "shaftDiameterMm": 1.0,
+            "shaftMaxAngleDeg": 80.0,
+            "memberHostShaftRatio": 0.7,
+            "tipContactDiameterMm": 0.28,
+            "tipBodyDiameterMm": 1.0,
+            "tipLengthMm": 2.5,
+            "tipPenetrationMm": 0.05,
+            "tipConeAngleMode": "normal",
+            "tipAdaptiveConeAngleOffsetDeg": 30.0,
+            "rootsDiskHeightMm": 0.4,
+            "rootsConeHeightMm": 1.2,
+            "baseFlareEnabled": false,
+            "leafCapOrbit": true,
+            "leafRimSlackDeg": 0.0,
+        },
+    }));
+    assert_eq!(grid_attachment_batch["status"], 0, "{grid_attachment_batch}");
+    assert_eq!(grid_attachment_batch["result"]["hostTypeId"], "trunk");
+    assert_eq!(grid_attachment_batch["result"]["hostId"], "t1");
+    assert_eq!(
+        grid_attachment_batch["result"]["decision"]["memberKind"],
+        "leaf",
+        "{grid_attachment_batch}"
+    );
+
+    let grid_attachment_nearby = call(json!({
+        "op": "select_grid_nearby_attachment_batch",
+        "cacheKey": cache_key,
+        "groups": [{
+            "nodeKey": "0,0",
+            "hosts": [{
+                "hostTypeId": "trunk",
+                "hostId": "t1",
+                "hostEntity": {
+                    "id": "t1",
+                    "modelId": "box",
+                    "segments": [{
+                        "id": "s1",
+                        "diameter": 1.0,
+                        "bottomJoint": { "id": "j0", "pos": [0.0, 0.0, 0.0], "diameter": 1.0 },
+                        "topJoint": { "id": "j1", "pos": [0.0, 0.0, 8.0], "diameter": 1.0 },
+                    }],
+                },
+                "hostRootPos": [0.0, 0.0, 0.0],
+            }],
+        }],
+        "tipPos": [0.0, 0.0, 10.0],
+        "tipNormal": [0.0, 0.0, -1.0],
+        "modelId": "box",
+        "minAngleDeg": 60.0,
+        "attachStepMm": 2.0,
+        "occupiedPoint": false,
+        "settings": {
+            "shaftDiameterMm": 1.0,
+            "shaftMaxAngleDeg": 80.0,
+            "memberHostShaftRatio": 0.7,
+            "tipContactDiameterMm": 0.28,
+            "tipBodyDiameterMm": 1.0,
+            "tipLengthMm": 2.5,
+            "tipPenetrationMm": 0.05,
+            "tipConeAngleMode": "normal",
+            "tipAdaptiveConeAngleOffsetDeg": 30.0,
+            "rootsDiskHeightMm": 0.4,
+            "rootsConeHeightMm": 1.2,
+            "baseFlareEnabled": false,
+            "leafCapOrbit": true,
+            "leafRimSlackDeg": 0.0,
+        },
+    }));
+    assert_eq!(grid_attachment_nearby["status"], 0, "{grid_attachment_nearby}");
+    assert_eq!(grid_attachment_nearby["result"]["nodeKey"], "0,0");
+    assert_eq!(grid_attachment_nearby["result"]["hostId"], "t1");
+    assert_eq!(
+        grid_attachment_nearby["result"]["decision"]["memberKind"],
+        "leaf",
+        "{grid_attachment_nearby}"
+    );
+
+    let clear_trunk_collision = call(json!({
+        "op": "check_grid_trunk_collision",
+        "cacheKey": cache_key,
+        "trunk": {
+            "id": "t1",
+            "segments": [{
+                "id": "s1",
+                "diameter": 1.0,
+                "bottomJoint": { "id": "j0", "pos": [0.0, 0.0, 0.0], "diameter": 1.0 },
+                "topJoint": { "id": "j1", "pos": [0.0, 0.0, 8.0], "diameter": 1.0 },
+            }],
+        },
+        "rootPos": [0.0, 0.0, 0.0],
+        "shaftDiameterMm": 1.0,
+        "diskHeightMm": 0.4,
+        "coneHeightMm": 1.2,
+    }));
+    assert_eq!(clear_trunk_collision["status"], 0, "{clear_trunk_collision}");
+    assert_eq!(clear_trunk_collision["result"]["blocked"], false);
+
+    let blocked_trunk_collision = call(json!({
+        "op": "check_grid_trunk_collision",
+        "cacheKey": cache_key,
+        "trunk": {
+            "id": "t2",
+            "segments": [{
+                "id": "s1",
+                "diameter": 1.0,
+                "bottomJoint": { "id": "j0", "pos": [0.0, 0.0, 0.0], "diameter": 1.0 },
+                "topJoint": { "id": "j1", "pos": [0.0, 0.0, 15.0], "diameter": 1.0 },
+            }],
+        },
+        "rootPos": [0.0, 0.0, 0.0],
+        "shaftDiameterMm": 1.0,
+        "diskHeightMm": 0.4,
+        "coneHeightMm": 1.2,
+    }));
+    assert_eq!(blocked_trunk_collision["status"], 0, "{blocked_trunk_collision}");
+    assert_eq!(blocked_trunk_collision["result"]["blocked"], true);
+
+    let perturbations = call(json!({
+        "op": "generate_contact_perturbations",
+        "cacheKey": cache_key,
+        "originPos": [0.0, 0.0, 10.0],
+        "tipDiameterMm": 0.28,
+        "maxCandidates": 4,
+        "tipEntries": [],
+        "synthesisOptions": {
+            "mode": "hybrid",
+            "contactRadiusMm": 0.14,
+        },
+    }));
+    assert_eq!(perturbations["status"], 0, "{perturbations}");
+    assert!(
+        perturbations["result"]["candidates"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{perturbations}"
+    );
+
+    let clusters = call(json!({
+        "op": "cluster_uncovered_cells",
+        "regionOverhangAngleDeg": 0.0,
+        "regionBaseZ": 10.0,
+        "cells": [
+            { "x": 0.0, "y": 0.0, "z": 10.0 },
+            { "x": 0.25, "y": 0.0, "z": 10.0 },
+            { "x": 0.5, "y": 0.0, "z": 10.0 },
+            { "x": 3.0, "y": 3.0, "z": 10.0 }
+        ],
+        "minClusterMm2": 0.1,
+        "layerHeightMm": 0.05,
+        "minClusterSpanMm": 0.0,
+    }));
+    assert_eq!(clusters["status"], 0, "{clusters}");
+    assert_eq!(
+        clusters["result"]["clusters"].as_array().map(|items| items.len()),
+        Some(2),
+        "{clusters}"
+    );
+    assert_eq!(clusters["result"]["clusters"][0]["x"], 0.25);
+    assert_eq!(clusters["result"]["clusters"][0]["y"], 0.0);
+    assert_eq!(clusters["result"]["clusters"][1]["x"], 3.0);
+
     let profile_branch = call(json!({
         "op": "build_branch",
         "cacheKey": cache_key,

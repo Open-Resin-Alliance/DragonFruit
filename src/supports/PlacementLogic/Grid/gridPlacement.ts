@@ -1,4 +1,4 @@
-import type { Knot, Roots, Trunk, Vec3 } from '../../types';
+import type { Knot, Leaf, Roots, Trunk, Vec3 } from '../../types';
 import type { TrunkBuildResult } from '../../SupportTypes/Trunk/trunkBuilder';
 import type { SnappedTrunkRouteResult } from '../../SupportTypes/Trunk/trunkRouteTypes';
 import { buildBranchData } from '../../SupportTypes/Branch/branchBuilder';
@@ -22,9 +22,15 @@ import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { calculateKnotPositionOnSegmentFromT } from '../../SupportPrimitives/Knot/knotUtils';
 import { isShaftBlocked } from '../CollisionAvoidance';
 import {
+    checkGridTrunkCollisionNative,
     checkTrunkBlockedNative,
     extractLeafCapAnchorNative,
+    selectGridAttachmentBatchNative,
+    selectGridAttachmentNative,
+    selectGridNearbyAttachmentBatchNative,
+    tryBuildGridLeafNative,
 } from '../../autoSupport/nativePlacementSession';
+import type { NativeGridAttachmentDecision } from '../../autoSupport/nativePlacementSession';
 import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
@@ -154,6 +160,70 @@ function hostsNearNode(
  * host is still a node with a pillar on it, and refusing there leaves the tip
  * unplaced with no second pillar to fall back to.
  */
+function buildGridAttachmentSettings(settings: DecideGridPlacementArgs['settings']) {
+    const appSettings = getSettings();
+    const devTools = (settings.devToolsEnabled ?? appSettings.devToolsEnabled) === true
+        ? (settings.devTools ?? appSettings.devTools)
+        : undefined;
+    const effectiveNormal = resolveEffectiveAutoNormalSynthesis(
+        settings.autoSupport ?? appSettings.autoSupport,
+        { enabled: Boolean(devTools), leafRimSlackDeg: devTools?.leafRimSlackDeg },
+    );
+    return {
+        shaftDiameterMm: settings.shaft.diameterMm,
+        shaftMaxAngleDeg: settings.shaft.maxAngleDeg ?? 80,
+        memberHostShaftRatio: settings.autoSupport.memberHostShaftRatio,
+        tipContactDiameterMm: settings.tip.contactDiameterMm,
+        tipBodyDiameterMm: settings.tip.bodyDiameterMm,
+        tipLengthMm: settings.tip.lengthMm,
+        tipPenetrationMm: settings.tip.penetrationMm,
+        tipConeAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        tipAdaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        rootsDiskHeightMm: settings.roots.diskHeightMm,
+        rootsConeHeightMm: settings.roots.coneHeightMm,
+        baseFlareEnabled: settings.baseFlare?.enabled ?? false,
+        baseFlareHeightMm: settings.baseFlare?.heightMm ?? 0,
+        leafCapOrbit: effectiveNormal.leafCapOrbit,
+        leafRimSlackDeg: effectiveNormal.leafRimSlackDeg,
+    };
+}
+
+function nativeDecisionToPlacement(
+    nodeKey: string,
+    hostTypeId: SupportTypeId,
+    hostId: string,
+    decision: NativeGridAttachmentDecision,
+): GridPlacementDecision {
+    const member = decision.member as unknown as Leaf | Trunk;
+    const knot = decision.knot as unknown as Knot;
+    const supportData: SupportData = decision.memberKind === 'leaf'
+        ? {
+            id: member.id,
+            segments: [],
+            knot,
+            contactCone: (member as unknown as Leaf).contactCone,
+        }
+        : {
+            id: member.id,
+            startPos: knot.pos,
+            knot,
+            segments: (member as unknown as Trunk).segments,
+            contactCone: (member as unknown as Trunk).contactCone,
+            ...(decision.blocked ? { error: 'COLLISION_WITH_MODEL' as const } : {}),
+        };
+    return {
+        kind: 'place',
+        nodeKey,
+        placed: placementOfResolved(
+            builtMemberTypeId(member),
+            member,
+            { parentKnotId: knot },
+            { typeId: hostTypeId, id: hostId },
+        ),
+        supportData,
+    };
+}
+
 function attachToHost(args: {
     hosts: GridHostEntry[];
     nodeKey: string;
@@ -167,6 +237,35 @@ function attachToHost(args: {
     occupiedPoint?: boolean;
     tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
+    if (args.mesh && args.hosts.length > 0) {
+        const batch = selectGridAttachmentBatchNative(args.mesh, {
+            hosts: args.hosts.map((host) => ({
+                hostTypeId: host.hostTypeId,
+                hostId: host.hostId,
+                hostEntity: host.entity as unknown as Record<string, unknown>,
+                hostRootPos: host.root.transform.pos,
+            })),
+            tipPos: args.tipPos,
+            tipNormal: args.tipNormal,
+            modelId: args.modelId,
+            minAngleDeg: args.minAngleDeg,
+            attachStepMm: args.attachStepMm,
+            occupiedPoint: args.occupiedPoint ?? false,
+            ...(args.tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm: args.tipContactDiameterMm }
+                : {}),
+            settings: buildGridAttachmentSettings(args.settings),
+        });
+        if (batch) {
+            if (!batch.decision || !batch.hostTypeId || !batch.hostId) return null;
+            return nativeDecisionToPlacement(
+                args.nodeKey,
+                batch.hostTypeId as SupportTypeId,
+                batch.hostId,
+                batch.decision,
+            );
+        }
+    }
     for (const host of args.hosts) {
         if (host.entity.segments.length === 0) continue;
         const decision = selectAttachmentDecision({
@@ -501,6 +600,44 @@ function tryBuildAutoLeafDecision(args: {
     const capAnchor = getCapAnchor
         ? getCapAnchor()
         : resolveGridLeafCapAnchor(mesh, tipPos, tipNormal, settings);
+    if (mesh) {
+        const nativeLeaf = tryBuildGridLeafNative(mesh, {
+            modelId,
+            tipPos,
+            tipNormal,
+            knotId: knot.id,
+            knotPos: knot.pos,
+            ...(knot.diameter !== undefined ? { knotDiameter: knot.diameter } : {}),
+            shaftDiameterMm: settings.shaft.diameterMm,
+            maxAngleDeg: settings.shaft.maxAngleDeg ?? 80,
+            settingsTipContactDiameterMm: settings.tip.contactDiameterMm,
+            settingsTipLengthMm: settings.tip.lengthMm,
+            settingsTipPenetrationMm: settings.tip.penetrationMm,
+            ...(tipContactDiameterMm !== undefined ? { tipContactDiameterMm } : {}),
+            ...(capAnchor ? { capAnchor } : {}),
+        });
+        if (nativeLeaf) {
+            if (!nativeLeaf.leaf) return null;
+            const leaf = nativeLeaf.leaf as unknown as Leaf;
+            const supportData = {
+                id: leaf.id,
+                segments: [],
+                knot,
+                contactCone: leaf.contactCone,
+            };
+            return {
+                kind: 'place',
+                nodeKey,
+                placed: placementOfResolved(
+                    builtMemberTypeId(leaf),
+                    leaf,
+                    { parentKnotId: knot },
+                    { typeId: hostTypeId, id: hostId },
+                ),
+                supportData,
+            };
+        }
+    }
 
     const hostDiameterMm = getHostDiameterMmFromKnot(knot, settings);
     const { leaf, supportData } = buildLeafData({
@@ -588,6 +725,24 @@ function selectAttachmentDecision(args: {
         occupiedPoint = false,
         tipContactDiameterMm,
     } = args;
+    if (mesh) {
+        const native = selectGridAttachmentNative(mesh, {
+            hostEntity: hostEntity as unknown as Record<string, unknown>,
+            hostRootPos: hostRoot.transform.pos,
+            tipPos,
+            tipNormal,
+            modelId,
+            minAngleDeg,
+            attachStepMm,
+            occupiedPoint,
+            ...(tipContactDiameterMm !== undefined ? { tipContactDiameterMm } : {}),
+            settings: buildGridAttachmentSettings(settings),
+        });
+        if (native) {
+            if (!native.decision) return null;
+            return nativeDecisionToPlacement(nodeKey, hostTypeId, hostId, native.decision);
+        }
+    }
     const hostTrunk = settingsRootedHost(hostTypeId, hostEntity);
     const shaftDiameterMm = settings.shaft.diameterMm;
     // A member may not leave its host shallower than the configured branch
@@ -816,6 +971,47 @@ function findNeighborAttachment(args: {
         { dx: 1, dy: 1 }, { dx: 1, dy: -1 }, { dx: -1, dy: 1 }, { dx: -1, dy: -1 }
     ];
 
+    if (args.mesh) {
+        const groups = neighborOffsets
+            .map((offset) => {
+                const nodeKey = `${gx + offset.dx},${gy + offset.dy}`;
+                const hosts = args.hostsByNode.get(nodeKey) ?? [];
+                return {
+                    nodeKey,
+                    hosts: hosts.map((host) => ({
+                        hostTypeId: host.hostTypeId,
+                        hostId: host.hostId,
+                        hostEntity: host.entity as unknown as Record<string, unknown>,
+                        hostRootPos: host.root.transform.pos,
+                    })),
+                };
+            })
+            .filter((group) => group.hosts.length > 0);
+        if (groups.length > 0) {
+            const batch = selectGridNearbyAttachmentBatchNative(args.mesh, {
+                groups,
+                tipPos: args.tipPos,
+                tipNormal: args.tipNormal,
+                modelId: args.modelId,
+                minAngleDeg: args.minAngleDeg,
+                attachStepMm: args.attachStepMm,
+                ...(args.tipContactDiameterMm !== undefined
+                    ? { tipContactDiameterMm: args.tipContactDiameterMm }
+                    : {}),
+                settings: buildGridAttachmentSettings(args.settings),
+            });
+            if (batch) {
+                if (!batch.decision || !batch.nodeKey || !batch.hostTypeId || !batch.hostId) return null;
+                return nativeDecisionToPlacement(
+                    batch.nodeKey,
+                    batch.hostTypeId as SupportTypeId,
+                    batch.hostId,
+                    batch.decision,
+                );
+            }
+        }
+    }
+
     for (const offset of neighborOffsets) {
         const neighborKey = `${gx + offset.dx},${gy + offset.dy}`;
         const neighborDecision = attachToHost({
@@ -845,6 +1041,16 @@ function trunkCollidesWithMesh(
 ): boolean {
     const trunk = candidate.trunk;
     const root = candidate.root;
+    const nativeCollision = checkGridTrunkCollisionNative(mesh, {
+        trunk: trunk as unknown as Record<string, unknown>,
+        rootPos: root.transform.pos,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        baseFlareEnabled: settings.baseFlare?.enabled ?? false,
+        baseFlareHeightMm: settings.baseFlare?.heightMm ?? 0,
+    });
+    if (nativeCollision !== null) return nativeCollision;
     // Gate at the trunk's own (tier-sized) shaft, not the global setting —
     // auto-sized tiers build fatter shafts than settings.shaft.
     let maxSegDiameter = settings.shaft.diameterMm;

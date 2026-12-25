@@ -6,8 +6,8 @@ import { hasSolidSurfaceBridge } from './coverage';
 import type { PlacedTipSpatialIndex } from './placedTipSpatialIndex';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { isSurfaceContactValid } from '../PlacementLogic/contactConeInvariant';
-import {
-    synthesizePlacementNormal,
+import { generateContactPerturbationsNative } from './nativePlacementSession';
+import { synthesizePlacementNormal,
     type PlacementNormalSynthesisOptions,
     type PlacementNormalSynthesisResult,
 } from '../PlacementLogic/PlacementNormalSynthesis';
@@ -159,6 +159,60 @@ export function generateDiskCoveringPerturbations(
     } = options;
     const maxCandidates = options.maxCandidates ?? (extendedSearch ? 10 : 6);
     if (maxCandidates <= 0) return [];
+
+    if (mesh) {
+        const native = generateContactPerturbationsNative(mesh, {
+            originPos,
+            tipDiameterMm,
+            maxCandidates,
+            extendedSearch,
+            relaxedConflictPacking,
+            ...(excludeEntityIds ? { excludeEntityIds: [...excludeEntityIds] } : {}),
+            ...(tipIndex
+                ? {
+                    tipEntries: tipIndex.snapshotEntries().map((entry) => ({
+                        id: entry.id,
+                        ...(entry.entityId !== undefined ? { entityId: entry.entityId } : {}),
+                        pos: entry.pos,
+                        normal: entry.normal,
+                        radiusMm: entry.radiusMm,
+                    })),
+                }
+                : {}),
+            ...(synthesisOptions
+                ? {
+                    synthesisOptions: {
+                        mode: synthesisOptions.mode,
+                        contactRadiusMm: synthesisOptions.contactRadiusMm,
+                        ...(synthesisOptions.sampleRadiusScale !== undefined
+                            ? { sampleRadiusScale: synthesisOptions.sampleRadiusScale }
+                            : {}),
+                        ...(synthesisOptions.flatThresholdDeg !== undefined
+                            ? { flatThresholdDeg: synthesisOptions.flatThresholdDeg }
+                            : {}),
+                        ...(synthesisOptions.creaseThresholdDeg !== undefined
+                            ? { creaseThresholdDeg: synthesisOptions.creaseThresholdDeg }
+                            : {}),
+                        ...(synthesisOptions.deadbandScale !== undefined
+                            ? { deadbandScale: synthesisOptions.deadbandScale }
+                            : {}),
+                    },
+                }
+                : {}),
+        });
+        if (native) {
+            return native.map((item) => ({
+                pos: item.pos,
+                rawNormal: item.rawNormal,
+                synthNormal: item.synthNormal,
+                ...(item.synthesisRegime
+                    ? { synthesisRegime: item.synthesisRegime as PlacementNormalRegime }
+                    : {}),
+                offsetMm: item.offsetMm,
+                score: item.score,
+            }));
+        }
+    }
 
     const effTipDia = Math.max(0.20, tipDiameterMm);
     const maxOffsetMm = extendedSearch

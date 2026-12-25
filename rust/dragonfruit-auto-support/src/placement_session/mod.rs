@@ -10,6 +10,11 @@ pub mod candidate_ops;
 pub mod draft;
 pub mod fan;
 pub mod geometry;
+pub mod grid_candidates;
+mod grid_perimeter;
+pub mod grid_attach;
+mod contact_perturbation;
+mod gap_fill;
 pub mod phase_ops;
 pub mod protocol;
 pub mod resize_ops;
@@ -371,6 +376,14 @@ struct CheckContactBlockedRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct GenerateGridCandidatesRequest {
+    cache_key: String,
+    islands: Vec<candidate_ops::CandidateIslandDto>,
+    settings: grid_candidates::GridCandidatesSettingsDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct BuildLeafParentKnotDto {
     id: String,
     pos: protocol::Vec3,
@@ -414,6 +427,27 @@ struct BuildBranchConePlacementDto {
     socket_pos: protocol::Vec3,
     rerouted: bool,
     blocked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TryBuildGridLeafRequest {
+    cache_key: String,
+    model_id: String,
+    tip_pos: protocol::Vec3,
+    tip_normal: protocol::Vec3,
+    knot_id: String,
+    knot_pos: protocol::Vec3,
+    knot_diameter: Option<f64>,
+    shaft_diameter_mm: f64,
+    max_angle_deg: f64,
+    settings_tip_contact_diameter_mm: f64,
+    settings_tip_length_mm: f64,
+    settings_tip_penetration_mm: f64,
+    #[serde(default)]
+    tip_contact_diameter_mm: Option<f64>,
+    #[serde(default)]
+    cap_anchor: Option<protocol::LeafCapAnchorDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -587,6 +621,90 @@ fn handle_request(bytes: &[u8]) -> Value {
             Ok(request) => handle_build_branch(request),
             Err(error) => error_response(STATUS_BAD_REQUEST, &error),
         },
+        "generate_grid_candidates" => match parse_request::<GenerateGridCandidatesRequest>(&value) {
+            Ok(request) => handle_generate_grid_candidates(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "try_build_grid_leaf" => match parse_request::<TryBuildGridLeafRequest>(&value) {
+            Ok(request) => handle_try_build_grid_leaf(request),
+            Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+        },
+        "select_grid_attachment" => {
+            match parse_request::<grid_attach::SelectGridAttachmentRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for select_grid_attachment",
+                        );
+                    };
+                    grid_attach::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "select_grid_attachment_batch" => {
+            match parse_request::<grid_attach::SelectGridAttachmentBatchRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for select_grid_attachment_batch",
+                        );
+                    };
+                    grid_attach::handle_batch(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "select_grid_nearby_attachment_batch" => {
+            match parse_request::<grid_attach::SelectGridNearbyAttachmentRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for select_grid_nearby_attachment_batch",
+                        );
+                    };
+                    grid_attach::handle_nearby_batch(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "check_grid_trunk_collision" => {
+            match parse_request::<grid_attach::CheckGridTrunkCollisionRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for check_grid_trunk_collision",
+                        );
+                    };
+                    grid_attach::handle_check_trunk_collision(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "generate_contact_perturbations" => {
+            match parse_request::<contact_perturbation::GeneratePerturbationsRequest>(&value) {
+                Ok(request) => {
+                    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+                        return error_response(
+                            STATUS_GEOMETRY,
+                            "native geometry is not prepared for generate_contact_perturbations",
+                        );
+                    };
+                    contact_perturbation::handle(&geometry, request)
+                }
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
+        "cluster_uncovered_cells" => {
+            match parse_request::<gap_fill::ClusterUncoveredCellsRequest>(&value) {
+                Ok(request) => gap_fill::handle_cluster_uncovered_cells(request),
+                Err(error) => error_response(STATUS_BAD_REQUEST, &error),
+            }
+        }
         other => error_response(STATUS_BAD_REQUEST, &format!("unknown op '{other}'")),
     }
 }
@@ -1226,6 +1344,120 @@ fn handle_check_contact_blocked(request: CheckContactBlockedRequest) -> Value {
         request.known_face_index,
     );
     json!({ "status": STATUS_OK, "result": { "blocked": blocked } })
+}
+
+fn handle_try_build_grid_leaf(request: TryBuildGridLeafRequest) -> Value {
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for try_build_grid_leaf",
+        );
+    };
+    let dx = request.tip_pos.x - request.knot_pos.x;
+    let dy = request.tip_pos.y - request.knot_pos.y;
+    let dz = request.tip_pos.z - request.knot_pos.z;
+    let span_sq = dx * dx + dy * dy + dz * dz;
+    let span = span_sq.sqrt();
+    if request.knot_pos.z > request.tip_pos.z + 0.0001 || span > 2.5 {
+        return json!({ "status": STATUS_OK, "result": { "leaf": null } });
+    }
+    let angle_from_up = if span_sq < 0.000001 {
+        0.0
+    } else {
+        (dz / span).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    if angle_from_up > request.max_angle_deg {
+        return json!({ "status": STATUS_OK, "result": { "leaf": null } });
+    }
+    let mut settings = settings::SessionSettings::default();
+    settings.tip_contact_diameter_mm = request.settings_tip_contact_diameter_mm;
+    settings.tip_length_mm = request.settings_tip_length_mm;
+    settings.tip_penetration_mm = request.settings_tip_penetration_mm;
+    let parent_knot = protocol::KnotEntity {
+        id: request.knot_id,
+        parent_shaft_id: String::new(),
+        t: None,
+        pos: request.knot_pos,
+        diameter: request.knot_diameter,
+    };
+    let host_diameter = 0.001_f64.max(
+        request
+            .knot_diameter
+            .unwrap_or(request.shaft_diameter_mm + 0.1)
+            - 0.1,
+    );
+    let surface_normal = request.cap_anchor.as_ref().map_or(request.tip_normal, |cap| {
+        geometry::orbit_leaf_cap_anchor_toward_knot(
+            request.tip_pos,
+            request.knot_pos,
+            cap,
+            45.0_f64.to_radians(),
+        )
+    });
+    let leaf = fan::build_leaf_data(
+        &geometry,
+        &settings,
+        request.tip_pos,
+        surface_normal,
+        &request.model_id,
+        &parent_knot,
+        host_diameter,
+        request.tip_contact_diameter_mm,
+        None,
+        None,
+        request.cap_anchor.as_ref(),
+    );
+    if geometry::is_contact_cone_frustum_clear_on_mesh(&geometry, &leaf.contact_cone, None)
+        == Some(false)
+    {
+        return json!({ "status": STATUS_OK, "result": { "leaf": null } });
+    }
+    json!({ "status": STATUS_OK, "result": { "leaf": leaf } })
+}
+
+fn handle_generate_grid_candidates(mut request: GenerateGridCandidatesRequest) -> Value {
+    let decode_island = |island: &mut candidate_ops::CandidateIslandDto| -> bool {
+        island
+            .contact_voxels
+            .as_mut()
+            .is_none_or(|vox| vox.decode_base64_payload())
+    };
+    for island in &mut request.islands {
+        if !decode_island(island) {
+            return error_response(
+                STATUS_BAD_REQUEST,
+                "invalid base64 footprint in generate_grid_candidates",
+            );
+        }
+    }
+    for island in &mut request.settings.micro_attractors {
+        if !decode_island(island) {
+            return error_response(
+                STATUS_BAD_REQUEST,
+                "invalid base64 micro-attractor footprint in generate_grid_candidates",
+            );
+        }
+    }
+    for island in &mut request.settings.pinned_islands {
+        if !decode_island(island) {
+            return error_response(
+                STATUS_BAD_REQUEST,
+                "invalid base64 pinned-island footprint in generate_grid_candidates",
+            );
+        }
+    }
+    let Some(geometry) = get_query_geometry(&request.cache_key) else {
+        return error_response(
+            STATUS_GEOMETRY,
+            "native geometry is not prepared for generate_grid_candidates",
+        );
+    };
+    let result = grid_candidates::generate_grid_candidates(
+        Some(&geometry),
+        &request.islands,
+        &request.settings,
+    );
+    json!({ "status": STATUS_OK, "result": result })
 }
 
 fn handle_build_trunk(request: BuildTrunkRequest) -> Value {

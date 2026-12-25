@@ -201,7 +201,7 @@ fn span_lean_from_vertical_deg(start: Vec3, end: Vec3) -> f64 {
     lateral.atan2(vertical) * (180.0 / PI)
 }
 
-fn get_length_aware_max_angle_from_vertical_deg(
+pub(crate) fn get_length_aware_max_angle_from_vertical_deg(
     segment_length_mm: f64,
     base_max_deg: f64,
     floor_max_deg: f64,

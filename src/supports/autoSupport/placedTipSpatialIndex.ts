@@ -89,6 +89,20 @@ export class PlacedTipSpatialIndex {
         this.entryCount++;
     }
 
+    snapshotEntries(): PlacedTipEntry[] {
+        const out: PlacedTipEntry[] = [];
+        for (const bucket of this.grid.values()) {
+            for (const entry of bucket) {
+                out.push({
+                    ...entry,
+                    pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+                    normal: { x: entry.normal.x, y: entry.normal.y, z: entry.normal.z },
+                });
+            }
+        }
+        return out;
+    }
+
     removeByEntityId(entityId: string): boolean {
         const records = this.byEntityId.get(entityId);
         if (!records || records.length === 0) return false;

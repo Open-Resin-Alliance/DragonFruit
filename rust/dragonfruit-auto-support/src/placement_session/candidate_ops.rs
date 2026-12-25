@@ -108,7 +108,7 @@ fn normalize(v: Vec3) -> (Vec3, bool) {
     (Vec3::new(v.x * inv, v.y * inv, v.z * inv), true)
 }
 
-fn has_solid_surface_bridge(
+pub(crate) fn has_solid_surface_bridge(
     geom: Option<&PreparedGeometry>,
     a: Vec3,
     b: Vec3,
@@ -582,15 +582,15 @@ impl CandidateFootprintDto {
 }
 
 impl CandidateFootprintDto {
-    fn x(&self, index: usize) -> f64 {
+    pub(crate) fn x(&self, index: usize) -> f64 {
         self.xy.get(index * 2).copied().unwrap_or(0.0) as f64
     }
 
-    fn y(&self, index: usize) -> f64 {
+    pub(crate) fn y(&self, index: usize) -> f64 {
         self.xy.get(index * 2 + 1).copied().unwrap_or(0.0) as f64
     }
 
-    fn z(&self, index: usize, fallback: f64) -> f64 {
+    pub(crate) fn z(&self, index: usize, fallback: f64) -> f64 {
         self.z
             .as_ref()
             .and_then(|z| z.get(index))
@@ -626,6 +626,10 @@ pub struct CandidateIslandDto {
     pub surface_normal: Option<Vec3>,
     #[serde(default)]
     pub layer_span: Option<[f64; 2]>,
+    #[serde(default)]
+    pub triangle_ids: Option<Vec<u32>>,
+    #[serde(default)]
+    pub perimeter_loops: Option<Vec<Vec<[f64; 3]>>>,
     #[serde(default)]
     pub contact_voxels: Option<CandidateFootprintDto>,
     #[serde(default)]
@@ -680,7 +684,8 @@ pub struct CandidateGenerationSettingsDto {
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedCandidateDto {
     pub id: String,
-    pub island_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub island_id: Option<String>,
     pub tip_pos: Vec3,
     pub tip_normal: Vec3,
     pub model_id: String,
@@ -708,6 +713,16 @@ pub struct GeneratedCandidateDto {
     pub is_detached: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapped_micro_island_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_normal: Option<Vec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_point: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_resolved: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthesis_regime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near_base: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -733,7 +748,7 @@ impl CandidateIslandDto {
     }
 }
 
-fn max_self_supporting_ledge_mm(angle_deg: f64, settings: &CandidateGenerationSettingsDto) -> f64 {
+pub(crate) fn max_self_supporting_ledge_mm(angle_deg: f64, settings: &CandidateGenerationSettingsDto) -> f64 {
     if !settings.suppress_trivial_overhang_ledges || settings.support_all_islands {
         return 0.0;
     }
@@ -770,7 +785,7 @@ fn deep_check(geom: &PreparedGeometry, x: f64, y: f64, z: f64) -> (bool, f64) {
     (value <= -0.25, value)
 }
 
-fn measure_candidate_standoff_mm(
+pub(crate) fn measure_candidate_standoff_mm(
     pt: Vec3,
     normal: Vec3,
     geom: &PreparedGeometry,
@@ -942,7 +957,7 @@ fn candidate_from_island(
     let is_detached = island.is_detached || island.start_island;
     GeneratedCandidateDto {
         id: island.id.clone(),
-        island_id: island.id.clone(),
+        island_id: Some(island.id.clone()),
         tip_pos: island.contact,
         tip_normal: Vec3::new(0.0, 0.0, -1.0),
         model_id: String::new(),
@@ -964,6 +979,11 @@ fn candidate_from_island(
         unmerged_span_mm: unmerged_span,
         is_detached: if is_detached { Some(true) } else { None },
         snapped_micro_island_id: None,
+        surface_normal: None,
+        grid_point: None,
+        pre_resolved: None,
+        synthesis_regime: None,
+        near_base: None,
     }
 }
 
@@ -1682,6 +1702,8 @@ mod tests {
             steep_flat: false,
             surface_normal: Some(Vec3::new(0.0, 0.0, -1.0)),
             layer_span: None,
+            triangle_ids: None,
+            perimeter_loops: None,
             contact_voxels: footprint.map(|(xs, ys, count)| {
                 let mut xy = Vec::with_capacity(count * 2);
                 for i in 0..count {

@@ -14,8 +14,12 @@ import { resolveEffectiveAutoNormalSynthesis, resolveIslandPlacementPolicy, type
 import { applyContactTipCaps } from './contactTipCap';
 import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
 import { hasSolidSurfaceBridge } from './coverage';
-import { isSupportBlockedContact } from './supportBlockers';
+import { getSupportBlockedTriangles, isSupportBlockedContact } from './supportBlockers';
 import { activeSizingBand } from './parameterSizing';
+import {
+    generateGridCandidatesNative,
+    NativeGenerateGridCandidatesRequest,
+} from './nativePlacementSession';
 import { getSettings } from '../Settings/state';
 import {
     synthesizePlacementNormal,
@@ -1180,6 +1184,55 @@ export function generateGridCandidates(
         : null;
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
+
+    if (mesh && !(worldGrid?.enabled && (worldGrid.spacingMm ?? 0) > 0)) {
+        const nativeRequest: NativeGenerateGridCandidatesRequest = {
+            islands: overhangIslands,
+            pinnedIslands: pinnedIslands ?? [],
+            microAttractors: microAttractors ?? [],
+            areaPerSupportMm2: settings.areaPerSupportMm2,
+            gridAreaThresholdMm2: settings.gridAreaThresholdMm2,
+            overhangSelfSupportAngleDeg: settings.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
+            flatDensityBoost: settings.flatDensityBoost ?? GRID_SPACING_MIN_FACTOR,
+            slopeRelaxFactor: settings.slopeRelaxFactor ?? GRID_SPACING_MAX_FACTOR,
+            suctionAreaExponent: settings.suctionAreaExponent ?? 0,
+            tipInfluenceRadiusMm: settings.tipInfluenceRadiusMm,
+            bandTipDiameterMm: bandTipDia,
+            supportAllIslands: placementPolicy.supportAllIslands,
+            suppressTrivialOverhangLedges: placementPolicy.suppressTrivialOverhangLedges,
+            sOverhang: placementPolicy.sOverhang,
+            layerHeightMm: placementPolicy.layerHeightMm,
+            resinModulusMpa: placementPolicy.resinModulusMpa,
+            slenderPart,
+            partThicknessMm,
+            modelMinZ: resolvedMinZ,
+            baseWindowMm: resolvedWindowMm,
+            claimedMicroIds: claimedMicroIds ?? new Set<string>(),
+            blockedTriangleIndices: modelId ? [...getSupportBlockedTriangles(modelId)] : [],
+            synthesisMode: synthesisOpts?.mode ?? 'raw',
+            synthesisContactRadiusMm: synthesisOpts?.contactRadiusMm ?? bandTipDia * 0.5,
+            extraLoopInsetMm,
+            ...(synthesisOpts?.sampleRadiusScale !== undefined
+                ? { synthesisSampleRadiusScale: synthesisOpts.sampleRadiusScale }
+                : {}),
+            ...(synthesisOpts?.flatThresholdDeg !== undefined
+                ? { synthesisFlatThresholdDeg: synthesisOpts.flatThresholdDeg }
+                : {}),
+            ...(synthesisOpts?.creaseThresholdDeg !== undefined
+                ? { synthesisCreaseThresholdDeg: synthesisOpts.creaseThresholdDeg }
+                : {}),
+            ...(synthesisOpts?.deadbandScale !== undefined
+                ? { synthesisDeadbandScale: synthesisOpts.deadbandScale }
+                : {}),
+        };
+        const nativeGrid = generateGridCandidatesNative(mesh, nativeRequest);
+        if (nativeGrid) {
+            if (claimedMicroIds) {
+                for (const id of nativeGrid.claimedMicroIds) claimedMicroIds.add(id);
+            }
+            return nativeGrid.candidates as unknown as CandidatePoint[];
+        }
+    }
 
     const sortedMicroAttractors = microAttractors && microAttractors.length > 0
         ? [...microAttractors].sort(

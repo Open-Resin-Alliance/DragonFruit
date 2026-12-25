@@ -171,6 +171,23 @@ fn face_vertices(geom: &PreparedGeometry, face: u32) -> (Vec3, Vec3, Vec3) {
     (from_mvec(a), from_mvec(b), from_mvec(c))
 }
 
+pub(crate) fn face_triangle(geom: &PreparedGeometry, face: u32) -> (Vec3, Vec3, Vec3) {
+    face_vertices(geom, face)
+}
+
+pub(crate) fn face_count(geom: &PreparedGeometry) -> usize {
+    geom.mesh.triangles.len()
+}
+
+pub(crate) fn closest_point_on_triangle_f64(
+    p: Vec3,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+) -> Vec3 {
+    closest_point_on_triangle(p, a, b, c)
+}
+
 /// `closest_point_on_triangle` in f64 (standard region test, identical to the
 /// mesh-core version widened to number).
 fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
@@ -366,6 +383,56 @@ fn ray_all_hits(geom: &PreparedGeometry, origin: Vec3, dir: Vec3) -> Vec<RayHit>
     }
     out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
     out
+}
+
+/// First upward ray hit whose face belongs to `allowed`, as `(z, face)`.
+pub fn triangle_surface_hit(
+    geom: &PreparedGeometry,
+    x: f64,
+    y: f64,
+    start_z: f64,
+    allowed: &HashSet<u32>,
+) -> Option<(f64, u32)> {
+    if allowed.is_empty() {
+        return None;
+    }
+    let hits = ray_all_hits(geom, Vec3::new(x, y, start_z), Vec3::new(0.0, 0.0, 1.0));
+    for hit in hits {
+        if allowed.contains(&hit.face) {
+            return Some((hit.point.z, hit.face));
+        }
+    }
+    None
+}
+
+/// Outward world normal of one prepared face.
+pub fn face_outward_normal(geom: &PreparedGeometry, face: u32) -> Option<Vec3> {
+    face_normal(geom, face).map(|(normal, _)| normal)
+}
+
+/// `synthesizePlacementNormal` with explicit options (dev overrides included).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_surface_normal(
+    geom: &PreparedGeometry,
+    world_point: Vec3,
+    raw_world_normal: Vec3,
+    mode: &str,
+    contact_radius_mm: f64,
+    sample_radius_scale: Option<f64>,
+    flat_threshold_deg: Option<f64>,
+    crease_threshold_deg: Option<f64>,
+    deadband_scale: Option<f64>,
+) -> (Vec3, String) {
+    let options = SynthesisOptions {
+        mode: mode.to_string(),
+        contact_radius_mm,
+        sample_radius_scale,
+        flat_threshold_deg,
+        crease_threshold_deg,
+        deadband_scale,
+    };
+    let result = synthesize_placement_normal(geom, world_point, raw_world_normal, &options);
+    (result.normal, result.regime.to_string())
 }
 
 /// Early-exit check: returns true if any triangle intersects the ray with `min_t <= t < max_t`.

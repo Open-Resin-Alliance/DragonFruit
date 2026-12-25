@@ -1668,6 +1668,181 @@ export function checkTrunkBlockedNative(
     return typeof result.blocked === 'boolean' ? result.blocked : null;
 }
 
+export interface NativeCheckGridTrunkCollisionRequest {
+    trunk: Record<string, unknown>;
+    rootPos: { x: number; y: number; z: number };
+    shaftDiameterMm: number;
+    diskHeightMm: number;
+    coneHeightMm: number;
+    baseFlareEnabled?: boolean;
+    baseFlareHeightMm?: number;
+}
+
+export function checkGridTrunkCollisionNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeCheckGridTrunkCollisionRequest,
+): boolean | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'check_grid_trunk_collision',
+        cacheKey,
+        trunk: request.trunk,
+        rootPos: vec3Tuple(request.rootPos),
+        shaftDiameterMm: request.shaftDiameterMm,
+        diskHeightMm: request.diskHeightMm,
+        coneHeightMm: request.coneHeightMm,
+        baseFlareEnabled: request.baseFlareEnabled ?? false,
+        baseFlareHeightMm: request.baseFlareHeightMm ?? 0,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { blocked?: unknown };
+    return typeof result.blocked === 'boolean' ? result.blocked : null;
+}
+
+export interface NativePerturbationTipEntry {
+    id: string;
+    entityId?: string;
+    pos: { x: number; y: number; z: number };
+    normal: { x: number; y: number; z: number };
+    radiusMm: number;
+}
+
+export interface NativePerturbationSynthesisOptions {
+    mode: string;
+    contactRadiusMm: number;
+    sampleRadiusScale?: number;
+    flatThresholdDeg?: number;
+    creaseThresholdDeg?: number;
+    deadbandScale?: number;
+}
+
+export interface NativeGeneratePerturbationsRequest {
+    originPos: { x: number; y: number; z: number };
+    tipDiameterMm: number;
+    maxCandidates?: number;
+    extendedSearch?: boolean;
+    relaxedConflictPacking?: boolean;
+    excludeEntityIds?: readonly string[];
+    tipEntries?: readonly NativePerturbationTipEntry[];
+    synthesisOptions?: NativePerturbationSynthesisOptions;
+}
+
+export interface NativePerturbedContact {
+    pos: { x: number; y: number; z: number };
+    rawNormal: { x: number; y: number; z: number };
+    synthNormal: { x: number; y: number; z: number };
+    synthesisRegime?: string;
+    offsetMm: number;
+    score: number;
+}
+
+export function generateContactPerturbationsNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeGeneratePerturbationsRequest,
+): NativePerturbedContact[] | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'generate_contact_perturbations',
+        cacheKey,
+        originPos: vec3Tuple(request.originPos),
+        tipDiameterMm: request.tipDiameterMm,
+        ...(request.maxCandidates !== undefined
+            ? { maxCandidates: request.maxCandidates }
+            : {}),
+        extendedSearch: request.extendedSearch ?? false,
+        relaxedConflictPacking: request.relaxedConflictPacking ?? false,
+        ...(request.excludeEntityIds
+            ? { excludeEntityIds: [...request.excludeEntityIds] }
+            : {}),
+        ...(request.tipEntries
+            ? {
+                tipEntries: request.tipEntries.map((entry) => ({
+                    id: entry.id,
+                    ...(entry.entityId !== undefined ? { entityId: entry.entityId } : {}),
+                    pos: vec3Tuple(entry.pos),
+                    normal: vec3Tuple(entry.normal),
+                    radiusMm: entry.radiusMm,
+                })),
+            }
+            : {}),
+        ...(request.synthesisOptions
+            ? {
+                synthesisOptions: {
+                    mode: request.synthesisOptions.mode,
+                    contactRadiusMm: request.synthesisOptions.contactRadiusMm,
+                    ...(request.synthesisOptions.sampleRadiusScale !== undefined
+                        ? { sampleRadiusScale: request.synthesisOptions.sampleRadiusScale }
+                        : {}),
+                    ...(request.synthesisOptions.flatThresholdDeg !== undefined
+                        ? { flatThresholdDeg: request.synthesisOptions.flatThresholdDeg }
+                        : {}),
+                    ...(request.synthesisOptions.creaseThresholdDeg !== undefined
+                        ? { creaseThresholdDeg: request.synthesisOptions.creaseThresholdDeg }
+                        : {}),
+                    ...(request.synthesisOptions.deadbandScale !== undefined
+                        ? { deadbandScale: request.synthesisOptions.deadbandScale }
+                        : {}),
+                },
+            }
+            : {}),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { candidates?: unknown };
+    if (!Array.isArray(result.candidates)) return null;
+    return result.candidates as NativePerturbedContact[];
+}
+
+export interface NativeClusterUncoveredCellsRequest {
+    regionOverhangAngleDeg: number;
+    regionBaseZ: number;
+    cells: ReadonlyArray<{ x: number; y: number; z?: number }>;
+    minClusterMm2: number;
+    layerHeightMm: number;
+    minClusterSpanMm: number;
+}
+
+export interface NativeUncoveredCluster {
+    x: number;
+    y: number;
+    z: number;
+}
+
+export function clusterUncoveredCellsNative(
+    request: NativeClusterUncoveredCellsRequest,
+): NativeUncoveredCluster[] | null {
+    if (!canUseNativeRpc()) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'cluster_uncovered_cells',
+        regionOverhangAngleDeg: request.regionOverhangAngleDeg,
+        regionBaseZ: request.regionBaseZ,
+        cells: request.cells.map((cell) => ({
+            x: cell.x,
+            y: cell.y,
+            ...(cell.z !== undefined ? { z: cell.z } : {}),
+        })),
+        minClusterMm2: request.minClusterMm2,
+        layerHeightMm: request.layerHeightMm,
+        minClusterSpanMm: request.minClusterSpanMm,
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { clusters?: unknown };
+    if (!Array.isArray(result.clusters)) return null;
+    return result.clusters as NativeUncoveredCluster[];
+}
+
 export interface NativeBuildLeafCapAnchorDto {
     nMean: { x: number; y: number; z: number };
     baseNormal: { x: number; y: number; z: number };
@@ -1886,6 +2061,290 @@ export function extractLeafCapAnchorNative(
     const result = response.result as { anchor?: NativeBuildLeafCapAnchorDto | null };
     if (result.anchor === undefined) return null;
     return { anchor: result.anchor ?? null };
+}
+
+export interface NativeSelectGridAttachmentRequest {
+    hostEntity: Record<string, unknown>;
+    hostRootPos: { x: number; y: number; z: number };
+    tipPos: { x: number; y: number; z: number };
+    tipNormal: { x: number; y: number; z: number };
+    modelId: string;
+    minAngleDeg: number;
+    attachStepMm: number;
+    occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
+    settings: {
+        shaftDiameterMm: number;
+        shaftMaxAngleDeg: number;
+        memberHostShaftRatio: number;
+        tipContactDiameterMm: number;
+        tipBodyDiameterMm: number;
+        tipLengthMm: number;
+        tipPenetrationMm: number;
+        tipConeAngleMode: string;
+        tipAdaptiveConeAngleOffsetDeg: number;
+        rootsDiskHeightMm: number;
+        rootsConeHeightMm: number;
+        baseFlareEnabled?: boolean;
+        baseFlareHeightMm?: number;
+        leafCapOrbit?: boolean;
+        leafRimSlackDeg?: number;
+    };
+}
+
+export interface NativeGridAttachmentDecision {
+    memberKind: 'leaf' | 'branch';
+    member: Record<string, unknown>;
+    knot: { id: string; pos: { x: number; y: number; z: number }; parentShaftId?: string; t?: number; diameter?: number };
+    blocked?: boolean;
+}
+
+function gridAttachmentSettingsPayload(
+    settings: NativeSelectGridAttachmentRequest['settings'],
+): Record<string, unknown> {
+    return {
+        shaftDiameterMm: settings.shaftDiameterMm,
+        shaftMaxAngleDeg: settings.shaftMaxAngleDeg,
+        memberHostShaftRatio: settings.memberHostShaftRatio,
+        tipContactDiameterMm: settings.tipContactDiameterMm,
+        tipBodyDiameterMm: settings.tipBodyDiameterMm,
+        tipLengthMm: settings.tipLengthMm,
+        tipPenetrationMm: settings.tipPenetrationMm,
+        tipConeAngleMode: settings.tipConeAngleMode,
+        tipAdaptiveConeAngleOffsetDeg: settings.tipAdaptiveConeAngleOffsetDeg,
+        rootsDiskHeightMm: settings.rootsDiskHeightMm,
+        rootsConeHeightMm: settings.rootsConeHeightMm,
+        baseFlareEnabled: settings.baseFlareEnabled ?? false,
+        baseFlareHeightMm: settings.baseFlareHeightMm ?? 0,
+        leafCapOrbit: settings.leafCapOrbit ?? true,
+        leafRimSlackDeg: settings.leafRimSlackDeg ?? 0,
+    };
+}
+
+export interface NativeGridAttachmentHost {
+    hostTypeId: string;
+    hostId: string;
+    hostEntity: Record<string, unknown>;
+    hostRootPos: { x: number; y: number; z: number };
+}
+
+export type NativeSelectGridAttachmentBatchRequest = Omit<
+    NativeSelectGridAttachmentRequest,
+    'hostEntity' | 'hostRootPos'
+> & {
+    hosts: NativeGridAttachmentHost[];
+};
+
+export function selectGridAttachmentNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeSelectGridAttachmentRequest,
+): { decision: NativeGridAttachmentDecision | null } | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'select_grid_attachment',
+        cacheKey,
+        hostEntity: request.hostEntity,
+        hostRootPos: vec3Tuple(request.hostRootPos),
+        tipPos: vec3Tuple(request.tipPos),
+        tipNormal: vec3Tuple(request.tipNormal),
+        modelId: request.modelId,
+        minAngleDeg: request.minAngleDeg,
+        attachStepMm: request.attachStepMm,
+        occupiedPoint: request.occupiedPoint ?? false,
+        ...(request.tipContactDiameterMm !== undefined
+            ? { tipContactDiameterMm: request.tipContactDiameterMm }
+            : {}),
+        settings: gridAttachmentSettingsPayload(request.settings),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { decision?: NativeGridAttachmentDecision | null };
+    if (result.decision === undefined) return null;
+    return { decision: result.decision };
+}
+
+export function selectGridAttachmentBatchNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeSelectGridAttachmentBatchRequest,
+): {
+    decision: NativeGridAttachmentDecision | null;
+    hostTypeId: string | null;
+    hostId: string | null;
+} | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh) || request.hosts.length === 0) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'select_grid_attachment_batch',
+        cacheKey,
+        hosts: request.hosts.map((host) => ({
+            hostTypeId: host.hostTypeId,
+            hostId: host.hostId,
+            hostEntity: host.hostEntity,
+            hostRootPos: vec3Tuple(host.hostRootPos),
+        })),
+        tipPos: vec3Tuple(request.tipPos),
+        tipNormal: vec3Tuple(request.tipNormal),
+        modelId: request.modelId,
+        minAngleDeg: request.minAngleDeg,
+        attachStepMm: request.attachStepMm,
+        occupiedPoint: request.occupiedPoint ?? false,
+        ...(request.tipContactDiameterMm !== undefined
+            ? { tipContactDiameterMm: request.tipContactDiameterMm }
+            : {}),
+        settings: gridAttachmentSettingsPayload(request.settings),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as {
+        decision?: NativeGridAttachmentDecision | null;
+        hostTypeId?: string | null;
+        hostId?: string | null;
+    };
+    if (result.decision === undefined) return null;
+    return {
+        decision: result.decision,
+        hostTypeId: result.hostTypeId ?? null,
+        hostId: result.hostId ?? null,
+    };
+}
+
+export interface NativeGridAttachmentHostGroup {
+    nodeKey: string;
+    hosts: NativeGridAttachmentHost[];
+}
+
+export type NativeSelectGridNearbyAttachmentBatchRequest = Omit<
+    NativeSelectGridAttachmentBatchRequest,
+    'hosts'
+> & {
+    groups: NativeGridAttachmentHostGroup[];
+};
+
+export function selectGridNearbyAttachmentBatchNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeSelectGridNearbyAttachmentBatchRequest,
+): {
+    decision: NativeGridAttachmentDecision | null;
+    nodeKey: string | null;
+    hostTypeId: string | null;
+    hostId: string | null;
+} | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh) || request.groups.length === 0) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'select_grid_nearby_attachment_batch',
+        cacheKey,
+        groups: request.groups.map((group) => ({
+            nodeKey: group.nodeKey,
+            hosts: group.hosts.map((host) => ({
+                hostTypeId: host.hostTypeId,
+                hostId: host.hostId,
+                hostEntity: host.hostEntity,
+                hostRootPos: vec3Tuple(host.hostRootPos),
+            })),
+        })),
+        tipPos: vec3Tuple(request.tipPos),
+        tipNormal: vec3Tuple(request.tipNormal),
+        modelId: request.modelId,
+        minAngleDeg: request.minAngleDeg,
+        attachStepMm: request.attachStepMm,
+        occupiedPoint: request.occupiedPoint ?? false,
+        ...(request.tipContactDiameterMm !== undefined
+            ? { tipContactDiameterMm: request.tipContactDiameterMm }
+            : {}),
+        settings: gridAttachmentSettingsPayload(request.settings),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as {
+        decision?: NativeGridAttachmentDecision | null;
+        nodeKey?: string | null;
+        hostTypeId?: string | null;
+        hostId?: string | null;
+    };
+    if (result.decision === undefined) return null;
+    return {
+        decision: result.decision,
+        nodeKey: result.nodeKey ?? null,
+        hostTypeId: result.hostTypeId ?? null,
+        hostId: result.hostId ?? null,
+    };
+}
+
+export interface NativeTryBuildGridLeafRequest {
+    modelId: string;
+    tipPos: { x: number; y: number; z: number };
+    tipNormal: { x: number; y: number; z: number };
+    knotId: string;
+    knotPos: { x: number; y: number; z: number };
+    knotDiameter?: number;
+    shaftDiameterMm: number;
+    maxAngleDeg: number;
+    settingsTipContactDiameterMm: number;
+    settingsTipLengthMm: number;
+    settingsTipPenetrationMm: number;
+    tipContactDiameterMm?: number;
+    capAnchor?: NativeBuildLeafCapAnchorDto;
+}
+
+export function tryBuildGridLeafNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeTryBuildGridLeafRequest,
+): { leaf: Record<string, unknown> | null } | null {
+    if (!mesh || !isNativePlacementSessionAvailable(mesh)) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const cap = request.capAnchor;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'try_build_grid_leaf',
+        cacheKey,
+        modelId: request.modelId,
+        tipPos: vec3Tuple(request.tipPos),
+        tipNormal: vec3Tuple(request.tipNormal),
+        knotId: request.knotId,
+        knotPos: vec3Tuple(request.knotPos),
+        ...(request.knotDiameter !== undefined ? { knotDiameter: request.knotDiameter } : {}),
+        shaftDiameterMm: request.shaftDiameterMm,
+        maxAngleDeg: request.maxAngleDeg,
+        settingsTipContactDiameterMm: request.settingsTipContactDiameterMm,
+        settingsTipLengthMm: request.settingsTipLengthMm,
+        settingsTipPenetrationMm: request.settingsTipPenetrationMm,
+        ...(request.tipContactDiameterMm !== undefined
+            ? { tipContactDiameterMm: request.tipContactDiameterMm }
+            : {}),
+        ...(cap ? {
+            capAnchor: {
+                nMean: vec3Tuple(cap.nMean),
+                baseNormal: vec3Tuple(cap.baseNormal),
+                thetaSpreadRad: cap.thetaSpreadRad,
+                rimSlackRad: cap.rimSlackRad,
+                thetaCapRad: cap.thetaCapRad,
+                coneAngleLimitRad: cap.coneAngleLimitRad,
+                isConcave: cap.isConcave,
+                downwardTriCount: cap.downwardTriCount,
+                tipPos: vec3Tuple(cap.tipPos),
+            },
+        } : {}),
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as { leaf?: unknown };
+    if (result.leaf === undefined) return null;
+    return {
+        leaf: result.leaf && typeof result.leaf === 'object' ? result.leaf as Record<string, unknown> : null,
+    };
 }
 
 export function buildNativeLeaf(
@@ -2297,7 +2756,7 @@ export interface NativeGenerateCandidatesRequest {
 
 export interface NativeGeneratedCandidate {
     id: string;
-    islandId: string;
+    islandId?: string;
     tipPos: { x: number; y: number; z: number };
     tipNormal: { x: number; y: number; z: number };
     modelId: string;
@@ -2315,11 +2774,118 @@ export interface NativeGeneratedCandidate {
     unmergedSpanMm?: number;
     isDetached?: boolean;
     snappedMicroIslandId?: string;
+    surfaceNormal?: { x: number; y: number; z: number };
+    gridPoint?: boolean;
+    preResolved?: boolean;
+    synthesisRegime?: string;
+    nearBase?: boolean;
 }
 
 export interface NativeGenerateCandidatesResult {
     candidates: NativeGeneratedCandidate[];
     claimedMicroIds: string[];
+}
+
+export interface NativeGenerateGridCandidatesRequest {
+    islands: readonly DetectedIsland[];
+    pinnedIslands: readonly DetectedIsland[];
+    microAttractors: readonly DetectedIsland[];
+    areaPerSupportMm2: number;
+    gridAreaThresholdMm2: number;
+    overhangSelfSupportAngleDeg: number;
+    flatDensityBoost: number;
+    slopeRelaxFactor: number;
+    suctionAreaExponent: number;
+    tipInfluenceRadiusMm: number;
+    bandTipDiameterMm: number;
+    supportAllIslands: boolean;
+    suppressTrivialOverhangLedges: boolean;
+    sOverhang: number;
+    layerHeightMm: number;
+    resinModulusMpa: number;
+    slenderPart: boolean;
+    partThicknessMm: number;
+    modelMinZ: number;
+    baseWindowMm: number;
+    claimedMicroIds: ReadonlySet<string>;
+    blockedTriangleIndices: readonly number[];
+    synthesisMode: string;
+    synthesisContactRadiusMm: number;
+    extraLoopInsetMm: number;
+    synthesisSampleRadiusScale?: number;
+    synthesisFlatThresholdDeg?: number;
+    synthesisCreaseThresholdDeg?: number;
+    synthesisDeadbandScale?: number;
+}
+
+export function generateGridCandidatesNative(
+    mesh: THREE.Mesh | undefined,
+    request: NativeGenerateGridCandidatesRequest,
+): NativeGenerateCandidatesResult | null {
+    if (!mesh || !canUseNativeRpc() || request.islands.length === 0) return null;
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+    const allIslands = [
+        ...request.islands,
+        ...request.pinnedIslands,
+        ...request.microAttractors,
+    ];
+    let voxelCount = 0;
+    for (const island of allIslands) voxelCount += island.contactVoxels?.count ?? 0;
+    if (voxelCount > NATIVE_CANDIDATE_VOXEL_LIMIT) return null;
+    const response = sendRequest<RawSessionResponse>({
+        op: 'generate_grid_candidates',
+        cacheKey,
+        islands: request.islands.map(serializeIslandForCandidateGeneration),
+        settings: {
+            areaPerSupportMm2: request.areaPerSupportMm2,
+            gridAreaThresholdMm2: request.gridAreaThresholdMm2,
+            overhangSelfSupportAngleDeg: request.overhangSelfSupportAngleDeg,
+            flatDensityBoost: request.flatDensityBoost,
+            slopeRelaxFactor: request.slopeRelaxFactor,
+            suctionAreaExponent: request.suctionAreaExponent,
+            tipInfluenceRadiusMm: request.tipInfluenceRadiusMm,
+            bandTipDiameterMm: request.bandTipDiameterMm,
+            supportAllIslands: request.supportAllIslands,
+            suppressTrivialOverhangLedges: request.suppressTrivialOverhangLedges,
+            sOverhang: request.sOverhang,
+            layerHeightMm: request.layerHeightMm,
+            resinModulusMpa: request.resinModulusMpa,
+            slenderPart: request.slenderPart,
+            partThicknessMm: request.partThicknessMm,
+            modelMinZ: request.modelMinZ,
+            baseWindowMm: request.baseWindowMm,
+            pinnedIslands: request.pinnedIslands.map(serializeIslandForCandidateGeneration),
+            microAttractors: request.microAttractors.map(serializeIslandForCandidateGeneration),
+            claimedMicroIds: [...request.claimedMicroIds],
+            blockedTriangleIndices: [...request.blockedTriangleIndices],
+            synthesisMode: request.synthesisMode,
+            synthesisContactRadiusMm: request.synthesisContactRadiusMm,
+            extraLoopInsetMm: request.extraLoopInsetMm,
+            ...(request.synthesisSampleRadiusScale !== undefined
+                ? { synthesisSampleRadiusScale: request.synthesisSampleRadiusScale }
+                : {}),
+            ...(request.synthesisFlatThresholdDeg !== undefined
+                ? { synthesisFlatThresholdDeg: request.synthesisFlatThresholdDeg }
+                : {}),
+            ...(request.synthesisCreaseThresholdDeg !== undefined
+                ? { synthesisCreaseThresholdDeg: request.synthesisCreaseThresholdDeg }
+                : {}),
+            ...(request.synthesisDeadbandScale !== undefined
+                ? { synthesisDeadbandScale: request.synthesisDeadbandScale }
+                : {}),
+        },
+    });
+    if (!response || response.status !== 0 || !response.result) {
+        if (response && response.status !== 0) warnOnce(errorDetail(response));
+        return null;
+    }
+    const result = response.result as Partial<NativeGenerateCandidatesResult>;
+    if (!Array.isArray(result.candidates) || !Array.isArray(result.claimedMicroIds)) return null;
+    return {
+        candidates: result.candidates,
+        claimedMicroIds: result.claimedMicroIds,
+    };
 }
 
 function float32BufferToBase64(values: Float32Array, length: number): string | null {
@@ -2353,6 +2919,10 @@ function serializeIslandForCandidateGeneration(island: DetectedIsland): Record<s
             ? { surfaceNormal: vec3Tuple([island.surfaceNormal.x, island.surfaceNormal.y, island.surfaceNormal.z]) }
             : {}),
         ...(island.layerSpan ? { layerSpan: [island.layerSpan[0], island.layerSpan[1]] } : {}),
+        ...(island.triangleIds?.length ? { triangleIds: island.triangleIds } : {}),
+        ...(island.perimeterLoops?.some((loop) => loop.length >= 2)
+            ? { perimeterLoops: island.perimeterLoops }
+            : {}),
         ...(island.contactVoxels && n > 0 ? (() => {
             const xyBase64 = float32BufferToBase64(vox!.xy, n * 2);
             const zBase64 = vox!.z ? float32BufferToBase64(vox!.z, n) : null;
