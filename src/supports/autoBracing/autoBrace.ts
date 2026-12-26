@@ -1,11 +1,8 @@
 import * as THREE from 'three';
 
-import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { getSettings } from '../Settings/state';
-import {
-    SUPPORT_AUTO_BRACE_REPLACE,
-    type SupportReplaceStatePayload,
-} from '../history/actionTypes';
+import { SUPPORT_AUTO_BRACE_REPLACE } from '../history/actionTypes';
+import { pushSupportDelta } from '../history/supportDelta';
 import { cloneSupportState, getSnapshot, removeSupportEntities, setSnapshot } from '../state';
 import {
     calculateKnotPositionOnSegmentFromT,
@@ -1221,13 +1218,7 @@ export function runAutoBracing(): AutoBraceResult {
     if (!built.changed) return built;
 
     setSnapshot(built.snapshot);
-    pushSupportHistory({
-        type: SUPPORT_AUTO_BRACE_REPLACE,
-        payload: {
-            before,
-            after: built.snapshot,
-        },
-    });
+    pushSupportDelta(SUPPORT_AUTO_BRACE_REPLACE, before, built.snapshot);
     return built;
 }
 
@@ -1257,16 +1248,9 @@ export function clearBracesForModel(modelId: string | null | undefined): number 
     ];
     if (seeds.length === 0) return 0;
 
-    const before = cloneSupportState(snapshot);
     removeSupportEntities(seeds);
 
-    pushSupportHistory({
-        type: SUPPORT_AUTO_BRACE_REPLACE,
-        payload: {
-            before,
-            after: cloneSupportState(getSnapshot()),
-        },
-    });
+    pushSupportDelta(SUPPORT_AUTO_BRACE_REPLACE, snapshot, getSnapshot());
     return seeds.length;
 }
 

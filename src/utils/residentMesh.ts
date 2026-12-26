@@ -103,6 +103,35 @@ export function forgetResidentMesh(geometry: THREE.BufferGeometry): void {
   releaseId(record.meshId);
 }
 
+/** Points an existing record at the geometry's current arrays, keeping its holder. */
+export function refreshResidentRecord(geometry: THREE.BufferGeometry): void {
+  const record = records.get(geometry);
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const index = geometry.getIndex();
+  if (!record || !position || !index) return;
+  record.positions = position.array;
+  record.positionVersion = position.version;
+  record.index = index.array;
+  record.indexVersion = index.version;
+}
+
+/** Leases `meshIds` for the history step `key`, so the store keeps them; returns the ids it no longer has. */
+export async function pinResidentMeshes(core: TauriCoreModule, key: string, meshIds: string[]): Promise<string[]> {
+  const clientId = await openNativeMeshClient(core);
+  const { missing } = await core.invoke<{ missing: string[] }>(
+    'mesh_store_lease',
+    { leaseId: `history:${key}`, meshIds, clientId },
+  );
+  return missing;
+}
+
+/** Releases the lease `pinResidentMeshes` took for `key`. */
+export function unpinResidentMeshes(key: string): void {
+  void loadTauriCore()
+    .then((core) => core?.invoke('mesh_store_release_lease', { leaseId: `history:${key}` }))
+    .catch((error: unknown) => console.warn('[residentMesh] could not release history lease', key, error));
+}
+
 /** `geometry.clone()`, recorded against the same resident copy when `geometry` has one. */
 export function cloneResidentGeometry(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
   const copy = geometry.clone();
