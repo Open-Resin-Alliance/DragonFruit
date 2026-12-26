@@ -34,7 +34,10 @@ Install flatpak + flatpak-builder + runtimes:
 ```bash
 # Fedora
 sudo dnf install -y flatpak flatpak-builder appstream desktop-file-utils
-# Ubuntu
+# Ubuntu — the manifest uses --device=input, which needs Flatpak >= 1.15.6;
+# Ubuntu 22.04's 1.12 rejects it.
+sudo add-apt-repository -y ppa:flatpak/stable
+sudo apt-get update
 sudo apt-get install -y flatpak flatpak-builder appstreamcli desktop-file-utils
 
 flatpak remote-add --if-not-exists --user flathub \
