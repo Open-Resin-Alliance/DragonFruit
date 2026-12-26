@@ -33,11 +33,11 @@ runs:
           }
         }
 
-        $cl = Get-Command cl.exe -CommandType Application
-        $link = Get-Command link.exe -CommandType Application
+        $cl = Get-Command cl.exe -CommandType Application -TotalCount 1
+        $link = Get-Command link.exe -CommandType Application -TotalCount 1
         $bin = Join-Path $install 'VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64'
         if ($cl.Source -ne (Join-Path $bin 'cl.exe') -or $link.Source -ne (Join-Path $bin 'link.exe')) {
-          throw 'The selected x64 MSVC tools are not first on PATH.'
+          throw "Expected x64 MSVC tools in '$bin'; PATH selected '$($cl.Source)' and '$($link.Source)'."
         }
         Write-Host "MSVC $($env:VCToolsVersion): cl $($cl.Version), link $($link.Version)."
         "CC_x86_64_pc_windows_msvc=$($cl.Source)" >> $env:GITHUB_ENV

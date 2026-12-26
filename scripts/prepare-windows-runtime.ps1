@@ -40,8 +40,8 @@ if ($MinimumVersion -and ($MinimumVersion.Major -ne 14 -or $MinimumVersion.Revis
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     if ($env:VCToolsInstallDir) {
         # Check the active tools, not a newer side-by-side redist installation.
-        $compiler = (Get-Command cl.exe -CommandType Application).Version
-        $linker = (Get-Command link.exe -CommandType Application).Version
+        $compiler = (Get-Command cl.exe -CommandType Application -TotalCount 1).Version
+        $linker = (Get-Command link.exe -CommandType Application -TotalCount 1).Version
         if ($compiler.Major -ne 19 -or $linker.Major -ne 14) {
             throw "Unrecognized MSVC tools: compiler $compiler, linker $linker."
         }
