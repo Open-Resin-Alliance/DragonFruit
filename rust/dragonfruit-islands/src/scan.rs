@@ -62,13 +62,8 @@ pub fn scan_layer(
     support_buffer_mm: f64,
     connectivity: Connectivity,
 ) -> ScanLayerResult {
-    let (labels, components) = scan_layer_components(
-        current,
-        prev,
-        px_mm,
-        support_buffer_mm,
-        connectivity,
-    );
+    let (labels, components) =
+        scan_layer_components(current, prev, px_mm, support_buffer_mm, connectivity);
     ScanLayerResult {
         labels,
         components,

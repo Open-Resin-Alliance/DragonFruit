@@ -1019,7 +1019,7 @@ function SupportStressPanelImpl({
     }),
     [islands, activeModelId, supportSnap],
   );
-  const prevPoseKeyRef = React.useRef<{ modelId: string | undefined; poseKey: string | undefined }>({
+  const prevPoseKeyRef = React.useRef<{ modelId: string | null | undefined; poseKey: string | null | undefined }>({
     modelId: activeModelId,
     poseKey,
   });

@@ -45,6 +45,11 @@ const ALLOWED_SIDE_EFFECTS: Array<{ file: string; contains: string; reason: stri
         contains: "registerCollectionRestore('",
         reason: 'fills a registry slot',
     },
+    {
+        file: 'src/utils/tauriRuntime.ts',
+        contains: 'installTauriIpcFetchRetry();',
+        reason: 'returns early unless window exists, so it no-ops in a worker',
+    },
 ];
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import|export)[^;'"]*?from\s*['"]([^'"]+)['"]/g;

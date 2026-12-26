@@ -1562,10 +1562,14 @@ function selectCriticalLayers(
         }];
     }
 
+    // Above the highest support tip only a wide cross-section (a real flare)
+    // still loads the supports; a narrow spire there is self-supporting.
+    const spireAreaFloor = profile.peakAreaMm2 * 0.1;
     const eligibleIndices: number[] = [];
     for (let i = 0; i < profile.layers.length; i++) {
         const l = profile.layers[i];
-        if (l.zMm >= minTipZ - 0.5 && l.zMm <= maxTipZ + 1.0 && l.areaMm2 > 0.05) eligibleIndices.push(i);
+        const spireAboveTips = l.zMm > maxTipZ + 1.0 && l.areaMm2 < spireAreaFloor;
+        if (l.zMm >= minTipZ - 0.5 && l.areaMm2 > 0.05 && !spireAboveTips) eligibleIndices.push(i);
     }
     if (eligibleIndices.length === 0) {
         const lastIdx = profile.layers.length - 1;

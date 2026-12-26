@@ -98,8 +98,7 @@ impl RleMask {
             let mut i = 0;
             let mut j = 0;
             while i < left.len() || j < right.len() {
-                let run = if j >= right.len()
-                    || (i < left.len() && left[i].start <= right[j].start)
+                let run = if j >= right.len() || (i < left.len() && left[i].start <= right[j].start)
                 {
                     let run = &left[i];
                     i += 1;

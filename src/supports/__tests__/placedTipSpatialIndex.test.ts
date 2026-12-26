@@ -441,8 +441,6 @@ test('S1b & S3 & S4 integration: computeAutoSupportPlan suppresses pre-existing 
     try {
         const settings = createDefaultSettings();
         settings.grid.enabled = true;
-        settings.autoSupport.structureStyle = 'lattice';
-        settings.autoSupport.latticeSpacingMm = settings.grid.spacingMm;
         setSettings(settings);
         resetStore();
         resetKickstandsInState();
@@ -464,7 +462,7 @@ test('S1b & S3 & S4 integration: computeAutoSupportPlan suppresses pre-existing 
         const islands: DetectedIsland[] = [
             // Exact duplicate of T-pre (suppressed)
             { id: 'v-dup', source: 'minima', contact: new THREE.Vector3(0.05, 0, 10), baseZ: 10, areaMm2: 0.05 },
-            // Non-duplicate overhang 3.5mm away (> 3mm support filter, < 8mm fan radius; fans onto T-pre cleanly in grid mode)
+            // Non-duplicate overhang 3.5mm away (> 3mm support filter, < 8mm fan radius) fans onto T-pre
             { id: 'v-near', source: 'overhang', contact: new THREE.Vector3(3.5, 0, 10), baseZ: 10, areaMm2: 0.05 },
         ];
 

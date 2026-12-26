@@ -968,7 +968,7 @@ impl IslandTracker {
                     if p_row.is_empty() {
                         continue;
                     }
-                    let dy = (py - y).abs() as usize;
+                    let dy = (py - y).unsigned_abs() as usize;
                     let dx = dx_by_abs_dy[dy];
                     let search_start = start.saturating_sub(dx);
                     let search_end = end.saturating_add(dx);
@@ -1021,7 +1021,8 @@ impl IslandTracker {
         }
 
         let neighborhood = self.overlap_neighborhood_px;
-        let updates: Vec<(usize, Vec<Vec<(IslandId, u64)>>)> = self
+        type OverlapUpdates = Vec<(usize, Vec<Vec<(IslandId, u64)>>)>;
+        let updates: OverlapUpdates = self
             .pending_merges
             .iter()
             .enumerate()

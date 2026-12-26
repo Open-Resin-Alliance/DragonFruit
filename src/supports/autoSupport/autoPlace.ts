@@ -19431,7 +19431,7 @@ export function computeAutoSupportPlan(
                                 }
                                 perfMeasure('cross-repair:rehost', 'cross-repair:rehost');
                             }
-                            if (culledTotal > 0 && resolvedMesh) {
+                            if ((orphanInfos.length > 0 || culledTotal > 0) && resolvedMesh) {
                                 perfMark('cross-repair:postcull');
                                 const tryPlacePostCullCandidate = (rc: CandidatePoint, displaySuffix: string, preResolvedTip = true): boolean => {
                                     const isProtectedRc = isPolicyProtectedCandidate(rc, placementPolicy);

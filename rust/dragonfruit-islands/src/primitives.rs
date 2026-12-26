@@ -333,7 +333,7 @@ impl TrigTable {
 }
 
 fn parse_support_primitives(bytes: &[u8]) -> Result<Vec<ParsedPrimitive>, String> {
-    if bytes.len() % SUPPORT_PRIMITIVE_RECORD_BYTES != 0 {
+    if !bytes.len().is_multiple_of(SUPPORT_PRIMITIVE_RECORD_BYTES) {
         return Err(format!(
             "{MAGIC}: {} bytes is not a whole number of {SUPPORT_PRIMITIVE_RECORD_BYTES}-byte primitive records",
             bytes.len()
@@ -421,6 +421,7 @@ fn parse_support_primitives(bytes: &[u8]) -> Result<Vec<ParsedPrimitive>, String
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn slice_tri_to_segment(
     a: [f32; 3],
     b: [f32; 3],
@@ -973,7 +974,12 @@ pub fn rasterize_support_primitives_for_layer_rois(
     let layer_union_xy: Vec<[f64; 4]> = layer_rois
         .iter()
         .map(|(_, rois)| {
-            let mut u = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            let mut u = [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ];
             for r in rois {
                 u[0] = u[0].min(r[0]);
                 u[1] = u[1].max(r[1]);
@@ -1532,9 +1538,8 @@ mod tests {
             .filter(|&l| !actual[l].is_blank())
             .step_by(7)
             .collect();
-        let by_layer =
-            rasterize_support_primitives_for_layers(&bytes, &job, -1.0, &target_layers)
-                .expect("layers succeeds");
+        let by_layer = rasterize_support_primitives_for_layers(&bytes, &job, -1.0, &target_layers)
+            .expect("layers succeeds");
         for (l, mask) in &by_layer {
             assert_eq!(mask, &actual[*l], "layer {l} mismatch");
         }

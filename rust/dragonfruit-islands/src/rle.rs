@@ -2892,6 +2892,7 @@ mod tests {
 
 /// True if any run `(y, start, length)` has a Chebyshev-1 neighbor in `sparse`
 /// (sorted by ascending row index `y`).
+#[allow(clippy::items_after_test_module)]
 pub fn runs_touch_sparse_mask_chebyshev1(
     runs: &[(i32, i32, i32)],
     sparse: &[(i32, Vec<RleRun>)],
@@ -2921,6 +2922,7 @@ pub fn runs_touch_sparse_mask_chebyshev1(
 
 /// Exact BFS from `seed_runs` inside `current` checking whether the connected
 /// component containing `seed_runs` has any Chebyshev-1 overlap with `prev`.
+#[allow(clippy::items_after_test_module)]
 pub fn component_runs_bridge_prev_bfs(
     seed_runs: &[(i32, i32, i32)],
     current: &RleMask,

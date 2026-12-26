@@ -2631,10 +2631,10 @@ function liveHostedMemberById(
 
 /**
  * Uncapped Phase 4 resolution for all `cross` orphans:
- * 1) Re-hosts onto unified `'nearest'` pool (`sameHostPool U crossPool`, with
- *    `excludeHostIds = undefined` so standing old hosts remain physical obstacles).
- * 2) Falls back to a validated standalone `Trunk` when no clear host exists in reach.
- * 3) Culls unresolvable crossing members (preserving shared knots still referenced by siblings)
+ * 1. Re-hosts onto unified `'nearest'` pool: `sameHostPool U crossPool`, with
+ *    `excludeHostIds = undefined` so standing old hosts remain physical obstacles.
+ * 2. Falls back to a validated standalone `Trunk` when no clear host exists in reach.
+ * 3. Culls unresolvable crossing members, preserving shared knots still referenced by siblings,
  *    so `0` intersecting `cross` members remain.
  */
 export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike>(

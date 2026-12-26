@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from './settings';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
+import { isStartIsland } from './startIslands';
 import {
     INITIAL_ISLAND_DEDUP_RADIUS_MM,
     INITIAL_ISLAND_INNER_RING_COUNT,
@@ -35,10 +36,6 @@ export interface MinimaReinforcementOptions {
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
-function isStartLikeIsland(island: DetectedIsland): boolean {
-    return island.startIsland === true || (island.source === 'voxel' && island.isDetached === true);
-}
-
 export function computeMinimaReinforcementPoints(
     islands: DetectedIsland[],
     mesh: THREE.Mesh,
@@ -56,7 +53,7 @@ export function computeMinimaReinforcementPoints(
     if (!Number.isFinite(lowestStartZ)) {
         for (const island of islands) {
             if (island.grounded || island.interior || island.source === 'overhang') continue;
-            if (!isStartLikeIsland(island)) continue;
+            if (!isStartIsland(island)) continue;
             if (island.contact.z < lowestStartZ) lowestStartZ = island.contact.z;
         }
     }
@@ -93,7 +90,7 @@ export function computeMinimaReinforcementPoints(
     try {
         for (const island of islands) {
             if (island.grounded || island.interior || island.source === 'overhang') continue;
-            const isStart = isStartLikeIsland(island);
+            const isStart = isStartIsland(island);
             const isMinima = island.source === 'minima';
             if (!isStart && !isMinima) continue;
 
