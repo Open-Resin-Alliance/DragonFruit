@@ -5,21 +5,12 @@ import {
   SUPPORT_AUTO_BRACE_REPLACE,
   SUPPORT_AUTO_PLACE,
   SUPPORT_BLOCKER_STROKE,
-  SupportReplaceStatePayload,
 } from './actionTypes';
 import { registerSupportHistoryHandler } from './supportHistory';
-import { registerPendingHistorySource } from '../../history/historyStore';
-import { cancelPendingSupportEditHistory, flushSupportEditHistory } from './supportEditHistory';
-import { asOneSupportEdit, removeSupportEntity, updateKnot, setSnapshot, getSnapshot } from '../state';
+import { asOneSupportEdit, applySupportEntityChanges, removeSupportEntity, updateKnot, getSnapshot } from '../state';
 import { setSupportBlockedTriangles } from '../autoSupport/supportBlockers';
 import { clearSupportSelection } from '../interaction/shared/selection/selectionController';
 import { getSupportTypeBySelectionCategory, getSupportTypeDescriptor, parsePrefixedSegmentId, restoreToCollection, updateSupportEntity, SHAFTED_COLLECTION_KEYS, SUPPORT_PRIMITIVE_COLLECTIONS, removalShapeFor, SUPPORT_TYPES, type SupportCollectionKey, type SupportEntityIn, type SupportTypeDescriptor, type SupportTypeId } from '../supportTypeRegistry';
-
-function applySnapshotHistory(payload: SupportReplaceStatePayload, direction: 'undo' | 'redo') {
-  clearSupportSelection();
-  // setSnapshot restores kickstands too -- they are a SupportState collection.
-  setSnapshot(direction === 'undo' ? payload.before : payload.after);
-}
 
 /**
  * Whether the current selection still resolves to a live entity in the current
@@ -163,8 +154,8 @@ function applyKnotUpdates(payload: unknown, direction: 'undo' | 'redo'): void {
   }
 }
 
-/** Actions whose payload is a before/after state pair. */
-const snapshotActions = [
+/** Actions whose payload is the entities an edit changed. */
+const deltaActions = [
   SUPPORT_EDIT_REPLACE,
   SUPPORT_MULTI_DELETE,
   SUPPORT_AUTO_BRACE_REPLACE,
@@ -173,12 +164,6 @@ const snapshotActions = [
 
 export function registerSupportHistoryHandlers(): () => void {
   const unregisters = [
-    // Support snapshots are queued to an idle callback, so the store has to
-    // land them before any other push and drop them when it clears.
-    registerPendingHistorySource({
-      flush: flushSupportEditHistory,
-      cancel: cancelPendingSupportEditHistory,
-    }),
     // Add and remove handlers, derived from the registry.
     //
     // Every type's pair inverts the same way: an add undoes by removing the
@@ -229,9 +214,10 @@ export function registerSupportHistoryHandlers(): () => void {
         return true;
       })]
       : [])),
-    ...snapshotActions.map((type) => registerSupportHistoryHandler(type, (payload, direction) => {
-      if (!payload?.before || !payload?.after) return false;
-      applySnapshotHistory(payload, direction);
+    ...deltaActions.map((type) => registerSupportHistoryHandler(type, (payload, direction) => {
+      if (!Array.isArray(payload?.changes)) return false;
+      clearSupportSelection();
+      applySupportEntityChanges(payload.changes, direction);
       return true;
     })),
     registerSupportHistoryHandler(SUPPORT_BLOCKER_STROKE, (payload, direction) => {

@@ -258,7 +258,7 @@ import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, p
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
-import { useSceneCollectionManager, getSceneSnapshotRegistryBytes } from '@/features/scene/useSceneCollectionManager';
+import { useSceneCollectionManager, getSceneHistoryBytes } from '@/features/scene/useSceneCollectionManager';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
@@ -4338,7 +4338,7 @@ export default function Home() {
           detail: '',
           progress: null,
         });
-        const restored = await importSceneFile(file, { suppressRecentTracking: true, suppressPlacementPrompt: true, suppressRepair: true });
+        const restored = await importSceneFile(file, { suppressRecentTracking: true, suppressPlacementPrompt: true, suppressRepair: true, suppressHistory: true });
         if (restored) {
           await clearAutosave();
         } else {
@@ -6135,7 +6135,7 @@ export default function Home() {
       setHistoryDebugEvents(getHistoryDebugEvents());
       setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
       setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
+      setSceneSnapshotBytes(getSceneHistoryBytes());
     };
 
     if (isHistoryDebugOpenRef.current) refreshHistoryDebug();
@@ -6157,7 +6157,7 @@ export default function Home() {
       setHistoryDebugEvents(getHistoryDebugEvents());
       setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
       setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
+      setSceneSnapshotBytes(getSceneHistoryBytes());
     }
   }, [isHistoryDebugOpen]);
 

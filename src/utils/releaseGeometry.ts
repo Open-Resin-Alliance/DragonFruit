@@ -27,3 +27,12 @@ export function releaseGeometryStorage(geometry: THREE.BufferGeometry): void {
   geometry.setIndex(null);
   geometry.morphAttributes = {};
 }
+
+/**
+ * Drops a geometry's position and index, keeping every other attribute and its resident
+ * record, for a mesh whose copy in the native store is kept for undo.
+ */
+export function releasePositionAndIndex(geometry: THREE.BufferGeometry): void {
+  geometry.deleteAttribute('position');
+  geometry.setIndex(null);
+}

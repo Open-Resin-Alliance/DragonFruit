@@ -508,10 +508,11 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ahash",
  "bytemuck",
+ "flate2",
  "rayon",
  "serde",
  "smallvec",

@@ -28,7 +28,7 @@ did not cover hollowing, hole punching, islands or slicing, which stage on the s
 Concurrent requests and long-lived sessions are where the scripting roadmap goes (#929,
 H4): a caller that keeps several meshes and chains operations on them cannot work against
 one slot. Keyed native state already exists in-tree: `CANCELS` (cancel flags by progress
-token), the AO bake's mesh registry (meshes by token), `undo_spill.rs` (files by key) and
+token), the AO bake's mesh registry (meshes by token), the undo spill files (by key) and
 the sideloaded plugin runtime (slots by id).
 
 ## Decision

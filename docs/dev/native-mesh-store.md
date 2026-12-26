@@ -34,9 +34,13 @@ every command that reads a mesh requires its id.
   - `Entry::Session`: what a long-lived operation keeps between calls.
     `Session::Hollow` holds a `HollowSource` (`hollow_source.rs`), and `Session::OrganicCut`
     an `OrganicCutSource` (`organic_cut_source.rs`).
+  - `Entry::Packed` and `Entry::Spilled`: a leased indexed mesh the store compressed or wrote
+    to disk to relieve its budget (see **Pinned meshes**). The readers that check the kind
+    unpack it back into `Entry::Indexed` first; `get` returns the entry as it is.
 - `Owner`: who an entry belongs to. `Owner::Frontend` is one page load.
 - `StoreError`, whose string form starts with `mesh-store/<code>:`:
-  - `Expired`: released to stay inside the budget.
+  - `Expired`: released to stay inside the budget, or a packed or spilled mesh that could not
+    be read back.
   - `Unknown`: never stored, or dropped.
   - `WrongKind`: the id holds another kind than the reader asked for.
   - `Missing`: a command that reads several ids found some gone; the string is
@@ -50,8 +54,8 @@ every command that reads a mesh requires its id.
 | `mesh_store_read(meshId, release?)` | Returns an indexed mesh as DFIM, or a buffer's bytes. With `release` the entry is dropped as it is read. A session fails with `wrong_kind` and stays. |
 | `mesh_store_drop(meshIds)` | Drops ids, returns how many were still there. A missing id is not an error. |
 | `mesh_store_open_client(clientId)` | Announces a page load's client and drops the entries of earlier ones. |
-| `mesh_store_stats` | `entries`, `bytes`, `peakBytes`, `budgetBytes`, `evictions`, `expiredReads`. |
-| `mesh_store_lease(leaseId, meshIds, clientId)` | Keeps the present ids from eviction until the lease is released, and returns `{ missing }`, the ids already gone. A second call with the same `leaseId` adds to it. |
+| `mesh_store_stats` | `entries`, `bytes`, `peakBytes`, `budgetBytes`, `evictions`, `expiredReads`, `packedBytes` (budget bytes held packed), `spilledBytes` (disk bytes), `packs`, `spills`. |
+| `mesh_store_lease(leaseId, meshIds, clientId)` | Keeps the present ids from eviction until the lease is released (a leased mesh is packed or spilled instead), and returns `{ missing }`, the ids already gone. A second call with the same `leaseId` adds to it. |
 | `mesh_store_release_lease(leaseId)` | Ends a lease. An unknown lease is not an error. |
 
 **Operation commands on the store.** A command on a mesh requires its `meshId`; a command
@@ -278,6 +282,32 @@ the geodesic solver it builds for the first seam, so dragging a waypoint only wa
 - **Two sessions never see each other's mesh.** `hollow_sessions_on_two_meshes_never_see_each_other`
   and `organic_cut_sessions_on_two_meshes_never_see_each_other` in `mesh_repair.rs` run two
   sessions from several threads at once.
+
+## Pinned meshes
+
+A lease pins its meshes: undo history leases the meshes only it holds under
+`history:<stepKey>`. Over budget, the store relieves pressure one step at a time
+(`relieve_pressure` in `mesh_store.rs`), least recently used first:
+
+1. Evict an unleased entry. This is free, so a leased mesh is not packed while one remains.
+2. Pack a leased indexed mesh into `Entry::Packed` with `dragonfruit_mesh_core::packed`
+   (`rust/dragonfruit-mesh-core/src/packed.rs`): lossless, chunked, each chunk deflated on its
+   own in parallel, positions as byte planes and indices as zig-zag deltas. A detailed mesh
+   packs to under half its size.
+3. Spill a packed mesh to `dragonfruit-undo/` under the system temp dir as `Entry::Spilled`,
+   which costs the budget nothing. Spilled meshes past `MAX_SPILLED_BYTES` (4 GiB) of disk are
+   evicted.
+
+The entry just put is never evicted or packed. A put past the budget relieves it on a
+background thread, one at a time; past 1.25 × the budget, or in a store from `MeshStore::new`,
+the put relieves it before it returns. A relief step swaps an entry only if its slot still
+holds what the step read, so two passes on the same entry cannot both apply.
+
+A read of a packed or spilled mesh (`get_indexed`, `get_indexed_many`, `read_bytes`, the
+takes) unpacks it back into the slot, deletes its file, and may relieve the budget again. A
+mesh that cannot be read back (a deleted or corrupt file) is evicted and the read fails with
+`expired`. Spilled meshes never outlive the process: the process store empties
+`dragonfruit-undo/` when it starts.
 
 ## Usage
 
