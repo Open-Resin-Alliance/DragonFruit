@@ -3,13 +3,19 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
+      - .github/actions/windows-msvc/**
+      - .github/workflows/build-preview.yml
+      - .github/workflows/release.yml
       - .github/workflows/validate-windows-runtime.yml
+      - .github/workflows/verify-windows-signing.yml
       - scripts/*windows-runtime*
       - scripts/verify-windows-bundles.ps1
       - scripts/build-thumbnail-providers.mjs
       - scripts/inetc-license.txt
       - src-tauri/tauri.windows.conf.json
       - src-tauri/nsis/**
+  schedule:
+    - cron: '23 8 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,15 +25,38 @@ concurrency:
 jobs:
   validate:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify official installer with the install-time PowerShell version
+      - name: Set up pinned Windows MSVC
+        uses: ./.github/actions/windows-msvc
+      - name: Verify MSVC and NSIS pins and the official installer
         shell: powershell
         run: |
+          $expected = [version]'14.51.36247.0'
+          $compiler = (Get-Command cl.exe -CommandType Application).Version
+          $linker = (Get-Command link.exe -CommandType Application).Version
+          if ($env:VCToolsVersion -ne '14.51.36231' -or $compiler.Major -ne 19 -or $compiler.Minor -ne 51 -or
+              $linker.Major -ne 14 -or $linker.Minor -ne 51) {
+            throw "Expected MSVC toolset 14.51.36231, got '$env:VCToolsVersion' (compiler $compiler, linker $linker)."
+          }
+          if ([version]::new(14, $compiler.Minor, $compiler.Build, $compiler.Revision) -gt $expected -or $linker -gt $expected) {
+            throw "Compiler $compiler or linker $linker requires a runtime newer than the NSIS pin $expected."
+          }
           $minimum = ./scripts/prepare-windows-runtime.ps1
+          $nsis = Get-Content src-tauri/windows-resources/runtime-version.nsh
+          foreach ($definition in @(
+            "DF_VC_VERSION `"$expected`"",
+            "DF_VC_MAJOR `"$($expected.Major)`"",
+            "DF_VC_MINOR `"$($expected.Minor)`"",
+            "DF_VC_BUILD `"$($expected.Build)`"",
+            "DF_VC_REVISION `"$($expected.Revision)`""
+          )) {
+            if ($nsis -notcontains "!define $definition") { throw "NSIS is missing the expected pin: $definition" }
+          }
+          if ($minimum -ne $expected.ToString()) { throw "Expected runtime $expected, got $minimum." }
           $installer = Join-Path $env:RUNNER_TEMP 'VC_redist.x64.exe'
           try {
             Invoke-WebRequest -UseBasicParsing https://aka.ms/vc14/vc_redist.x64.exe -OutFile $installer

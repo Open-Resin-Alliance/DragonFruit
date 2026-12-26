@@ -17,8 +17,8 @@ $ErrorActionPreference = 'Stop'
 if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) {
     $OutputDirectory = Join-Path $PSScriptRoot '../src-tauri/windows-resources'
 }
-# Current stable Microsoft x64 runtime; update deliberately, not during builds.
-$pinnedMinimum = [version]'14.52.37029.0'
+# Minimum Windows runtime supported by the installer, not the runner's newest redist.
+$pinnedMinimum = [version]'14.51.36247.0'
 if (-not $PSBoundParameters.ContainsKey('MinimumVersion')) { $MinimumVersion = $pinnedMinimum }
 if ($null -eq $MinimumVersion -or $MinimumVersion -lt $pinnedMinimum) {
     throw "MinimumVersion cannot be lower than the pinned runtime $pinnedMinimum."
@@ -38,23 +38,31 @@ if ($MinimumVersion -and ($MinimumVersion.Major -ne 14 -or $MinimumVersion.Revis
     throw 'MinimumVersion must be a four-part VC14 version.'
 }
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    # MSVC's newer headers can require a newer runtime even when DLL names match.
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-        throw 'vswhere.exe is missing; install the Visual Studio C++ x64 build tools.'
+    if ($env:VCToolsInstallDir) {
+        # Check the active tools, not a newer side-by-side redist installation.
+        $compiler = (Get-Command cl.exe -CommandType Application).Version
+        $linker = (Get-Command link.exe -CommandType Application).Version
+        if ($compiler.Major -ne 19 -or $linker.Major -ne 14) {
+            throw "Unrecognized MSVC tools: compiler $compiler, linker $linker."
+        }
+        $requiredVersion = [version]::new(14, $compiler.Minor, $compiler.Build, $compiler.Revision)
+        if ($linker -gt $requiredVersion) { $requiredVersion = $linker }
+    } else {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+        if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+            throw 'vswhere.exe is missing; install the Visual Studio C++ x64 build tools.'
+        }
+        $runtimes = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll')
+        if ($LASTEXITCODE -ne 0 -or $runtimes.Count -eq 0) {
+            throw 'Could not locate an x64 redistributable in the selected Visual Studio installation.'
+        }
+        $requiredVersion = $runtimes | ForEach-Object {
+            $info = (Get-Item -LiteralPath $_).VersionInfo
+            $candidate = [version]('{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+            if ($candidate.Major -ne 14) { throw "Unrecognized MSVC runtime version $candidate at $_" }
+            $candidate
+        } | Sort-Object -Descending | Select-Object -First 1
     }
-    $runtimes = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll')
-    if ($LASTEXITCODE -ne 0 -or $runtimes.Count -eq 0) {
-        throw 'Could not locate an x64 redistributable in the selected Visual Studio installation.'
-    }
-    # Side-by-side toolsets can supply several CRTs. Select the newest numeric
-    # file version without launching vcvars through a second command shell.
-    $requiredVersion = $runtimes | ForEach-Object {
-        $info = (Get-Item -LiteralPath $_).VersionInfo
-        $candidate = [version]('{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
-        if ($candidate.Major -ne 14) { throw "Unrecognized MSVC runtime version $candidate at $_" }
-        $candidate
-    } | Sort-Object -Descending | Select-Object -First 1
     if ($MinimumVersion -and $MinimumVersion -lt $requiredVersion) {
         throw "MinimumVersion cannot be older than the selected MSVC runtime $requiredVersion."
     }

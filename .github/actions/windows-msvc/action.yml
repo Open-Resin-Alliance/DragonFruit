@@ -1,0 +1,48 @@
+name: Set up pinned Windows MSVC
+description: Select the x64 MSVC toolset used to build the Windows installer.
+
+runs:
+  using: composite
+  steps:
+    - name: Install and select Visual Studio Build Tools 18.6.0
+      shell: pwsh
+      run: |
+        $install = Join-Path "$env:SystemDrive\" 'df-build-tools-18.6.0'
+        $bootstrapper = Join-Path $env:RUNNER_TEMP 'vs_BuildTools.exe'
+        $sha256 = '44f811a46b7556514b4fadc906ccc9685f96b63eeb8a36333425b3b315999c22'
+        # Fixed-version bootstrapper from Microsoft's Visual Studio release history.
+        $url = "https://download.visualstudio.microsoft.com/download/pr/c40d2503-2e56-4f54-96c2-d886056cfedb/$sha256/vs_BuildTools.exe"
+        Invoke-WebRequest -Uri $url -OutFile $bootstrapper
+        if ((Get-FileHash -LiteralPath $bootstrapper).Hash -ne $sha256) {
+          throw 'The Visual Studio Build Tools bootstrapper differs from the pinned download.'
+        }
+        $process = Start-Process -FilePath $bootstrapper -Wait -PassThru -ArgumentList @(
+          '--quiet', '--wait', '--norestart', '--nocache', '--installPath', "`"$install`"",
+          '--add', 'Microsoft.VisualStudio.Workload.VCTools',
+          '--add', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+        )
+        if ($process.ExitCode -notin 0, 3010) { throw "Build Tools setup exited $($process.ExitCode)." }
+
+        $env:DF_VCVARSALL = Join-Path $install 'VC\Auxiliary\Build\vcvarsall.bat'
+        $settings = & $env:ComSpec /d /s /c 'call "%DF_VCVARSALL%" x64 -vcvars_ver=14.51.36231 && set'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the pinned MSVC environment.' }
+        foreach ($setting in $settings) {
+          if ($setting -match '^(Path|Include|Lib|LibPath|VCINSTALLDIR|VCToolsInstallDir|VCToolsVersion|VSINSTALLDIR|VSCMD_ARG_TGT_ARCH|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion)=(.*)$') {
+            [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+            "${setting}" >> $env:GITHUB_ENV
+          }
+        }
+
+        $cl = Get-Command cl.exe -CommandType Application
+        $link = Get-Command link.exe -CommandType Application
+        $bin = Join-Path $install 'VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64'
+        if ($cl.Source -ne (Join-Path $bin 'cl.exe') -or $link.Source -ne (Join-Path $bin 'link.exe')) {
+          throw 'The selected x64 MSVC tools are not first on PATH.'
+        }
+        Write-Host "MSVC $($env:VCToolsVersion): cl $($cl.Version), link $($link.Version)."
+        "CC_x86_64_pc_windows_msvc=$($cl.Source)" >> $env:GITHUB_ENV
+        "CXX_x86_64_pc_windows_msvc=$($cl.Source)" >> $env:GITHUB_ENV
+        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$($link.Source)" >> $env:GITHUB_ENV
+        # The Visual Studio generator would independently pick an installed toolset.
+        'CMAKE_GENERATOR=Ninja' >> $env:GITHUB_ENV
+        "DF_MSVC_COMPILER_VERSION=$($cl.Version)" >> $env:GITHUB_ENV
