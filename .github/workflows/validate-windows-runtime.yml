@@ -36,14 +36,11 @@ jobs:
         shell: powershell
         run: |
           $expected = [version]'14.51.36247.0'
+          $expectedTools = [version]'14.51.36243.0'
           $compiler = (Get-Command cl.exe -CommandType Application -TotalCount 1).Version
           $linker = (Get-Command link.exe -CommandType Application -TotalCount 1).Version
-          if ($env:VCToolsVersion -ne '14.51.36231' -or $compiler.Major -ne 19 -or $compiler.Minor -ne 51 -or
-              $linker.Major -ne 14 -or $linker.Minor -ne 51) {
-            throw "Expected MSVC toolset 14.51.36231, got '$env:VCToolsVersion' (compiler $compiler, linker $linker)."
-          }
-          if ([version]::new(14, $compiler.Minor, $compiler.Build, $compiler.Revision) -gt $expected -or $linker -gt $expected) {
-            throw "Compiler $compiler or linker $linker requires a runtime newer than the NSIS pin $expected."
+          if ($env:VCToolsVersion -ne '14.51.36231' -or $compiler -ne $expectedTools -or $linker -ne $expectedTools) {
+            throw "Expected MSVC toolset 14.51.36231 with file versions $expectedTools; got '$env:VCToolsVersion' (cl $compiler, link $linker)."
           }
           $minimum = ./scripts/prepare-windows-runtime.ps1
           $nsis = Get-Content src-tauri/windows-resources/runtime-version.nsh

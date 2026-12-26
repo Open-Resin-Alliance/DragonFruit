@@ -39,14 +39,13 @@ if ($MinimumVersion -and ($MinimumVersion.Major -ne 14 -or $MinimumVersion.Revis
 }
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     if ($env:VCToolsInstallDir) {
-        # Check the active tools, not a newer side-by-side redist installation.
+        # The executable file versions are VC14, unlike the compiler banner.
         $compiler = (Get-Command cl.exe -CommandType Application -TotalCount 1).Version
         $linker = (Get-Command link.exe -CommandType Application -TotalCount 1).Version
-        if ($compiler.Major -ne 19 -or $linker.Major -ne 14) {
+        if ($compiler.Major -ne 14 -or $linker.Major -ne 14) {
             throw "Unrecognized MSVC tools: compiler $compiler, linker $linker."
         }
-        $requiredVersion = [version]::new(14, $compiler.Minor, $compiler.Build, $compiler.Revision)
-        if ($linker -gt $requiredVersion) { $requiredVersion = $linker }
+        $requiredVersion = if ($linker -gt $compiler) { $linker } else { $compiler }
     } else {
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
         if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
