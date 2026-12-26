@@ -61,7 +61,7 @@ test('contact XY matches the footprint pixel that attains the lowest surface Z',
 
 test('empty/unusable mask falls back to bbox centre at region.minZ', () => {
   const region = rampRegion();
-  region.footprint.data = new Array(region.footprint.data.length).fill(0);
+  region.footprint.data = new Array((region.footprint.data ?? []).length).fill(0);
   const island = overhangRegionToIsland(region, 0);
   const f = region.footprint;
   assert.ok(island.contact.equals(new THREE.Vector3((f.width * f.pxMm) / 2, (f.height * f.pxMm) / 2, region.minZ)));

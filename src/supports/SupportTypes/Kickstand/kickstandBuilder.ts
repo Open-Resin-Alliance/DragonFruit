@@ -92,16 +92,24 @@ function columnPoints(segments: Segment[], hostPos?: Vec3): THREE.Vector3[] {
     return points;
 }
 
-/** Does the column run through the model? The top run insets off its host. */
+/**
+ * Does the column run through the model? The path starts at the root cone top
+ * (segment 1 has a top joint but no bottom joint) and ends at the host, so the
+ * bottom span and the terminal run are both checked. The terminal run insets
+ * off its host.
+ */
 function columnCollision(
     segments: Segment[],
     bodyDiameterMm: number,
     mesh: THREE.Mesh | undefined,
+    rootTop?: Vec3,
+    hostPos?: Vec3,
 ): LimitationCode | undefined {
     if (!mesh) return undefined;
 
     const radius = Math.max(0.001, bodyDiameterMm / 2);
-    const points = columnPoints(segments);
+    const points = columnPoints(segments, hostPos);
+    if (rootTop) points.unshift(toVector3(rootTop));
 
     for (let i = 0; i < points.length - 1; i += 1) {
         const start = points[i];
@@ -147,6 +155,7 @@ export function buildKickstandData(input: KickstandBuildInput): KickstandBuildRe
     };
 
     const rootTopZ = input.rootPos.z + root.diskHeight + root.coneHeight;
+    const rootTopPos = { x: input.rootPos.x, y: input.rootPos.y, z: rootTopZ };
     const { firstJointZ, secondJointZ, thirdJointZ } = createRootAndJointHeights(input, rootTopZ);
 
     const joint1 = createJoint(
@@ -255,7 +264,7 @@ export function buildKickstandData(input: KickstandBuildInput): KickstandBuildRe
         hostKnot,
         kickstand,
         error: columnShapeError(segments, hostKnot.pos, input.maxShaftAngleDeg)
-            ?? columnCollision(segments, bodyDiameterMm, input.collisionMesh),
+            ?? columnCollision(segments, bodyDiameterMm, input.collisionMesh, rootTopPos, hostKnot.pos),
     };
 }
 

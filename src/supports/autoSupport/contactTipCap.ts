@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { round } from '@/utils/math';
 import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
-import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { isUniformPositiveScaleSdf } from '../PlacementLogic/CollisionAvoidance';
+import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
 import type { CandidatePoint } from './types';
 import { CONTACT_WIDTH_PROBE_MM } from './constants';
 import { getSettings } from '../Settings/state';
-import { AUTO_SUPPORT_CONSTRAINTS } from './settings';
+import { AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
+import type { AutoSupportSettings } from './settings';
 import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
 
 /**
@@ -48,6 +51,9 @@ const _normal = new THREE.Vector3();
 const _reference = new THREE.Vector3();
 const _tangent1 = new THREE.Vector3();
 const _tangent2 = new THREE.Vector3();
+const TANGENT_AZIMUTH_STEPS = 8;
+const TANGENT_AZIMUTH_COS = Array.from({ length: TANGENT_AZIMUTH_STEPS }, (_, i) => Math.cos((i * Math.PI) / TANGENT_AZIMUTH_STEPS));
+const TANGENT_AZIMUTH_SIN = Array.from({ length: TANGENT_AZIMUTH_STEPS }, (_, i) => Math.sin((i * Math.PI) / TANGENT_AZIMUTH_STEPS));
 
 /** Local free width (mm) at a contact, from the shared distance field. */
 export function localFreeWidthMm(
@@ -72,13 +78,41 @@ export function localFreeWidthMm(
 
     const reach = CONTACT_WIDTH_PROBE_MM;
     let minSpanMm = 2 * reach;
-    for (let axis = 0; axis < 2; axis++) {
-        const tx = axis === 0 ? _tangent1.x : _tangent2.x;
-        const ty = axis === 0 ? _tangent1.y : _tangent2.y;
-        const tz = axis === 0 ? _tangent1.z : _tangent2.z;
+    const cs = sdf.cellSize;
+    const useGridPrune = cs > 0 && isUniformPositiveScaleSdf(sdf);
+    // Sample 8 azimuths across [0, π) so ribs oriented diagonally to the
+    // arbitrary (_tangent1, _tangent2) basis still measure their true narrowest
+    // cross-section rather than a 45° diagonal chord.
+    for (let axis = 0; axis < TANGENT_AZIMUTH_COS.length; axis++) {
+        const ca = TANGENT_AZIMUTH_COS[axis];
+        const sa = TANGENT_AZIMUTH_SIN[axis];
+        const tx = _tangent1.x * ca + _tangent2.x * sa;
+        const ty = _tangent1.y * ca + _tangent2.y * sa;
+        const tz = _tangent1.z * ca + _tangent2.z * sa;
         let spanMm = 0;
         for (let sign = 1; sign >= -1; sign -= 2) {
-            const d = sdf.exactSignedDistanceAt(x + tx * reach * sign, y + ty * reach * sign, z + tz * reach * sign);
+            const px = x + tx * reach * sign;
+            const py = y + ty * reach * sign;
+            const pz = z + tz * reach * sign;
+            let bound = Infinity;
+            if (useGridPrune) {
+                const cx = Math.round(px / cs) * cs;
+                const cy = Math.round(py / cs) * cs;
+                const cz = Math.round(pz / cs) * cs;
+                const g = Math.hypot(px - cx, py - cy, pz - cz);
+                const dGrid = sdf.distanceAt(cx, cy, cz);
+                if (Number.isFinite(dGrid)) {
+                    if (dGrid + g <= 0) {
+                        spanMm += reach;
+                        continue;
+                    }
+                    if (dGrid - g >= reach) {
+                        continue;
+                    }
+                    bound = Math.abs(dGrid) + g + 1e-3;
+                }
+            }
+            const d = sdf.exactSignedDistanceAt(px, py, pz, bound);
             // d ≤ 0 → the probe is still on (or inside) the feature: that side
             // reaches at least the full probe. d > 0 → the probe has cleared
             // the silhouette, so the feature's edge sits `reach - d` from the
@@ -107,9 +141,18 @@ export function localFreeWidthMm(
  * rather than narrow, and capping on it floors the band tip on evidence the
  * probe does not have. Only a measured, non-zero width caps.
  */
-export function applyContactTipCap(candidate: CandidatePoint, sdf: SDFCache): void {
-    const ceilingMm = candidate.tipDiameterMm ?? activeSizingBand().tipContactDiameterMm;
+export function applyContactTipCap(
+    candidate: CandidatePoint,
+    sdf: SDFCache,
+    tipContactMarginScaleOverride?: number,
+    autoSettings?: Partial<AutoSupportSettings>,
+    mesh?: THREE.Mesh,
+): void {
+    void mesh; // Kept in the signature for callers; the single-item path stays on JS.
+    const ceilingMm = candidate.tipDiameterMm ?? activeSizingBand(autoSettings).tipContactDiameterMm;
     if (ceilingMm <= smallIslandTipDiameterMm()) return;
+    // Always probe the JS distance field: a single-item native round-trip costs
+    // more than the local probe on the placement hot path.
     const freeWidthMm = localFreeWidthMm(
         sdf,
         candidate.tipPos.x,
@@ -118,11 +161,66 @@ export function applyContactTipCap(candidate: CandidatePoint, sdf: SDFCache): vo
         candidate.tipNormal,
     );
     if (freeWidthMm <= 0) return;
-    const marginScale = getSettings().autoSupport?.tipContactMarginScale
-        ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue;
-    const targetMm = Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), smallIslandTipDiameterMm());
+    const marginScale = tipContactMarginScaleOverride !== undefined
+        ? tipContactMarginScaleOverride
+        : (autoSettings?.tipContactMarginScale
+            ?? getSettings().autoSupport?.tipContactMarginScale
+            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue);
+    const floorMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+    const targetMm = round(Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), floorMm), 3);
     if (targetMm >= ceilingMm) return;
-    candidate.tipDiameterMm = round(targetMm, 3);
+    candidate.tipDiameterMm = targetMm;
+}
+
+const CONTACT_TIP_CAP_MAGIC = 0x5443_5341; // "ASCT" little-endian
+const CONTACT_TIP_CAP_TEXT_ENCODER = new TextEncoder();
+
+function computeNativeLocalFreeWidthsBatch(
+    mesh: THREE.Mesh,
+    candidates: ReadonlyArray<CandidatePoint>,
+    reach: number,
+): Float64Array | null {
+    if (candidates.length === 0 || candidates.length > 50_000 || !canUseNativeRpc() || !hasWarmSDFCache(mesh)) {
+        return null;
+    }
+    const cacheKey = getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey;
+    if (!cacheKey) return null;
+
+    const keyBytes = CONTACT_TIP_CAP_TEXT_ENCODER.encode(cacheKey);
+    const keyEnd = (8 + keyBytes.byteLength + 7) & ~7;
+    const headerEnd = keyEnd + 16;
+    const request = new Uint8Array(headerEnd + candidates.length * 48);
+    const view = new DataView(request.buffer);
+    view.setUint32(0, CONTACT_TIP_CAP_MAGIC, true);
+    view.setUint32(4, keyBytes.byteLength, true);
+    request.set(keyBytes, 8);
+    view.setFloat64(keyEnd, reach, true);
+    view.setUint32(keyEnd + 8, candidates.length, true);
+    view.setUint32(keyEnd + 12, 0, true);
+
+    let offset = headerEnd;
+    for (let i = 0; i < candidates.length; i += 1) {
+        const c = candidates[i];
+        view.setFloat64(offset, c.tipPos.x, true); offset += 8;
+        view.setFloat64(offset, c.tipPos.y, true); offset += 8;
+        view.setFloat64(offset, c.tipPos.z, true); offset += 8;
+        view.setFloat64(offset, c.tipNormal.x, true); offset += 8;
+        view.setFloat64(offset, c.tipNormal.y, true); offset += 8;
+        view.setFloat64(offset, c.tipNormal.z, true); offset += 8;
+    }
+
+    const expectedBytes = 8 + candidates.length * 8;
+    const response = callNativeSyncRpc('auto_support_contact_tip_cap_raw', request, expectedBytes);
+    if (!response || response.byteLength < expectedBytes) return null;
+    const rv = new DataView(response.buffer, response.byteOffset, response.byteLength);
+    if (rv.getUint32(0, true) !== 0 || rv.getUint32(4, true) !== candidates.length) {
+        return null;
+    }
+    const out = new Float64Array(candidates.length);
+    for (let i = 0; i < candidates.length; i += 1) {
+        out[i] = rv.getFloat64(8 + i * 8, true);
+    }
+    return out;
 }
 
 /**
@@ -132,10 +230,50 @@ export function applyContactTipCap(candidate: CandidatePoint, sdf: SDFCache): vo
  * caller without one (unit fixtures, a bare geometry) keeps band sizing rather
  * than failing the run.
  */
-export function applyContactTipCaps(candidates: CandidatePoint[], mesh?: THREE.Mesh): void {
+export function applyContactTipCaps(
+    candidates: CandidatePoint[],
+    mesh?: THREE.Mesh,
+    tipContactMarginScaleOverride?: number,
+    autoSettings?: Partial<AutoSupportSettings>,
+): void {
     const geometry = mesh?.geometry as (THREE.BufferGeometry & { boundsTree?: unknown }) | undefined;
     if (!mesh || !geometry?.boundsTree || candidates.length === 0) return;
     const sdf = getOrCreateSDFCache(mesh);
     sdf.refreshMatrix();
-    for (const candidate of candidates) applyContactTipCap(candidate, sdf);
+    const bandTipMm = activeSizingBand(autoSettings).tipContactDiameterMm;
+    const smallTipMm = smallIslandTipDiameterMm();
+    const marginScale = tipContactMarginScaleOverride !== undefined
+        ? tipContactMarginScaleOverride
+        : (autoSettings?.tipContactMarginScale
+            ?? getSettings().autoSupport?.tipContactMarginScale
+            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue);
+    const floorMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallTipMm);
+
+    const eligible: CandidatePoint[] = [];
+    for (const candidate of candidates) {
+        const ceilingMm = candidate.tipDiameterMm ?? bandTipMm;
+        if (ceilingMm > smallTipMm) eligible.push(candidate);
+    }
+    if (eligible.length === 0) return;
+
+    const nativeWidths = eligible.length >= 8
+        ? computeNativeLocalFreeWidthsBatch(mesh, eligible, CONTACT_WIDTH_PROBE_MM)
+        : null;
+    for (let i = 0; i < eligible.length; i += 1) {
+        const candidate = eligible[i];
+        const ceilingMm = candidate.tipDiameterMm ?? bandTipMm;
+        const freeWidthMm = nativeWidths
+            ? nativeWidths[i]
+            : localFreeWidthMm(
+                sdf,
+                candidate.tipPos.x,
+                candidate.tipPos.y,
+                candidate.tipPos.z,
+                candidate.tipNormal,
+            );
+        if (freeWidthMm <= 0) continue;
+        const targetMm = round(Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), floorMm), 3);
+        if (targetMm >= ceilingMm) continue;
+        candidate.tipDiameterMm = targetMm;
+    }
 }

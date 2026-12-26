@@ -125,6 +125,8 @@ fn make_job(case: &BenchCase) -> IslandScanJob {
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
         candidate_only: false,
+        bbox_min_z: 0.0,
+        plate_z: 0.0,
     }
 }
 

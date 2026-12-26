@@ -1,23 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET, setActivePreset } from '../Settings/presets';
-import { getSettings, updateAutoSupportSettings } from '../Settings/state';
-import { createDefaultAutoSupportSettings, SIZING_BANDS } from '../autoSupport/settings';
+import { ANCHOR_PRESET, isPresetDirtyForSettings, setActivePreset } from '../Settings/presets';
+import { getSettings, setSettings, updateAutoSupportSettings, updateDevToolsEnabled, updateDevToolsSettings, updateGridSettings, updateTipProfile } from '../Settings/state';
+import { createDefaultSettings } from '../Settings/types';
+import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import type { AutoSupportSettings } from '../autoSupport/settings';
-
-test('built-in presets carry distinct density tiers (Auto Support panel light/medium/heavy)', () => {
-    assert.equal(DETAIL_PRESET.settings.autoSupport.areaPerSupportMm2, 16, 'detail = light tier');
-    assert.equal(STRUCTURE_PRESET.settings.autoSupport.areaPerSupportMm2, 10, 'structure = medium tier');
-    assert.equal(ANCHOR_PRESET.settings.autoSupport.areaPerSupportMm2, 5, 'anchor = heavy tier');
-});
-
-test('preset density is the only autoSupport difference (geometry band stays)', () => {
-    // The sizing bands are driven by the preset shaft/tip values, not the
-    // density — check the preset shaft progression still holds.
-    assert.ok(DETAIL_PRESET.settings.shaft.diameterMm < STRUCTURE_PRESET.settings.shaft.diameterMm);
-    assert.ok(STRUCTURE_PRESET.settings.shaft.diameterMm < ANCHOR_PRESET.settings.shaft.diameterMm);
-});
 
 /**
  * `setActivePreset` persists through the global `localStorage`, which Node does
@@ -86,30 +74,32 @@ test('switching the active trunk preset never touches auto-support settings', ()
     }
 });
 
-test('preset autoSupport blocks equal defaults except the density and the band (quick-select determinism)', () => {
-    // The panel quick-select applies the FULL preset autoSupport block, so a
-    // preset must differ from the defaults ONLY in areaPerSupportMm2 and its
-    // band — otherwise selecting medium after a load wouldn't reproduce the
-    // built-in medium (the stale-keys bug: "default medium" ≠ round-tripped
-    // medium).
-    const defaults = createDefaultAutoSupportSettings();
-    const cases: Array<[typeof STRUCTURE_PRESET, number]> = [
-        [DETAIL_PRESET, 16],
-        [STRUCTURE_PRESET, 10],
-        [ANCHOR_PRESET, 5],
-    ];
-    const tiers = { detail: 'detail', structure: 'structure', anchor: 'anchor' };
-    for (const [preset, area] of cases) {
-        const block = preset.settings.autoSupport;
-        for (const key of Object.keys(defaults) as Array<keyof AutoSupportSettings>) {
-            if (key === 'areaPerSupportMm2') {
-                assert.equal(block.areaPerSupportMm2, area, `${preset.id} density`);
-            } else if (key === 'sizingPreset') {
-                assert.equal(block.sizingPreset, tiers[preset.id as keyof typeof tiers],
-                    `${preset.id} sizing tier`);
-            } else {
-                assert.deepEqual(block[key], defaults[key], `${key} matches defaults for ${preset.id}`);
-            }
-        }
+test('4R-1: setActivePreset preserves coneAngleMode, devTools, grid, and reports non-dirty preset match', () => {
+    const prev = getSettings();
+    const persisted = installMemoryLocalStorage();
+    try {
+        setSettings(createDefaultSettings());
+        updateTipProfile({ coneAngleMode: 'locked', coneAngleDeg: 52, adaptiveConeAngleOffsetDeg: 45 });
+        updateGridSettings({ enabled: true, spacingMm: 2.5 });
+        updateDevToolsEnabled(true);
+        updateDevToolsSettings({ normalSampleRadiusScale: 1.8 });
+
+        setActivePreset('anchor');
+        const next = getSettings();
+        assert.equal(next.tip.coneAngleMode, 'locked');
+        assert.equal(next.tip.coneAngleDeg, 52);
+        assert.equal(next.tip.adaptiveConeAngleOffsetDeg, 45);
+        assert.equal(next.grid.enabled, true);
+        assert.equal(next.grid.spacingMm, 2.5);
+        assert.equal(next.devToolsEnabled, true);
+        assert.equal(next.devTools.normalSampleRadiusScale, 1.8);
+        assert.equal(next.shaft.diameterMm, ANCHOR_PRESET.settings.shaft.diameterMm);
+
+        setActivePreset('structure');
+        assert.equal(isPresetDirtyForSettings('structure', getSettings()), false);
+        assert.equal(persisted.size, 1);
+    } finally {
+        setSettings(prev);
+        removeMemoryLocalStorage();
     }
 });

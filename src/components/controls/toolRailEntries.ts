@@ -6,16 +6,18 @@ import {
   Hand,
   LayoutGrid,
   Move3D,
-  PencilRuler,
 } from 'lucide-react';
 import type { TransformMode } from '@/hooks/useModelTransform';
-import { AutoSupportIcon, CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
+import { CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, SupportsIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
 
 /**
  * The Support tools the rail can select. One is active at a time, and its panel is
  * the one shown.
+ *
+ * `studio` is the one support panel: automatic generation and the manual
+ * parameter editor are a switch inside it, not two rail modes.
  */
-export type SupportRailMode = 'auto' | 'manual' | 'islands';
+export type SupportRailMode = 'studio' | 'islands';
 
 /**
  * The rail's entries for each mode. They live here rather than in the rail
@@ -164,15 +166,10 @@ export function buildSupportToolRailEntries({
       hint: msg({ message: 'Scan the model for unsupported islands', comment: 'Tool rail entry in Support mode. Selecting it shows the Islands panel.' }),
       icon: IslandPalmIcon,
     },
-    auto: {
-      label: msg({ message: 'Automatic', comment: 'Tool rail label in Support mode. Short for the Auto Supports panel, which generates supports automatically.' }),
-      hint: msg({ message: 'Auto support generation', comment: 'Tool rail entry in Support mode. Selecting it shows the Auto Supports panel, which generates supports.' }),
-      icon: AutoSupportIcon,
-    },
-    manual: {
-      label: msg({ message: 'Manual', comment: 'Tool rail label in Support mode. Short for the manual support settings panel (tip, shaft, roots, bracing).' }),
-      hint: msg({ message: 'Support settings and presets', comment: 'Tool rail entry in Support mode. Selecting it shows the support parameter sidebar (tip, shaft, roots, bracing).' }),
-      icon: PencilRuler,
+    studio: {
+      label: msg({ message: 'Support Studio', comment: 'Tool rail label in Support mode. The one panel for both automatic generation and the manual support settings.' }),
+      hint: msg({ message: 'Automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
+      icon: SupportsIcon,
     },
   };
 
@@ -206,8 +203,20 @@ export function buildSupportToolRailEntries({
   return [
     ...(modelsEntry === null ? [] : [modelsEntry]),
     panelTool('islands'),
-    panelTool('manual', 'above'),
-    panelTool('auto'),
+    panelTool('studio', 'above'),
+    // The support display toggle sits with the Supports tool it changes, not at the
+    // bottom of the rail next to nothing it touches.
+    {
+      id: 'viewMode',
+      label: msg({ message: 'View Mode', comment: 'Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.' }),
+      hint: msg({ message: 'How the support forest is drawn', comment: 'Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.' }),
+      // The tile wears the icon of the mode in use as well as the lit state, so the
+      // rail answers "how am I looking at this?" at a glance.
+      icon: viewMode === 'lines' ? LineSupportIcon : SolidSupportIcon,
+      active: viewMode === 'lines',
+      tone: 'tool',
+      onSelect: () => onViewModeChange(viewMode === 'lines' ? 'full' : 'lines'),
+    },
     {
       id: 'hollowing',
       label: msg({ message: 'Hollow', comment: 'Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).' }),
@@ -229,18 +238,6 @@ export function buildSupportToolRailEntries({
       tone: 'tool',
       disabled: !interiorViewAvailable,
       onSelect: onToggleInteriorView,
-    },
-    {
-      id: 'viewMode',
-      label: msg({ message: 'View Mode', comment: 'Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.' }),
-      hint: msg({ message: 'How the support forest is drawn', comment: 'Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.' }),
-      // The tile wears the icon of the mode in use as well as the lit state, so the
-      // rail answers "how am I looking at this?" at a glance.
-      icon: viewMode === 'lines' ? LineSupportIcon : SolidSupportIcon,
-      active: viewMode === 'lines',
-      tone: 'tool',
-      separated: 'above',
-      onSelect: () => onViewModeChange(viewMode === 'lines' ? 'full' : 'lines'),
     },
   ];
 }

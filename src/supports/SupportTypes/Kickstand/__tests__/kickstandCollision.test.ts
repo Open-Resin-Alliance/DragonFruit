@@ -57,3 +57,46 @@ test('without a mesh the column is not checked', () => {
     const build = buildKickstandData(inputWithRoot({ x: 0, y: 0, z: 0 }));
     assert.equal(build.error, undefined);
 });
+
+test('a shelf across only the root-top span is a collision', () => {
+    const shelf = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    shelf.translate(0, 0, 4.2);
+    const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const build = buildKickstandData({
+        modelId: 'model-1',
+        rootPos: { x: 0, y: 0, z: 0 },
+        host: {
+            segmentId: 'shaft-1',
+            supportKind: 'trunk',
+            t: 0.5,
+            // Leaning host: only the root→first-joint span passes z≈4.2.
+            pos: { x: 6, y: 0, z: 20 },
+            diameterMm: 2,
+        },
+        collisionMesh: mesh,
+    });
+    assert.equal(build.error, 'COLLISION_WITH_MODEL');
+});
+
+test('a shelf away from the root-top span is clear', () => {
+    const shelf = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    shelf.translate(10, 0, 4.2);
+    const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const build = buildKickstandData({
+        modelId: 'model-1',
+        rootPos: { x: 0, y: 0, z: 0 },
+        host: {
+            segmentId: 'shaft-1',
+            supportKind: 'trunk',
+            t: 0.5,
+            pos: { x: 6, y: 0, z: 20 },
+            diameterMm: 2,
+        },
+        collisionMesh: mesh,
+    });
+    assert.equal(build.error, undefined);
+});

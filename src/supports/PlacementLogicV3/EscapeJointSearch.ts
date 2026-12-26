@@ -64,6 +64,20 @@ export interface EscapeJointSearchOptions {
     directions: Array<{ x: number; y: number }>;
     /** True when the roots volume can sit at this XY. */
     baseFitsAt: (x: number, y: number) => boolean;
+    /**
+     * Root-volume parameters for the native search. Present only when the
+     * caller's base fit check is the router's standard roots-volume test.
+     */
+    native?: {
+        roots: {
+            diskHeightMm: number;
+            coneHeightMm: number;
+            rootsRadiusMm: number;
+            shaftRadiusMm: number;
+            safetyMm: number;
+            perimeterSamples: number;
+        };
+    };
 }
 
 export interface EscapeJoint {
@@ -82,6 +96,10 @@ export interface EscapeJointSearchResult {
     /** SDF probes spent: the unit of cost this search is held to. */
     probes: number;
     outcome: 'found' | 'no-direction' | 'never-cleared' | 'probe-budget';
+    /** Roots-volume checks made by a native search, for router diagnostics. */
+    rootsChecks?: number;
+    /** SDF samples spent by those roots-volume checks. */
+    rootsSamples?: number;
 }
 
 /**

@@ -17,6 +17,18 @@ import {
   getAutoSupportPreset,
   getAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
+import {
+  modelHasExistingSupports,
+  prepareReplaceSupports,
+  handleReplaceSupportsOutcome,
+  handleReplaceSupportsError,
+  autoPlaceNoopMessage,
+} from '@/components/controls/AutoSupportPanel';
+import { clearHistory, getUndoCount, undo } from '../../history/historyStore';
+import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
+import { commitAutoPlacePlan } from '../autoSupport/autoPlace';
+import { resetStore, getSnapshot, getSupportCollectionsSnapshot, setSnapshot } from '../state';
+import type { SupportState, Trunk } from '../types';
 
 /**
  * The panel's settings dialog, mounted without a DOM.
@@ -39,18 +51,24 @@ let autoSupportPresetOptions: (
   activeId: string | null,
   translate: (descriptor: MessageDescriptor) => string,
 ) => Array<{ value: string; label: string; disabled?: boolean; rightContent: string }>;
-let AutoSupportPresetRow: React.ComponentType<{
+let AutoSupportPresetSelect: React.ComponentType<{
   presets: readonly AutoSupportPreset[];
   activeId: string | null;
   onSelect: (id: string) => void;
   activeHint?: MessageDescriptor;
+}>;
+let AutoSupportActionsRow: React.ComponentType<{
   autoLift: boolean;
   onAutoLiftChange: (enabled: boolean) => void;
+  busy: boolean;
+  canRun: boolean;
+  onRun: () => void;
+  runTitle: string;
 }>;
-let autoSupportSections: ReadonlyArray<AutoSupportSectionDef>;
 let policySections: ReadonlyArray<AutoSupportSectionDef>;
+let autoSupportTabs: ReadonlyArray<{ key: string; label: MessageDescriptor; title: MessageDescriptor }>;
+let autoSupportTabForSection: Record<string, string>;
 let diagnosticToggles: ReadonlyArray<{ key: string }>;
-let togglesBySection: { debug: ReadonlyArray<{ key: string }> };
 let tierHints: Record<string, MessageDescriptor>;
 
 before(async () => {
@@ -58,32 +76,15 @@ before(async () => {
   ({ AutoSupportRunDiagnostics } = await import('@/components/controls/autoSupport/AutoSupportRunDiagnostics'));
   ({ selectAutoSupportPreset, deleteActiveAutoSupportPreset } = await import('@/components/controls/autoSupport/AutoSupportPresets'));
   ({ autoSupportPresetOptions } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
-  ({ AutoSupportPresetRow } = await import('@/components/controls/autoSupport/AutoSupportPresetRow'));
-  ({
-    AUTO_SUPPORT_SECTIONS: autoSupportSections,
-    AUTO_SUPPORT_POLICY_SECTIONS: policySections,
-    DIAGNOSTIC_TOGGLES: diagnosticToggles,
-    TOGGLES_BY_SECTION: togglesBySection,
-    TIER_HINTS: tierHints,
-  } = await import('@/components/controls/autoSupport/autoSupportPanelTabs'));
+  ({ AutoSupportPresetSelect } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
+  ({ AutoSupportActionsRow } = await import('@/components/controls/autoSupport/AutoSupportActionsRow'));
+  const tabsMod = await import('@/components/controls/autoSupport/autoSupportPanelTabs');
+  policySections = tabsMod.AUTO_SUPPORT_POLICY_SECTIONS;
+  autoSupportTabs = tabsMod.AUTO_SUPPORT_TABS;
+  autoSupportTabForSection = tabsMod.AUTO_SUPPORT_TAB_FOR_SECTION;
+  diagnosticToggles = tabsMod.DIAGNOSTIC_TOGGLES;
+  tierHints = tabsMod.TIER_HINTS;
 });
-
-/** The calibration surface, which is the one thing behind a disclosure. */
-const CALIBRATION_MARKERS = [
-  'Advanced (calibration)',
-  'Model-Scale Sizing',
-  'Tip Fit Margin',
-  // The tooltip names the value the engine ships with; there is no sub-label.
-  'The default, 0.9',
-];
-
-/** The diagnostics card: the debug switches, and the switch that shows the run's report. */
-const DIAGNOSTICS_MARKERS = [
-  'Origin Colors',
-  'No Brace',
-  'Simplified',
-  'Debug Mode',
-];
 
 const SIZING_DEBUG: SizingDebugInfo = {
   modelVolumeMm3: 12_345,
@@ -105,7 +106,7 @@ const BODY_PROPS = {
   setDraft: () => {},
   debugSimpleRender: false,
   onToggleDebugSimpleRender: () => {},
-  diagnostics: { debugSupportOriginColors: false, debugSkipAutoBracing: false },
+  diagnostics: { debugSupportOriginColors: false, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false, debugSlenderProtrusionOverlay: false },
   onToggleDiagnostic: () => {},
   debugMode: false,
   onToggleDebugMode: () => {},
@@ -156,54 +157,19 @@ function renderRunDiagnostics(
   return markup.replace(/&amp;/g, '&');
 }
 
-test('every card renders, all of them visible, with calibration framed as a warning', () => {
-  const markup = renderBody();
+test('each section renders on its own tab and diagnostics stay on the advanced tab', () => {
+  const detection = renderBody(undefined, { initialTab: 'detection' as never });
+  assert.ok(detection.includes('Island Coverage'));
+  assert.ok(!detection.includes('Origin Colors'), 'other tabs are not rendered on detection');
 
-  for (const section of autoSupportSections) {
-    assert.ok(markup.includes(String(section.label.message)), `the dialog is missing the "${section.label.message}" section`);
-  }
+  const advanced = renderBody(undefined, { initialTab: 'advanced' });
+  assert.ok(advanced.includes('Origin Colors'));
+  assert.ok(!advanced.includes('Sizing Debug'), 'run diagnostics live on the panel, not the dialog');
+
   for (const section of policySections) {
-    assert.ok(section.subtitle, `the "${section.label.message}" card is missing its one-liner`);
-    assert.ok(markup.includes(String(section.subtitle.message)), `the "${section.label.message}" card is missing its one-liner`);
+    const tabMarkup = renderBody(undefined, { initialTab: autoSupportTabForSection[section.key] as never });
+    assert.ok(tabMarkup.includes(String(section.label.message)), `${section.label.message} must render on its tab`);
   }
-
-  // Nothing is behind a disclosure any more: every control is on screen.
-  assert.ok(!markup.includes('<details'), 'the dialog still has a disclosure');
-
-  for (const marker of DIAGNOSTICS_MARKERS) {
-    assert.ok(markup.includes(marker), `"${marker}" must be on screen`);
-  }
-
-  // The last run's report is the *panel's*, not the dialog's: the card here
-  // carries the switch that shows it and nothing of the report itself.
-  assert.ok(!markup.includes('Sizing Debug'), 'the dialog must not carry the sizing debug disclosure');
-  assert.ok(!markup.includes('Show Forest Report'), 'the dialog must not carry the report button');
-
-  // `Debug Mode` is a cell of the switches' own grid, the one beside
-  // `Simplified`, not a row of its own further down the card.
-  assert.ok(
-    markup.indexOf('Simplified') < markup.indexOf('Debug Mode'),
-    'the debug switch must sit beside the Simplified toggle',
-  );
-  assert.ok(
-    markup.indexOf('Debug Mode') < markup.indexOf('Advanced (calibration)'),
-    'the debug switch must sit in the diagnostics card, not past the calibration card',
-  );
-
-  for (const marker of CALIBRATION_MARKERS) {
-    assert.ok(markup.includes(marker), `"${marker}" must be on screen`);
-  }
-
-  // The calibration card carries the warning tone instead of a callout: the amber
-  // border/background the material modal's warning banner uses.
-  assert.ok(markup.includes('color-mix(in srgb, #d97706, var(--border-subtle) 36%)'), 'no warning-toned border');
-  assert.ok(markup.includes('color-mix(in srgb, #d97706, var(--surface-1) 92%)'), 'no warning-toned surface');
-
-  // No callout text, no "measured" claim, no reset action: the tooltips carry the
-  // explanation of what each value does.
-  assert.ok(!markup.includes('measured'));
-  assert.ok(!markup.includes('Reset to measured defaults'));
-  assert.ok(!markup.includes('Calibration, not preferences'));
 });
 
 test('the run diagnostics are the panel\'s: the sizing inputs and the report button', () => {
@@ -225,18 +191,6 @@ test('the run diagnostics are the panel\'s: the sizing inputs and the report but
   );
 });
 
-test('every debug toggle is a declared diagnostic', () => {
-  // The card renders `DIAGNOSTIC_TOGGLES`, typed as the block's diagnostics. A
-  // debug switch added to the catalogue but not to `DIAGNOSTIC_AUTO_SUPPORT_KEYS`
-  // would silently vanish from the card (and would be staged for Save again), so
-  // the two lists have to stay the same list.
-  assert.deepEqual(
-    diagnosticToggles.map((toggle) => toggle.key),
-    togglesBySection.debug.map((toggle) => toggle.key),
-    'the debug section and the diagnostics list have drifted apart',
-  );
-});
-
 test('the diagnostic switches read the store, not the dialog’s draft', () => {
   // The draft says both are off while the store has Origin Colors on. A
   // diagnostic is applied the moment it is toggled, so the card must show the
@@ -248,8 +202,15 @@ test('the diagnostic switches read the store, not the dialog’s draft', () => {
       { i18n },
       React.createElement(AutoSupportSettingsBody, {
         ...BODY_PROPS,
-        draft: { ...getSettings().autoSupport, debugSupportOriginColors: false, debugSkipAutoBracing: false },
-        diagnostics: { debugSupportOriginColors: true, debugSkipAutoBracing: false },
+        draft: {
+          ...getSettings().autoSupport,
+          debugSupportOriginColors: false,
+          debugSkipAutoBracing: false,
+          debugConsolidatedIslandTint: false,
+          debugSlenderProtrusionOverlay: false,
+        },
+        diagnostics: { debugSupportOriginColors: true, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false, debugSlenderProtrusionOverlay: false },
+        initialTab: 'advanced',
       }),
     ),
   );
@@ -260,62 +221,62 @@ test('the diagnostic switches read the store, not the dialog’s draft', () => {
 });
 
 test('a built-in’s fields are locked, and each says to duplicate it', () => {
-  const unlocked = renderBody(undefined, { presetLocked: false });
-  const locked = renderBody(undefined, { presetLocked: true });
+  // The fields live on their sections' tabs now, so the sweep covers every tab
+  // that holds run policy; the diagnostics tab is deliberately excluded below.
+  const policyTabKeys = [...new Set(autoSupportTabs.filter((tab) => tab.key !== 'advanced').map((tab) => tab.key))];
+  const renderTab = (tab: string, presetLocked: boolean) => renderBody(undefined, { initialTab: tab as never, presetLocked });
 
   // Every field control — a knob's input, a toggle's switch, the tier's trigger —
   // is disabled. The dialog's preset selector is *not* a field in this sense: it is
   // preset management, and it stays live so Duplicate can be reached at all, so the
-  // fields are matched by the class only they carry, and the sweep stops at the
-  // diagnostics card, whose switches are deliberately still live.
+  // fields are matched by the class only they carry.
   const fieldControls = (markup: string) => markup.match(/<(?:input|button)[^>]*ui-input w-full h-\[36px\][^>]*>/g) ?? [];
   // The *attribute*, not the substring: every field carries the class
   // `disabled:pointer-events-none`, so `includes('disabled')` is always true.
   const editable = (markup: string) => fieldControls(markup).filter((tag) => !/\sdisabled=""/.test(tag));
-  const policyRegion = (markup: string) => markup.slice(0, markup.indexOf('Origin Colors'));
 
   assert.ok(
-    editable(policyRegion(unlocked)).length > 0,
+    policyTabKeys.some((tab) => editable(renderTab(tab, false)).length > 0),
     'a preset of the user’s own must offer fields to edit',
   );
-  assert.equal(
-    editable(policyRegion(locked)).length,
-    0,
-    'nothing the user could edit on their own preset may stay editable on a built-in',
-  );
-
-  // The tier is one of those fields; its trigger is the dropdown that follows the
-  // tier label, which is how it is found without also catching the selector's.
-  const tierTrigger = (markup: string) => {
-    const at = markup.indexOf('Sizing Tier');
-    return markup.slice(at, markup.indexOf('</button>', at));
-  };
-  assert.match(tierTrigger(locked), /\sdisabled=""/, 'the sizing tier must lock with the fields');
-  assert.doesNotMatch(tierTrigger(unlocked), /\sdisabled=""/, 'and be editable on a custom preset');
+  for (const tab of policyTabKeys) {
+    assert.equal(
+      editable(renderTab(tab, true)).length,
+      0,
+      `nothing the user could edit on their own preset may stay editable on a built-in (${tab} tab)`,
+    );
+  }
 
   // The lock's text reaches both affordances — the ⓘ's accessible name, which is in
   // the markup, and the hover popover, whose content is a prop and only mounts on
   // hover. What a static render can prove is the first; the second is the same
   // string handed to the app's tooltip.
+  const locked = renderTab('structure', true);
   assert.ok(locked.includes('Duplicate it and edit the copy'), 'a locked field must say how to edit it');
-  assert.ok(!unlocked.includes('Duplicate it and edit the copy'), 'an editable field must not claim to be locked');
+  assert.ok(!renderTab('structure', false).includes('Duplicate it and edit the copy'), 'an editable field must not claim to be locked');
 
   // The two switches that are not run policy stay live: a diagnostic is a view
   // switch, excluded from the preset's dirtiness, and reading the scene with one has
   // nothing to do with which preset is selected.
-  const diagnosticsCard = (markup: string) => markup.slice(markup.indexOf('Origin Colors'), markup.indexOf('Advanced (calibration)'));
-  assert.doesNotMatch(
-    diagnosticsCard(locked),
-    /\sdisabled=""/,
-    'the diagnostics must stay usable while a built-in is selected',
+  const diagnosticsTab = renderTab('advanced', true);
+  const liveSwitches = (diagnosticsTab.match(/<button[^>]*role="switch"[^>]*>/g) ?? [])
+    .filter((tag) => !/\sdisabled=""/.test(tag));
+  assert.equal(
+    liveSwitches.length,
+    diagnosticToggles.length + 2,
+    'every diagnostic switch, plus Simplified and Debug Mode, must stay usable while a built-in is selected',
   );
 });
 
 test('a numeric knob is a labelled field with its unit and a stepper, never a slider', () => {
-  const markup = renderBody();
+  const markup = renderBody(undefined, { initialTab: 'detection' as never });
+  const stability = markup;
 
-  // No slider survives anywhere in the dialog.
-  assert.ok(!markup.includes('type="range"'), 'a slider is still rendered');
+  // Only the dedicated Island Coverage policy control uses a range slider;
+  // every numeric knob stays a labelled stepper field.
+  const rangeInputs = markup.match(/<input[^>]*type="range"[^>]*>/g) ?? [];
+  assert.equal(rangeInputs.length, 1, 'only the Island Coverage slider may render type="range"');
+  assert.ok(rangeInputs[0].includes('aria-label="Island Coverage"'), 'the sole range input must be Island Coverage');
 
   // The unit rides inside the field (Support Studio's convention), so the label is
   // the name alone. The visible text is what proves the label half: the carets'
@@ -325,7 +286,8 @@ test('a numeric knob is a labelled field with its unit and a stepper, never a sl
   assert.ok(!visibleText.includes('Min Island Size (mm²)'), 'the unit must not ride on the label');
   assert.ok(!visibleText.includes('Self-Support Angle (°)'), 'nor on this one');
   assert.ok(markup.includes('>mm²</span>'), 'the unit renders inside the field');
-  assert.ok(markup.includes('>°</span>'), 'and each field carries its own');
+  assert.ok(stability.includes('>°</span>'), 'and each field carries its own');
+  assert.ok(stability.replace(/<[^>]*>/g, ' ').includes('Self-Support Angle'), 'the stability tab carries its angle');
   // The stepper is the field's own, and its two carets name the field — unit and all.
   assert.ok(markup.includes('aria-label="Increase Min Island Size (mm²)"'));
   assert.ok(markup.includes('aria-label="Decrease Min Island Size (mm²)"'));
@@ -336,7 +298,7 @@ test('a numeric knob is a labelled field with its unit and a stepper, never a sl
 });
 
 test('the preset strip carries the reference actions, and the footer the commit pair', () => {
-  const markup = renderBody();
+  const markup = renderBody(undefined, { initialTab: 'detection' as never });
   const visibleText = markup.replace(/<[^>]*>/g, ' ');
 
   // The strip sits above the fields: the selector, then exactly the three
@@ -441,18 +403,34 @@ test('Save refuses a built-in preset and is offered for a custom one', () => {
   assert.ok(!saveButton(custom).includes('disabled=""'), 'Save must be offered for a custom preset');
 });
 
-/** The panel's own preset row, mounted without a DOM like the dialog's body. */
-function renderPresetRow(activeId: string | null, autoLift = false): string {
+/** The panel's preset selector, mounted without a DOM like the dialog's body. */
+function renderPresetSelect(activeId: string | null): string {
   return renderToStaticMarkup(
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId,
         onSelect: () => {},
+      }),
+    ),
+  );
+}
+
+/** The panel's action row: Lift/Drop and Generate, mounted without a DOM. */
+function renderActionsRow(autoLift: boolean, busy = false, canRun = true): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportActionsRow, {
         autoLift,
         onAutoLiftChange: () => {},
+        busy,
+        canRun,
+        onRun: () => {},
+        runTitle: 'Scan for islands if needed, then place automatic supports on this model',
       }),
     ),
   );
@@ -492,7 +470,7 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
 
   // The trigger renders the selected option's label, so a custom profile being
   // active is what the panel reads while it is selected.
-  const markup = renderPresetRow(mine.id);
+  const markup = renderPresetSelect(mine.id);
   assert.ok(markup.includes('aria-label="Auto-support preset"'));
   assert.ok(markup.includes('Panel Profile'), 'the panel must show the custom profile it is on');
 
@@ -501,61 +479,67 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId: 'light',
         onSelect: () => {},
         activeHint: tierHints.light,
-        autoLift: false,
-        onAutoLiftChange: () => {},
       }),
     ),
   );
   assert.ok(onBuiltIn.includes('Sparse supports'), 'selecting a built-in must explain what it is for');
 });
 
-test('the panel’s preset row is the selector and the Auto-Lift toggle, one to one', () => {
-  const off = renderPresetRow(null, false);
-  const on = renderPresetRow(null, true);
+test('the panel’s run actions pair Lift/Drop with Generate, one to one', () => {
+  const dropped = renderActionsRow(false);
+  const lifted = renderActionsRow(true);
 
-  // The toggle is the row's last button (the dropdown renders its trigger and, while
-  // closed, nothing else), so its own markup is what the state assertions read.
-  const toggle = (markup: string) => markup.slice(markup.lastIndexOf('<button'));
+  // The lift control is the row's first button; Generate is the second.
+  const liftButton = (markup: string) => markup.slice(0, markup.indexOf('</button>') + 9);
 
   // A toggle button in the app's standard shape: the pressed state is the
   // accessibility fact, the accent fill is what carries it visually, and the label
   // says which way the flag is set.
-  assert.ok(off.includes('Auto-Lift OFF'), 'the off label must state the state');
-  assert.ok(on.includes('Auto-Lift ON'), 'the on label must state the state');
-  assert.ok(off.includes('aria-pressed="false"'), 'auto-lift off must be announced as not pressed');
-  assert.ok(on.includes('aria-pressed="true"'), 'auto-lift on must be announced as pressed');
+  // The label is the action a press performs, not the state it leaves behind.
+  assert.ok(dropped.includes('Lift Model'), 'a model on the plate offers Lift Model');
+  assert.ok(lifted.includes('Drop Model'), 'a lifted model offers Drop Model');
+  assert.ok(dropped.includes('aria-pressed="false"'), 'a dropped model is announced as not lifted');
+  assert.ok(lifted.includes('aria-pressed="true"'), 'a lifted model is announced as lifted');
   assert.ok(
-    toggle(on).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the accent fill is what marks the toggle as on',
+    liftButton(lifted).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the accent fill is what marks the model as lifted',
   );
   assert.ok(
-    !toggle(off).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the off state must not carry the accent fill',
+    !liftButton(dropped).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the dropped state must not carry the accent fill',
   );
 
-  // Off keeps the lighter fill the dropdown beside it uses, so the row holds
+  // Dropped keeps the lighter fill the dropdown above uses, so the column holds
   // together. Nothing is struck through: the state is in the words.
-  assert.ok(toggle(off).includes('background:var(--surface-1)'), 'off takes the dropdown’s lighter fill');
-  assert.ok(toggle(on).includes('background:color-mix'), 'on takes the accent fill instead');
-  assert.ok(!off.includes('line-through'), 'the label must not be crossed out');
+  assert.ok(liftButton(dropped).includes('background:var(--surface-1)'), 'dropped takes the dropdown’s lighter fill');
+  assert.ok(liftButton(lifted).includes('background:color-mix'), 'lifted takes the accent fill instead');
+  assert.ok(!dropped.includes('line-through'), 'the label must not be crossed out');
   assert.ok(
-    off.includes('Lift the selected models to this distance'),
-    'the toggle must say what lifting the model does for a run',
+    dropped.includes('Lift the selected models to the lift distance'),
+    'a press must say what lifting the model does for a run',
+  );
+  assert.ok(
+    lifted.includes('Return the selected models to the height'),
+    'and what dropping it undoes',
   );
 
   // Sentence case: the upper-case pill it started as reads as shouting beside a
   // quiet dropdown.
-  assert.ok(!off.includes('uppercase'), 'the label must not be all caps');
+  assert.ok(!dropped.includes('uppercase'), 'the label must not be all caps');
 
-  // The dropdown keeps the Auto Orientation panel's objective-dropdown theme: the
-  // lighter surface-1 fill rather than the input's own, content centred.
-  assert.ok(off.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
-  assert.ok(off.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
+  // Generate sits beside it, in the accent outline, and reports a run in flight.
+  assert.ok(dropped.includes('Generate'), 'the run button is in the same row');
+  assert.equal((dropped.match(/<svg/g) ?? []).length, 2, 'both buttons carry an icon');
+  assert.ok(renderActionsRow(false, true).includes('Running…'), 'a run in flight reads Running…');
+  assert.ok(
+    renderActionsRow(false, false, false).includes('disabled=""'),
+    'Generate is disabled while no run is possible',
+  );
 });
 
 test('the panel’s selector names the unselected state instead of rendering an empty trigger', () => {
@@ -568,5 +552,275 @@ test('the panel’s selector names the unselected state instead of rendering an 
   assert.equal(options[0].value, '', 'the placeholder is the unmatched value the trigger falls back to');
   assert.equal(options[0].disabled, true, 'the state itself is not a choice');
   assert.equal(options[0].label, 'Custom — not a preset');
-  assert.ok(renderPresetRow(null).includes('Custom — not a preset'));
+  assert.ok(renderPresetSelect(null).includes('Custom — not a preset'));
 });
+
+test('MED-03[b] modelHasExistingSupports detects all support types per model', () => {
+  resetStore();
+  const baseSnap = getSnapshot();
+
+  // False when store is empty
+  assert.equal(modelHasExistingSupports(baseSnap, 'model-1'), false);
+
+  // False when supports exist for a different model
+  const otherModelSnap: SupportState = {
+    ...baseSnap,
+    stumps: {
+      stump1: { id: 'stump1', modelId: 'model-2', typeId: 'stump' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(otherModelSnap, 'model-1'), false);
+  assert.equal(modelHasExistingSupports(otherModelSnap, 'model-2'), true);
+
+  // True when model has ONLY stumps
+  const stumpsOnly: SupportState = {
+    ...baseSnap,
+    stumps: {
+      stump1: { id: 'stump1', modelId: 'model-1', typeId: 'stump' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(stumpsOnly, 'model-1'), true);
+
+  // True when model has ONLY sticks
+  const sticksOnly: SupportState = {
+    ...baseSnap,
+    sticks: {
+      stick1: { id: 'stick1', modelId: 'model-1', typeId: 'stick' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(sticksOnly, 'model-1'), true);
+
+  // True when model has ONLY twigs
+  const twigsOnly: SupportState = {
+    ...baseSnap,
+    twigs: {
+      twig1: { id: 'twig1', modelId: 'model-1', typeId: 'twig' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(twigsOnly, 'model-1'), true);
+
+  // True when model has braces
+  const bracesOnly: SupportState = {
+    ...baseSnap,
+    braces: {
+      brace1: { id: 'brace1', modelId: 'model-1', typeId: 'brace' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(bracesOnly, 'model-1'), true);
+
+  // True when model has kickstands
+  const kickstandsOnly: SupportState = {
+    ...baseSnap,
+    kickstands: {
+      ks1: { id: 'ks1', modelId: 'model-1', typeId: 'kickstand' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(kickstandsOnly, 'model-1'), true);
+
+  // True when entity references a root owned by model-1
+  const rootOnly: SupportState = {
+    ...baseSnap,
+    roots: {
+      root1: { id: 'root1', modelId: 'model-1' } as any,
+    },
+    trunks: {
+      trunk1: { id: 'trunk1', rootId: 'root1', typeId: 'trunk' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(rootOnly, 'model-1'), true);
+});
+
+test('run outcome messages distinguish no-op and stale states', () => {
+  assert.equal(autoPlaceNoopMessage('placed', true), null, 'a changed run needs no notice');
+  const states = ['no-candidates', 'already-supported', 'all-deduplicated', 'disabled', 'stale', 'cancelled'] as const;
+  const messages = states.map((status) => autoPlaceNoopMessage(status, false)?.message);
+  assert.ok(messages.every(Boolean), 'every unchanged status has a notice');
+  assert.equal(new Set(messages).size, states.length, 'each status reads differently');
+});
+
+test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and undo() restores pre-replace supports', () => {
+  const disposeHandlers = registerSupportHistoryHandlers();
+  try {
+    clearHistory();
+    resetStore();
+
+    // 1. Set up an existing support in the snapshot
+    const initialTrunk = {
+      id: 'pre-existing-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      contactCone: { pos: { x: 0, y: 0, z: 10 } },
+    } as any;
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [initialTrunk.id]: initialTrunk },
+    });
+
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), true);
+    assert.equal(getUndoCount(), 0);
+
+    // Immediate replace: prepareReplaceSupports removes supports and captures replaceBefore
+    const prep = prepareReplaceSupports('model-1');
+    assert.equal(prep.removedCount, 1);
+    assert.ok(prep.replaceBefore);
+    assert.equal(getUndoCount(), 0, 'Must NOT push history during prepare/removal');
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), false);
+
+    // Simulate successful auto-place with replaceBefore override
+    const newTrunk = {
+      id: 'new-auto-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      contactCone: { pos: { x: 5, y: 5, z: 10 } },
+    } as any;
+    const fakePlan: any = {
+      before: getSnapshot(),
+      support: { ...getSnapshot(), trunks: { [newTrunk.id]: newTrunk } },
+      analytics: { timings: {} },
+      result: { changed: true, placed: { trunks: 1 }, rejected: 0, status: 'success' },
+    };
+
+    const res = commitAutoPlacePlan(fakePlan, prep.replaceBefore);
+    handleReplaceSupportsOutcome(prep.replaceBefore, res);
+
+    // Assert EXACTLY 1 history entry pushed
+    assert.equal(getUndoCount(), 1, 'Replace all must push exactly 1 history entry');
+    assert.ok(getSnapshot().trunks['new-auto-trunk'], 'New trunk should be live');
+    assert.ok(!getSnapshot().trunks['pre-existing-trunk'], 'Old trunk should be replaced');
+
+    // Single undo() restores pre-replace state
+    undo();
+    assert.equal(getUndoCount(), 0);
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Old trunk must be restored on single undo');
+    assert.ok(!getSnapshot().trunks['new-auto-trunk'], 'New trunk must be undone');
+
+    // 2. Deferred post-scan replace where 0 islands placed (!changed)
+    clearHistory();
+    const prep2 = prepareReplaceSupports('model-1');
+    assert.equal(prep2.removedCount, 1);
+    assert.equal(getUndoCount(), 0);
+
+    // simulate no islands / no changes: keep the existing forest instead of
+    // leaving the model stripped (no history entry needed)
+    handleReplaceSupportsOutcome(prep2.replaceBefore, { changed: false } as any);
+    assert.equal(getUndoCount(), 0, 'an empty replacement does not record a destructive edit');
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), true);
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'pre-replace supports remain in place');
+
+    // 3. Error case restores state cleanly
+    clearHistory();
+    const prep3 = prepareReplaceSupports('model-1');
+    assert.equal(prep3.removedCount, 1);
+    handleReplaceSupportsError(prep3.replaceBefore, new Error('placement failed'));
+    assert.equal(getUndoCount(), 0, 'No history entry on error');
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Pre-replace supports restored on error');
+  } finally {
+    disposeHandlers();
+  }
+});
+
+test('Replace rollback preserves a newer edit made while the run was in flight', () => {
+  const disposeHandlers = registerSupportHistoryHandlers();
+  try {
+    clearHistory();
+    resetStore();
+
+    const preExisting: Trunk = {
+      id: 'pre-existing-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      rootId: 'root-x',
+      segments: [],
+    };
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [preExisting.id]: preExisting },
+    });
+
+    const prep = prepareReplaceSupports('model-1');
+    const postClearCollections = getSupportCollectionsSnapshot();
+
+    // A newer edit lands before the failed run's rollback.
+    const newerEdit: Trunk = {
+      id: 'newer-edit-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      rootId: 'root-y',
+      segments: [],
+    };
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [newerEdit.id]: newerEdit },
+    });
+
+    handleReplaceSupportsError(prep.replaceBefore, new Error('placement failed'), postClearCollections);
+
+    assert.ok(getSnapshot().trunks[newerEdit.id], 'the intervening edit is preserved');
+    assert.equal(
+      getSnapshot().trunks[preExisting.id],
+      undefined,
+      'the stale rollback did not overwrite the newer state',
+    );
+    assert.equal(getUndoCount(), 0, 'no history entry was pushed');
+  } finally {
+    disposeHandlers();
+  }
+});
+
+test('Detection shows Island Coverage regimes and disables the slider under All Islands or preset lock', () => {
+  const base = getSettings().autoSupport;
+
+  // Regime readouts across slider values
+  const regimes: Array<[number, string, string]> = [
+    [0, '0%', 'Necessary Only'],
+    [0.3, '30%', 'Balanced'],
+    [0.5, '50%', 'High Detail'],
+    [0.8, '80%', 'Dense Micro'],
+    [1, '100%', 'All Islands'],
+  ];
+  for (const [value, pct, label] of regimes) {
+    const html = renderBody({ ...base, islandCoverageSlider: value, supportAllIslands: false }, { initialTab: 'detection' as never });
+    assert.ok(html.includes(pct), `expected ${pct} for slider=${value}`);
+    assert.ok(html.includes(label), `expected regime "${label}" for slider=${value}`);
+    const rangeTag = html.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+    assert.ok(rangeTag.length > 0, 'Island Coverage range input must render');
+    assert.doesNotMatch(rangeTag, /\sdisabled=""/, `slider must be enabled when unlocked and supportAllIslands=false (value=${value})`);
+  }
+
+  // supportAllIslands === true overrides display to 100% / All Islands and disables slider
+  const allOnHtml = renderBody({ ...base, islandCoverageSlider: 0.2, supportAllIslands: true }, { initialTab: 'detection' as never });
+  const allOnRange = allOnHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+  assert.match(allOnRange, /\sdisabled=""/, 'slider must be disabled when supportAllIslands is true');
+  assert.match(allOnRange, /value="1"/, 'slider value must show 1 (100%) when supportAllIslands is true');
+  assert.ok(allOnHtml.includes('100%'), 'readout must display 100% when supportAllIslands is true');
+  assert.ok(allOnHtml.includes('Support All Islands is enabled'), 'help text must explain why slider is overridden');
+
+  // presetLocked === true disables slider and uses LOCKED_PROFILE_HINT
+  const lockedHtml = renderBody({ ...base, islandCoverageSlider: 0.3, supportAllIslands: false }, { presetLocked: true, initialTab: 'detection' as never });
+  const lockedRange = lockedHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+  assert.match(lockedRange, /\sdisabled=""/, 'slider must be disabled when presetLocked is true');
+  assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');
+});
+
+test('hybrid and full lattice are parked: disabled, marked Coming Soon, and their controls stay hidden', () => {
+  const base = getSettings().autoSupport;
+  const treeHtml = renderBody({ ...base, structureStyle: 'tree' }, { initialTab: 'structure' as never });
+  assert.ok(!treeHtml.includes('Lattice Spacing'), 'tree mode must hide Lattice Spacing');
+  assert.ok(!treeHtml.includes('Quick Spacing'), 'tree mode must hide Quick Spacing');
+  assert.equal((treeHtml.match(/Coming Soon!/g) ?? []).length, 2, 'both parked options carry a Coming Soon chip');
+
+  for (const style of ['hybrid', 'lattice'] as const) {
+    const html = renderBody({ ...base, structureStyle: style, latticeSpacingMm: 5 }, { initialTab: 'structure' as never });
+    assert.ok(!html.includes('Lattice Spacing'), `${style} parked mode must hide Lattice Spacing`);
+    assert.ok(!html.includes('Quick Spacing'), `${style} parked mode must hide Quick Spacing`);
+    assert.equal((html.match(/Coming Soon!/g) ?? []).length, 2, 'parked options keep their Coming Soon chips');
+    const radios = html.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
+    assert.equal(radios.length, 3, 'three structure style cards render');
+    assert.doesNotMatch(radios[0], /\sdisabled=""/, 'tree stays selectable');
+    assert.match(radios[0], /aria-checked="true"/, 'a stale parked style falls back to Tree visually');
+    assert.match(radios[1], /\sdisabled=""/, 'hybrid is disabled');
+    assert.match(radios[2], /\sdisabled=""/, 'lattice is disabled');
+  }
+});
+
+

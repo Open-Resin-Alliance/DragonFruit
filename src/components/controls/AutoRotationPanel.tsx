@@ -3,6 +3,7 @@
 import React from 'react';
 import * as THREE from 'three';
 import { useLingui } from '@lingui/react';
+import type { MessageDescriptor } from '@lingui/core';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Button, Card, CardHeader, Select } from '@/components/atoms';
@@ -12,7 +13,10 @@ import { getModelSourceMesh } from '@/supports/autoSupport/meshStore';
 import {
   suggestOrientationForGeometry,
   composeOrientationDelta,
+  summarizeOrientationSuggestion,
   type OrientationObjective,
+  type OrientationPreviewMetric,
+  type OrientationSuggestion,
 } from '@/supports/autoSupport/orientationAdvisor';
 import type { OrientationToastReport } from '@/features/notifications/useEditorToasts';
 import {
@@ -24,6 +28,7 @@ import {
 } from '@/supports/autoSupport/supportBlockers';
 import { useSupportBlockerView } from '@/features/support-blockers/useSupportBlockerView';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { getRaftSettingsForModel } from '@/supports/Rafts/Crenelated/RaftState';
 import { withCleanup } from '@/utils/compilerControlFlow';
 
 /** Set while an orient sweep runs. Page-level overlay reads this to show the
@@ -77,6 +82,20 @@ const BLOCKERS_HINT = msg`Paint nogo areas for supports. Blocked contact is refu
 const PAINT_TITLE = msg`Blocker Painting Mode`;
 const BLOCKER_ACTION_TEXT = { color: 'var(--accent-secondary-action-color)', fontWeight: 600 } as const;
 const BRUSH_SIZE = msg`Brush Size`;
+const ESTIMATED_ORIENTATION = msg`Estimated orientation`;
+const ESTIMATED_IMPROVEMENT = msg`Estimated improvement`;
+const LARGEST_TRADEOFF = msg`Largest trade-off`;
+const ESTIMATE_ONLY = msg`Estimate only — supports are generated after applying.`;
+const APPLY_ORIENTATION = msg`Apply`;
+const KEEP_CURRENT_ORIENTATION = msg`Keep current`;
+const ORIENTATION_METRIC_LABELS: Record<OrientationPreviewMetric, MessageDescriptor> = {
+  overhangAreaMm2: msg`Contact-area proxy`,
+  scarAreaMm2: msg`Scar-weighted contact proxy`,
+  cupAreaMm2: msg`Suction-cup area proxy`,
+  blockedAreaMm2: msg`Blocked contact area proxy`,
+  heightMm: msg`Print height`,
+  footprintMm2: msg`Footprint area`,
+};
 
 export interface AutoRotationPanelProps {
   activeModelId?: string;
@@ -109,6 +128,7 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [pendingSuggestion, setPendingSuggestion] = React.useState<OrientationSuggestion | null>(null);
   const [objective, setObjective] = React.useState<OrientationObjective>('supports');
   // The active model's blocked-triangle count drives Clear.
   const blockerView = useSupportBlockerView();
@@ -118,10 +138,12 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
   // A new model or goal clears a stale error.
   React.useEffect(() => {
     setError(null);
+    setPendingSuggestion(null);
   }, [activeModelId, objective]);
 
   const handleOrient = React.useCallback(() => {
     setError(null);
+    setPendingSuggestion(null);
     if (!activeModelId) {
       setError(_(NO_MODEL));
       return;
@@ -153,16 +175,17 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
           }
           const index = (mesh.geometry.index?.array as ArrayLike<number> | undefined) ?? null;
           const blocked = getSupportBlockedTriangles(activeModelId);
+          const hasRaft = getRaftSettingsForModel(activeModelId).bottomMode !== 'off';
           const result = suggestOrientationForGeometry(
             { attributes: { position: { array: baked } }, index },
-            { objective, ...(blocked.size > 0 ? { blockedTriangleIndices: blocked } : {}) },
+            { objective, hasRaft, ...(blocked.size > 0 ? { blockedTriangleIndices: blocked } : {}) },
           );
           if (!result) {
             setError(_(NO_GEOMETRY));
             return;
           }
           // The scene apply path records history unconditionally, so only
-          // apply a strict improvement — never a no-op rotation.
+          // offer a strict improvement — never a no-op rotation.
           const improved =
             objective === 'height'
               ? result.suggested.heightMm < result.baseline.heightMm
@@ -174,16 +197,9 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
             });
             return;
           }
-          // Compose in the canonical frame (see composeOrientationDelta) so
-          // the scene path moves supports along and records history.
-          const doApply = () => {
-            onApplyRotation(activeModelId, composeOrientationDelta(currentRotation, result.rotXDeg, result.rotYDeg));
-            onOrientationReport?.({
-              status: 'applied',
-              modelName: activeModelName ?? activeModelId,
-            });
-          };
-          if (!onBeforeOrientApply || onBeforeOrientApply(doApply)) doApply();
+          // Preview first: moving the model and its supports stays an explicit
+          // Apply after the user compares the estimate with its trade-off.
+          setPendingSuggestion(result);
         }, () => {
           setBusy(false);
           setOrientationBusy(false);
@@ -191,6 +207,25 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
       }, 0);
     });
   }, [activeModelId, activeModelName, currentRotation, objective, onApplyRotation, onOrientationReport, onBeforeOrientApply, _]);
+
+  const applyPendingSuggestion = React.useCallback(() => {
+    if (!pendingSuggestion || !activeModelId || !onApplyRotation) return;
+    // Compose in the canonical frame (see composeOrientationDelta) so
+    // the scene path moves supports along and records history.
+    const doApply = () => {
+      onApplyRotation(activeModelId, composeOrientationDelta(currentRotation, pendingSuggestion.rotXDeg, pendingSuggestion.rotYDeg));
+      onOrientationReport?.({
+        status: 'applied',
+        modelName: activeModelName ?? activeModelId,
+      });
+      setPendingSuggestion(null);
+    };
+    if (!onBeforeOrientApply || onBeforeOrientApply(doApply)) doApply();
+  }, [pendingSuggestion, activeModelId, currentRotation, onApplyRotation, onOrientationReport, activeModelName, onBeforeOrientApply]);
+
+  const pendingPreview = pendingSuggestion
+    ? summarizeOrientationSuggestion(pendingSuggestion, objective)
+    : null;
 
   return (
     <Card>
@@ -305,6 +340,55 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
               >
                 {_(DONE_BLOCKERS)}
               </Button>
+            </div>
+          )}
+
+          {!blockersActive && pendingPreview && pendingSuggestion && (
+            <div
+              className="rounded-md border p-2 space-y-1.5 text-[10px] leading-snug"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)', color: 'var(--text-muted)' }}
+            >
+              <div className="ui-meta font-semibold" style={{ color: 'var(--text-strong)' }}>
+                {_(ESTIMATED_ORIENTATION)}
+              </div>
+              <div className="flex justify-between gap-1.5">
+                <span>{_(ESTIMATED_IMPROVEMENT)} · {_(ORIENTATION_METRIC_LABELS[pendingPreview.primary.metric])}</span>
+                <span style={{ color: 'var(--text-strong)' }}>
+                  {fmt.quantity(pendingPreview.primary.before, pendingPreview.primary.unit === 'mm' ? 1 : 1, pendingPreview.primary.unit)}
+                  {' → '}
+                  {fmt.quantity(pendingPreview.primary.after, pendingPreview.primary.unit === 'mm' ? 1 : 1, pendingPreview.primary.unit)}
+                </span>
+              </div>
+              {pendingPreview.tradeoff && (
+                <div className="flex justify-between gap-1.5">
+                  <span>{_(LARGEST_TRADEOFF)} · {_(ORIENTATION_METRIC_LABELS[pendingPreview.tradeoff.metric])}</span>
+                  <span style={{ color: 'var(--text-strong)' }}>
+                    {fmt.quantity(pendingPreview.tradeoff.before, 1, pendingPreview.tradeoff.unit)}
+                    {' → '}
+                    {fmt.quantity(pendingPreview.tradeoff.after, 1, pendingPreview.tradeoff.unit)}
+                  </span>
+                </div>
+              )}
+              <p>{_(ESTIMATE_ONLY)}</p>
+              <div className="flex gap-1.5">
+                <Button
+                  type="button"
+                  onClick={applyPendingSuggestion}
+                  size="auto"
+                  className="flex-1 !h-7 text-[10px]"
+                >
+                  {_(APPLY_ORIENTATION)}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => setPendingSuggestion(null)}
+                  variant="secondary"
+                  size="auto"
+                  className="flex-1 !h-7 text-[10px]"
+                >
+                  {_(KEEP_CURRENT_ORIENTATION)}
+                </Button>
+              </div>
             </div>
           )}
 

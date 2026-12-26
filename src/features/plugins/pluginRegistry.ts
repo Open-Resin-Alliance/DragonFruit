@@ -1096,12 +1096,32 @@ function sanitizeInstalledPlugin(input: unknown): InstalledProfilePlugin | null 
   };
 }
 
+function stripInlineImageAssetsForStorage(plugins: InstalledProfilePlugin[]): InstalledProfilePlugin[] {
+  return plugins.map((plugin) => {
+    const presets = plugin.manifest.printerPresets;
+    if (!presets?.length) return plugin;
+    return {
+      ...plugin,
+      manifest: {
+        ...plugin.manifest,
+        printerPresets: presets.map((preset) => {
+          if (typeof preset.imageAssetPath === 'string' && preset.imageAssetPath.startsWith('data:')) {
+            const { imageAssetPath: _inline, ...rest } = preset;
+            return rest;
+          }
+          return preset;
+        }),
+      },
+    };
+  });
+}
+
 function save() {
   if (!hasWindow()) return;
   try {
     const envelope: PersistedPluginEnvelope = {
       version: STORAGE_VERSION,
-      plugins: externalPlugins,
+      plugins: stripInlineImageAssetsForStorage(externalPlugins),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(envelope));
   } catch (error) {

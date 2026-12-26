@@ -337,7 +337,13 @@ export function IslandPalmIcon(props: React.SVGProps<SVGSVGElement>) {
  * already reach x=2 and x=22: 1.07 leaves 0.3 units either side, and much more
  * clips them against the viewBox.
  */
-export function AutoSupportIcon(props: React.SVGProps<SVGSVGElement>) {
+/**
+ * Supports: the model on its corner, held up from underneath.
+ *
+ * A solid cube and four vertical lines — the silhouette of a support forest,
+ * with nothing in it that has to be read.
+ */
+export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -349,12 +355,13 @@ export function AutoSupportIcon(props: React.SVGProps<SVGSVGElement>) {
       aria-hidden="true"
       {...props}
     >
-      <path d="M12 7.72V3.44H7.72" />
-      <rect width="17.12" height="12.84" x="3.44" y="7.72" rx="2.14" />
-      <path d="M1.3 14.14h2.14" />
-      <path d="M20.56 14.14h2.14" />
-      <path d="M15.21 13.07v2.14" />
-      <path d="M8.79 13.07v2.14" />
+      {/* The model: a solid cube at 45°, filling the tile like the other glyphs. */}
+      <path d="M12 1.6 21 9.2 12 16.8 3 9.2Z" fill="currentColor" stroke="none" />
+      {/* The supports: four verticals from the plate, held a touch clear of the faces. */}
+      <path d="M4.4 22V12.2" />
+      <path d="M9.4 22V16.4" />
+      <path d="M14.6 22V16.4" />
+      <path d="M19.6 22V12.2" />
     </svg>
   );
 }

@@ -180,6 +180,8 @@ test('forestReportToText renders the copyable plain-text report', () => {
         candidates: 183,
         totalAreaMm2: 1280,
         coveragePercent: 100,
+        coverageTargetPercent: 95,
+        belowTargetIslands: 2,
         uncoveredIslands: 5,
         rejected: 10,
     };
@@ -192,6 +194,6 @@ test('forestReportToText renders the copyable plain-text report', () => {
     assert.ok(text.includes('Ø0.50)'), 'the member line carries the member\'s own diameter');
     assert.ok(text.includes('SCAN'), 'scan section rendered');
     assert.ok(text.includes('184 islands (voxel 150 · minima 30 · intersection 0 · overhang 4)'));
-    assert.ok(text.includes('coverage 100% of 1280mm² (5 uncovered) · 10 rejected'));
+    assert.ok(text.includes('coverage 100% of 1280mm² (target 95%, 2 below target, 5 uncovered) · 10 rejected'));
 });
 

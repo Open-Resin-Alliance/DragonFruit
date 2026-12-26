@@ -1,14 +1,15 @@
 import { toVec3 } from '@/supports/Curves/BezierUtils';
 import * as THREE from 'three';
-import { Joint, Segment, Stick, Vec3, LimitationCode } from '../../types';
+import { Joint, Segment, Stick, SupportOrigin, Vec3, LimitationCode } from '../../types';
 import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/contactDiskUtils';
-import { getSettings } from '../../Settings/state';
+import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
 import { getJointDiameter } from '../../constants';
 import { isShaftBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { checkShaftCollision } from '../../PlacementLogic/CollisionUtils';
 import { clampConeAxisDeviationFromSurfaceNormal } from '../../PlacementLogic/ConeAxisPolicy';
+import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface StickBuildInput {
@@ -21,6 +22,8 @@ export interface StickBuildInput {
     bPos: Vec3;
     bNormal: Vec3;
     mesh?: THREE.Mesh;
+    edgeSafeguards?: boolean;
+    origin?: SupportOrigin;
 }
 
 export interface StickBuildResult {
@@ -81,7 +84,7 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     const tipProfile: SupportTipProfile = {
         type: 'disk',
         contactDiameterMm: tipContactDiameterMm,
-        bodyDiameterMm: settings.tip.bodyDiameterMm,
+        bodyDiameterMm: input.shaftDiameterMm !== undefined ? shaftDiameter : settings.tip.bodyDiameterMm,
         lengthMm: settings.tip.lengthMm,
         penetrationMm: settings.tip.penetrationMm,
         diskThicknessMm: settings.tip.diskThicknessMm ?? 0.1,
@@ -115,18 +118,22 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     let diskThicknessA = 0;
     let diskThicknessB = 0;
 
+    const scopedMaxDevDeg = getScopedTipConeOverrides()?.maxConeAxisDeviationDeg;
+
     // Match trunk behavior more closely: the disk stays glued to the local
     // surface normal, but the cone body is allowed to cant toward the bridge.
     for (let pass = 0; pass < 2; pass += 1) {
         const clampedAxisA = clampConeAxisDeviationFromSurfaceNormal(
             toVec3(surfaceNormalA),
             toVec3(coneAxisA),
+            scopedMaxDevDeg,
         );
         coneAxisA.set(clampedAxisA.x, clampedAxisA.y, clampedAxisA.z);
 
         const clampedAxisB = clampConeAxisDeviationFromSurfaceNormal(
             toVec3(surfaceNormalB),
             toVec3(coneAxisB),
+            scopedMaxDevDeg,
         );
         coneAxisB.set(clampedAxisB.x, clampedAxisB.y, clampedAxisB.z);
 
@@ -151,23 +158,51 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     const finalClampedAxisA = clampConeAxisDeviationFromSurfaceNormal(
         toVec3(surfaceNormalA),
         toVec3(coneAxisA),
+        scopedMaxDevDeg,
     );
     coneAxisA.set(finalClampedAxisA.x, finalClampedAxisA.y, finalClampedAxisA.z);
 
     const finalClampedAxisB = clampConeAxisDeviationFromSurfaceNormal(
         toVec3(surfaceNormalB),
         toVec3(coneAxisB),
+        scopedMaxDevDeg,
     );
     coneAxisB.set(finalClampedAxisB.x, finalClampedAxisB.y, finalClampedAxisB.z);
 
-    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, tipProfile.lengthMm, mesh);
-    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, tipProfile.lengthMm, mesh);
-    const profileA: SupportTipProfile = coneLengthA === tipProfile.lengthMm
+    diskThicknessA = tipProfile.type === 'disk'
+        ? calculateDiskThickness(toVec3(surfaceNormalA), toVec3(coneAxisA), tipProfile)
+        : 0;
+    diskThicknessB = tipProfile.type === 'disk'
+        ? calculateDiskThickness(toVec3(surfaceNormalB), toVec3(coneAxisB), tipProfile)
+        : 0;
+    coneStartA.set(aPos.x, aPos.y, aPos.z).addScaledVector(surfaceNormalA, diskThicknessA);
+    coneStartB.set(bPos.x, bPos.y, bPos.z).addScaledVector(surfaceNormalB, diskThicknessB);
+
+    const coneStartSpanMm = coneStartA.distanceTo(coneStartB);
+    const maxDesiredConeLenMm = input.origin === 'stabilizer'
+        ? Math.max(MIN_CONE_LENGTH_MM, Math.min(tipProfile.lengthMm, 0.28 * coneStartSpanMm))
+        : tipProfile.lengthMm;
+    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, maxDesiredConeLenMm, mesh);
+    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, maxDesiredConeLenMm, mesh);
+    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
+    const capA = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, surfaceNormalA)
+        : undefined;
+    const capB = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, bPos, surfaceNormalB)
+        : undefined;
+    const baseProfileA: SupportTipProfile = coneLengthA === tipProfile.lengthMm
         ? tipProfile
         : { ...tipProfile, lengthMm: coneLengthA };
-    const profileB: SupportTipProfile = coneLengthB === tipProfile.lengthMm
+    const baseProfileB: SupportTipProfile = coneLengthB === tipProfile.lengthMm
         ? tipProfile
         : { ...tipProfile, lengthMm: coneLengthB };
+    const profileA: SupportTipProfile = typeof capA === 'number'
+        ? { ...baseProfileA, maxSafePenetrationMm: capA }
+        : baseProfileA;
+    const profileB: SupportTipProfile = typeof capB === 'number'
+        ? { ...baseProfileB, maxSafePenetrationMm: capB }
+        : baseProfileB;
 
     const socketA = getSocketPosition(toVec3(coneStartA), toVec3(coneAxisA), profileA);
     const socketB = getSocketPosition(toVec3(coneStartB), toVec3(coneAxisB), profileB);
@@ -184,11 +219,15 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         diameter: jointDiameter,
     };
 
+    // Normalize ordering so the ID/joint ordering is deterministic across equivalent inputs.
+    const swap = aPos.z > bPos.z
+        || (aPos.z === bPos.z && (aPos.y > bPos.y || (aPos.y === bPos.y && aPos.x > bPos.x)));
+
     const segment: Segment = {
         id: uuidv4(),
         diameter: shaftDiameter,
-        bottomJoint: socketJointA,
-        topJoint: socketJointB,
+        bottomJoint: swap ? socketJointB : socketJointA,
+        topJoint: swap ? socketJointA : socketJointB,
     };
 
     const contactConeA: ContactCone = {
@@ -196,7 +235,7 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         pos: aPos,
         normal: toVec3(coneAxisA),
         surfaceNormal: toVec3(surfaceNormalA),
-        diskLengthOverride: diskThicknessA,
+        diskLengthOverride: undefined,
         profile: profileA,
         socketJointId: socketJointA.id,
     };
@@ -206,15 +245,10 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         pos: bPos,
         normal: toVec3(coneAxisB),
         surfaceNormal: toVec3(surfaceNormalB),
-        diskLengthOverride: diskThicknessB,
+        diskLengthOverride: undefined,
         profile: profileB,
         socketJointId: socketJointB.id,
     };
-
-    // Normalize ordering so the ID/joint ordering is deterministic across equivalent inputs.
-        const a = new THREE.Vector3(aPos.x, aPos.y, aPos.z);
-    const b = new THREE.Vector3(bPos.x, bPos.y, bPos.z);
-    const swap = a.z > b.z || (a.z === b.z && (a.y > b.y || (a.y === b.y && a.x > b.x)));
 
     const stickId = uuidv4();
     const stick: Stick = {
@@ -223,6 +257,7 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         segments: [segment],
         contactConeA: swap ? contactConeB : contactConeA,
         contactConeB: swap ? contactConeA : contactConeB,
+        ...(input.origin ? { origin: input.origin } : {}),
     };
 
     let error: LimitationCode | undefined = undefined;
@@ -238,26 +273,28 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         // The tip cones are left out of it, as every other type leaves its own:
         // a tip is anchored where it was aimed, and its length is already
         // bounded by the gap it crosses (`clampConeLengthToFreeGap`).
+        const lowerSocket = segment.bottomJoint!.pos;
+        const upperSocket = segment.topJoint!.pos;
         const span = Math.hypot(
-            socketB.x - socketA.x,
-            socketB.y - socketA.y,
-            socketB.z - socketA.z,
+            upperSocket.x - lowerSocket.x,
+            upperSocket.y - lowerSocket.y,
+            upperSocket.z - lowerSocket.z,
         );
         if (span > GEOMETRY_EPSILON) {
             const inset = Math.min(shaftRadius + 0.15, span * 0.4);
-            const ux = (socketB.x - socketA.x) / span;
-            const uy = (socketB.y - socketA.y) / span;
-            const uz = (socketB.z - socketA.z) / span;
+            const ux = (upperSocket.x - lowerSocket.x) / span;
+            const uy = (upperSocket.y - lowerSocket.y) / span;
+            const uz = (upperSocket.z - lowerSocket.z) / span;
             const blocked = isShaftBlocked(
                 {
-                    x: socketA.x + ux * inset,
-                    y: socketA.y + uy * inset,
-                    z: socketA.z + uz * inset,
+                    x: lowerSocket.x + ux * inset,
+                    y: lowerSocket.y + uy * inset,
+                    z: lowerSocket.z + uz * inset,
                 },
                 {
-                    x: socketB.x - ux * inset,
-                    y: socketB.y - uy * inset,
-                    z: socketB.z - uz * inset,
+                    x: upperSocket.x - ux * inset,
+                    y: upperSocket.y - uy * inset,
+                    z: upperSocket.z - uz * inset,
                 },
                 shaftRadius,
                 mesh,

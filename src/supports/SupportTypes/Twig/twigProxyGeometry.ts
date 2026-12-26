@@ -37,6 +37,9 @@ registerSupportProxyGeometry<Twig>('twig', (twig, ctx) => {
         diskThicknessMm: twig.contactDiskA.profile.diskThicknessMm,
         maxStandoffMm: twig.contactDiskA.profile.maxStandoffMm,
         standoffAngleThreshold: twig.contactDiskA.profile.standoffAngleThreshold,
+        ...(twig.contactDiskA.profile.maxSafePenetrationMm !== undefined
+          ? { maxSafePenetrationMm: twig.contactDiskA.profile.maxSafePenetrationMm }
+          : {}),
       },
     });
     ctx.pushCone({
@@ -56,6 +59,9 @@ registerSupportProxyGeometry<Twig>('twig', (twig, ctx) => {
         diskThicknessMm: twig.contactDiskB.profile.diskThicknessMm,
         maxStandoffMm: twig.contactDiskB.profile.maxStandoffMm,
         standoffAngleThreshold: twig.contactDiskB.profile.standoffAngleThreshold,
+        ...(twig.contactDiskB.profile.maxSafePenetrationMm !== undefined
+          ? { maxSafePenetrationMm: twig.contactDiskB.profile.maxSafePenetrationMm }
+          : {}),
       },
     });
   }

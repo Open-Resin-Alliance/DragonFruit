@@ -15,7 +15,13 @@ import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/cont
 // React hooks, which a server route cannot import.
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getJointDiameter } from '../../constants';
-import { getSettings } from '../../Settings/state';
+import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
+import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
+import {
+    buildNativeTrunk,
+    type NativeTrunkBuildRequestDto,
+    type NativeTrunkBuildResultDto,
+} from '../../autoSupport/nativePlacementSession';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { calculateStandardPlacement, type TrunkPlacementResult } from '../../PlacementLogic/StandardPlacement';
@@ -99,7 +105,104 @@ function normalizeTrunkJointChain(args: {
     };
 }
 
-function buildTipProfile(
+/** The rendered cone start: the contact point plus the disk standoff. */
+function renderedConeStart(cone: ContactCone): Vec3 {
+    const normal = cone.surfaceNormal ?? cone.normal;
+    const thickness = cone.diskLengthOverride ?? (
+        cone.profile.type === 'disk'
+            ? calculateDiskThickness(normal, cone.normal, cone.profile)
+            : 0
+    );
+    return {
+        x: cone.pos.x + normal.x * thickness,
+        y: cone.pos.y + normal.y * thickness,
+        z: cone.pos.z + normal.z * thickness,
+    };
+}
+
+/**
+ * True when any shaft segment of the built trunk enters the model. The router
+ * clears the column against the coarse collision grid, and a segment that
+ * threads a thin wall between its cells still renders through the part.
+ * Samples stop `skipFromSocketMm` below the socket: the contact cone owns that
+ * zone, and it is touching the model by design.
+ */
+function trunkSegmentsEnterModel(
+    segments: readonly Segment[],
+    rootTop: Vec3,
+    mesh: THREE.Mesh,
+    skipFromSocketMm: number,
+    shaftRadiusMm: number,
+): boolean {
+    const sdf = getOrCreateSDFCache(mesh);
+    const STEP_MM = 0.4;
+    let next = rootTop;
+    const tip = segments[segments.length - 1]?.topJoint?.pos;
+    for (const seg of segments) {
+        const start = seg.bottomJoint?.pos ?? next;
+        const end = seg.topJoint?.pos;
+        if (!end) break;
+        const len = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+        const steps = Math.max(1, Math.ceil(len / STEP_MM));
+        for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const x = start.x + (end.x - start.x) * t;
+            const y = start.y + (end.y - start.y) * t;
+            const z = start.z + (end.z - start.z) * t;
+            if (tip && skipFromSocketMm > 0 && Math.hypot(x - tip.x, y - tip.y, z - tip.z) < skipFromSocketMm) continue;
+            if (sdf.exactSignedDistanceAt(x, y, z, 2.0) < shaftRadiusMm) return true;
+        }
+        next = end;
+    }
+    return false;
+}
+
+/**
+ * Exact cone-body check after the builder applies sizing overrides.
+ *
+ * The routing gate sees the unsized tip profile; this is the cone that actually
+ * renders. Skip the tip/disk region, where the cone is meant to meet the model,
+ * and reject only a body that intersects the mesh.
+ */
+function sizedConeClipsModel(
+    cone: ContactCone,
+    mesh: THREE.Mesh | undefined,
+): boolean {
+    if (!mesh) return false;
+    const start = renderedConeStart(cone);
+    const socket = getFinalSocketPosition(cone);
+    const dx = socket.x - start.x;
+    const dy = socket.y - start.y;
+    const dz = socket.z - start.z;
+    const length = Math.hypot(dx, dy, dz);
+    if (length < 1e-6) return false;
+    const contactR = cone.profile.contactDiameterMm / 2;
+    const bodyR = cone.profile.bodyDiameterMm / 2;
+    // The disk owns the first millimetre: it is the surface the tip lands on.
+    const skipMm = Math.max(0.9, contactR + 0.3);
+    if (skipMm >= length) return false;
+    // Exact samples, not the collision grid: a cone that sinks millimetres into
+    // the part reads as clear in a 0.5 mm cell wherever the cell straddles the
+    // wall it is cutting through.
+    const sdf = getOrCreateSDFCache(mesh);
+    const STEP_MM = 0.4;
+    const steps = Math.max(1, Math.ceil((length - skipMm) / STEP_MM));
+    for (let i = 0; i <= steps; i++) {
+        const along = skipMm + ((length - skipMm) * i) / steps;
+        const t = along / length;
+        const radius = contactR + (bodyR - contactR) * t;
+        const d = sdf.exactSignedDistanceAt(
+            start.x + dx * t,
+            start.y + dy * t,
+            start.z + dz * t,
+            2.0,
+        );
+        if (d < radius * 0.85) return true;
+    }
+    return false;
+}
+
+export function buildTipProfile(
     settings: ReturnType<typeof getSettings>,
     overrides: TrunkBuildInput['overrides'],
 ): SupportTipProfile {
@@ -108,7 +211,7 @@ function buildTipProfile(
         contactDiameterMm: overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
         bodyDiameterMm: overrides?.tipBodyDiameterMm ?? settings.tip.bodyDiameterMm,
         lengthMm: overrides?.tipLengthMm ?? settings.tip.lengthMm,
-        penetrationMm: settings.tip.penetrationMm,
+        penetrationMm: overrides?.tipPenetrationMm ?? settings.tip.penetrationMm,
         diskThicknessMm: settings.tip.diskThicknessMm ?? 0.1,
         maxStandoffMm: settings.tip.maxStandoffMm ?? 1.5,
         standoffAngleThreshold: settings.tip.standoffAngleThreshold ?? (Math.PI / 4),
@@ -130,6 +233,7 @@ export interface TrunkBuildInput {
         tipContactDiameterMm?: number;
         tipBodyDiameterMm?: number;
         tipLengthMm?: number;
+        tipPenetrationMm?: number;
         tipDiskLengthOverrideMm?: number;
     };
     /** Small islands (voxel/minima <5mm² or z<15) bypass SDF — true straight, no central joint */
@@ -165,6 +269,105 @@ export interface TrunkBuildResult {
  * - Route-driven shaft segments and joints
  * - ContactCone at the tip
  */
+function nativeTrunkResult(
+    input: TrunkBuildInput,
+    placement?: TrunkPlacementResult,
+): TrunkBuildResult | null {
+    const mesh = input.mesh;
+    if (!mesh) return null;
+    const settings = getSettings();
+    const overrides = input.overrides;
+    const tipProfile = buildTipProfile(settings, overrides);
+    const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
+    const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
+    const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
+    const rawShaft = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const scoped = getScopedTipConeOverrides();
+    const route: NativeTrunkBuildRequestDto['route'] = {
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile,
+        rootsTopZ: diskHeight + coneHeight,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        rootsDiameterMm: settings.roots.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        gridEnabled: Boolean(settings.grid.enabled),
+        gridSpacingMm: settings.grid.spacingMm,
+        minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+        coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        ignoreGrid: Boolean(input.ignoreGrid),
+        ...(scoped?.maxConeAxisDeviationDeg !== undefined
+            ? { scopedMaxConeAxisDeviationDeg: scoped.maxConeAxisDeviationDeg }
+            : {}),
+        ...(scoped?.minAllowedSurfaceAngleFromUpDeg !== undefined
+            ? { scopedMinAllowedSurfaceAngleFromUpDeg: scoped.minAllowedSurfaceAngleFromUpDeg }
+            : {}),
+    };
+    const placementDto = placement ? {
+        basePos: placement.basePos,
+        socketPos: placement.socketPos,
+        ...(placement.unsnappedBottomPos ? { unsnappedBottomPos: placement.unsnappedBottomPos } : {}),
+        snappedNodeKey: placement.snappedNodeKey ?? null,
+        joints: placement.joints ?? [],
+        constructionJoints: placement.constructionJoints ?? [],
+        ...(placement.error !== undefined ? { error: placement.error } : {}),
+        ...(placement.warning !== undefined ? { warning: placement.warning } : {}),
+        ...(placement.angle !== undefined ? { angle: placement.angle } : {}),
+        ...(placement.coneAxis !== undefined ? { coneAxis: placement.coneAxis } : {}),
+        gridIgnored: Boolean(placement.gridIgnored),
+        probes: 0,
+        rootsChecks: 0,
+        rootsSamples: 0,
+    } : undefined;
+    const request: NativeTrunkBuildRequestDto = {
+        modelId: input.modelId,
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile,
+        ...(placementDto ? { placement: placementDto } : {}),
+        route,
+        shaftDiameterMm: rawShaft,
+        rootsDiameterMm: rootsDiameter,
+        diskHeightMm: diskHeight,
+        coneHeightMm: coneHeight,
+        ...(overrides?.tipDiskLengthOverrideMm !== undefined
+            ? { tipDiskLengthOverrideMm: overrides.tipDiskLengthOverrideMm }
+            : {}),
+        isSmallIsland: Boolean(input.isSmallIsland),
+        edgeSafeguards: Boolean(!overrides),
+        gridEnabled: Boolean(settings.grid.enabled),
+        settingsCodeHex: encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides)),
+    };
+    const built: NativeTrunkBuildResultDto | null = buildNativeTrunk(mesh, request);
+    if (!built) return null;
+    const root = built.root as unknown as Roots;
+    const trunk = built.trunk as unknown as Trunk;
+    const routeResult = built.route as unknown as TrunkRouteResult | SnappedTrunkRouteResult;
+    const error = built.error as LimitationCode | undefined;
+    const warning = built.warning as WarningCode | undefined;
+    const supportData: SupportData = {
+        id: trunk.id,
+        roots: root,
+        segments: trunk.segments,
+        contactCone: trunk.contactCone,
+        error,
+        warning,
+        angle: built.route.angle,
+    };
+    return {
+        root,
+        trunk,
+        supportData,
+        route: routeResult,
+        error,
+        warning,
+        stagnated: Boolean(built.stagnated),
+        exhaustedBudget: Boolean(built.exhaustedBudget),
+    };
+}
+
 export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
     const { tipPos, tipNormal, modelId, mesh, overrides, isPreview } = input;
 
@@ -218,6 +421,8 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
 }
 
 export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: TrunkPlacementResult): TrunkBuildResult {
+    const nativeResult = nativeTrunkResult(input, placement);
+    if (nativeResult) return nativeResult;
     const { tipPos, tipNormal, modelId, overrides, mesh } = input;
     const settings = getSettings();
     // Hex must describe the geometry actually built — tier overrides applied
@@ -226,7 +431,8 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides));
     const tipProfile = buildTipProfile(settings, overrides);
     const tipDiskLengthOverrideMm = overrides?.tipDiskLengthOverrideMm;
-    const shaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const rawShaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(tipProfile.contactDiameterMm, rawShaftDiameter);
     const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
     const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
     const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
@@ -280,6 +486,9 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         tipNormal,
         solverSocketPos,
         mesh,
+        // Manual placement (no auto tier overrides) gets the Pen-A1 safeguards;
+        // auto placement applies its own per-run edgeSafeguards setting.
+        { edgeSafeguards: Boolean(mesh && !overrides) },
     );
     const resolvedSocketPos = getFinalSocketPosition(contactConeTemplate);
     const jointDiameter = getJointDiameter(shaftDiameter);
@@ -454,6 +663,18 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         socketJointId: socketJointId,
     };
 
+    const rootTopPos = {
+        x: basePos.x,
+        y: basePos.y,
+        z: basePos.z + diskHeight + coneHeight,
+    };
+    const finalError: LimitationCode | undefined = error
+        ?? (sizedConeClipsModel(contactCone, input.mesh)
+            ? 'COLLISION_WITH_MODEL'
+            : input.mesh && trunkSegmentsEnterModel(createdSegments, rootTopPos, input.mesh, 0.2, shaftDiameter * 0.5)
+                ? 'COLLISION_WITH_MODEL'
+                : undefined);
+
     // Build Trunk
     const trunk: Trunk = {
         id: trunkId,
@@ -472,10 +693,10 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         roots: root,
         segments: createdSegments,
         contactCone: contactCone,
-        error: error,
+        error: finalError,
         warning: warning,
         angle: angle // Required for gradient color
     };
 
-    return { root, trunk, supportData, route, error, warning, stagnated: placement.stagnated, exhaustedBudget: placement.exhaustedBudget };
+    return { root, trunk, supportData, route, error: finalError, warning, stagnated: placement.stagnated, exhaustedBudget: placement.exhaustedBudget };
 }

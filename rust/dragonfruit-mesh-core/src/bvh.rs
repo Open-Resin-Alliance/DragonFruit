@@ -228,23 +228,51 @@ impl Bvh {
     /// exists for, while "which side of the nearest triangle am I on" is local and survives a bad
     /// region elsewhere in the mesh.
     pub fn nearest_triangle(&self, mesh: &IndexedMesh, q: Vec3) -> Option<(f32, u32)> {
-        if self.nodes.is_empty() {
+        self.nearest_triangle_within(mesh, q, f32::INFINITY)
+    }
+
+    /// Nearest triangle whose squared distance is at most `max_distance^2`.
+    ///
+    /// The bound prunes both subtree boxes and leaf candidates, matching the
+    /// bounded `closestPointToPoint` contract used by the support SDF march.
+    pub fn nearest_triangle_within(
+        &self,
+        mesh: &IndexedMesh,
+        q: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, u32)> {
+        if self.nodes.is_empty() || max_distance < 0.0 || max_distance.is_nan() {
             return None;
         }
-        let mut best: Option<(f32, u32)> = None;
-        let mut stack = vec![self.root];
-        while let Some(index) = stack.pop() {
+        let max_distance2 = if max_distance.is_infinite() {
+            f32::INFINITY
+        } else {
+            max_distance * max_distance
+        };
+        let box_distance2 = |index: u32| -> f32 {
             let node = &self.nodes[index as usize];
-            // Lower bound: squared distance from the query to the node's own box.
             let dx = (node.min[0] - q.x).max(0.0).max(q.x - node.max[0]);
             let dy = (node.min[1] - q.y).max(0.0).max(q.y - node.max[1]);
             let dz = (node.min[2] - q.z).max(0.0).max(q.z - node.max[2]);
-            let box_distance2 = dx * dx + dy * dy + dz * dz;
+            dx * dx + dy * dy + dz * dz
+        };
+        let root_distance2 = box_distance2(self.root);
+        if root_distance2 > max_distance2 {
+            return None;
+        }
+        let mut best: Option<(f32, u32)> = None;
+        let mut stack: smallvec::SmallVec<[(u32, f32); 32]> = smallvec::SmallVec::new();
+        stack.push((self.root, root_distance2));
+        while let Some((index, node_distance2)) = stack.pop() {
+            if node_distance2 > max_distance2 {
+                continue;
+            }
             if let Some((best_distance2, _)) = best {
-                if box_distance2 >= best_distance2 {
+                if node_distance2 >= best_distance2 {
                     continue;
                 }
             }
+            let node = &self.nodes[index as usize];
             if node.is_leaf() {
                 let start = node.a as usize;
                 for &face in &self.faces[start..start + node.face_count()] {
@@ -252,13 +280,30 @@ impl Bvh {
                     let closest = closest_point_on_triangle(q, a, b, c);
                     let d = q.sub(closest);
                     let distance2 = d.dot(d);
-                    if best.is_none_or(|(bd, _)| distance2 < bd) {
+                    if distance2 <= max_distance2 && best.is_none_or(|(bd, _)| distance2 < bd) {
                         best = Some((distance2, face));
                     }
                 }
             } else {
-                stack.push(node.a);
-                stack.push(node.b);
+                let da = box_distance2(node.a);
+                let db = box_distance2(node.b);
+                // Push the farther child first so the nearer subtree narrows
+                // the current best before the farther one is visited.
+                if da <= db {
+                    if db <= max_distance2 {
+                        stack.push((node.b, db));
+                    }
+                    if da <= max_distance2 {
+                        stack.push((node.a, da));
+                    }
+                } else {
+                    if da <= max_distance2 {
+                        stack.push((node.a, da));
+                    }
+                    if db <= max_distance2 {
+                        stack.push((node.b, db));
+                    }
+                }
             }
         }
         best
@@ -417,6 +462,61 @@ impl Bvh {
         } else {
             None
         }
+    }
+
+    /// Nearest hit within `max_distance`, returning both distance and face index.
+    pub fn ray_nearest_face_within(
+        &self,
+        mesh: &IndexedMesh,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, u32)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv_dir = inverse_direction(dir);
+        let mut best = max_distance;
+        let mut best_face: Option<u32> = None;
+        let entry = node_entry(origin, inv_dir, &self.nodes[self.root as usize], best);
+        if entry.is_infinite() {
+            return None;
+        }
+        let mut stack = [0u32; STACK_DEPTH];
+        let mut depth = 1usize;
+        stack[0] = self.root;
+        while depth > 0 {
+            depth -= 1;
+            let node = self.nodes[stack[depth] as usize];
+            if node_entry(origin, inv_dir, &node, best).is_infinite() {
+                continue;
+            }
+            if node.is_leaf() {
+                for k in 0..node.face_count() {
+                    let face = self.faces[node.a as usize + k];
+                    let [a, b, c] = mesh.tri_positions(face);
+                    if let Some(t) = ray_tri(origin, dir, a, b, c) {
+                        if t >= 0.0 && t <= best {
+                            best = t;
+                            best_face = Some(face);
+                        }
+                    }
+                }
+                continue;
+            }
+            let near = node_entry(origin, inv_dir, &self.nodes[node.a as usize], best);
+            let far = node_entry(origin, inv_dir, &self.nodes[node.b as usize], best);
+            let (first, second) = if near <= far {
+                (node.a, node.b)
+            } else {
+                (node.b, node.a)
+            };
+            stack[depth] = second;
+            depth += 1;
+            stack[depth] = first;
+            depth += 1;
+        }
+        best_face.map(|face| (best, face))
     }
 
     fn traverse_count<F>(

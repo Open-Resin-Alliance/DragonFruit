@@ -26,7 +26,8 @@ export interface CollisionFrustumProfile {
     segmentCount?: number;
 }
 
-function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
+/** Pooled SDF for a mesh with a BVH, matrix refreshed; null when there is no BVH. */
+export function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
     const geometry = mesh.geometry as any;
     if (!geometry?.boundsTree) {
         return null;
@@ -156,6 +157,41 @@ export interface ContactConeSweep {
     endRadius: number;
 }
 
+/** The exact distance queries the contact-cone gates need from an SDF. */
+export type ContactConeSdf = Pick<SDFCache, 'cellSize'> & {
+    exactSignedDistanceAt(wx: number, wy: number, wz: number, maxDistance?: number): number;
+    distanceAt?: (wx: number, wy: number, wz: number) => number;
+};
+
+/**
+ * True when the underlying mesh world transform has positive determinant and
+ * uniform scale, so world-space Euclidean bounds map cleanly to local BVH bounds.
+ * Mirrored or anisotropic transforms fall back to `Infinity` (safe pre-M3 path).
+ */
+export function isUniformPositiveScaleSdf(sdf: ContactConeSdf): boolean {
+    const mesh = (sdf as unknown as { mesh?: THREE.Mesh }).mesh;
+    if (!mesh) return false;
+    const m = mesh.matrixWorld.elements;
+    const det =
+        m[0] * (m[5] * m[10] - m[6] * m[9])
+        - m[4] * (m[1] * m[10] - m[2] * m[9])
+        + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    if (!(det > 0)) return false;
+    const sx = Math.hypot(m[0], m[1], m[2]);
+    const sy = Math.hypot(m[4], m[5], m[6]);
+    const sz = Math.hypot(m[8], m[9], m[10]);
+    if (!(sx > 1e-9)) return false;
+    return Math.abs(sx - sy) + Math.abs(sy - sz) <= 1e-4 * sx;
+}
+
+/** Axis length from the cone start that the body sweep skips as tangent tip region. */
+export function contactConeTipIgnoreMm(startRadius: number): number {
+    return Math.max(
+        CONTACT_CONE_TIP_IGNORE_MM,
+        startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
+    );
+}
+
 /**
  * The contact cone's own collision gate: does the cone body intersect the model?
  *
@@ -171,12 +207,12 @@ export interface ContactConeSweep {
  * @param cone - Cone start, socket, and the two radii, in world space.
  * @returns true when the cone body intersects the model.
  */
-export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boolean {
+export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep): boolean {
     const dx = cone.end.x - cone.start.x;
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
     const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (length <= 0.000001) {
+    if (!(length > 0.000001)) {
         return false;
     }
 
@@ -184,11 +220,9 @@ export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boo
         Math.min(CONTACT_CONE_COLLISION_SAMPLE_STEP_MM, sdf.cellSize * 0.8),
         0.1,
     );
-    const tipIgnore = Math.max(
-        CONTACT_CONE_TIP_IGNORE_MM,
-        cone.startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
-    );
+    const tipIgnore = contactConeTipIgnoreMm(cone.startRadius);
     const startT = Math.min(1, tipIgnore / length);
+    if (!Number.isFinite(startT)) return false;
     // Sphere-trace the axis instead of stepping it at a fixed 0.1 mm.
     //
     // This gate cannot use the quantized cell cache (its margins are smaller
@@ -204,27 +238,67 @@ export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boo
     // widens towards the socket; the socket itself is always sampled, because
     // it is where the cone is widest.
     const maxRadius = cone.endRadius + CONTACT_CONE_COLLISION_SAFETY_MM;
+    const cs = sdf.cellSize;
+    const hasGrid = typeof sdf.distanceAt === 'function' && cs > 0;
+    const canUseTightBound = hasGrid && isUniformPositiveScaleSdf(sdf);
     let t = startT;
     for (;;) {
         const radius = cone.startRadius
             + (cone.endRadius - cone.startRadius) * t
             + CONTACT_CONE_COLLISION_SAFETY_MM;
-        // Unbounded query, so interior samples still sign negative: a cone
-        // through solid material must stay detected.
-        const distance = sdf.exactSignedDistanceAt(
-            cone.start.x + dx * t,
-            cone.start.y + dy * t,
-            cone.start.z + dz * t,
-        );
-        if (distance < radius) {
-            return true;
+        const px = cone.start.x + dx * t;
+        const py = cone.start.y + dy * t;
+        const pz = cone.start.z + dz * t;
+
+        if (hasGrid) {
+            const cx = Math.round(px / cs) * cs;
+            const cy = Math.round(py / cs) * cs;
+            const cz = Math.round(pz / cs) * cs;
+            const g = Math.hypot(px - cx, py - cy, pz - cz);
+            const dGrid = sdf.distanceAt!(cx, cy, cz);
+
+            // Guaranteed clear via 1-Lipschitz cell bound (0 exact BVH walks).
+            if (dGrid - g >= radius) {
+                if (t >= 1) break;
+                const advanceMm = Math.max((dGrid - g) - maxRadius, minStep);
+                t = Math.min(1, t + advanceMm / length);
+                continue;
+            }
+            // Guaranteed blocked via 1-Lipschitz cell bound (catches deep solid interior with 0 BVH walks).
+            if (dGrid + g < radius) {
+                return true;
+            }
+            // Ambiguous band: pass interior-safe world bound B_stride(t) = max(r_max + 0.25, g - d_grid) + 1e-4
+            // for positive-det uniform-scale meshes, else Infinity.
+            const bound = canUseTightBound
+                ? Math.max(maxRadius + 0.25, g - dGrid) + 1e-4
+                : Infinity;
+            const distance = sdf.exactSignedDistanceAt(px, py, pz, bound);
+            if (distance < radius) {
+                return true;
+            }
+            if (t >= 1) break;
+            const advanceMm = Math.max(distance - maxRadius, minStep);
+            t = Math.min(1, t + advanceMm / length);
+        } else {
+            const distance = sdf.exactSignedDistanceAt(px, py, pz);
+            if (distance < radius) {
+                return true;
+            }
+            if (t >= 1) break;
+            const advanceMm = Math.max(distance - maxRadius, minStep);
+            t = Math.min(1, t + advanceMm / length);
         }
-        if (t >= 1) break;
-        const advanceMm = Math.max(distance - maxRadius, minStep);
-        t = Math.min(1, t + advanceMm / length);
     }
 
     return false;
+}
+
+export interface CalculateSafeOffsetOptions {
+    useExactContactConeSweep?: boolean;
+    exactConeRadii?: { startRadius: number; endRadius: number };
+    shiftTargetRigidly?: boolean;
+    maxOffsetScale?: number;
 }
 
 /**
@@ -251,21 +325,94 @@ export function calculateSafeOffset(
     maxOffset: number,
     step: number = 0.2,
     collisionFrustum?: CollisionFrustumProfile,
+    options?: CalculateSafeOffsetOptions,
 ): number {
-    const start = new THREE.Vector3(surfacePos.x, surfacePos.y, surfacePos.z);
-    const normal = new THREE.Vector3(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z).normalize();
+    return calculateSafeOffsetDetailed(
+        surfacePos,
+        surfaceNormal,
+        targetPos,
+        collisionRadius,
+        mesh,
+        minOffset,
+        maxOffset,
+        step,
+        collisionFrustum,
+        options,
+    ).offset;
+}
+
+export function calculateSafeOffsetDetailed(
+    surfacePos: Vec3,
+    surfaceNormal: Vec3,
+    targetPos: Vec3,
+    collisionRadius: number,
+    mesh: THREE.Mesh,
+    minOffset: number,
+    maxOffset: number,
+    step: number = 0.2,
+    collisionFrustum?: CollisionFrustumProfile,
+    options?: CalculateSafeOffsetOptions,
+): { offset: number; exactConeBlocked?: boolean } {
+    const startX = surfacePos.x;
+    const startY = surfacePos.y;
+    const startZ = surfacePos.z;
+    const nLen = Math.hypot(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
+    const nx = nLen > 0 ? surfaceNormal.x / nLen : 0;
+    const ny = nLen > 0 ? surfaceNormal.y / nLen : 0;
+    const nz = nLen > 0 ? surfaceNormal.z / nLen : 0;
     const normalizedStep = Math.max(0.025, step);
+    const scale = (
+        options?.maxOffsetScale !== undefined
+        && Number.isFinite(options.maxOffsetScale)
+        && options.maxOffsetScale > 0
+    )
+        ? options.maxOffsetScale
+        : 1;
+    const effectiveMaxOffset = Math.max(minOffset, maxOffset * scale);
+    const exactConeRadii = options?.exactConeRadii;
+    const useExactContactConeSweep = Boolean(options?.useExactContactConeSweep && exactConeRadii);
+    const exactSdf = useExactContactConeSweep ? getOrCreateCollisionSdf(mesh) : null;
     let previousBlockedOffset = minOffset;
+    const scratchStart: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchEnd: Vec3 = { x: targetPos.x, y: targetPos.y, z: targetPos.z };
+    const scratchConeSweep: ContactConeSweep = {
+        start: scratchStart,
+        end: scratchEnd,
+        startRadius: exactConeRadii?.startRadius ?? 0,
+        endRadius: exactConeRadii?.endRadius ?? 0,
+    };
 
     const testOffset = (offset: number): boolean => {
-        // Calculate proposed start position: Surface + (Normal * t)
-        const testStartVec = start.clone().add(normal.clone().multiplyScalar(offset));
-        const testStart: Vec3 = { x: testStartVec.x, y: testStartVec.y, z: testStartVec.z };
+        scratchStart.x = startX + nx * offset;
+        scratchStart.y = startY + ny * offset;
+        scratchStart.z = startZ + nz * offset;
+        const deltaOffset = offset - minOffset;
+        if (options?.shiftTargetRigidly) {
+            scratchEnd.x = targetPos.x + nx * deltaOffset;
+            scratchEnd.y = targetPos.y + ny * deltaOffset;
+            scratchEnd.z = targetPos.z + nz * deltaOffset;
+        } else {
+            scratchEnd.x = targetPos.x;
+            scratchEnd.y = targetPos.y;
+            scratchEnd.z = targetPos.z;
+        }
+
+        if (useExactContactConeSweep && exactConeRadii) {
+            return exactSdf
+                ? isContactConeBlocked(exactSdf, scratchConeSweep)
+                : isCollisionFrustumBlocked(
+                    scratchStart,
+                    scratchEnd,
+                    exactConeRadii.startRadius,
+                    exactConeRadii.endRadius,
+                    mesh,
+                );
+        }
 
         if (collisionFrustum) {
             return isCollisionFrustumBlocked(
-                testStart,
-                targetPos,
+                scratchStart,
+                scratchEnd,
                 collisionFrustum.startRadius,
                 collisionFrustum.endRadius,
                 mesh,
@@ -274,19 +421,21 @@ export function calculateSafeOffset(
         }
 
         return segmentBlockedWithBestAvailableMethod(
-            testStart.x, testStart.y, testStart.z,
-            targetPos.x, targetPos.y, targetPos.z,
+            scratchStart.x, scratchStart.y, scratchStart.z,
+            scratchEnd.x, scratchEnd.y, scratchEnd.z,
             collisionRadius,
             mesh,
         );
     };
 
+    const hasExactVerdict = Boolean(useExactContactConeSweep && exactConeRadii && exactSdf);
+
     if (!testOffset(minOffset)) {
-        return minOffset;
+        return { offset: minOffset, ...(hasExactVerdict ? { exactConeBlocked: false } : {}) };
     }
 
-    for (let t = minOffset + normalizedStep; t <= maxOffset + 0.000001; t += normalizedStep) {
-        const clampedOffset = Math.min(t, maxOffset);
+    for (let t = minOffset + normalizedStep; previousBlockedOffset < effectiveMaxOffset - 1e-6; t += normalizedStep) {
+        const clampedOffset = Math.min(t, effectiveMaxOffset);
         if (!testOffset(clampedOffset)) {
             let low = previousBlockedOffset;
             let high = clampedOffset;
@@ -300,11 +449,14 @@ export function calculateSafeOffset(
                 }
             }
 
-            return high;
+            return { offset: high, ...(hasExactVerdict ? { exactConeBlocked: false } : {}) };
         }
 
         previousBlockedOffset = clampedOffset;
+        if (clampedOffset >= effectiveMaxOffset - 1e-9) {
+            break;
+        }
     }
 
-    return maxOffset;
+    return { offset: effectiveMaxOffset, ...(hasExactVerdict ? { exactConeBlocked: true } : {}) };
 }

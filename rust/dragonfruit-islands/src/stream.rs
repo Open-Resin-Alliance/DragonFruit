@@ -1,8 +1,8 @@
 use crate::model::*;
-use crate::pipeline::postprocess;
+use crate::pipeline::postprocess_with_mode;
 use crate::rasterize::rasterize_triangles_for_island_scan;
 use crate::scan::scan_layer;
-use crate::tracker::IslandTracker;
+use crate::tracker::{IslandTracker, SolidBranchTracker};
 use dragonfruit_slicing_engine::geometry::Triangle;
 use rayon::prelude::*;
 
@@ -19,6 +19,148 @@ const EPS: f64 = 1e-6;
  * volume, which is the property the streaming pipeline exists for.
  */
 const RASTERIZE_CHUNK_LAYERS: usize = 64;
+
+/// Pre-index parsed triangles into Z-buckets using the streaming scan's
+/// tolerance-expanded span rule.
+fn scan_z_buckets(
+    triangles: &[Triangle],
+    bbox_min_z: f64,
+    bbox_max_z: f64,
+    num_layers: usize,
+) -> Vec<Vec<u32>> {
+    // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
+    // Each triangle goes into every bucket whose Z-band its span overlaps, so a
+    // layer only slices triangles whose Z-span can intersect its slice plane
+    // instead of iterating all triangles (O(L × T) → O(L × T/L)).
+    //
+    // The span is expanded by Z_TOL (layer offset 1e-6 + slice epsilon 1e-5 +
+    // 10*EPS) so bucket membership is a strict superset of the triangles that
+    // can contribute segments at a layer's slice plane — the per-layer slice
+    // stays bit-identical to the un-bucketed path (same slice z formula, EPS,
+    // loop stitching, and mask semantics; extra triangles are filtered by the
+    // same above/below checks inside the slicer).
+    const Z_TOL: f64 = 3.0e-5;
+    let z_range = bbox_max_z - bbox_min_z;
+    let num_z_buckets = num_layers.max(1);
+    if triangles.len() < 16_384 || num_z_buckets < 16 {
+        let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
+        for (ti, tri) in triangles.iter().enumerate() {
+            let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
+            let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
+            if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
+                continue;
+            }
+            let b_start = if z_range > EPS {
+                (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                    .floor()
+                    .max(0.0) as usize
+            } else {
+                0
+            };
+            let b_end = if z_range > EPS {
+                (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
+                    .ceil()
+                    .min(num_z_buckets as f64 - 1.0) as usize
+            } else {
+                num_z_buckets - 1
+            };
+            for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+                bucket.push(ti as u32);
+            }
+        }
+        return z_buckets;
+    }
+
+    let z_scale = if z_range > EPS {
+        (num_z_buckets as f64 - 1.0) / z_range
+    } else {
+        0.0
+    };
+    let ranges: Vec<(u32, u32)> = triangles
+        .par_iter()
+        .map(|tri| {
+            let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
+            let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
+            if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
+                return (1u32, 0u32);
+            }
+            let b_start = if z_range > EPS {
+                (((tri_min_z - Z_TOL - bbox_min_z) * z_scale)
+                    .floor()
+                    .max(0.0)) as u32
+            } else {
+                0
+            };
+            let b_end = if z_range > EPS {
+                (((tri_max_z + Z_TOL - bbox_min_z) * z_scale)
+                    .ceil()
+                    .min((num_z_buckets - 1) as f64)) as u32
+            } else {
+                (num_z_buckets - 1) as u32
+            };
+            (b_start, b_end)
+        })
+        .collect();
+
+    let mut counts = vec![0usize; num_z_buckets];
+    for &(b_start, b_end) in &ranges {
+        if b_start <= b_end {
+            for count in &mut counts[b_start as usize..=b_end as usize] {
+                *count += 1;
+            }
+        }
+    }
+    let mut z_buckets: Vec<Vec<u32>> = counts.into_iter().map(Vec::with_capacity).collect();
+    for (ti, &(b_start, b_end)) in ranges.iter().enumerate() {
+        if b_start <= b_end {
+            for bucket in &mut z_buckets[b_start as usize..=b_end as usize] {
+                bucket.push(ti as u32);
+            }
+        }
+    }
+    z_buckets
+}
+
+fn rasterize_z_bucket_layer<'a>(
+    triangles: &'a [Triangle],
+    z_buckets: &[Vec<u32>],
+    l: usize,
+    bbox_min_z: f64,
+    job: &IslandScanJob,
+    bucket_tris: &mut Vec<&'a Triangle>,
+) -> RleMask {
+    // Match TS: z = zOffset + (idx + 1) * layerHeight + 1e-6
+    let z = bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6;
+    bucket_tris.clear();
+    bucket_tris.extend(z_buckets[l].iter().map(|&ti| &triangles[ti as usize]));
+    rasterize_triangles_for_island_scan(
+        bucket_tris,
+        z,
+        job.grid.width,
+        job.grid.height,
+        job.grid.origin_x,
+        job.grid.origin_z,
+        job.px_mm,
+    )
+}
+
+/// Rasterize every layer of a scan job. Exposed for callers that cache the
+/// model-side masks and merge a small support soup on later passes.
+pub fn rasterize_island_scan_masks(
+    job: &IslandScanJob,
+    triangles: &[Triangle],
+    bbox_min_z: f64,
+    bbox_max_z: f64,
+) -> Vec<RleMask> {
+    let num_layers = job.num_layers as usize;
+    let z_buckets = scan_z_buckets(triangles, bbox_min_z, bbox_max_z, num_layers);
+    (0..num_layers)
+        .into_par_iter()
+        .map_init(Vec::new, |bucket_tris, l| {
+            rasterize_z_bucket_layer(triangles, &z_buckets, l, bbox_min_z, job, bucket_tris)
+        })
+        .collect()
+}
 
 /// Run the island scan using a streaming pipeline.
 ///
@@ -43,48 +185,24 @@ pub fn run_island_scan_streaming(
 ) -> IslandScanResult {
     let num_layers = job.num_layers as usize;
 
-    let mut tracker =
-        IslandTracker::new(job.px_mm, job.min_overlap_px, job.overlap_neighborhood_px);
+    let mut tracker = IslandTracker::with_candidate_reach(
+        job.px_mm,
+        job.min_overlap_px,
+        job.overlap_neighborhood_px,
+        job.cantilever_overlap_neighborhood_px(),
+        job.connectivity,
+    )
+    .with_plate_z(bbox_min_z, job.plate_z);
+    let mut branch_tracker = SolidBranchTracker::new(
+        job.grid.clone(),
+        job.layer_height_mm,
+        bbox_min_z,
+        job.connectivity,
+        num_layers as u32,
+    )
+    .with_plate_z(job.plate_z);
 
-    // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
-    // Each triangle goes into every bucket whose Z-band its span overlaps, so a
-    // layer only slices triangles whose Z-span can intersect its slice plane
-    // instead of iterating all triangles (O(L × T) → O(L × T/L)).
-    //
-    // The span is expanded by Z_TOL (layer offset 1e-6 + slice epsilon 1e-5 +
-    // 10*EPS) so bucket membership is a strict superset of the triangles that
-    // can contribute segments at a layer's slice plane — the per-layer slice
-    // stays bit-identical to the un-bucketed path (same slice z formula, EPS,
-    // loop stitching, and mask semantics; extra triangles are filtered by the
-    // same above/below checks inside the slicer).
-    const Z_TOL: f64 = 3.0e-5;
-    let z_range = bbox_max_z - bbox_min_z;
-    let num_z_buckets = num_layers.max(1);
-    let mut z_buckets: Vec<Vec<u32>> = vec![Vec::new(); num_z_buckets];
-    for (ti, tri) in triangles.iter().enumerate() {
-        let tri_min_z = tri.a.z.min(tri.b.z).min(tri.c.z) as f64;
-        let tri_max_z = tri.a.z.max(tri.b.z).max(tri.c.z) as f64;
-        if tri_max_z + Z_TOL < bbox_min_z || tri_min_z - Z_TOL > bbox_max_z {
-            continue; // triangle entirely outside model Z range
-        }
-        let b_start = if z_range > EPS {
-            (((tri_min_z - Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .floor()
-                .max(0.0) as usize
-        } else {
-            0
-        };
-        let b_end = if z_range > EPS {
-            (((tri_max_z + Z_TOL - bbox_min_z) / z_range) * (num_z_buckets as f64 - 1.0))
-                .ceil()
-                .min(num_z_buckets as f64 - 1.0) as usize
-        } else {
-            num_z_buckets - 1
-        };
-        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
-            bucket.push(ti as u32);
-        }
-    }
+    let z_buckets = scan_z_buckets(triangles, bbox_min_z, bbox_max_z, num_layers);
 
     let mut prev_mask: Option<RleMask> = None;
     let mut prev_island_labels: Option<RleLabels> = None;
@@ -100,20 +218,14 @@ pub fn run_island_scan_streaming(
         let masks: Vec<RleMask> = (chunk_start..chunk_end)
             .into_par_iter()
             .map(|l| {
-                // Match TS: z = zOffset + (idx + 1) * layerHeight + 1e-6
-                let z = bbox_min_z + (l as f64 + 1.0) * job.layer_height_mm + 1e-6;
-                let bucket_tris: Vec<&Triangle> = z_buckets[l]
-                    .iter()
-                    .map(|&ti| &triangles[ti as usize])
-                    .collect();
-                rasterize_triangles_for_island_scan(
-                    &bucket_tris,
-                    z,
-                    job.grid.width,
-                    job.grid.height,
-                    job.grid.origin_x,
-                    job.grid.origin_z,
-                    job.px_mm,
+                let mut bucket_tris = Vec::new();
+                rasterize_z_bucket_layer(
+                    triangles,
+                    &z_buckets,
+                    l,
+                    bbox_min_z,
+                    job,
+                    &mut bucket_tris,
                 )
             })
             .collect();
@@ -139,6 +251,7 @@ pub fn run_island_scan_streaming(
                 &lr.solid_mask,
                 job.candidate_only,
             );
+            branch_tracker.process_layer(l as u32, &lr.solid_mask);
 
             // Update window (older layers are dropped from memory here)
             prev_mask = Some(current_mask);
@@ -160,13 +273,16 @@ pub fn run_island_scan_streaming(
 
     // Phase 3: Volume calculation, max-area, placeholder resolution, and
     // min-area filtering — shared with the batch pipeline.
-    postprocess(
+    let mut result = postprocess_with_mode(
         job.grid.clone(),
         tracker.get_islands(),
         island_labels_per_layer,
         job.layer_height_mm,
         job.min_island_area_mm2,
-    )
+        job.candidate_only,
+    );
+    result.sub_volume_branches = branch_tracker.finalize();
+    result
 }
 
 #[cfg(test)]
@@ -195,6 +311,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         // No triangles means empty scan result
@@ -266,6 +384,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         // Streaming (Z-bucketed) pipeline
@@ -339,5 +459,192 @@ mod tests {
                 _ => panic!("volume presence differs"),
             }
         }
+    }
+
+    #[test]
+    fn nbr01_and_nbr03_streaming_moat_and_eight_connectivity() {
+        // Streaming oblique staircase (NBR-03) and sloped cantilever (NBR-01):
+        // Box A [0..0.5, 0..0.2] at Z=0..0.5 and box B [0.5..1.0, 0.2..0.4] touching diagonally at (0.5, 0.2)
+        // plus sloped overhang cantilever stepping 6 px/layer (0.30 mm/layer) with px_mm=0.05, support_buffer_mm=0.25.
+        let mut flat: Vec<f32> = Vec::new();
+        let push_box =
+            |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+            };
+        // Sloped cantilever overhang: at Z = z0 + t*(z1-z0), x spans [0.5 + 0.30*layers, 1.5 + 0.30*layers]
+        // Use thin stacked prism steps aligned cleanly to layers 1..4 (0.05..0.25) anchored on pedestal [0..0.5, 0..0.2, 0..0.25]
+        push_box(&mut flat, 0.05, 0.50, 0.05, 0.25, 0.0, 0.25);
+        for l in 1..=4 {
+            let x0 = 0.05 + l as f32 * 0.30;
+            let x1 = x0 + 0.60;
+            let z0 = l as f32 * 0.05;
+            let z1 = z0 + 0.06;
+            push_box(&mut flat, x0, x1, 0.05, 0.25, z0, z1);
+        }
+        let tris = parse_triangles(&flat);
+        let job = IslandScanJob {
+            px_mm: 0.05,
+            support_buffer_mm: 0.25, // B = 5 px; each step = 6 px > B
+            connectivity: Connectivity::default(),
+            min_island_area_mm2: 0.01,
+            layer_height_mm: 0.05,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -0.5,
+                width: 60,
+                height: 10,
+                px_mm: 0.05,
+            },
+            num_layers: 5,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+        assert_eq!(job.connectivity, Connectivity::Eight);
+        assert_eq!(job.cantilever_overlap_neighborhood_px(), 6);
+        let res = run_island_scan_streaming(&job, &tris, 0.0, 0.30, false, None);
+        assert!(
+            res.islands
+                .iter()
+                .any(|isl| isl.last_layer > isl.first_layer),
+            "streaming candidate_only moat must chain sloped overhang across layers, got {:?}",
+            res.islands
+                .iter()
+                .map(|i| (i.first_layer, i.last_layer))
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    #[test]
+    fn c2_streaming_moat_rescue_and_detached_min_area_immunity() {
+        let mut flat: Vec<f32> = Vec::new();
+        let push_box =
+            |dst: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+                dst.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+                dst.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+            };
+        // Vertical wall at x=0.05..0.25, y=0.05..0.45, z=0..0.30
+        push_box(&mut flat, 0.05, 0.25, 0.05, 0.45, 0.0, 0.30);
+        // Tiny detached floating needle 0.10 mm (2px) away at x=0.35..0.45, y=0.20..0.30, z=0.09..0.25
+        // Area = 0.10 * 0.10 = 0.01 mm2, well inside wall's B=5px (0.25mm) halo and BELOW min_island_area_mm2=0.05!
+        push_box(&mut flat, 0.35, 0.45, 0.20, 0.30, 0.09, 0.25);
+
+        let tris = parse_triangles(&flat);
+        let job = IslandScanJob {
+            px_mm: 0.05,
+            support_buffer_mm: 0.25, // B = 5px = 0.25mm
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.05, // larger than detached needle area (0.01 mm2)
+            layer_height_mm: 0.05,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -0.6,
+                width: 20,
+                height: 12,
+                px_mm: 0.05,
+            },
+            num_layers: 5,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+        let res = run_island_scan_streaming(&job, &tris, 0.0, 0.30, false, None);
+        assert_eq!(
+            res.islands.len(),
+            2,
+            "streaming must rescue detached needle inside wall halo and preserve it above min_island_area_mm2"
+        );
+        let rescued = res.islands.iter().find(|i| i.first_layer > 0).unwrap();
+        assert!(rescued.is_detached);
+    }
+
+    #[test]
+    fn opt_a_nonzero_bbox_min_z_accuracy_in_streaming_scan() {
+        let mut flat: Vec<f32> = Vec::new();
+        let (x0, x1, y0, y1, z0, z1) = (0.0_f32, 2.0_f32, 0.0_f32, 2.0_f32, 12.5_f32, 17.5_f32);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+        flat.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+        flat.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+
+        let tris = parse_triangles(&flat);
+        let px_mm = 0.1;
+        let layer_height_mm = 0.05;
+        let bbox_min_z = 12.5;
+        let bbox_max_z = 17.5;
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -2.0,
+                width: 20,
+                height: 20,
+                px_mm,
+            },
+            num_layers: 100,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z,
+            plate_z: 0.0,
+        };
+        let res = run_island_scan_streaming(&job, &tris, bbox_min_z, bbox_max_z, false, None);
+        assert_eq!(res.sub_volume_branches.len(), 1);
+        let b = &res.sub_volume_branches[0];
+        assert!(
+            !b.grounded,
+            "lifted bbox_min_z=12.5 above plate_z=0.0 must not be grounded"
+        );
+        assert!(
+            (b.z_birth_mm - (bbox_min_z + layer_height_mm + 1e-6)).abs() < 1e-4,
+            "z_birth_mm={} expected ~{}",
+            b.z_birth_mm,
+            bbox_min_z + layer_height_mm
+        );
+        assert!(
+            (b.z_merge_mm - bbox_max_z).abs() < 0.30,
+            "z_merge_mm={} expected ~{}",
+            b.z_merge_mm,
+            bbox_max_z
+        );
+        assert!(b.h_span_mm >= 4.5, "h_span={}", b.h_span_mm);
+        assert!((b.slices[0].z_mm - b.z_birth_mm).abs() < 1e-9);
     }
 }

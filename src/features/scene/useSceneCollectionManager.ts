@@ -1699,7 +1699,22 @@ function scheduleChunkStoreSweep(getModels: () => LoadedModel[]): void {
 }
 
 
-export function useSceneCollectionManager() {
+export function useSceneCollectionManager(options?: {
+  /**
+   * Called when the plate's lock refuses a gesture, so the caller can say so. The
+   * plate that refused arrives with it: a refusal can be about a plate that is not
+   * the active one (a row for another bed, a drag landing on a locked bed), and
+   * saying "the plate" about the wrong bed is worse than saying nothing.
+   */
+  onBlockedByLock?: (plateId?: string) => void;
+  /**
+   * Called once per model an import adds, after it is in the scene. The caller
+   * uses it to prefetch the island scan while the import dialog is still up;
+   * it must not await anything, and the model may already be stale by the time
+   * the scan returns.
+   */
+  onModelAdded?: (model: LoadedModel) => void;
+}) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
 
@@ -1905,6 +1920,10 @@ export function useSceneCollectionManager() {
     (plateId: string) => lockedPlateIdsRef.current.includes(plateId),
     [],
   );
+  // Told, not shown: the manager has no UI, so a refused gesture reports through this
+  // callback and the page decides what that looks like.
+  const onBlockedByLockRef = useRef<((plateId?: string) => void) | undefined>(undefined);
+  const onModelAddedRef = useRef<((model: LoadedModel) => void) | undefined>(undefined);
   /**
    * The plate whose lock refused a gesture about `model`: the bed it would land on
    * when that one is locked, the one it stands on otherwise. Only called once a
@@ -1933,6 +1952,8 @@ export function useSceneCollectionManager() {
 
   useInsertionEffect(() => {
     modelsRef.current = models;
+    onBlockedByLockRef.current = options?.onBlockedByLock;
+    onModelAddedRef.current = options?.onModelAdded;
     activeModelIdRef.current = activeModelId;
     selectedModelIdsRef.current = selectedModelIds;
   });
@@ -2988,7 +3009,9 @@ export function useSceneCollectionManager() {
         return;
       }
 
-      accelerateGeometry(geometry);
+      if (!(geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree) {
+        accelerateGeometry(geometry);
+      }
 
       if (deferredAccelerationQueueRef.current.length === 0) {
         deferredAccelerationProcessingRef.current = false;
@@ -3477,6 +3500,7 @@ export function useSceneCollectionManager() {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
+            onModelAddedRef.current?.(model);
 
             if (merged.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -3525,6 +3549,7 @@ export function useSceneCollectionManager() {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
+            onModelAddedRef.current?.(model);
 
             if (geom.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -4265,6 +4290,8 @@ export function useSceneCollectionManager() {
       m.id === id
         ? {
             ...m,
+            sourcePath: null,
+            originalRef: undefined,
             geometry: nextGeometry,
             polygonCount,
             ...(options?.transformAfter ? { transform: cloneTransform(options.transformAfter) } : {}),
@@ -4476,6 +4503,8 @@ export function useSceneCollectionManager() {
         m.id === sourceId
           ? {
               ...m,
+              sourcePath: null,
+              originalRef: undefined,
               geometry: part0,
               polygonCount: countTriangles(part0.geometry),
               transform: {

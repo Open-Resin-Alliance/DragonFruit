@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import { usePicking } from '@/components/picking';
 import { Vec3 } from '../../types';
-import { ContactDiskProfile } from '../ContactCone/types';
+import { clampContactPenetration, ContactDiskProfile } from '../ContactCone/types';
 import { calculateDiskThickness, getDiskCenter, getDiskRotation } from './contactDiskUtils';
 import { ContactDiskHud } from './ContactDiskHud';
 import { handleContactDiskClick } from '../../interaction/clickHandlers';
@@ -71,18 +71,21 @@ export function ContactDiskRenderer({
     const activeMaterial = React.useMemo(() => getActiveMaterialProfile(storeState), [storeState]);
     const activePrinter = React.useMemo(() => getActivePrinterProfile(storeState), [storeState]);
     const effectivePenetrationMm = React.useMemo(() => {
-        if (activeMaterial && activePrinter && activeMaterial.antiAliasingSettings?.tipOffsetDisplayInUi) {
-            const pxX = activePrinter.pixelSize?.x ? activePrinter.pixelSize.x / 1000 : (activePrinter.buildVolumeMm?.width ?? 143) / (activePrinter.display?.resolutionX ?? 2560);
-            const pxY = activePrinter.pixelSize?.y ? activePrinter.pixelSize.y / 1000 : (activePrinter.buildVolumeMm?.depth ?? 89) / (activePrinter.display?.resolutionY ?? 1620);
-            return calculateTipOffset(
-                activeMaterial.antiAliasingSettings,
-                activeMaterial.layerHeightMm,
-                pxX,
-                pxY
-            );
-        }
-        return penetrationMm;
-    }, [activeMaterial, activePrinter, penetrationMm]);
+        const rawPenetrationMm = (() => {
+            if (activeMaterial && activePrinter && activeMaterial.antiAliasingSettings?.tipOffsetDisplayInUi) {
+                const pxX = activePrinter.pixelSize?.x ? activePrinter.pixelSize.x / 1000 : (activePrinter.buildVolumeMm?.width ?? 143) / (activePrinter.display?.resolutionX ?? 2560);
+                const pxY = activePrinter.pixelSize?.y ? activePrinter.pixelSize.y / 1000 : (activePrinter.buildVolumeMm?.depth ?? 89) / (activePrinter.display?.resolutionY ?? 1620);
+                return calculateTipOffset(
+                    activeMaterial.antiAliasingSettings,
+                    activeMaterial.layerHeightMm,
+                    pxX,
+                    pxY
+                );
+            }
+            return penetrationMm;
+        })();
+        return clampContactPenetration(rawPenetrationMm, profile.maxSafePenetrationMm);
+    }, [activeMaterial, activePrinter, penetrationMm, profile.maxSafePenetrationMm]);
     
     // Calculate geometry based on angle between Surface Normal and Cone Axis
     // Use overrideThickness if provided (from collision logic)

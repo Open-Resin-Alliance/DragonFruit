@@ -9,6 +9,7 @@ mod hollow_source;
 mod organic_cut_source;
 mod mesh_store;
 mod mesh_store_ipc;
+mod auto_support_native;
 mod mesh_refine;
 mod network;
 mod ao_vertex;
@@ -489,6 +490,26 @@ static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
 pub(crate) fn take_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
     let bytes = mesh_store::global().take_soup(mesh_id)?;
     let soup = bytes_to_f32_vec(&bytes)?;
+    if soup.is_empty() || soup.len() % 9 != 0 {
+        return Err(format!(
+            "{what} needs a triangle soup (9 floats per triangle); got {} floats",
+            soup.len()
+        ));
+    }
+    Ok(soup)
+}
+
+/// Read a stored triangle soup without removing it from the mesh store so
+/// several native operations (cached scan, precompute, verification) can
+/// reuse one upload.
+pub(crate) fn peek_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
+    let entry = mesh_store::global()
+        .get_soup(mesh_id)
+        .map_err(|e| e.to_string())?;
+    let bytes = entry
+        .bytes()
+        .ok_or_else(|| format!("{what}: mesh {mesh_id} is not a triangle soup"))?;
+    let soup = bytes_to_f32_vec(bytes)?;
     if soup.is_empty() || soup.len() % 9 != 0 {
         return Err(format!(
             "{what} needs a triangle soup (9 floats per triangle); got {} floats",
@@ -1408,7 +1429,7 @@ struct IslandScanParams {
 }
 
 fn default_connectivity() -> u8 {
-    4
+    8
 }
 fn default_min_island_area() -> f64 {
     0.01
@@ -1522,10 +1543,10 @@ async fn run_island_scan_native(
 
         // Phase B: Island scan pipeline (sequential tracking using streaming)
         let t_scan = std::time::Instant::now();
-        let connectivity = if params.connectivity == 8 {
-            dragonfruit_islands::model::Connectivity::Eight
-        } else {
+        let connectivity = if params.connectivity == 4 {
             dragonfruit_islands::model::Connectivity::Four
+        } else {
+            dragonfruit_islands::model::Connectivity::Eight
         };
 
         let job = dragonfruit_islands::model::IslandScanJob {
@@ -1545,6 +1566,8 @@ async fn run_island_scan_native(
             min_overlap_px: params.min_overlap_px,
             overlap_neighborhood_px: params.overlap_neighborhood_px,
             candidate_only: false,
+            bbox_min_z: params.bbox_min_z,
+            plate_z: 0.0,
         };
 
         let win_scan = win.clone();
@@ -4245,6 +4268,37 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_process::init());
 
     builder
+        .register_asynchronous_uri_scheme_protocol("df-rpc", |_ctx, request, responder| {
+            let build_response = |status: u16, content_type: &str, body: Vec<u8>| {
+                tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", content_type)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "Content-Type")
+                    .header("Cache-Control", "no-store")
+                    .body(body)
+                    .unwrap()
+            };
+            if request.method() == tauri::http::Method::OPTIONS {
+                responder.respond(build_response(204, "text/plain", Vec::new()));
+                return;
+            }
+            if request.method() != tauri::http::Method::POST {
+                responder.respond(build_response(405, "text/plain", b"method not allowed".to_vec()));
+                return;
+            }
+            let command = request.uri().path().trim_start_matches('/').to_string();
+            let body = request.into_body();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = match auto_support_native::handle_rpc_protocol_request(&command, &body) {
+                    Some(Ok(bytes)) => build_response(200, "application/octet-stream", bytes),
+                    Some(Err(err)) => build_response(400, "text/plain", err.into_bytes()),
+                    None => build_response(404, "text/plain", b"unknown rpc command".to_vec()),
+                };
+                responder.respond(response);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             webview_watchdog::webview_heartbeat,
             undo_spill::undo_spill_append,
@@ -4265,6 +4319,18 @@ fn main() {
             mesh_minima::scan_voxel_islands_from_path,
             mesh_minima::scan_islands_from_path,
             mesh_minima::scan_islands_staged,
+            mesh_minima::scan_islands_cached,
+            mesh_minima::verify_supports_slice_islands,
+            mesh_minima::verify_supports_slice_islands_reusable,
+            mesh_minima::take_slice_verify_timings,
+            auto_support_native::auto_support_precompute,
+            auto_support_native::auto_support_precompute_read,
+            auto_support_native::auto_support_frame_solve_raw,
+            auto_support_native::auto_support_coverage_raw,
+            auto_support_native::auto_support_branch_cone_raw,
+            auto_support_native::auto_support_contact_tip_cap_raw,
+            auto_support_native::auto_support_placement_session_raw,
+            auto_support_native::auto_support_escape_joint_raw,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs,
@@ -4355,6 +4421,9 @@ fn main() {
             mesh_repair::mesh_organic_cut_session_membrane_preview,
             mesh_repair::mesh_organic_cut_session_plane_tenon_preview,
             mesh_store_ipc::mesh_store_put,
+            mesh_store_ipc::mesh_store_put_buffer,
+            mesh_store_ipc::mesh_store_transform,
+            mesh_store_ipc::mesh_store_concat,
             mesh_store_ipc::mesh_store_begin,
             mesh_store_ipc::mesh_store_append,
             mesh_store_ipc::mesh_store_finish,

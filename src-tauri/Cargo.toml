@@ -51,6 +51,7 @@ dragonfruit-slicing-engine = { path = "../rust/dragonfruit-slicing-engine" }
 dragonfruit-rtsp-relay = { path = "../rust/dragonfruit-rtsp-relay" }
 dragonfruit-islands = { path = "../rust/dragonfruit-islands" }
 dragonfruit-mesh-core = { path = "../rust/dragonfruit-mesh-core" }
+dragonfruit-auto-support = { path = "../rust/dragonfruit-auto-support" }
 dragonfruit-ao-gpu = { path = "../rust/dragonfruit-ao-gpu" }
 dragonfruit-mesh-repair = { path = "../rust/dragonfruit-mesh-repair", features = ["manifold"] }
 dragonfruit-organic-cut = { path = "../rust/dragonfruit-organic-cut", features = ["manifold"] }
@@ -150,6 +151,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.dragonfruit-mesh-core]
+opt-level = 3
+
+[profile.dev.package.dragonfruit-auto-support]
 opt-level = 3
 
 [profile.dev.package.dragonfruit-slicing-engine]

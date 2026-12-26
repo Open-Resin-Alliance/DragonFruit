@@ -89,6 +89,16 @@ struct Segment {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct RasterSegment2d {
+    pub x1: f32,
+    pub y1: f32,
+    pub dx_dy: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub wind: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct ActiveEdge {
     x: f32,
     dx_dy: f32,
@@ -220,12 +230,12 @@ fn build_row_spans_matched(
                 next.x.is_finite() && next.wind * entry_wind == 1 && next.x > edge.x
             });
             if let Some(next_entry) = next_entry {
-                let next_exit = active_edges[edge_index + 2..].iter().find(|candidate| {
-                    candidate.x.is_finite() && candidate.wind * entry_wind < 0
-                });
-                if next_exit.is_some_and(|next_exit| {
-                    next_entry.x - edge.x < next_exit.x - next_entry.x
-                }) {
+                let next_exit = active_edges[edge_index + 2..]
+                    .iter()
+                    .find(|candidate| candidate.x.is_finite() && candidate.wind * entry_wind < 0);
+                if next_exit
+                    .is_some_and(|next_exit| next_entry.x - edge.x < next_exit.x - next_entry.x)
+                {
                     edge_index += 2;
                     continue;
                 }
@@ -277,8 +287,7 @@ fn build_row_spans_matched(
         // Skip exit-then-entry pairs: that interval lies between objects.
         let gap_signature = w_left < 0 && w_right > 0;
         let first_inside = matched_xs.partition_point(|&x| x <= x_left);
-        let crosses_matched_fill =
-            matched_xs.get(first_inside).is_some_and(|&x| x < x_right);
+        let crosses_matched_fill = matched_xs.get(first_inside).is_some_and(|&x| x < x_right);
         if !gap_signature && !crosses_matched_fill && x_right > x_left {
             pairs.push((x_left, x_right));
         }
@@ -348,12 +357,25 @@ fn build_row_spans_nonzero_ctx(
     snap_to_integer: bool,
     prev_spans: Option<&[RowSpan]>,
 ) -> Vec<RowSpan> {
-    if active_edges.len() < 2 {
-        return Vec::new();
-    }
-    let (spans, _repaired) =
-        build_row_spans_nonzero_inner(active_edges, width, snap_to_integer, prev_spans);
+    let mut spans = Vec::new();
+    build_row_spans_nonzero_into(active_edges, width, snap_to_integer, prev_spans, &mut spans);
     spans
+}
+
+#[inline]
+fn build_row_spans_nonzero_into(
+    active_edges: &[ActiveEdge],
+    width: usize,
+    snap_to_integer: bool,
+    prev_spans: Option<&[RowSpan]>,
+    spans: &mut Vec<RowSpan>,
+) {
+    if active_edges.len() < 2 {
+        spans.clear();
+        return;
+    }
+    let _repaired =
+        build_row_spans_nonzero_inner(active_edges, width, snap_to_integer, prev_spans, spans);
 }
 
 /// Context-free variant for callers (and tests) without row history.
@@ -426,8 +448,13 @@ fn build_row_spans_nonzero_inner(
     width: usize,
     snap_to_integer: bool,
     prev_spans: Option<&[RowSpan]>,
-) -> (Vec<RowSpan>, bool) {
-    let mut spans = Vec::with_capacity(active_edges.len() / 2 + 1);
+    spans: &mut Vec<RowSpan>,
+) -> bool {
+    spans.clear();
+    let needed = active_edges.len() / 2 + 1;
+    if spans.capacity() < needed {
+        spans.reserve(needed - spans.capacity());
+    }
     let mut winding = 0i32;
     let n = active_edges.len();
     let mut closure_winding = 0i32;
@@ -507,10 +534,11 @@ fn build_row_spans_nonzero_inner(
             spans_total_px(&pos_spans) <= spans_total_px(&neg_spans)
         };
 
-        return (if choose_pos { pos_spans } else { neg_spans }, true);
+        *spans = if choose_pos { pos_spans } else { neg_spans };
+        return true;
     }
 
-    (spans, false)
+    false
 }
 
 #[inline]
@@ -1091,10 +1119,7 @@ fn blur_radius_px(radius_px: u32) -> usize {
 }
 
 #[inline]
-fn support_split_bounds_for_2d_raster(
-    job: &SliceJobV3,
-    triangle_count: usize,
-) -> Option<usize> {
+fn support_split_bounds_for_2d_raster(job: &SliceJobV3, triangle_count: usize) -> Option<usize> {
     let aa_steps = (job.effective_xy_aa_steps() as usize).max(1);
     let blur_mode = job.anti_aliasing_mode_is_blur();
     let blur_radius = if blur_mode && job.blur_brush_radius_px > 0 {
@@ -1205,15 +1230,23 @@ fn recompute_layer_stats_from_mask(
 // Scalar and oversized-radius rows add the full sum before u16 ring truncation.
 #[inline(always)]
 fn box_horizontal_row<const ADD_COLUMNS: bool>(
-    source: &[u8], radius: usize, ring_row: &mut [u16], columns: &mut [u32],
+    source: &[u8],
+    radius: usize,
+    ring_row: &mut [u16],
+    columns: &mut [u32],
 ) {
     debug_assert_eq!(source.len(), ring_row.len());
     debug_assert_eq!(source.len(), columns.len());
     let width = source.len();
-    let mut sum: u32 = source[..=radius.min(width - 1)].iter().map(|&b| b as u32).sum();
+    let mut sum: u32 = source[..=radius.min(width - 1)]
+        .iter()
+        .map(|&b| b as u32)
+        .sum();
     let write = |out: &mut u16, column: &mut u32, sum: u32| {
         *out = sum as u16;
-        if ADD_COLUMNS { *column += sum; }
+        if ADD_COLUMNS {
+            *column += sum;
+        }
     };
     // Split at the two window edges so each source range is proven in bounds.
     let left_start = radius.min(width);
@@ -1221,14 +1254,17 @@ fn box_horizontal_row<const ADD_COLUMNS: bool>(
     let right_end = width - right_start;
     let first_end = left_start.min(right_end);
     let middle_end = left_start.max(right_end);
-    for ((out, column), &right) in ring_row[..first_end].iter_mut()
-        .zip(&mut columns[..first_end]).zip(&source[right_start..right_start + first_end])
+    for ((out, column), &right) in ring_row[..first_end]
+        .iter_mut()
+        .zip(&mut columns[..first_end])
+        .zip(&source[right_start..right_start + first_end])
     {
         write(out, column, sum);
         sum += right as u32;
     }
     if left_start <= right_end {
-        for (((out, column), &left), &right) in ring_row[first_end..middle_end].iter_mut()
+        for (((out, column), &left), &right) in ring_row[first_end..middle_end]
+            .iter_mut()
             .zip(&mut columns[first_end..middle_end])
             .zip(&source[..middle_end - first_end])
             .zip(&source[right_start + first_end..right_start + middle_end])
@@ -1238,13 +1274,15 @@ fn box_horizontal_row<const ADD_COLUMNS: bool>(
             sum += right as u32;
         }
     } else {
-        for (out, column) in ring_row[first_end..middle_end].iter_mut()
+        for (out, column) in ring_row[first_end..middle_end]
+            .iter_mut()
             .zip(&mut columns[first_end..middle_end])
         {
             write(out, column, sum);
         }
     }
-    for ((out, column), &left) in ring_row[middle_end..].iter_mut()
+    for ((out, column), &left) in ring_row[middle_end..]
+        .iter_mut()
         .zip(&mut columns[middle_end..])
         .zip(&source[middle_end.saturating_sub(radius)..width.saturating_sub(radius)])
     {
@@ -1254,17 +1292,29 @@ fn box_horizontal_row<const ADD_COLUMNS: bool>(
 }
 
 #[inline(always)]
-fn box_update_columns<S: pulp::Simd, const SUBTRACT: bool>(simd: S, columns: &mut [u32], row: &[u16]) {
+fn box_update_columns<S: pulp::Simd, const SUBTRACT: bool>(
+    simd: S,
+    columns: &mut [u32],
+    row: &[u16],
+) {
     debug_assert_eq!(columns.len(), row.len());
     let lanes = pulp_simd::u32_lanes::<S>();
     let (vectors, tail) = S::as_mut_simd_u32s(columns);
     let end = vectors.len() * lanes;
     for (column, values) in vectors.iter_mut().zip(row[..end].chunks_exact(lanes)) {
         let value = pulp_simd::load_u16_as_u32(simd, values);
-        *column = if SUBTRACT { simd.sub_u32s(*column, value) } else { simd.add_u32s(*column, value) };
+        *column = if SUBTRACT {
+            simd.sub_u32s(*column, value)
+        } else {
+            simd.add_u32s(*column, value)
+        };
     }
     for (column, &value) in tail.iter_mut().zip(&row[end..]) {
-        if SUBTRACT { *column -= value as u32; } else { *column += value as u32; }
+        if SUBTRACT {
+            *column -= value as u32;
+        } else {
+            *column += value as u32;
+        }
     }
 }
 
@@ -1282,7 +1332,10 @@ impl<'a> BoxNormalizeDenominators<'a> {
         let uniform_start = horizontal.iter().position(|&d| d == largest).unwrap();
         let uniform_end = horizontal.iter().rposition(|&d| d == largest).unwrap() + 1;
         Self {
-            horizontal, uniform_start, uniform_end, vertical: 0,
+            horizontal,
+            uniform_start,
+            uniform_end,
+            vertical: 0,
             uniform: pulp_simd::U32Divider::new(1),
         }
     }
@@ -1293,8 +1346,8 @@ impl<'a> BoxNormalizeDenominators<'a> {
             self.vertical = vertical;
             // The image-global horizontal plateau shares one exact reciprocal;
             // interior rows reuse it too. Cropping never changes edge attenuation.
-            self.uniform = pulp_simd::U32Divider::new(
-                (self.horizontal[self.uniform_start] * vertical).max(1));
+            self.uniform =
+                pulp_simd::U32Divider::new((self.horizontal[self.uniform_start] * vertical).max(1));
         }
     }
 
@@ -1311,16 +1364,21 @@ impl<'a> BoxNormalizeDenominators<'a> {
     fn vectors<S: pulp::Simd>(&self, simd: S, x: usize) -> (S::u32s, S::u32s, S::u32s) {
         let lanes = pulp_simd::u32_lanes::<S>();
         if x >= self.uniform_start && x + lanes <= self.uniform_end {
-            return (simd.splat_u32s(self.uniform.denominator),
-                simd.splat_u32s(self.uniform.multiplier), simd.splat_u32s(self.uniform.denominator / 2));
+            return (
+                simd.splat_u32s(self.uniform.denominator),
+                simd.splat_u32s(self.uniform.multiplier),
+                simd.splat_u32s(self.uniform.denominator / 2),
+            );
         }
         // Only a boundary tile needs differing lane denominators. Keep its
         // metadata on the stack, rather than allocating a denominator matrix.
         let mut denominators = simd.splat_u32s(1);
         let mut multipliers = simd.splat_u32s(0);
         let mut biases = simd.splat_u32s(0);
-        let d = pulp::bytemuck::cast_slice_mut::<S::u32s, u32>(std::slice::from_mut(&mut denominators));
-        let m = pulp::bytemuck::cast_slice_mut::<S::u32s, u32>(std::slice::from_mut(&mut multipliers));
+        let d =
+            pulp::bytemuck::cast_slice_mut::<S::u32s, u32>(std::slice::from_mut(&mut denominators));
+        let m =
+            pulp::bytemuck::cast_slice_mut::<S::u32s, u32>(std::slice::from_mut(&mut multipliers));
         let b = pulp::bytemuck::cast_slice_mut::<S::u32s, u32>(std::slice::from_mut(&mut biases));
         for lane in 0..lanes {
             let divider = self.divider(x + lane);
@@ -1334,7 +1392,10 @@ impl<'a> BoxNormalizeDenominators<'a> {
 
 #[inline(always)]
 fn box_normalize_vector<S: pulp::Simd>(
-    simd: S, sum: S::u32s, denominators: (S::u32s, S::u32s, S::u32s), min_alpha: u8,
+    simd: S,
+    sum: S::u32s,
+    denominators: (S::u32s, S::u32s, S::u32s),
+    min_alpha: u8,
 ) -> S::u32s {
     let (denominator, multiplier, bias) = denominators;
     #[cfg(debug_assertions)]
@@ -1342,13 +1403,19 @@ fn box_normalize_vector<S: pulp::Simd>(
         // Pulp addition wraps; retain the old scalar debug overflow panic.
         let sums = pulp::bytemuck::cast_slice::<S::u32s, u32>(std::slice::from_ref(&sum));
         let biases = pulp::bytemuck::cast_slice::<S::u32s, u32>(std::slice::from_ref(&bias));
-        for (&sum, &bias) in sums.iter().zip(biases) { let _ = sum + bias; }
+        for (&sum, &bias) in sums.iter().zip(biases) {
+            let _ = sum + bias;
+        }
     }
     // Exact multiply-high/remainder correction replaces scalar (sum+d/2)/d;
     // rounding, byte clipping, and the strict min-alpha comparison are unchanged.
     let raw = pulp_simd::divide_u32s(simd, simd.add_u32s(sum, bias), denominator, multiplier);
     let value = simd.min_u32s(raw, simd.splat_u32s(255));
-    simd.select_u32s(simd.less_than_u32s(value, simd.splat_u32s(min_alpha as u32)), simd.splat_u32s(0), value)
+    simd.select_u32s(
+        simd.less_than_u32s(value, simd.splat_u32s(min_alpha as u32)),
+        simd.splat_u32s(0),
+        value,
+    )
 }
 
 #[inline(always)]
@@ -1364,8 +1431,13 @@ fn box_store_vector<S: pulp::Simd>(values: S::u32s, row: &mut [u8]) -> bool {
 
 #[inline(always)]
 fn box_normalize_row<S: pulp::Simd>(
-    simd: S, columns: &[u32], denominators: &mut BoxNormalizeDenominators<'_>,
-    v_denom: u32, min_alpha: u8, row: &mut [u8], x_offset: usize,
+    simd: S,
+    columns: &[u32],
+    denominators: &mut BoxNormalizeDenominators<'_>,
+    v_denom: u32,
+    min_alpha: u8,
+    row: &mut [u8],
+    x_offset: usize,
 ) -> bool {
     denominators.set_vertical(v_denom);
     let lanes = pulp_simd::u32_lanes::<S>();
@@ -1374,7 +1446,12 @@ fn box_normalize_row<S: pulp::Simd>(
     let mut all_zero = true;
     for (x, &sum) in vectors.iter().enumerate() {
         let x = x * lanes;
-        let value = box_normalize_vector(simd, sum, denominators.vectors(simd, x_offset + x), min_alpha);
+        let value = box_normalize_vector(
+            simd,
+            sum,
+            denominators.vectors(simd, x_offset + x),
+            min_alpha,
+        );
         all_zero &= box_store_vector::<S>(value, &mut row[x..x + lanes]);
     }
     for (lane, (&sum, out)) in tail.iter().zip(&mut row[end..]).enumerate() {
@@ -1414,10 +1491,20 @@ impl pulp::WithSimd for BoxSequentialBlur<'_> {
 
 #[inline(always)]
 fn box_sequential_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool>(
-    operation: BoxSequentialBlur<'_>, simd: S,
+    operation: BoxSequentialBlur<'_>,
+    simd: S,
 ) {
     let BoxSequentialBlur {
-        mask, width, roi_min_x, roi_min_y, roi_w, roi_h, radius, min_alpha_u8, h_denom, v_denom,
+        mask,
+        width,
+        roi_min_x,
+        roi_min_y,
+        roi_w,
+        roi_h,
+        radius,
+        min_alpha_u8,
+        h_denom,
+        v_denom,
     } = operation;
     // Single forward pass; ring holds at most (2r+1) rows of horizontal
     // sums.  O(roi_w × roi_h) time, O(radius × roi_w) extra memory.
@@ -1438,7 +1525,9 @@ fn box_sequential_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool>(
 
             let ring_row = &mut ring[slot_start..slot_start + roi_w];
             box_horizontal_row::<ADD_COLUMNS>(src, radius, ring_row, &mut col_sums);
-            if !ADD_COLUMNS { box_update_columns::<S, false>(simd, &mut col_sums, ring_row); }
+            if !ADD_COLUMNS {
+                box_update_columns::<S, false>(simd, &mut col_sums, ring_row);
+            }
             ring_len += 1;
         }
 
@@ -1447,7 +1536,15 @@ fn box_sequential_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool>(
             let dst_y = roi_min_y + out_row;
             let dst_row_start = dst_y * width + roi_min_x;
             let row_out = &mut mask[dst_row_start..dst_row_start + roi_w];
-            box_normalize_row(simd, &col_sums, &mut denominators, v_denom[out_row], min_alpha_u8, row_out, 0);
+            box_normalize_row(
+                simd,
+                &col_sums,
+                &mut denominators,
+                v_denom[out_row],
+                min_alpha_u8,
+                row_out,
+                0,
+            );
 
             if out_row >= radius {
                 let evict_start = ring_head * roi_w;
@@ -1482,12 +1579,16 @@ impl pulp::WithSimd for BoxVerticalColumns<'_> {
     #[inline(always)]
     fn with_simd<S: pulp::Simd>(self, simd: S) {
         let lanes = pulp_simd::u32_lanes::<S>();
-        let mut denominators = BoxNormalizeDenominators::new(&self.h_denom[self.x_start..self.x_end]);
+        let mut denominators =
+            BoxNormalizeDenominators::new(&self.h_denom[self.x_start..self.x_end]);
         let mut x = self.x_start;
         while self.radius <= 127 && x + lanes <= self.x_end {
             let mut sum = simd.splat_u32s(0);
             for y in 0..=self.radius.min(self.roi_h - 1) {
-                sum = simd.add_u32s(sum, pulp_simd::load_u16_as_u32(simd, &self.hpass[y * self.roi_w + x..]));
+                sum = simd.add_u32s(
+                    sum,
+                    pulp_simd::load_u16_as_u32(simd, &self.hpass[y * self.roi_w + x..]),
+                );
             }
             let mut vertical = 0;
             let mut metadata = (simd.splat_u32s(1), simd.splat_u32s(0), simd.splat_u32s(0));
@@ -1502,16 +1603,28 @@ impl pulp::WithSimd for BoxVerticalColumns<'_> {
                 let value = box_normalize_vector(simd, sum, metadata, self.min_alpha);
                 // Each task owns a disjoint column block; H-pass is read-only.
                 let row = unsafe {
-                    std::slice::from_raw_parts_mut((self.mask_ptr as *mut u8)
-                        .add((self.roi_min_y + y) * self.width + self.roi_min_x + x), lanes)
+                    std::slice::from_raw_parts_mut(
+                        (self.mask_ptr as *mut u8)
+                            .add((self.roi_min_y + y) * self.width + self.roi_min_x + x),
+                        lanes,
+                    )
                 };
                 box_store_vector::<S>(value, row);
                 let bot = y + self.radius + 1;
                 if bot < self.roi_h {
-                    sum = simd.add_u32s(sum, pulp_simd::load_u16_as_u32(simd, &self.hpass[bot * self.roi_w + x..]));
+                    sum = simd.add_u32s(
+                        sum,
+                        pulp_simd::load_u16_as_u32(simd, &self.hpass[bot * self.roi_w + x..]),
+                    );
                 }
                 if y >= self.radius {
-                    sum = simd.sub_u32s(sum, pulp_simd::load_u16_as_u32(simd, &self.hpass[(y - self.radius) * self.roi_w + x..]));
+                    sum = simd.sub_u32s(
+                        sum,
+                        pulp_simd::load_u16_as_u32(
+                            simd,
+                            &self.hpass[(y - self.radius) * self.roi_w + x..],
+                        ),
+                    );
                 }
             }
             x += lanes;
@@ -1531,7 +1644,8 @@ impl pulp::WithSimd for BoxVerticalColumns<'_> {
                 }
                 let blurred = divider.divide(sum + divider.denominator / 2).min(255) as u8;
                 unsafe {
-                    *(self.mask_ptr as *mut u8).add((self.roi_min_y + y) * self.width + self.roi_min_x + x) =
+                    *(self.mask_ptr as *mut u8)
+                        .add((self.roi_min_y + y) * self.width + self.roi_min_x + x) =
                         if blurred < self.min_alpha { 0 } else { blurred };
                 }
                 let bot = y + self.radius + 1;
@@ -1558,8 +1672,16 @@ fn apply_edge_box_blur_to_mask_in_roi(
     roi_max_y: usize,
 ) {
     apply_edge_box_blur_to_mask_in_roi_with_backend(
-        mask, width, height, radius, min_alpha_u8,
-        roi_min_x, roi_max_x, roi_min_y, roi_max_y, Backend::detected(),
+        mask,
+        width,
+        height,
+        radius,
+        min_alpha_u8,
+        roi_min_x,
+        roi_max_x,
+        roi_min_y,
+        roi_max_y,
+        Backend::detected(),
     );
 }
 
@@ -1625,8 +1747,16 @@ fn apply_edge_box_blur_to_mask_in_roi_with_backend(
 
     if !use_par {
         backend.dispatch(BoxSequentialBlur {
-            mask, width, roi_min_x, roi_min_y, roi_w, roi_h, radius, min_alpha_u8,
-            h_denom: &h_denom, v_denom: &v_denom,
+            mask,
+            width,
+            roi_min_x,
+            roi_min_y,
+            roi_w,
+            roi_h,
+            radius,
+            min_alpha_u8,
+            h_denom: &h_denom,
+            v_denom: &v_denom,
         });
         return;
     }
@@ -1760,16 +1890,32 @@ impl pulp::WithSimd for GaussianHorizontalRow<'_> {
         let mut local_x = 0;
         while local_x < self.output.len() {
             let x = self.roi_min_x + local_x;
-            if x >= radius && local_x + lanes <= self.output.len()
+            if x >= radius
+                && local_x + lanes <= self.output.len()
                 && x + lanes <= self.source.len().saturating_sub(radius)
             {
-                let mut sum = pulp_simd::sat_mul_u32(simd,
-                    pulp_simd::load_u8_as_u32(simd, &self.source[x..]), simd.splat_u32s(self.weights[0]));
+                let mut sum = pulp_simd::sat_mul_u32(
+                    simd,
+                    pulp_simd::load_u8_as_u32(simd, &self.source[x..]),
+                    simd.splat_u32s(self.weights[0]),
+                );
                 for dist in 1..=radius {
                     let weight = simd.splat_u32s(self.weights[dist]);
-                    let left = pulp_simd::sat_mul_u32(simd, pulp_simd::load_u8_as_u32(simd, &self.source[x - dist..]), weight);
-                    let right = pulp_simd::sat_mul_u32(simd, pulp_simd::load_u8_as_u32(simd, &self.source[x + dist..]), weight);
-                    sum = pulp_simd::sat_add_u32(simd, pulp_simd::sat_add_u32(simd, sum, left), right);
+                    let left = pulp_simd::sat_mul_u32(
+                        simd,
+                        pulp_simd::load_u8_as_u32(simd, &self.source[x - dist..]),
+                        weight,
+                    );
+                    let right = pulp_simd::sat_mul_u32(
+                        simd,
+                        pulp_simd::load_u8_as_u32(simd, &self.source[x + dist..]),
+                        weight,
+                    );
+                    sum = pulp_simd::sat_add_u32(
+                        simd,
+                        pulp_simd::sat_add_u32(simd, sum, left),
+                        right,
+                    );
                 }
                 // All terms are nonnegative: saturating each u32 term/add is
                 // identical to the original u64 sum followed by the u32 clamp.
@@ -1784,7 +1930,8 @@ impl pulp::WithSimd for GaussianHorizontalRow<'_> {
                     }
                     if let Some(right) = x.checked_add(dist) {
                         if right < self.source.len() {
-                            sum = sum.saturating_add(weight.saturating_mul(self.source[right] as u64));
+                            sum = sum
+                                .saturating_add(weight.saturating_mul(self.source[right] as u64));
                         }
                     }
                 }
@@ -1797,8 +1944,13 @@ impl pulp::WithSimd for GaussianHorizontalRow<'_> {
 
 #[inline(always)]
 fn gaussian_normalize_vector<S: pulp::Simd>(
-    simd: S, sum: S::u64s, x_denoms: &[u64], y_denom: u64,
-    uniform: Option<pulp_simd::U64ByteDivider>, min_alpha: u8, output: &mut [u8],
+    simd: S,
+    sum: S::u64s,
+    x_denoms: &[u64],
+    y_denom: u64,
+    uniform: Option<pulp_simd::U64ByteDivider>,
+    min_alpha: u8,
+    output: &mut [u8],
 ) {
     // Only the clipped byte quotient is needed. Cached multiply-high constants
     // on narrow vectors, or eight vector compare/subtract steps on wide vectors,
@@ -1808,11 +1960,15 @@ fn gaussian_normalize_vector<S: pulp::Simd>(
         for &sum in pulp::bytemuck::cast_slice::<S::u64s, u64>(std::slice::from_ref(&sum)) {
             let _ = sum + divider.denominator / 2;
         }
-        divider.divide_simd(simd, simd.add_u64s(sum, simd.splat_u64s(divider.denominator / 2)))
+        divider.divide_simd(
+            simd,
+            simd.add_u64s(sum, simd.splat_u64s(divider.denominator / 2)),
+        )
     } else {
         let mut denominator = simd.splat_u64s(1);
         let mut bias = simd.splat_u64s(0);
-        let d = pulp::bytemuck::cast_slice_mut::<S::u64s, u64>(std::slice::from_mut(&mut denominator));
+        let d =
+            pulp::bytemuck::cast_slice_mut::<S::u64s, u64>(std::slice::from_mut(&mut denominator));
         let b = pulp::bytemuck::cast_slice_mut::<S::u64s, u64>(std::slice::from_mut(&mut bias));
         for lane in 0..pulp_simd::u64_lanes::<S>() {
             d[lane] = x_denoms[lane].saturating_mul(y_denom).max(1);
@@ -1822,11 +1978,17 @@ fn gaussian_normalize_vector<S: pulp::Simd>(
         {
             // Bias addition is deliberately not saturating, just as before.
             let sums = pulp::bytemuck::cast_slice::<S::u64s, u64>(std::slice::from_ref(&sum));
-            for (&sum, &bias) in sums.iter().zip(b.iter()) { let _ = sum + bias; }
+            for (&sum, &bias) in sums.iter().zip(b.iter()) {
+                let _ = sum + bias;
+            }
         }
         pulp_simd::divide_u64s_to_u8(simd, simd.add_u64s(sum, bias), denominator)
     };
-    let value = simd.select_u64s(simd.less_than_u64s(value, simd.splat_u64s(min_alpha as u64)), simd.splat_u64s(0), value);
+    let value = simd.select_u64s(
+        simd.less_than_u64s(value, simd.splat_u64s(min_alpha as u64)),
+        simd.splat_u64s(0),
+        value,
+    );
     let values = pulp::bytemuck::cast_slice::<S::u64s, u64>(std::slice::from_ref(&value));
     for (out, &value) in output.iter_mut().zip(values) {
         *out = value as u8;
@@ -1853,35 +2015,57 @@ impl pulp::WithSimd for GaussianVerticalRow<'_> {
     fn with_simd<S: pulp::Simd>(self, simd: S) {
         let lanes = pulp_simd::u32_lanes::<S>();
         let wide_lanes = pulp_simd::u64_lanes::<S>();
-        let end = if lanes == 1 { 0 } else { self.output.len() / lanes * lanes };
+        let end = if lanes == 1 {
+            0
+        } else {
+            self.output.len() / lanes * lanes
+        };
         for x in (0..end).step_by(lanes) {
             let mut lo = simd.splat_u64s(0);
             let mut hi = simd.splat_u64s(0);
             for (row_y, row) in self.ring {
                 let dist = row_y.abs_diff(self.out_y);
                 if dist < self.weights.len() {
-                    let (product_lo, product_hi) = pulp_simd::widening_mul_u32_to_u64(simd,
-                        S::as_simd_u32s(&row[x..x + lanes]).0[0], simd.splat_u32s(self.weights[dist]));
+                    let (product_lo, product_hi) = pulp_simd::widening_mul_u32_to_u64(
+                        simd,
+                        S::as_simd_u32s(&row[x..x + lanes]).0[0],
+                        simd.splat_u32s(self.weights[dist]),
+                    );
                     lo = pulp_simd::sat_add_u64(simd, lo, product_lo);
                     hi = pulp_simd::sat_add_u64(simd, hi, product_hi);
                 }
             }
             let uniform_lo = (x >= self.uniform_start && x + wide_lanes <= self.uniform_end)
                 .then_some(self.uniform_divider);
-            gaussian_normalize_vector(simd, lo, &self.x_denoms[x..], self.y_denom,
-                uniform_lo, self.min_alpha, &mut self.output[x..x + wide_lanes]);
+            gaussian_normalize_vector(
+                simd,
+                lo,
+                &self.x_denoms[x..],
+                self.y_denom,
+                uniform_lo,
+                self.min_alpha,
+                &mut self.output[x..x + wide_lanes],
+            );
             let high_x = x + wide_lanes;
             let uniform_hi = (high_x >= self.uniform_start && x + lanes <= self.uniform_end)
                 .then_some(self.uniform_divider);
-            gaussian_normalize_vector(simd, hi, &self.x_denoms[high_x..], self.y_denom,
-                uniform_hi, self.min_alpha, &mut self.output[high_x..x + lanes]);
+            gaussian_normalize_vector(
+                simd,
+                hi,
+                &self.x_denoms[high_x..],
+                self.y_denom,
+                uniform_hi,
+                self.min_alpha,
+                &mut self.output[high_x..x + lanes],
+            );
         }
         for x in end..self.output.len() {
             let mut sum = 0u64;
             for (row_y, row) in self.ring {
                 let dist = row_y.abs_diff(self.out_y);
                 if dist < self.weights.len() {
-                    sum = sum.saturating_add((self.weights[dist] as u64).saturating_mul(row[x] as u64));
+                    sum = sum
+                        .saturating_add((self.weights[dist] as u64).saturating_mul(row[x] as u64));
                 }
             }
             let divider = if (self.uniform_start..self.uniform_end).contains(&x) {
@@ -1909,8 +2093,18 @@ fn apply_edge_gaussian_blur_to_mask_in_roi(
     roi_max_y: usize,
 ) {
     apply_edge_gaussian_blur_to_mask_in_roi_with_backend(
-        mask, width, height, radius, sigma_x, sigma_y, min_alpha_u8,
-        roi_min_x, roi_max_x, roi_min_y, roi_max_y, Backend::detected(),
+        mask,
+        width,
+        height,
+        radius,
+        sigma_x,
+        sigma_y,
+        min_alpha_u8,
+        roi_min_x,
+        roi_max_x,
+        roi_min_y,
+        roi_max_y,
+        Backend::detected(),
     );
 }
 
@@ -1952,8 +2146,11 @@ fn apply_edge_gaussian_blur_to_mask_in_roi_with_backend(
         .collect();
     let largest_x_denom = *x_denoms.iter().max().unwrap();
     let uniform_start = x_denoms.iter().position(|&d| d == largest_x_denom).unwrap();
-    let uniform_end = uniform_start + x_denoms[uniform_start..].iter()
-        .take_while(|&&d| d == largest_x_denom).count();
+    let uniform_end = uniform_start
+        + x_denoms[uniform_start..]
+            .iter()
+            .take_while(|&&d| d == largest_x_denom)
+            .count();
     let mut last_y_denom = 0;
     let mut uniform_divider = pulp_simd::U64ByteDivider::new(1);
 
@@ -1983,7 +2180,8 @@ fn apply_edge_gaussian_blur_to_mask_in_roi_with_backend(
                 last_y_denom = y_denom;
                 // Reuse the global horizontal/vertical plateau denominator
                 // across pixels and rows, retaining cropped-edge attenuation.
-                uniform_divider = pulp_simd::U64ByteDivider::new(largest_x_denom.saturating_mul(y_denom).max(1));
+                uniform_divider =
+                    pulp_simd::U64ByteDivider::new(largest_x_denom.saturating_mul(y_denom).max(1));
             }
             let row_start = out_y * width;
             backend.dispatch(GaussianVerticalRow {
@@ -2347,6 +2545,89 @@ fn build_scanline_segment_index(
     for y in global_start..global_end {
         let start = row_offsets[y];
         let end = row_offsets[y + 1];
+        if end.saturating_sub(start) > 1 {
+            indexed[start..end].sort_unstable_by(active_edge_cmp);
+        }
+    }
+
+    Some(ScanlineSegmentIndex {
+        starts: indexed,
+        row_offsets,
+        y_start: global_start,
+        y_end_exclusive: global_end,
+    })
+}
+
+fn build_scanline_segment_index_tight(
+    segments: &[RasterSegment2d],
+    height: usize,
+    subrow_phase: f32,
+) -> Option<ScanlineSegmentIndex> {
+    if height == 0 || segments.is_empty() {
+        return None;
+    }
+
+    let h_i32 = height as i32;
+    let mut entries: Vec<(usize, usize, usize)> = Vec::with_capacity(segments.len());
+    let mut global_start = height;
+    let mut global_end = 0usize;
+
+    for (idx, seg) in segments.iter().enumerate() {
+        let clamped_start = (seg.y_min - subrow_phase).ceil().clamp(0.0, h_i32 as f32) as usize;
+        let clamped_end = (seg.y_max - subrow_phase).ceil().clamp(0.0, h_i32 as f32) as usize;
+        if clamped_start >= clamped_end || clamped_start >= height {
+            continue;
+        }
+        entries.push((idx, clamped_start, clamped_end));
+        global_start = global_start.min(clamped_start);
+        global_end = global_end.max(clamped_end);
+    }
+
+    if global_start >= global_end {
+        return None;
+    }
+
+    let tight_rows = global_end - global_start;
+    let mut start_counts = vec![0usize; tight_rows];
+    for &(_, start_y, _) in &entries {
+        start_counts[start_y - global_start] += 1;
+    }
+
+    let mut row_offsets = vec![0usize; tight_rows + 1];
+    for r in 0..tight_rows {
+        row_offsets[r + 1] = row_offsets[r] + start_counts[r];
+    }
+
+    let total_starts = row_offsets[tight_rows];
+    let mut indexed = vec![
+        ActiveEdge {
+            x: 0.0,
+            dx_dy: 0.0,
+            wind: 0,
+            end_exclusive: 0,
+        };
+        total_starts
+    ];
+    let mut write_offsets = row_offsets[..tight_rows].to_vec();
+
+    for &(seg_idx, start_y, end_y) in &entries {
+        let seg = &segments[seg_idx];
+        let y_sample = start_y as f32 + subrow_phase;
+        let x = seg.x1 + (y_sample - seg.y1) * seg.dx_dy;
+        let rel = start_y - global_start;
+        let pos = write_offsets[rel];
+        indexed[pos] = ActiveEdge {
+            x,
+            dx_dy: seg.dx_dy,
+            wind: seg.wind,
+            end_exclusive: end_y,
+        };
+        write_offsets[rel] = pos + 1;
+    }
+
+    for r in 0..tight_rows {
+        let start = row_offsets[r];
+        let end = row_offsets[r + 1];
         if end.saturating_sub(start) > 1 {
             indexed[start..end].sort_unstable_by(active_edge_cmp);
         }
@@ -2901,6 +3182,195 @@ fn rasterize_layer_with_stats_impl(
     (mask, stats)
 }
 
+#[inline]
+fn cross_t_f64(az: f64, bz: f64, z: f64) -> Option<f64> {
+    let dz1 = az - z;
+    let dz2 = bz - z;
+    let crosses = (dz1 <= 0.0 && dz2 > 0.0) || (dz2 <= 0.0 && dz1 > 0.0);
+    if !crosses {
+        return None;
+    }
+    let denom = bz - az;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    Some((z - az) / denom)
+}
+
+/// Rasterize triangle intersections at `z_slice` into coalesced inclusive
+/// `[start, end]` pixel spans per scanline row using oriented non-zero winding
+/// and defective-row matched-pair repair.
+///
+/// Pixel `(col, row)` center lies at grid coordinates `(col + 0.5, row + 0.5)`:
+///   `gx = (wx - origin_x) / px_mm`
+///   `gy = (flip_y ? -wy - origin_y : wy - origin_y) / px_mm`
+pub fn rasterize_triangles_at_z_nonzero_spans<F>(
+    triangles: &[&Triangle],
+    z_slice: f64,
+    origin_x: f64,
+    origin_y: f64,
+    px_mm: f64,
+    width: usize,
+    height: usize,
+    flip_y: bool,
+    on_row_spans: F,
+) where
+    F: FnMut(usize, &[(usize, usize)]),
+{
+    if width == 0
+        || height == 0
+        || px_mm <= 0.0
+        || !px_mm.is_finite()
+        || !z_slice.is_finite()
+        || triangles.is_empty()
+    {
+        return;
+    }
+
+    let inv_px = 1.0 / px_mm;
+    let mut segments = Vec::with_capacity(triangles.len());
+
+    for &tri in triangles {
+        let az = tri.a.z as f64;
+        let bz = tri.b.z as f64;
+        let cz = tri.c.z as f64;
+        let tri_min_z = az.min(bz).min(cz);
+        let tri_max_z = az.max(bz).max(cz);
+        if z_slice < tri_min_z || z_slice >= tri_max_z {
+            continue;
+        }
+
+        let mut pts = [(0.0f32, 0.0f32); 3];
+        let mut count = 0usize;
+
+        let mut push_edge =
+            |p1: crate::geometry::Vec3, p1z: f64, p2: crate::geometry::Vec3, p2z: f64| {
+                if let Some(t) = cross_t_f64(p1z, p2z, z_slice) {
+                    let p1x = p1.x as f64;
+                    let p1y = p1.y as f64;
+                    let wx = p1x + t * (p2.x as f64 - p1x);
+                    let wy = p1y + t * (p2.y as f64 - p1y);
+                    let gx = ((wx - origin_x) * inv_px) as f32;
+                    let gy = (if flip_y {
+                        (-wy - origin_y) * inv_px
+                    } else {
+                        (wy - origin_y) * inv_px
+                    }) as f32;
+                    distinct_points_push(&mut pts, &mut count, (gx, gy));
+                }
+            };
+
+        push_edge(tri.a, az, tri.b, bz);
+        push_edge(tri.b, bz, tri.c, cz);
+        push_edge(tri.c, cz, tri.a, az);
+
+        if count < 2 {
+            continue;
+        }
+
+        let dy = pts[1].1 - pts[0].1;
+        if dy.abs() < 1e-8 {
+            continue;
+        }
+
+        let wind = if tri.dir_y != 0.0 {
+            tri.fill_wind
+        } else {
+            let nx = (tri.b.y as f64 - tri.a.y as f64) * (tri.c.z as f64 - tri.a.z as f64)
+                - (tri.b.z as f64 - tri.a.z as f64) * (tri.c.y as f64 - tri.a.y as f64);
+            if nx == 0.0 {
+                continue;
+            }
+            if nx > 0.0 {
+                -1
+            } else {
+                1
+            }
+        };
+
+        segments.push(RasterSegment2d {
+            x1: pts[0].0,
+            y1: pts[0].1,
+            dx_dy: (pts[1].0 - pts[0].0) / dy,
+            y_min: pts[0].1.min(pts[1].1),
+            y_max: pts[0].1.max(pts[1].1),
+            wind,
+        });
+    }
+
+    rasterize_segments_nonzero_spans(&segments, width, height, on_row_spans);
+}
+
+/// Rasterize pre-projected 2D segments into nonzero winding-rule filled spans
+/// `[start_x, end_x]` (inclusive) for each non-empty scanline.
+pub fn rasterize_segments_nonzero_spans<F>(
+    segments: &[RasterSegment2d],
+    width: usize,
+    height: usize,
+    mut on_row_spans: F,
+) where
+    F: FnMut(usize, &[(usize, usize)]),
+{
+    if width == 0 || height == 0 || segments.is_empty() {
+        return;
+    }
+
+    let Some(scanline_index) = build_scanline_segment_index_tight(segments, height, 0.5) else {
+        return;
+    };
+
+    let mut active_edges: Vec<ActiveEdge> = Vec::with_capacity(segments.len().min(256));
+    let mut merge_scratch: Vec<ActiveEdge> = Vec::with_capacity(segments.len().min(256));
+    let mut prev_spans: Vec<RowSpan> = Vec::new();
+    let mut cur_spans: Vec<RowSpan> = Vec::new();
+    let mut coalesced: Vec<(usize, usize)> = Vec::new();
+
+    for y in scanline_index.y_start..scanline_index.y_end_exclusive {
+        active_edges.retain(|edge| edge.end_exclusive > y);
+        let rel_y = y - scanline_index.y_start;
+        let row_start = scanline_index.row_offsets[rel_y];
+        let row_end = scanline_index.row_offsets[rel_y + 1];
+        if row_start != row_end {
+            merge_active_edges_sorted(
+                &mut active_edges,
+                &scanline_index.starts[row_start..row_end],
+                &mut merge_scratch,
+            );
+        }
+        if active_edges.is_empty() {
+            prev_spans.clear();
+            continue;
+        }
+
+        build_row_spans_nonzero_into(
+            &active_edges,
+            width,
+            true,
+            Some(&prev_spans),
+            &mut cur_spans,
+        );
+        coalesced.clear();
+        for span in &cur_spans {
+            if let Some(last) = coalesced.last_mut() {
+                if span.start <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(span.end);
+                    continue;
+                }
+            }
+            coalesced.push((span.start, span.end));
+        }
+        if !coalesced.is_empty() {
+            on_row_spans(y, &coalesced);
+        }
+
+        std::mem::swap(&mut prev_spans, &mut cur_spans);
+        for edge in &mut active_edges {
+            edge.x += edge.dx_dy;
+        }
+        restore_active_edges_sorted(&mut active_edges);
+    }
+}
+
 /// Rasterize one layer into an 8-bit grayscale mask (`0` or `255`), optionally
 /// bypassing AA for support/raft geometry when model/support split metadata is
 /// provided in `job.model_triangle_count`.
@@ -2911,8 +3381,7 @@ pub fn rasterize_layer_with_stats(
     layer_index: u32,
     compute_area_stats: bool,
 ) -> (Vec<u8>, LayerAreaStatsV3) {
-    let Some(model_tri) = support_split_bounds_for_2d_raster(job, triangles.len())
-    else {
+    let Some(model_tri) = support_split_bounds_for_2d_raster(job, triangles.len()) else {
         return rasterize_layer_with_stats_impl(
             job,
             triangles,
@@ -3124,8 +3593,7 @@ pub fn rasterize_layer_rle(
 
                     for x in row_active_start..row_active_end {
                         coverage += row_delta[x];
-                        row_buf[x] =
-                            resolve_accumulated_aa_alpha(row_accum[x], coverage, aa_steps);
+                        row_buf[x] = resolve_accumulated_aa_alpha(row_accum[x], coverage, aa_steps);
                         row_accum[x] = 0.0;
                         row_delta[x] = 0;
 
@@ -3201,8 +3669,7 @@ pub fn rasterize_layer_rle(
                 continue;
             }
 
-            let spans =
-                build_row_spans_nonzero_ctx(&active_edges, width, false, Some(&prev_spans));
+            let spans = build_row_spans_nonzero_ctx(&active_edges, width, false, Some(&prev_spans));
             for span in spans.iter().copied() {
                 row_active_start = row_active_start.min(span.start);
                 row_active_end = row_active_end.max(span.end + 1);
@@ -3480,8 +3947,9 @@ fn window_stats_from_runs(
                 max_x = max_x.max((seg_end - 1 - row_start) as i32);
                 min_y = min_y.min(row as i32);
                 max_y = max_y.max(row as i32);
-                stats.total_solid_pixels =
-                    stats.total_solid_pixels.saturating_add((seg_end - p) as u32);
+                stats.total_solid_pixels = stats
+                    .total_solid_pixels
+                    .saturating_add((seg_end - p) as u32);
                 p = seg_end;
             }
         }
@@ -3546,9 +4014,7 @@ pub fn rasterize_layer_rle_block(
     let full_width = job.effective_render_width_px() as usize;
     let height = job.source_height_px as usize;
     let wstart = (block.start_col as usize).min(full_width);
-    let wend = wstart
-        .saturating_add(block.width as usize)
-        .min(full_width);
+    let wend = wstart.saturating_add(block.width as usize).min(full_width);
     let wwidth = wend - wstart;
 
     let mut rle = RleAccum::new();
@@ -4361,7 +4827,12 @@ pub fn blur_gray_rle_streaming_with_bounds(
     Option<(usize, usize, usize, usize)>,
 ) {
     blur_gray_rle_streaming_with_bounds_and_backend(
-        runs, width, height, radius, min_alpha_u8, Backend::detected(),
+        runs,
+        width,
+        height,
+        radius,
+        min_alpha_u8,
+        Backend::detected(),
     )
 }
 
@@ -4369,22 +4840,45 @@ const PERTURB_BOX_MAX_RADIUS: usize = 6;
 
 /// Touched-row BOX blur for perturbation 3DAA; other raster paths stay dense.
 pub(crate) fn blur_gray_rle_streaming_3daa_with_bounds(
-    runs: &[crate::rle::RleRun], width: usize, height: usize, radius: usize,
-) -> (Vec<crate::rle::RleRun>, Option<(usize, usize, usize, usize)>) {
+    runs: &[crate::rle::RleRun],
+    width: usize,
+    height: usize,
+    radius: usize,
+) -> (
+    Vec<crate::rle::RleRun>,
+    Option<(usize, usize, usize, usize)>,
+) {
     blur_gray_rle_streaming_3daa_with_bounds_and_backend(
-        runs, width, height, radius, Backend::detected(),
+        runs,
+        width,
+        height,
+        radius,
+        Backend::detected(),
     )
 }
 
 fn blur_gray_rle_streaming_3daa_with_bounds_and_backend(
-    runs: &[crate::rle::RleRun], width: usize, height: usize, radius: usize, backend: Backend,
-) -> (Vec<crate::rle::RleRun>, Option<(usize, usize, usize, usize)>) {
+    runs: &[crate::rle::RleRun],
+    width: usize,
+    height: usize,
+    radius: usize,
+    backend: Backend,
+) -> (
+    Vec<crate::rle::RleRun>,
+    Option<(usize, usize, usize, usize)>,
+) {
     if radius > PERTURB_BOX_MAX_RADIUS {
         return blur_gray_rle_streaming_with_bounds_and_backend(
             runs, width, height, radius, 0, backend,
         );
     }
-    backend.dispatch(BoxRleBlur::<true> { runs, width, height, radius, min_alpha_u8: 0 })
+    backend.dispatch(BoxRleBlur::<true> {
+        runs,
+        width,
+        height,
+        radius,
+        min_alpha_u8: 0,
+    })
 }
 
 fn blur_gray_rle_streaming_with_bounds_and_backend(
@@ -4398,7 +4892,13 @@ fn blur_gray_rle_streaming_with_bounds_and_backend(
     Vec<crate::rle::RleRun>,
     Option<(usize, usize, usize, usize)>,
 ) {
-    backend.dispatch(BoxRleBlur::<false> { runs, width, height, radius, min_alpha_u8 })
+    backend.dispatch(BoxRleBlur::<false> {
+        runs,
+        width,
+        height,
+        radius,
+        min_alpha_u8,
+    })
 }
 
 struct BoxRleBlur<'a, const TOUCHED_ROWS: bool> {
@@ -4410,7 +4910,10 @@ struct BoxRleBlur<'a, const TOUCHED_ROWS: bool> {
 }
 
 impl<const TOUCHED_ROWS: bool> pulp::WithSimd for BoxRleBlur<'_, TOUCHED_ROWS> {
-    type Output = (Vec<crate::rle::RleRun>, Option<(usize, usize, usize, usize)>);
+    type Output = (
+        Vec<crate::rle::RleRun>,
+        Option<(usize, usize, usize, usize)>,
+    );
 
     #[inline(always)]
     fn with_simd<S: pulp::Simd>(self, simd: S) -> Self::Output {
@@ -4426,9 +4929,19 @@ impl<const TOUCHED_ROWS: bool> pulp::WithSimd for BoxRleBlur<'_, TOUCHED_ROWS> {
 
 #[inline(always)]
 fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_ROWS: bool>(
-    operation: BoxRleBlur<'_, TOUCHED_ROWS>, simd: S,
-) -> (Vec<crate::rle::RleRun>, Option<(usize, usize, usize, usize)>) {
-    let BoxRleBlur { runs, width, height, radius, min_alpha_u8 } = operation;
+    operation: BoxRleBlur<'_, TOUCHED_ROWS>,
+    simd: S,
+) -> (
+    Vec<crate::rle::RleRun>,
+    Option<(usize, usize, usize, usize)>,
+) {
+    let BoxRleBlur {
+        runs,
+        width,
+        height,
+        radius,
+        min_alpha_u8,
+    } = operation;
     use crate::rle::{emit_row, emit_zero_rows, RleAccum};
 
     if width == 0 || height == 0 {
@@ -4533,7 +5046,9 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
             // Only zero runs overlapping the previous decoded extent need
             // clearing; nonzero runs overwrite their pixels directly.
             let previous_decode_range = decode_range;
-            if TOUCHED_ROWS { decode_range = (0, 0); }
+            if TOUCHED_ROWS {
+                decode_range = (0, 0);
+            }
 
             let mut written = 0usize;
             while written < roi_w {
@@ -4559,13 +5074,17 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
                 let take = avail.min(roi_w - written);
                 if TOUCHED_ROWS {
                     if run.value != 0 {
-                        if decode_range.0 == decode_range.1 { decode_range.0 = written; }
+                        if decode_range.0 == decode_range.1 {
+                            decode_range.0 = written;
+                        }
                         decode_range.1 = written + take;
                         decode_buf[written..written + take].fill(run.value);
                     } else {
                         let start = written.max(previous_decode_range.0);
                         let end = (written + take).min(previous_decode_range.1);
-                        if start < end { decode_buf[start..end].fill(0); }
+                        if start < end {
+                            decode_buf[start..end].fill(0);
+                        }
                     }
                 } else {
                     decode_buf[written..written + take].fill(run.value);
@@ -4590,19 +5109,31 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
                 if decode_range.0 == decode_range.1 {
                     (0, 0)
                 } else {
-                    (decode_range.0.saturating_sub(radius), (decode_range.1 + radius).min(roi_w))
+                    (
+                        decode_range.0.saturating_sub(radius),
+                        (decode_range.1 + radius).min(roi_w),
+                    )
                 }
             } else {
                 (0, roi_w)
             };
-            if TOUCHED_ROWS { ring_bounds[new_slot] = (start, end); }
+            if TOUCHED_ROWS {
+                ring_bounds[new_slot] = (start, end);
+            }
             if !TOUCHED_ROWS || start < end {
                 // The expanded slice contains every nonzero source tap, so
                 // the existing horizontal kernel remains exact at both ends.
                 let ring_row = &mut ring[slot_start + start..slot_start + end];
                 let columns = &mut col_sums[start..end];
-                box_horizontal_row::<ADD_COLUMNS>(&decode_buf[start..end], radius, ring_row, columns);
-                if !ADD_COLUMNS { box_update_columns::<S, false>(simd, columns, ring_row); }
+                box_horizontal_row::<ADD_COLUMNS>(
+                    &decode_buf[start..end],
+                    radius,
+                    ring_row,
+                    columns,
+                );
+                if !ADD_COLUMNS {
+                    box_update_columns::<S, false>(simd, columns, ring_row);
+                }
             }
             ring_len += 1;
         }
@@ -4624,7 +5155,11 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
                         extent.1 = extent.1.max(end);
                     }
                 }
-                if extent.1 == 0 { (0, 0) } else { extent }
+                if extent.1 == 0 {
+                    (0, 0)
+                } else {
+                    extent
+                }
             } else {
                 (0, roi_w)
             };
@@ -4632,19 +5167,26 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
             // offset the SIMD boundary metadata and scalar-tail dividers.
             let row = &mut emit_buf[emit_start..emit_end];
             let all_zero = box_normalize_row(
-                simd, &col_sums[emit_start..emit_end], &mut denominators,
-                v_denom_val, min_alpha_u8, row, emit_start,
+                simd,
+                &col_sums[emit_start..emit_end],
+                &mut denominators,
+                v_denom_val,
+                min_alpha_u8,
+                row,
+                emit_start,
             );
 
             if all_zero {
                 emit_zero_rows(&mut out_rle, 1, width);
             } else {
-                let row_min_x = roi_min_x + emit_start
+                let row_min_x = roi_min_x
+                    + emit_start
                     + row
                         .iter()
                         .position(|&value| value != 0)
                         .expect("nonzero blur row should have a first nonzero pixel");
-                let row_max_x = roi_min_x + emit_start
+                let row_max_x = roi_min_x
+                    + emit_start
                     + row
                         .iter()
                         .rposition(|&value| value != 0)
@@ -4672,10 +5214,16 @@ fn box_rle_blur_with_simd<S: pulp::Simd, const ADD_COLUMNS: bool, const TOUCHED_
             // Evict the oldest ring row once the full vertical window is in use.
             if out_row >= radius {
                 let evict_start = ring_head * roi_w;
-                let (start, end) = if TOUCHED_ROWS { ring_bounds[ring_head] } else { (0, roi_w) };
+                let (start, end) = if TOUCHED_ROWS {
+                    ring_bounds[ring_head]
+                } else {
+                    (0, roi_w)
+                };
                 let row = &ring[evict_start + start..evict_start + end];
                 box_update_columns::<S, true>(simd, &mut col_sums[start..end], row);
-                if TOUCHED_ROWS { ring_bounds[ring_head] = (0, 0); }
+                if TOUCHED_ROWS {
+                    ring_bounds[ring_head] = (0, 0);
+                }
                 ring_head = (ring_head + 1) % ring_cap;
                 ring_len -= 1;
             }
@@ -4711,13 +5259,13 @@ pub const NUM_HALO_DIAMETER_BUCKETS: usize = 16;
 const HALO_BUCKET_NONE: u8 = 0xFF;
 
 pub const BAYER_8X8: [[u8; 8]; 8] = [
-    [ 0, 32,  8, 40,  2, 34, 10, 42],
+    [0, 32, 8, 40, 2, 34, 10, 42],
     [48, 16, 56, 24, 50, 18, 58, 26],
-    [12, 44,  4, 36, 14, 46,  6, 38],
+    [12, 44, 4, 36, 14, 46, 6, 38],
     [60, 28, 52, 20, 62, 30, 54, 22],
-    [ 3, 35, 11, 43,  1, 33,  9, 41],
+    [3, 35, 11, 43, 1, 33, 9, 41],
     [51, 19, 59, 27, 49, 17, 57, 25],
-    [15, 47,  7, 39, 13, 45,  5, 37],
+    [15, 47, 7, 39, 13, 45, 5, 37],
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
 
@@ -4927,8 +5475,7 @@ fn eval_halo_intensity_anisotropic(
                     let s = (core::f32::consts::FRAC_PI_2 * (u / u_peak)).sin();
                     0.25 + 0.75 * s * s
                 } else {
-                    let c =
-                        (core::f32::consts::FRAC_PI_2 * ((u - u_peak) / (1.0 - u_peak))).cos();
+                    let c = (core::f32::consts::FRAC_PI_2 * ((u - u_peak) / (1.0 - u_peak))).cos();
                     c * c
                 }
             };
@@ -5149,12 +5696,7 @@ impl SupportHaloPrecalc {
 }
 
 #[inline]
-fn eval_halo_intensity(
-    d: f32,
-    r_f: f32,
-    max_intensity_u8: u8,
-    profile: SupportHaloProfile,
-) -> u8 {
+fn eval_halo_intensity(d: f32, r_f: f32, max_intensity_u8: u8, profile: SupportHaloProfile) -> u8 {
     if d <= 0.0 {
         return 255;
     }
@@ -5178,17 +5720,23 @@ fn eval_halo_intensity(
         }
         SupportHaloProfile::Linear => {
             let linear_t = ((r_f + 1.0 - d) / (r_f + 1.0)).clamp(0.0, 1.0);
-            ((max_intensity_u8 as f32) * linear_t).round().clamp(0.0, 255.0) as u8
+            ((max_intensity_u8 as f32) * linear_t)
+                .round()
+                .clamp(0.0, 255.0) as u8
         }
         SupportHaloProfile::Exponential => {
             let linear_t = ((r_f + 1.0 - d) / (r_f + 1.0)).clamp(0.0, 1.0);
             let alpha = ((-1.5 * (d - 1.0) / r_f.max(1.0)).exp() * linear_t).clamp(0.0, 1.0);
-            ((max_intensity_u8 as f32) * alpha).round().clamp(0.0, 255.0) as u8
+            ((max_intensity_u8 as f32) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8
         }
         SupportHaloProfile::Gaussian => {
             let sigma = (0.5 * r_f).max(0.5);
             let alpha = (-(d * d) / (2.0 * sigma * sigma)).exp().clamp(0.0, 1.0);
-            ((max_intensity_u8 as f32) * alpha).round().clamp(0.0, 255.0) as u8
+            ((max_intensity_u8 as f32) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8
         }
     }
 }
@@ -5599,11 +6147,7 @@ pub fn apply_euclidean_radial_halo_rle_with_precalc(
 
     let rx_pad = precalc.max_rx_px;
     let ry_pad = precalc.max_ry_px;
-    if width == 0
-        || height == 0
-        || (rx_pad == 0 && ry_pad == 0)
-        || support_runs.is_empty()
-    {
+    if width == 0 || height == 0 || (rx_pad == 0 && ry_pad == 0) || support_runs.is_empty() {
         return support_runs.to_vec();
     }
 
@@ -5753,13 +6297,7 @@ pub fn apply_euclidean_radial_halo_rle_with_precalc(
             let x_end = span.x_end;
 
             while next_unflushed_y + ry_pad < in_y && next_unflushed_y <= roi_max_y {
-                flush_ring_row(
-                    next_unflushed_y,
-                    ring,
-                    row_bytes,
-                    slot_bounds,
-                    &mut out_rle,
-                );
+                flush_ring_row(next_unflushed_y, ring, row_bytes, slot_bounds, &mut out_rle);
                 next_unflushed_y += 1;
             }
 
@@ -5834,13 +6372,7 @@ pub fn apply_euclidean_radial_halo_rle_with_precalc(
         }
 
         while next_unflushed_y <= roi_max_y {
-            flush_ring_row(
-                next_unflushed_y,
-                ring,
-                row_bytes,
-                slot_bounds,
-                &mut out_rle,
-            );
+            flush_ring_row(next_unflushed_y, ring, row_bytes, slot_bounds, &mut out_rle);
             next_unflushed_y += 1;
         }
 
@@ -5888,11 +6420,7 @@ pub fn apply_euclidean_radial_halo_rle(
     use crate::rle::{emit_row, emit_zero_rows, RleAccum};
 
     let radius = radius_px.min(16) as usize;
-    if width == 0
-        || height == 0
-        || radius == 0
-        || max_intensity_u8 == 0
-        || support_runs.is_empty()
+    if width == 0 || height == 0 || radius == 0 || max_intensity_u8 == 0 || support_runs.is_empty()
     {
         return support_runs.to_vec();
     }
@@ -5973,8 +6501,7 @@ pub fn apply_euclidean_radial_halo_rle(
     let mut ring = vec![0u16; ring_cap * roi_w];
     let mut row_bytes = vec![0u8; roi_w];
     let mut slot_dirty = vec![false; ring_cap];
-    let row_kernels =
-        build_euclidean_halo_row_kernels(radius as u32, max_intensity_u8, profile);
+    let row_kernels = build_euclidean_halo_row_kernels(radius as u32, max_intensity_u8, profile);
 
     let mut out_rle = RleAccum::new();
     emit_zero_rows(&mut out_rle, roi_min_y, width);
@@ -6417,12 +6944,21 @@ mod tests {
 
         // Inner moat at d = 1: E_moat = 0.25 * 0.25 -> e = 16 -> gamma=3.0 PWM = 101
         let d1 = out[15 * width + 16];
-        assert_eq!(d1, 101, "inner moat (d=1) should map to gamma-3 PWM 101, got {d1}");
+        assert_eq!(
+            d1, 101,
+            "inner moat (d=1) should map to gamma-3 PWM 101, got {d1}"
+        );
 
         // Annular collar peak at d = 3 (~0.45 R): E_peak = 0.25 -> e = 64 -> gamma=3.0 PWM = 161
         let d3 = out[15 * width + 18];
-        assert_eq!(d3, 161, "annular collar peak (d=3) should map to gamma-3 PWM 161, got {d3}");
-        assert!(d3 > d1, "annular collar peak ({d3}) must exceed inner moat ({d1})");
+        assert_eq!(
+            d3, 161,
+            "annular collar peak (d=3) should map to gamma-3 PWM 161, got {d3}"
+        );
+        assert!(
+            d3 > d1,
+            "annular collar peak ({d3}) must exceed inner moat ({d1})"
+        );
 
         // Outer skirt at d = 4, 5, 6 must monotonically decay toward 0 and remain active at d = 6
         let d4 = out[15 * width + 19];
@@ -6533,8 +7069,8 @@ mod tests {
                 }
             }
         };
-        stamp_square(25, 30, 8);   // 0.20 mm tip (x: 21..29)
-        stamp_square(70, 30, 16);  // 0.40 mm tip (x: 62..78)
+        stamp_square(25, 30, 8); // 0.20 mm tip (x: 21..29)
+        stamp_square(70, 30, 16); // 0.40 mm tip (x: 62..78)
         stamp_square(120, 30, 24); // 0.60 mm neck (x: 108..132)
         stamp_square(170, 30, 34); // 0.85 mm trunk (x: 153..187)
 
@@ -6581,10 +7117,22 @@ mod tests {
         let reach_060 = reach_right(131);
         let reach_085 = reach_right(186);
 
-        assert_eq!(reach_020, 8, "0.20 mm tip should expand to 8 px (0.20 mm) reach");
-        assert_eq!(reach_040, 6, "0.40 mm tip should have 6 px (0.15 mm) reference reach");
-        assert_eq!(reach_060, 3, "0.60 mm neck should taper to 3 px (0.075 mm) reach");
-        assert_eq!(reach_085, 0, "0.85 mm trunk (>= 0.80 mm) must emit zero halo");
+        assert_eq!(
+            reach_020, 8,
+            "0.20 mm tip should expand to 8 px (0.20 mm) reach"
+        );
+        assert_eq!(
+            reach_040, 6,
+            "0.40 mm tip should have 6 px (0.15 mm) reference reach"
+        );
+        assert_eq!(
+            reach_060, 3,
+            "0.60 mm neck should taper to 3 px (0.075 mm) reach"
+        );
+        assert_eq!(
+            reach_085, 0,
+            "0.85 mm trunk (>= 0.80 mm) must emit zero halo"
+        );
     }
 
     #[test]
@@ -6661,19 +7209,40 @@ mod tests {
                 }
             }
         }
-        assert!(moat_count >= 28, "circle perimeter should have at least 28 4-connected moat pixels");
+        assert!(
+            moat_count >= 28,
+            "circle perimeter should have at least 28 4-connected moat pixels"
+        );
 
         // 3. Annular Donut collar at d_edge = 4..5 px reaches peak intensity (160..=161) on all 4 cardinal axes
-        assert!((155..=162).contains(&out[19 * width + 28]), "East collar crest should peak around 160-161");
-        assert!((155..=162).contains(&out[19 * width + 11]), "West collar crest should peak around 160-161");
-        assert!((155..=162).contains(&out[28 * width + 19]), "South collar crest should peak around 160-161");
-        assert!((155..=162).contains(&out[11 * width + 19]), "North collar crest should peak around 160-161");
+        assert!(
+            (155..=162).contains(&out[19 * width + 28]),
+            "East collar crest should peak around 160-161"
+        );
+        assert!(
+            (155..=162).contains(&out[19 * width + 11]),
+            "West collar crest should peak around 160-161"
+        );
+        assert!(
+            (155..=162).contains(&out[28 * width + 19]),
+            "South collar crest should peak around 160-161"
+        );
+        assert!(
+            (155..=162).contains(&out[11 * width + 19]),
+            "North collar crest should peak around 160-161"
+        );
 
         // 4. Total outer non-zero diameter is 30 px (0.60 mm = 0.20 mm core + 2 * 0.20 mm halo)
         let outer_w = (0..width).filter(|&x| out[19 * width + x] > 0).count();
         let outer_h = (0..height).filter(|&y| out[y * width + 19] > 0).count();
-        assert_eq!(outer_w, 30, "total outer X diameter must be 30 px (0.60 mm), got {outer_w}");
-        assert_eq!(outer_h, 30, "total outer Y diameter must be 30 px (0.60 mm), got {outer_h}");
+        assert_eq!(
+            outer_w, 30,
+            "total outer X diameter must be 30 px (0.60 mm), got {outer_w}"
+        );
+        assert_eq!(
+            outer_h, 30,
+            "total outer Y diameter must be 30 px (0.60 mm), got {outer_h}"
+        );
     }
 
     #[test]
@@ -6725,7 +7294,10 @@ mod tests {
         let out = expand_rle_to_mask(&halo_runs, width * height);
 
         // At D_blob ~ 0.593 mm (bucket ~ 0.60 mm), s_R ~ 0.50 -> R_halo ~ 0.075 mm = 4 px at 20 um pitch.
-        let max_east_core = (0..width).filter(|&x| mask[39 * width + x] == 255).max().unwrap();
+        let max_east_core = (0..width)
+            .filter(|&x| mask[39 * width + x] == 255)
+            .max()
+            .unwrap();
         let east_reach = (1..=10usize)
             .filter(|&dx| {
                 let v = out[39 * width + max_east_core + dx];
@@ -6754,8 +7326,8 @@ mod tests {
                 }
             }
         };
-        stamp_square(25, 30, 8);   // 0.20 mm tip (x: 21..29)
-        stamp_square(75, 30, 16);  // 0.40 mm tip (x: 67..83)
+        stamp_square(25, 30, 8); // 0.20 mm tip (x: 21..29)
+        stamp_square(75, 30, 16); // 0.40 mm tip (x: 67..83)
         stamp_square(135, 30, 24); // 0.60 mm tip (x: 123..147)
 
         let support_runs = encode_mask_to_rle(&mask, width, height);
@@ -6806,11 +7378,26 @@ mod tests {
         let (reach_040, peak_040) = stats_right(82);
         let (reach_060, peak_060) = stats_right(146);
 
-        assert_eq!(reach_020, 6, "0.20 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale");
-        assert_eq!(reach_040, 6, "0.40 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale");
-        assert_eq!(reach_060, 6, "0.60 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale");
-        assert_eq!(peak_020, peak_040, "peak intensity must be identical across all tip sizes at 0% inverse scale");
-        assert_eq!(peak_040, peak_060, "peak intensity must be identical across all tip sizes at 0% inverse scale");
+        assert_eq!(
+            reach_020, 6,
+            "0.20 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale"
+        );
+        assert_eq!(
+            reach_040, 6,
+            "0.40 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale"
+        );
+        assert_eq!(
+            reach_060, 6,
+            "0.60 mm tip should have fixed 6 px (0.15 mm) reach at 0% inverse scale"
+        );
+        assert_eq!(
+            peak_020, peak_040,
+            "peak intensity must be identical across all tip sizes at 0% inverse scale"
+        );
+        assert_eq!(
+            peak_040, peak_060,
+            "peak intensity must be identical across all tip sizes at 0% inverse scale"
+        );
     }
 
     #[test]
@@ -6947,8 +7534,7 @@ mod tests {
         }
         for row in 0..height {
             stacked.extend_from_slice(&halves[0][row * half..(row + 1) * half]);
-            stacked
-                .extend_from_slice(&halves[1][row * (width - half)..(row + 1) * (width - half)]);
+            stacked.extend_from_slice(&halves[1][row * (width - half)..(row + 1) * (width - half)]);
         }
 
         assert_eq!(stacked, full_blur_mask);
@@ -7039,11 +7625,17 @@ mod tests {
             (2.4, 2.6, [0, 0, 255, 0, 0, 0, 0, 0]),
         ] {
             for wind in [1, -1] {
-                assert_eq!(binary_row_pixels(&[edge(left, wind), edge(right, -wind)], 8), expected);
+                assert_eq!(
+                    binary_row_pixels(&[edge(left, wind), edge(right, -wind)], 8),
+                    expected
+                );
             }
         }
         let repaired = [edge(1.5, 1), edge(1.5, 1), edge(4.5, -1)];
-        assert_eq!(binary_row_pixels(&repaired, 8), [0, 255, 255, 255, 0, 0, 0, 0]);
+        assert_eq!(
+            binary_row_pixels(&repaired, 8),
+            [0, 255, 255, 255, 0, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -7052,7 +7644,10 @@ mod tests {
         assert_eq!(binary_row_pixels(&hole, 8), [0, 255, 0, 255, 255, 0, 0, 0]);
         let spans = build_row_spans_nonzero(&[edge(2.4, 1), edge(2.6, -1)], 8, false);
         assert_eq!(spans.len(), 1);
-        assert_eq!(resolve_accumulated_aa_alpha((spans[0].b - spans[0].a) * 255.0, 0, 1), 51);
+        assert_eq!(
+            resolve_accumulated_aa_alpha((spans[0].b - spans[0].a) * 255.0, 0, 1),
+            51
+        );
     }
 
     #[test]
@@ -7069,16 +7664,24 @@ mod tests {
             for (radius, orientation) in [(outer, 1), (inner, -1)] {
                 let point = |i: usize| {
                     let angle = std::f64::consts::TAU * i as f64 / STEPS as f64;
-                    (center + radius * angle.cos() as f32, center + radius * angle.sin() as f32)
+                    (
+                        center + radius * angle.cos() as f32,
+                        center + radius * angle.sin() as f32,
+                    )
                 };
                 for i in 0..STEPS {
                     let (x1, y1) = point(i);
                     let (x2, y2) = point((i + 1) % STEPS);
                     let dy = y2 - y1;
-                    if dy.abs() < 1e-8 { continue; }
+                    if dy.abs() < 1e-8 {
+                        continue;
+                    }
                     segments.push(super::Segment {
-                        x1, y1, dx_dy: (x2 - x1) / dy,
-                        y_min: y1.min(y2), y_max: y1.max(y2),
+                        x1,
+                        y1,
+                        dx_dy: (x2 - x1) / dy,
+                        y_min: y1.min(y2),
+                        y_max: y1.max(y2),
                         wind: if dy > 0.0 { orientation } else { -orientation },
                     });
                 }
@@ -7090,42 +7693,57 @@ mod tests {
             let windows = [(0, 17), (17, 26), (43, 28), (71, 29)];
             for y in 0..SIZE {
                 active.retain(|e| e.end_exclusive > y);
-                active.extend_from_slice(&index.starts[index.row_offsets[y]..index.row_offsets[y + 1]]);
+                active.extend_from_slice(
+                    &index.starts[index.row_offsets[y]..index.row_offsets[y + 1]],
+                );
                 active.sort_unstable_by(super::active_edge_cmp);
                 let spans = build_row_spans_nonzero(&active, SIZE, true);
                 super::emit_binary_row_spans(&mut full, &spans, 0, SIZE);
                 for ((start, width), block) in windows.iter().zip(&mut blocks) {
                     super::emit_binary_row_spans(block, &spans, *start, *width);
                 }
-                for e in &mut active { e.x += e.dx_dy; }
+                for e in &mut active {
+                    e.x += e.dx_dy;
+                }
             }
             let actual = expand_rle_to_mask(&full.finish(), SIZE * SIZE);
-            let expected: Vec<u8> = (0..SIZE * SIZE).map(|i| {
-                let x = (i % SIZE) as f64 + 0.5 - center as f64;
-                let y = (i / SIZE) as f64 + 0.5 - center as f64;
-                let distance = x.hypot(y);
-                if distance < outer as f64 && distance >= inner as f64 { 255 } else { 0 }
-            }).collect();
-            assert_eq!(actual, expected, "center={center}, outer={outer}, inner={inner}");
+            let expected: Vec<u8> = (0..SIZE * SIZE)
+                .map(|i| {
+                    let x = (i % SIZE) as f64 + 0.5 - center as f64;
+                    let y = (i / SIZE) as f64 + 0.5 - center as f64;
+                    let distance = x.hypot(y);
+                    if distance < outer as f64 && distance >= inner as f64 {
+                        255
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "center={center}, outer={outer}, inner={inner}"
+            );
             for ((start, width), block) in windows.iter().zip(blocks) {
                 let pixels = expand_rle_to_mask(&block.finish(), width * SIZE);
                 for y in 0..SIZE {
-                    assert_eq!(&pixels[y * width..(y + 1) * width], &expected[y * SIZE + start..y * SIZE + start + width]);
+                    assert_eq!(
+                        &pixels[y * width..(y + 1) * width],
+                        &expected[y * SIZE + start..y * SIZE + start + width]
+                    );
                 }
             }
             for y in 0..SIZE {
-                for x in 0..SIZE { assert_eq!(actual[y * SIZE + x], actual[x * SIZE + y]); }
+                for x in 0..SIZE {
+                    assert_eq!(actual[y * SIZE + x], actual[x * SIZE + y]);
+                }
             }
         }
     }
 
     #[test]
     fn unbalanced_crossings_keep_only_matched_pairs() {
-        let spans = build_row_spans_nonzero(
-            &[edge(40.0, 1), edge(64.0, 1), edge(220.0, -1)],
-            256,
-            true,
-        );
+        let spans =
+            build_row_spans_nonzero(&[edge(40.0, 1), edge(64.0, 1), edge(220.0, -1)], 256, true);
 
         assert_eq!(
             spans.len(),
@@ -7141,11 +7759,8 @@ mod tests {
         // Left object's exit crossing is missing (hole in the mesh); the
         // orphaned entry at x=10 must not leak fill across the gap into the
         // object at 100..130.
-        let spans = build_row_spans_nonzero(
-            &[edge(10.0, 1), edge(100.0, 1), edge(130.0, -1)],
-            256,
-            true,
-        );
+        let spans =
+            build_row_spans_nonzero(&[edge(10.0, 1), edge(100.0, 1), edge(130.0, -1)], 256, true);
 
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].start, 100);
@@ -7295,10 +7910,7 @@ mod tests {
         assert!(
             spans.iter().all(|s| s.end < 5646 || s.start > 8617),
             "the 5644..8618 gap must stay empty, got {:?}",
-            spans
-                .iter()
-                .map(|s| (s.start, s.end))
-                .collect::<Vec<_>>()
+            spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>()
         );
         assert!(
             spans.iter().any(|s| s.start <= 5000 && s.end >= 5400),
@@ -7352,7 +7964,11 @@ mod tests {
             true,
         );
 
-        assert_eq!(spans.len(), 2, "orphan entries must not pair across matched fill");
+        assert_eq!(
+            spans.len(),
+            2,
+            "orphan entries must not pair across matched fill"
+        );
         assert_eq!((spans[0].start, spans[0].end), (30, 49));
         assert_eq!((spans[1].start, spans[1].end), (100, 119));
     }
@@ -7399,12 +8015,8 @@ mod tests {
         ];
 
         for snap_to_integer in [true, false] {
-            let spans = super::build_row_spans_nonzero_ctx(
-                &defective,
-                300,
-                snap_to_integer,
-                Some(&prev),
-            );
+            let spans =
+                super::build_row_spans_nonzero_ctx(&defective, 300, snap_to_integer, Some(&prev));
 
             assert_eq!(spans.len(), 6);
             assert!(
@@ -7437,12 +8049,8 @@ mod tests {
         let prev = build_row_spans_nonzero(&prev_edges, 300, true);
 
         for snap_to_integer in [true, false] {
-            let spans = super::build_row_spans_nonzero_ctx(
-                &edges,
-                300,
-                snap_to_integer,
-                Some(&prev),
-            );
+            let spans =
+                super::build_row_spans_nonzero_ctx(&edges, 300, snap_to_integer, Some(&prev));
             assert_eq!(spans.len(), 6);
             assert!(
                 spans.iter().all(|span| span.b - span.a <= 10.0),
@@ -7759,11 +8367,27 @@ mod tests {
             rayon::scope_fifo(|scope| {
                 scope.spawn_fifo(|_| {
                     super::apply_edge_box_blur_to_mask_in_roi(
-                        &mut dark, width, height, 1, 0, 0, width - 1, 0, height - 1,
+                        &mut dark,
+                        width,
+                        height,
+                        1,
+                        0,
+                        0,
+                        width - 1,
+                        0,
+                        height - 1,
                     );
                 });
                 super::apply_edge_box_blur_to_mask_in_roi(
-                    &mut lit, width, height, 1, 0, 0, width - 1, 0, height - 1,
+                    &mut lit,
+                    width,
+                    height,
+                    1,
+                    0,
+                    0,
+                    width - 1,
+                    0,
+                    height - 1,
                 );
             });
         });
@@ -8128,9 +8752,7 @@ mod tests {
         push_box_triangles(&mut flat, -8.0, -2.0, -0.25, 1.25, 14.0, 10.0);
         for vertex in flat[prism_start..].chunks_exact_mut(3) {
             let t = (15.0 - vertex[1] - 12.0) / 10.0;
-            vertex[0] = (vertex[0] + 8.0) * (1.0 - 0.7 * t) - 8.0
-                + 12.0 * t
-                + 2.0 * vertex[2];
+            vertex[0] = (vertex[0] + 8.0) * (1.0 - 0.7 * t) - 8.0 + 12.0 * t + 2.0 * vertex[2];
         }
 
         let mut triangles = parse_triangles(&flat);
@@ -8302,14 +8924,20 @@ mod tests {
     // Direct 2-D definition, not a separable/ring-buffer implementation. The
     // source Y range is the ROI, while X taps may read beyond the output ROI.
     fn gaussian_definition(
-        source: &[u8], width: usize, height: usize, radius: usize,
-        sigma_x: f64, sigma_y: f64, min_alpha: u8,
+        source: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
+        sigma_x: f64,
+        sigma_y: f64,
+        min_alpha: u8,
         roi: (usize, usize, usize, usize),
     ) -> Vec<u8> {
         let weight = |distance: usize, sigma: f64| -> u128 {
             let sigma = sigma.max(0.05);
             (1024.0 * (-(distance as f64).powi(2) / (2.0 * sigma.powi(2))).exp())
-                .round().max(1.0) as u128
+                .round()
+                .max(1.0) as u128
         };
         let mut expected = vec![0; source.len()];
         for y in roi.2..=roi.3 {
@@ -8318,7 +8946,8 @@ mod tests {
                 let mut denominator = 0u128;
                 for sy in y.saturating_sub(radius)..=y.saturating_add(radius).min(height - 1) {
                     for sx in x.saturating_sub(radius)..=x.saturating_add(radius).min(width - 1) {
-                        let coefficient = weight(x.abs_diff(sx), sigma_x) * weight(y.abs_diff(sy), sigma_y);
+                        let coefficient =
+                            weight(x.abs_diff(sx), sigma_x) * weight(y.abs_diff(sy), sigma_y);
                         denominator += coefficient;
                         if (roi.2..=roi.3).contains(&sy) {
                             numerator += source[sy * width + sx] as u128 * coefficient;
@@ -8360,16 +8989,32 @@ mod tests {
             // Asymmetric grayscale data also exercises nonzero source taps
             // outside a cropped output ROI and unaligned source-row starts.
             let source: Vec<u8> = (0..width * height)
-                .map(|i| ((i * 47 + i / width * 13 + 11) % 256) as u8).collect();
+                .map(|i| ((i * 47 + i / width * 13 + 11) % 256) as u8)
+                .collect();
             for min_alpha in [0, 64, 180, 255] {
-                let expected = gaussian_definition(&source, width, height, radius, sigma_x, sigma_y, min_alpha, roi);
+                let expected = gaussian_definition(
+                    &source, width, height, radius, sigma_x, sigma_y, min_alpha, roi,
+                );
                 for backend in crate::pulp_simd::Backend::supported_for_tests() {
                     let mut actual = source.clone();
                     super::apply_edge_gaussian_blur_to_mask_in_roi_with_backend(
-                        &mut actual, width, height, radius, sigma_x, sigma_y, min_alpha,
-                        roi.0, roi.1, roi.2, roi.3, backend,
+                        &mut actual,
+                        width,
+                        height,
+                        radius,
+                        sigma_x,
+                        sigma_y,
+                        min_alpha,
+                        roi.0,
+                        roi.1,
+                        roi.2,
+                        roi.3,
+                        backend,
                     );
-                    assert_eq!(actual, expected, "Gaussian pixels: {width}x{height}, radius {radius}, floor {min_alpha}");
+                    assert_eq!(
+                        actual, expected,
+                        "Gaussian pixels: {width}x{height}, radius {radius}, floor {min_alpha}"
+                    );
                 }
             }
         }
@@ -8384,7 +9029,18 @@ mod tests {
         for backend in crate::pulp_simd::Backend::supported_for_tests() {
             let mut actual = vec![255; 37 * 3];
             super::apply_edge_gaussian_blur_to_mask_in_roi_with_backend(
-                &mut actual, 37, 3, 1, 1.0, 1.0, 0, 0, 36, 1, 2, backend,
+                &mut actual,
+                37,
+                3,
+                1,
+                1.0,
+                1.0,
+                0,
+                0,
+                36,
+                1,
+                2,
+                backend,
             );
             assert_eq!(actual, expected);
         }
@@ -8396,38 +9052,75 @@ mod tests {
         let weights = [weight, weight];
         for width in [1, 3, 7, 8, 9, 16, 17, 37] {
             let values = [u32::MAX, 0, 1, 127, 128, u32::MAX / 2, 2];
-            let divisors = [1, u64::MAX, u64::MAX / 2, 3 * weight as u64,
-                3 * weight as u64, 1, 3 * weight as u64];
+            let divisors = [
+                1,
+                u64::MAX,
+                u64::MAX / 2,
+                3 * weight as u64,
+                3 * weight as u64,
+                1,
+                3 * weight as u64,
+            ];
             let row: Vec<u32> = (0..width).map(|x| values[x % values.len()]).collect();
             let ring: std::collections::VecDeque<_> = (0..3).map(|y| (y, row.clone())).collect();
             for uniform in [false, true] {
-                let x_denoms: Vec<u64> = (0..width).map(|x| {
-                    if uniform { 1 } else { divisors[x % divisors.len()] }
-                }).collect();
+                let x_denoms: Vec<u64> = (0..width)
+                    .map(|x| {
+                        if uniform {
+                            1
+                        } else {
+                            divisors[x % divisors.len()]
+                        }
+                    })
+                    .collect();
                 for min_alpha in [0, 127, 128, 255] {
-                    let expected: Vec<u8> = row.iter().zip(&x_denoms).map(|(&value, &denom)| {
-                        // Independent widened definition: accumulation saturates
-                        // at u64::MAX, then exact rounding and byte clipping apply.
-                        let sum = (3 * value as u128 * weight as u128).min(u64::MAX as u128) as u64;
-                        let value = ((sum + denom / 2) / denom).min(255) as u8;
-                        if value < min_alpha { 0 } else { value }
-                    }).collect();
+                    let expected: Vec<u8> = row
+                        .iter()
+                        .zip(&x_denoms)
+                        .map(|(&value, &denom)| {
+                            // Independent widened definition: accumulation saturates
+                            // at u64::MAX, then exact rounding and byte clipping apply.
+                            let sum =
+                                (3 * value as u128 * weight as u128).min(u64::MAX as u128) as u64;
+                            let value = ((sum + denom / 2) / denom).min(255) as u8;
+                            if value < min_alpha {
+                                0
+                            } else {
+                                value
+                            }
+                        })
+                        .collect();
                     for backend in crate::pulp_simd::Backend::supported_for_tests() {
                         let mut actual = vec![0; width];
                         backend.dispatch(super::GaussianVerticalRow {
-                            ring: &ring, output: &mut actual, out_y: 1, weights: &weights,
-                            x_denoms: &x_denoms, y_denom: 1, uniform_start: 0,
+                            ring: &ring,
+                            output: &mut actual,
+                            out_y: 1,
+                            weights: &weights,
+                            x_denoms: &x_denoms,
+                            y_denom: 1,
+                            uniform_start: 0,
                             uniform_end: if uniform { width } else { 1 },
-                            uniform_divider: crate::pulp_simd::U64ByteDivider::new(1), min_alpha,
+                            uniform_divider: crate::pulp_simd::U64ByteDivider::new(1),
+                            min_alpha,
                         });
-                        assert_eq!(actual, expected, "Gaussian emission: width {width}, floor {min_alpha}, {backend:?}");
+                        assert_eq!(
+                            actual, expected,
+                            "Gaussian emission: width {width}, floor {min_alpha}, {backend:?}"
+                        );
                     }
                 }
             }
         }
     }
 
-    fn box_definition(source: &[u8], width: usize, height: usize, radius: usize, min_alpha: u8) -> Vec<u8> {
+    fn box_definition(
+        source: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
+        min_alpha: u8,
+    ) -> Vec<u8> {
         let mut expected = vec![0; source.len()];
         for y in 0..height {
             for x in 0..width {
@@ -8475,12 +9168,22 @@ mod tests {
                 for backend in crate::pulp_simd::Backend::supported_for_tests() {
                     let mut actual = source.clone();
                     super::apply_edge_box_blur_to_mask_in_roi_with_backend(
-                        &mut actual, width, height, radius, min_alpha, 0, width - 1, 0, height - 1, backend,
+                        &mut actual,
+                        width,
+                        height,
+                        radius,
+                        min_alpha,
+                        0,
+                        width - 1,
+                        0,
+                        height - 1,
+                        backend,
                     );
                     assert_eq!(actual, expected);
-                    let (actual_runs, actual_bounds) = super::blur_gray_rle_streaming_with_bounds_and_backend(
-                        &runs, width, height, radius, min_alpha, backend,
-                    );
+                    let (actual_runs, actual_bounds) =
+                        super::blur_gray_rle_streaming_with_bounds_and_backend(
+                            &runs, width, height, radius, min_alpha, backend,
+                        );
                     assert_eq!(actual_runs, expected_runs);
                     assert_eq!(actual_bounds, expected_bounds);
                 }
@@ -8492,12 +9195,22 @@ mod tests {
     fn parallel_box_pixels_match_2d_average_on_every_supported_backend() {
         let (width, height) = (1025, 977);
         let source: Vec<u8> = (0..width * height)
-            .map(|i| ((i % width * 19 + i / width * 7) % 256) as u8).collect();
+            .map(|i| ((i % width * 19 + i / width * 7) % 256) as u8)
+            .collect();
         let expected = box_definition(&source, width, height, 1, 64);
         for backend in crate::pulp_simd::Backend::supported_for_tests() {
             let mut actual = source.clone();
             super::apply_edge_box_blur_to_mask_in_roi_with_backend(
-                &mut actual, width, height, 1, 64, 0, width - 1, 0, height - 1, backend,
+                &mut actual,
+                width,
+                height,
+                1,
+                64,
+                0,
+                width - 1,
+                0,
+                height - 1,
+                backend,
             );
             assert_eq!(actual, expected);
         }
@@ -8508,7 +9221,8 @@ mod tests {
         let (width, height) = (37usize, 9usize);
         let roi = (5usize, 34usize, 2usize, 7usize);
         let source: Vec<u8> = (0..width * height)
-            .map(|i| ((i * 47 + i / width * 13 + 11) % 256) as u8).collect();
+            .map(|i| ((i * 47 + i / width * 13 + 11) % 256) as u8)
+            .collect();
         for radius in [1usize, 5, 128] {
             for min_alpha in [0, 64, 180] {
                 let mut expected = source.clone();
@@ -8532,16 +9246,33 @@ mod tests {
                 for backend in crate::pulp_simd::Backend::supported_for_tests() {
                     let mut actual = source.clone();
                     super::apply_edge_box_blur_to_mask_in_roi_with_backend(
-                        &mut actual, width, height, radius, min_alpha, roi.0, roi.1, roi.2, roi.3, backend,
+                        &mut actual,
+                        width,
+                        height,
+                        radius,
+                        min_alpha,
+                        roi.0,
+                        roi.1,
+                        roi.2,
+                        roi.3,
+                        backend,
                     );
-                    assert_eq!(actual, expected, "cropped box: radius {radius}, floor {min_alpha}, {backend:?}");
+                    assert_eq!(
+                        actual, expected,
+                        "cropped box: radius {radius}, floor {min_alpha}, {backend:?}"
+                    );
                 }
             }
         }
     }
 
     fn assert_box_stream_consumer(
-        source: &[u8], width: usize, height: usize, radius: usize, min_alpha: u8, expected: &[u8],
+        source: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
+        min_alpha: u8,
+        expected: &[u8],
     ) {
         let runs = encode_mask_to_rle(source, width, height);
         let expected_runs = encode_mask_to_rle(expected, width, height);
@@ -8567,7 +9298,11 @@ mod tests {
     }
 
     fn assert_perturb_box_stream_consumer(
-        runs: &[crate::rle::RleRun], source: &[u8], width: usize, height: usize, radius: usize,
+        runs: &[crate::rle::RleRun],
+        source: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
     ) {
         let expected = box_definition(source, width, height, radius, 0);
         let expected_runs = encode_mask_to_rle(&expected, width, height);
@@ -8585,12 +9320,19 @@ mod tests {
             let (actual_runs, bounds) = super::blur_gray_rle_streaming_3daa_with_bounds_and_backend(
                 runs, width, height, radius, backend,
             );
-            assert_eq!(expand_rle_to_mask(&actual_runs, width * height), expected,
-                "perturbation BOX pixels: {width}x{height}, radius {radius}, {backend:?}");
-            assert_eq!(actual_runs, expected_runs,
-                "perturbation BOX runs: {width}x{height}, radius {radius}, {backend:?}");
-            assert_eq!(bounds, expected_bounds,
-                "perturbation BOX bounds: {width}x{height}, radius {radius}, {backend:?}");
+            assert_eq!(
+                expand_rle_to_mask(&actual_runs, width * height),
+                expected,
+                "perturbation BOX pixels: {width}x{height}, radius {radius}, {backend:?}"
+            );
+            assert_eq!(
+                actual_runs, expected_runs,
+                "perturbation BOX runs: {width}x{height}, radius {radius}, {backend:?}"
+            );
+            assert_eq!(
+                bounds, expected_bounds,
+                "perturbation BOX bounds: {width}x{height}, radius {radius}, {backend:?}"
+            );
         }
     }
 
@@ -8599,9 +9341,15 @@ mod tests {
         for width in [1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
             for height in [1, 2, 15] {
                 let full: Vec<u8> = (0..width * height)
-                    .map(|i| (1 + (i % width * 47 + i / width * 13) % 255) as u8).collect();
+                    .map(|i| (1 + (i % width * 47 + i / width * 13) % 255) as u8)
+                    .collect();
                 let mut corners = vec![0; width * height];
-                for (i, value) in [(0, 1), (width - 1, 127), ((height - 1) * width, 128), (width * height - 1, 255)] {
+                for (i, value) in [
+                    (0, 1),
+                    (width - 1, 127),
+                    ((height - 1) * width, 128),
+                    (width * height - 1, 255),
+                ] {
                     corners[i] = value;
                 }
                 for source in [&full, &corners] {
@@ -8653,7 +9401,9 @@ mod tests {
         source[5 * width + width - 2] = 128;
         source[19 * width + 32] = 1;
         let mut runs = encode_mask_to_rle(&source, width, height);
-        while runs.last().is_some_and(|run| run.value == 0) { runs.pop(); }
+        while runs.last().is_some_and(|run| run.value == 0) {
+            runs.pop();
+        }
         for radius in 1..=6 {
             assert_perturb_box_stream_consumer(&runs, &source, width, height, radius);
         }
@@ -8670,10 +9420,15 @@ mod tests {
         for width in [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
             for height in [1, 2, 9] {
                 let source: Vec<u8> = (0..width * height)
-                    .map(|i| (1 + (i % width * 47 + i / width * 13) % 255) as u8).collect();
-                for (radius, min_alpha) in [(1, 0), (2, 64), (5, 180), (127, 0), (128, 180), (129, 255)] {
+                    .map(|i| (1 + (i % width * 47 + i / width * 13) % 255) as u8)
+                    .collect();
+                for (radius, min_alpha) in
+                    [(1, 0), (2, 64), (5, 180), (127, 0), (128, 180), (129, 255)]
+                {
                     let expected = box_definition(&source, width, height, radius, min_alpha);
-                    assert_box_stream_consumer(&source, width, height, radius, min_alpha, &expected);
+                    assert_box_stream_consumer(
+                        &source, width, height, radius, min_alpha, &expected,
+                    );
                 }
             }
         }
@@ -8703,7 +9458,11 @@ mod tests {
     // Independent prefix-sum reference for the preserved oversized-radius
     // contract: add full horizontal sums, but evict their u16 ring values.
     fn box_ring_precision_definition(
-        source: &[u8], width: usize, height: usize, radius: usize, min_alpha: u8,
+        source: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
+        min_alpha: u8,
     ) -> Vec<u8> {
         let mut horizontal = vec![0u32; source.len()];
         let mut row_prefix = vec![0u32; width + 1];
@@ -8744,12 +9503,21 @@ mod tests {
         for radius in [127, 128, 129] {
             for width in [255, 256, 257, 258, 259, 260, 271, 272, 273] {
                 let height = 2 * radius + 3;
-                let source: Vec<u8> = (0..width * height).map(|i| {
-                    if i / width <= radius { 255 } else { (32 + (i % width * 19 + i / width * 7) % 160) as u8 }
-                }).collect();
+                let source: Vec<u8> = (0..width * height)
+                    .map(|i| {
+                        if i / width <= radius {
+                            255
+                        } else {
+                            (32 + (i % width * 19 + i / width * 7) % 160) as u8
+                        }
+                    })
+                    .collect();
                 for min_alpha in [0, 180] {
-                    let expected = box_ring_precision_definition(&source, width, height, radius, min_alpha);
-                    assert_box_stream_consumer(&source, width, height, radius, min_alpha, &expected);
+                    let expected =
+                        box_ring_precision_definition(&source, width, height, radius, min_alpha);
+                    assert_box_stream_consumer(
+                        &source, width, height, radius, min_alpha, &expected,
+                    );
                 }
             }
         }
@@ -8765,7 +9533,16 @@ mod tests {
         for backend in crate::pulp_simd::Backend::supported_for_tests() {
             let mut actual = source.clone();
             super::apply_edge_box_blur_to_mask_in_roi_with_backend(
-                &mut actual, width, height, 129, 0, 0, width - 1, 0, height - 1, backend,
+                &mut actual,
+                width,
+                height,
+                129,
+                0,
+                0,
+                width - 1,
+                0,
+                height - 1,
+                backend,
             );
             assert_eq!(actual, source);
             let (actual_runs, bounds) = super::blur_gray_rle_streaming_with_bounds_and_backend(
@@ -8782,6 +9559,128 @@ mod tests {
         assert_eq!(super::blur_radius_px(1), 1);
         assert_eq!(super::blur_radius_px(4), 4);
         assert_eq!(super::blur_radius_px(64), 64);
+    }
+
+    #[test]
+    fn rasterize_triangles_at_z_nonzero_spans_handles_exact_vertex_flip_y_and_fallback() {
+        // Y-asymmetric box [1, 5] x [1, 4] x [0, 4] with outward normals and a vertex
+        // sitting exactly on z_slice = 2.0 on both x=1 and x=5 walls.
+        let mut flat = Vec::new();
+        // Bottom z = 0 (-Z) and Top z = 4 (+Z)
+        flat.extend_from_slice(&[1.0, 1.0, 0.0, 1.0, 4.0, 0.0, 5.0, 4.0, 0.0]);
+        flat.extend_from_slice(&[1.0, 1.0, 0.0, 5.0, 4.0, 0.0, 5.0, 1.0, 0.0]);
+        flat.extend_from_slice(&[1.0, 1.0, 4.0, 5.0, 1.0, 4.0, 5.0, 4.0, 4.0]);
+        flat.extend_from_slice(&[1.0, 1.0, 4.0, 5.0, 4.0, 4.0, 1.0, 4.0, 4.0]);
+        // x = 1 wall (-X, indices 4..6) with vertex (1, 4, 2.0) directly on z_slice = 2.0
+        flat.extend_from_slice(&[1.0, 1.0, 0.0, 1.0, 1.0, 4.0, 1.0, 4.0, 2.0]);
+        flat.extend_from_slice(&[1.0, 1.0, 0.0, 1.0, 4.0, 2.0, 1.0, 4.0, 0.0]);
+        flat.extend_from_slice(&[1.0, 4.0, 2.0, 1.0, 1.0, 4.0, 1.0, 4.0, 4.0]);
+        // x = 5 wall (+X, indices 7..9) with vertex (5, 1, 2.0) directly on z_slice = 2.0
+        flat.extend_from_slice(&[5.0, 1.0, 2.0, 5.0, 1.0, 0.0, 5.0, 4.0, 0.0]);
+        flat.extend_from_slice(&[5.0, 1.0, 2.0, 5.0, 4.0, 0.0, 5.0, 4.0, 4.0]);
+        flat.extend_from_slice(&[5.0, 1.0, 2.0, 5.0, 4.0, 4.0, 5.0, 1.0, 4.0]);
+
+        let mut tris = parse_triangles(&flat);
+        // Keep precomputed dir_y/fill_wind on x=1 wall (indices 4..6) and force
+        // dir_y = 0.0 f64 fallback on x=5 wall (indices 7..9) so both must agree in winding sign.
+        for t in &mut tris[7..] {
+            t.dir_y = 0.0;
+            t.fill_wind = 0;
+        }
+        assert!(tris[4].dir_y != 0.0 && tris[5].dir_y != 0.0 && tris[6].dir_y != 0.0);
+        let tri_refs: Vec<&_> = tris.iter().collect();
+
+        // flip_y = true with origin_y = -10.0 -> wy in [1, 4] maps to -wy in [-4, -1], rows 6..9
+        let mut flipped_rows = Vec::new();
+        super::rasterize_triangles_at_z_nonzero_spans(
+            &tri_refs,
+            2.0,
+            0.0,
+            -10.0,
+            1.0,
+            10,
+            10,
+            true,
+            |row, spans| flipped_rows.push((row, spans.to_vec())),
+        );
+        assert_eq!(
+            flipped_rows,
+            (6..9).map(|r| (r, vec![(1, 4)])).collect::<Vec<_>>()
+        );
+
+        // flip_y = false with origin_y = 0.0 -> wy in [1, 4] maps to rows 1..4 (distinct from flip_y = true)
+        let mut unflipped_rows = Vec::new();
+        super::rasterize_triangles_at_z_nonzero_spans(
+            &tri_refs,
+            2.0,
+            0.0,
+            0.0,
+            1.0,
+            10,
+            10,
+            false,
+            |row, spans| unflipped_rows.push((row, spans.to_vec())),
+        );
+        assert_eq!(
+            unflipped_rows,
+            (1..4).map(|r| (r, vec![(1, 4)])).collect::<Vec<_>>()
+        );
+        assert_ne!(flipped_rows, unflipped_rows);
+
+        // Half-open top boundary: z_slice == tri_max_z (4.0) must produce 0 spans,
+        // while z_slice == tri_min_z (0.0) must produce full coverage.
+        let mut top_rows = Vec::new();
+        super::rasterize_triangles_at_z_nonzero_spans(
+            &tri_refs,
+            4.0,
+            0.0,
+            -10.0,
+            1.0,
+            10,
+            10,
+            true,
+            |row, spans| top_rows.push((row, spans.to_vec())),
+        );
+        assert!(top_rows.is_empty());
+
+        let mut bottom_rows = Vec::new();
+        super::rasterize_triangles_at_z_nonzero_spans(
+            &tri_refs,
+            0.0,
+            0.0,
+            -10.0,
+            1.0,
+            10,
+            10,
+            true,
+            |row, spans| bottom_rows.push((row, spans.to_vec())),
+        );
+        assert_eq!(bottom_rows, flipped_rows);
+
+        // Empty / invalid parameter guards must never panic or invoke callback
+        let mut bad_calls = 0usize;
+        for (tris_in, z_in, px_in, w_in, h_in) in [
+            (&[][..], 2.0, 1.0, 10, 10),
+            (&tri_refs[..], 2.0, 1.0, 0, 10),
+            (&tri_refs[..], 2.0, 1.0, 10, 0),
+            (&tri_refs[..], 2.0, 0.0, 10, 10),
+            (&tri_refs[..], 2.0, -1.0, 10, 10),
+            (&tri_refs[..], 2.0, f64::NAN, 10, 10),
+            (&tri_refs[..], f64::NAN, 1.0, 10, 10),
+        ] {
+            super::rasterize_triangles_at_z_nonzero_spans(
+                tris_in,
+                z_in,
+                0.0,
+                -10.0,
+                px_in,
+                w_in,
+                h_in,
+                true,
+                |_, _| bad_calls += 1,
+            );
+        }
+        assert_eq!(bad_calls, 0);
     }
 
     #[test]
@@ -8802,11 +9701,11 @@ mod tests {
         };
 
         // 1. Two widely separated thin tips on the same row band (y ~ 20) to exercise wide roi_w with sparse active columns
-        stamp_square(24, 20, 8);   // 0.20 mm tip on far left
+        stamp_square(24, 20, 8); // 0.20 mm tip on far left
         stamp_square(232, 20, 12); // 0.30 mm tip on far right
-        // 2. Disconnected thin tip after a large vertical empty row gap (y ~ 64)
+                                   // 2. Disconnected thin tip after a large vertical empty row gap (y ~ 64)
         stamp_square(128, 64, 16); // 0.40 mm tip in center
-        // 3. Wide raft/trunk at bottom (y ~ 102, 48x20 px = 1.20x0.50 mm >= D_max) that must emit zero halo
+                                   // 3. Wide raft/trunk at bottom (y ~ 102, 48x20 px = 1.20x0.50 mm >= D_max) that must emit zero halo
         for y in 92..112 {
             for x in 40..88 {
                 mask[y * width + x] = 255;
@@ -8833,8 +9732,8 @@ mod tests {
             ..Default::default()
         };
 
-        let precalc = super::SupportHaloPrecalc::from_job(&job, None)
-            .expect("precalc should be active");
+        let precalc =
+            super::SupportHaloPrecalc::from_job(&job, None).expect("precalc should be active");
 
         let runs_first = super::apply_euclidean_radial_halo_rle_with_precalc(
             &support_runs,
@@ -8850,7 +9749,10 @@ mod tests {
             height,
             &precalc,
         );
-        assert_eq!(expand_rle_to_mask(&empty_halo, width * height), vec![0u8; width * height]);
+        assert_eq!(
+            expand_rle_to_mask(&empty_halo, width * height),
+            vec![0u8; width * height]
+        );
 
         let runs_second = super::apply_euclidean_radial_halo_rle_with_precalc(
             &support_runs,
@@ -8864,7 +9766,11 @@ mod tests {
         );
 
         let total_len: usize = runs_first.iter().map(|r| r.length as usize).sum();
-        assert_eq!(total_len, width * height, "RLE run lengths must sum to exact frame pixel count");
+        assert_eq!(
+            total_len,
+            width * height,
+            "RLE run lengths must sum to exact frame pixel count"
+        );
 
         let out = expand_rle_to_mask(&runs_first, width * height);
         // Core pixels preserved
@@ -8874,7 +9780,9 @@ mod tests {
             }
         }
         // Empty gap between left tip (x=24) and right tip (x=232) on row 20 must remain 0
-        assert!(out[20 * width + 60..20 * width + 190].iter().all(|&v| v == 0));
+        assert!(out[20 * width + 60..20 * width + 190]
+            .iter()
+            .all(|&v| v == 0));
         // Empty row band between y=35 and y=50 must remain 0
         assert!(out[35 * width..50 * width].iter().all(|&v| v == 0));
         // Wide raft at y=92..112, x=40..88 must have zero halo collar around it
