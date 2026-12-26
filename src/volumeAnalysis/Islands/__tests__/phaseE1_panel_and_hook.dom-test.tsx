@@ -107,7 +107,7 @@ function installScanMock(payload: MockNativeScanPayload) {
       if (cmd === 'mesh_store_open_client') return 0;
       if (cmd === 'mesh_store_put') return 'mesh-scan';
       if (cmd === 'mesh_store_drop') return 0;
-      if (cmd === 'scan_islands_staged') return payload;
+      if (cmd === 'scan_islands_cached') return payload;
       throw new Error(`Unexpected Tauri command: ${cmd}`);
     },
     transformCallback: () => nextCallbackId++,

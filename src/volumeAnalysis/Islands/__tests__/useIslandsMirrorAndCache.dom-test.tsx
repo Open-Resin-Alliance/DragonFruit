@@ -126,9 +126,9 @@ function installTauriMock(options?: {
         }
         return { regions: [], stability: null };
       }
-      if (cmd === 'scan_islands_staged' || cmd === 'scan_islands_from_path') {
+      if (cmd === 'scan_islands_cached' || cmd === 'scan_islands_from_path') {
         const argObj = (args ?? {}) as Record<string, unknown>;
-        if (cmd === 'scan_islands_staged') {
+        if (cmd === 'scan_islands_cached') {
           scanStagedArgs.push(argObj as TauriCapture['scanStagedArgs'][number]);
         }
         if (options?.onScanStaged) {
@@ -203,7 +203,7 @@ function soupBounds(positions: Float32Array): { min: [number, number, number]; m
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
 }
 
-test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/center and invokes scan_islands_staged', async () => {
+test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/center and invokes scan_islands_cached', async () => {
   const tauri = installTauriMock();
   const geom = createOutwardTetrahedronGeometry();
   let latest: UseIslandsReturn | null = null;
@@ -234,8 +234,8 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
     await settle(20);
 
     assert.ok(
-      tauri.commands.includes('scan_islands_staged'),
-      `expected scan_islands_staged to be invoked, got: ${tauri.commands.join(', ')}`,
+      tauri.commands.includes('scan_islands_cached'),
+      `expected scan_islands_cached to be invoked, got: ${tauri.commands.join(', ')}`,
     );
     assert.ok(
       !tauri.commands.includes('scan_islands_from_path'),
@@ -272,7 +272,7 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
   }
 });
 
-test('MIR-01b fallback: when scan_islands_staged rejects, stores the world winding-flipped soup before scan_overhangs_staged', async () => {
+test('MIR-01b fallback: when scan_islands_cached rejects, stores the world winding-flipped soup before scan_overhangs_staged', async () => {
   const origWorker = (globalThis as { Worker?: unknown }).Worker;
   const OrigURL = globalThis.URL;
   class InlineScanlineWorker {
@@ -333,12 +333,12 @@ test('MIR-01b fallback: when scan_islands_staged rejects, stores the world windi
     await settle(40);
 
     const firstStageIdx = tauri.commands.indexOf('mesh_store_put');
-    const scanIslandsIdx = tauri.commands.indexOf('scan_islands_staged');
+    const scanIslandsIdx = tauri.commands.indexOf('scan_islands_cached');
     const secondStageIdx = tauri.commands.indexOf('mesh_store_put', firstStageIdx + 1);
     const scanOverhangsIdx = tauri.commands.indexOf('scan_overhangs_staged');
 
     assert.ok(firstStageIdx >= 0 && scanIslandsIdx > firstStageIdx);
-    assert.ok(secondStageIdx > scanIslandsIdx, 'must store the world soup after scan_islands_staged rejects');
+    assert.ok(secondStageIdx > scanIslandsIdx, 'must store the world soup after scan_islands_cached rejects');
     assert.ok(scanOverhangsIdx > secondStageIdx, 'must store the world soup BEFORE scan_overhangs_staged');
     assert.equal(tauri.stagedPositions.length, 2);
 
@@ -663,14 +663,14 @@ test('overlapping onRunScan() on the same cacheKey keeps scanning=true until lat
       firstEarlyPromise = latest!.onRunScan();
     });
     await settle(20);
-    assert.equal(resolvers.length, 1, 'first scan reached scan_islands_staged');
+    assert.equal(resolvers.length, 1, 'first scan reached scan_islands_cached');
     assert.equal(latest!.scanning, true);
 
     act(() => {
       secondLatePromise = latest!.onRunScan();
     });
     await settle(20);
-    assert.equal(resolvers.length, 2, 'second scan reached scan_islands_staged');
+    assert.equal(resolvers.length, 2, 'second scan reached scan_islands_cached');
     assert.equal(latest!.scanning, true);
 
     // Resolve superseded first scan while second is still pending.
@@ -818,7 +818,7 @@ test('a superseded fallback scan does not overwrite the newer scan and filter pr
       if (cmd === 'scan_overhangs_staged') {
         return { regions: [], stability: null };
       }
-      if (cmd === 'scan_islands_staged') {
+      if (cmd === 'scan_islands_cached') {
         if (stageCall === 1) {
           throw new Error('force fallback on first scan');
         }
