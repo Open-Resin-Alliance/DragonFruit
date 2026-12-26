@@ -33,7 +33,7 @@ const callViaXhr = (command: string, request: Uint8Array, responseBytes: number)
         xhr.open('POST', `${DF_RPC_BASE}${command}`, false);
         xhr.responseType = 'arraybuffer';
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.send(request as unknown as BodyInit);
+        xhr.send(request as unknown as XMLHttpRequestBodyInit);
         if (xhr.status !== 200 || !(xhr.response instanceof ArrayBuffer)) {
             xhrDisabled = true;
             return null;
