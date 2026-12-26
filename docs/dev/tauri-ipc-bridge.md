@@ -380,8 +380,7 @@ One command reads a mesh in Rust and keeps each body in the native mesh store
 those ids, and the renderer reads only the prepared mesh back.
 
 `mesh_load_resident({ source, classify, clientId, stepLinearMm?, stepAngularRad? })` takes a
-`source` of `{ kind: "path", path }` or `{ kind: "range", path, offset, length, compression }`
-(a VOXL's packed mesh chunk, read and inflated in Rust). A path dispatches through
+`source` of `{ kind: "path", path }`. A path dispatches through
 `io::load_mesh_bodies_from_path` — `stl`/`obj` give one body; `3mf` gives one per
 `<build><item>` expanded through its components, with transforms baked — reads each body as
 written, and adds one STL-only step in front: a mesh too large to render (its triangle count
@@ -411,15 +410,9 @@ repair has nothing left to run: the mesh is kept section-ordered, the report
 comes back with the ids, and the frontend passes it to `processResidentMesh` as
 `bakedClassification`. Which imports ask is `wantsLoaderClassification`
 (`useStlGeometry.ts`): a classify-only import does; one that may auto-repair does
-not, because that pass classifies too; and neither does one that already holds the
-report — a VOXL model carries its own (`voxl-format-spec.md`, revision 3.3), and
-asking the loader for a second one replaces the stored answer with an identical
-one at the price of the whole classify pass (430 ms of a 550 ms load on a
-725k-triangle model; 11.9 s over the 13-model scene in `backlog.md`).
-`classificationForPayload` then checks the stored report against the payload that
-came back — its `pre.triangle_count` must match — and drops it when it does not, so
-a file whose stored mesh the loader no longer reproduces (one written while the
-loaders still refined) still gets classified.
+not, because that pass classifies too. A VOXL model's stored `classification` is
+never read: the loader classifies the payload it loads (`voxl-format-spec.md`,
+revision 3.3).
 
 ### Deferred post-processing
 
@@ -439,6 +432,64 @@ several files at once) takes the wait once for the whole batch instead of per mo
 genuinely need them: a geometry swapped in by a repair, a boolean cut or a hole
 punch, and a model restored from a project.
 
+## Opening a scene file natively (`voxl_open_file`)
+
+A `.voxl` opened from a path is read in Rust, so the file's bytes never enter the webview.
+`src-tauri/src/voxl_source.rs` reads its directory and JSON chunks and keeps the file open
+under a **source id**; every other chunk is loaded into the native mesh store, or copied into
+a save, by range. The TS seam is `src/features/scene/voxl/voxlSource.ts` (`openVoxlNative`,
+`voxlDocumentFromNative`, `loadVoxlMesh`, `loadVoxlBodies`, `loadVoxlModifierMesh`,
+`readVoxlFileRange`). A web build, or a file with no path, keeps `parseVoxlBinaryV2` over the
+bytes.
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `voxl_open_file` | `path` | `{ sourceId, meta, scene, models, supports, extensions, materials, meshes, bodies, originals, modifiers }` |
+| `voxl_load_mesh` | `sourceId`, `range`, `classify`, `clientId` | the `mesh_load_resident` response, as JSON |
+| `voxl_load_bodies` | `sourceId`, `range`, `targetCenter`, `clientId` | `[{ meshId, vertexCount, triangleCount }]` |
+| `voxl_load_modifier_mesh` | `sourceId`, `range`, `clientId` | `{ meshId, vertexCount, triangleCount }` |
+| `voxl_source_read` | `sourceId`, `offset`, `length` | the stored bytes, raw |
+| `file_write_append_range` | `handle`, `sourceId`, `offset`, `length` | the output file's length so far |
+
+`voxl_open_file` returns the JSON chunks as stored (`scene`, `models`, `extensions` and
+`materials` are `null` when the file has none) and loads nothing. `meshes`, `bodies` and
+`originals` list each `MESH`, `BODY` and `ORIG` chunk as `{ index, range }`, and `modifiers` each
+`HSRC`/`CAVT`/`PSRC` snapshot as `{ kind, index, range }`, with `range`
+`{ offset, compressedSize, compression, uncompressedSize }`. A failed open registers no source.
+The header and directory errors match `parseVoxlBinaryV2`'s.
+
+The import loads a model's chunks while it builds that model, a few models at a time, so only
+the meshes in flight are held raw. `voxl_load_mesh` parses a `MESH` range and keeps it for
+`clientId`, classified when `classify` is set, with the response `mesh_load_resident` gives.
+`voxl_load_bodies` keeps each body of a `BODY` range as stored, moved by `targetCenter` minus the
+centre the bodies were captured around.
+
+```ts
+const parsed = voxlDocumentFromNative(await openVoxlNative(path));
+const load = await loadVoxlMesh(parsed.native!.meshRanges.get(modelId)!, true);
+// Later, a hollowing snapshot left in the file:
+const { meshId } = await loadVoxlModifierMesh(hollowing.sourcePositionsRange);
+```
+
+`voxl_load_modifier_mesh` reads one snapshot range, welds its corners at bit-identical
+positions and keeps the mesh for `clientId`. `voxl_source_read` returns a range as stored
+(compressed), for a save that has to hold the bytes. `file_write_append_range` copies a range
+straight into a file writer's handle, so a save of an unchanged chunk never reads it into the
+webview.
+
+**Source lifetime.** A source stays open until the app exits; nothing closes it. A save
+replaces the scene file by rename, which leaves the open handle on the old file, so its
+ranges stay readable after the path holds a newer file or none. A file written *in place*
+cannot be trusted: every read compares the handle's length and times with those at open.
+
+| Error prefix | Meaning |
+| --- | --- |
+| `voxl-source/unknown: <id>` | no source has that id |
+| `voxl-source/changed: <id>` | the opened file was written in place since it was opened |
+| `voxl-source/out-of-bounds` | the range runs past the end of the file |
+| `voxl-source/short-read` | the file ended before the range did |
+| `voxl-source/bad-snapshot` | a snapshot is not a whole number of triangles |
+
 ## The Rust side of the seam
 
 Where the TS side is a set of wrappers, the native side keeps little state across
@@ -448,6 +499,7 @@ commands, and none of it is a single slot that two calls could share by accident
 - Meshes that operations read and produce live in the native mesh store
   (`native-mesh-store.md`, ADR-0048), under ids the caller passes back.
 - Open output files live in the file writer (`file_writer.rs`), one handle per file.
+- Opened scene files live in `voxl_source.rs`, one source per open, until the app exits.
 
 Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
 

@@ -12,8 +12,9 @@ import type { useTransformManager } from '@/features/transform/useTransformManag
 import type { HolePunchPanelState } from '@/features/hole-punching/HolePunchPanel';
 import type { HollowingPanelState } from '@/features/hollowing';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions } from '@/features/mesh-modifiers/types';
+import type { VoxlFileRange } from '@/features/scene/voxl/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
-import { snapshotGeometryPositions, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { hasStoredSnapshot, snapshotGeometryPositions, snapshotOrReference, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
 import { cloneResidentGeometry } from '@/utils/residentMesh';
 import {
   getDirectionScaleFactor,
@@ -266,11 +267,11 @@ export function useHolePunchManager({
     const activeModel = sceneActiveModel;
     if (!activeModel) return false;
     const placements = activeModel.meshModifiers?.holePunches ?? [];
-    const hasSourceSnapshot = Boolean(
-      activeModel.meshModifiers?.holePunchSourcePositionsBase64
-      && Number.isFinite(activeModel.meshModifiers?.holePunchSourcePositionCount)
-      && (activeModel.meshModifiers?.holePunchSourcePositionCount ?? 0) > 0,
-    );
+    const hasSourceSnapshot = hasStoredSnapshot({
+      sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
+      sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
+    });
 
     if (activeModel.meshModifiers?.holePunchesBakedIntoGeometry) return false;
     return placements.length > 0 || hasSourceSnapshot;
@@ -346,6 +347,7 @@ export function useHolePunchManager({
           : []),
       holePunchesBakedIntoGeometry: false,
       holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      holePunchSourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
       holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     }, history);
   }, [persistActiveModelModifiers]);
@@ -503,6 +505,7 @@ export function useHolePunchManager({
           enabled: true,
           bakedIntoGeometry: false,
           sourcePositionsBase64: activeModel.meshModifiers?.hollowing?.sourcePositionsBase64,
+          sourcePositionsRange: activeModel.meshModifiers?.hollowing?.sourcePositionsRange,
           sourcePositionCount: activeModel.meshModifiers?.hollowing?.sourcePositionCount,
           mode: nextHollowingState.mode,
           voxelSizeMm: nextHollowingState.voxelSizeMm,
@@ -853,10 +856,12 @@ export function useHolePunchManager({
         // Clear the source snapshot — pre-punch geometry was already restored
         // so there's nothing left to apply.
         holePunchSourcePositionsBase64: undefined,
+        holePunchSourcePositionsRange: undefined,
         holePunchSourcePositionCount: undefined,
       };
       const restored = await restoreGeometryFromSnapshot({
         sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+        sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
         sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
       });
       // The geometry and the modifiers go back as one undo step.
@@ -959,10 +964,12 @@ export function useHolePunchManager({
       // Pre-punch geometry was restored — no holes are baked into it.
       holePunchesBakedIntoGeometry: false,
       holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      holePunchSourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
       holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     };
     const restored = await restoreGeometryFromSnapshot({
       sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
       sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     });
     // The geometry and the modifiers go back as one undo step.
@@ -1042,11 +1049,11 @@ export function useHolePunchManager({
         ? persisted.filter((placement) => !bakedPlacementSignaturesById.has(placement.id))
         : [];
 
-      const hasStoredPunchSource = Boolean(
-        activeModel.meshModifiers?.holePunchSourcePositionsBase64
-        && Number.isFinite(activeModel.meshModifiers?.holePunchSourcePositionCount)
-        && (activeModel.meshModifiers?.holePunchSourcePositionCount ?? 0) > 0,
-      );
+      const hasStoredPunchSource = hasStoredSnapshot({
+        sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+        sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
+        sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
+      });
 
       const useAppendOnlyFastPath = Boolean(
         activeModel.meshModifiers?.holePunchesBakedIntoGeometry
@@ -1066,10 +1073,12 @@ export function useHolePunchManager({
           // No holes remain in the geometry after restoring the pre-punch source.
           holePunchesBakedIntoGeometry: false,
           holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+          holePunchSourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
           holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
         };
         const restored = await restoreGeometryFromSnapshot({
           sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+          sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
           sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
         });
 
@@ -1102,7 +1111,8 @@ export function useHolePunchManager({
           let sourceGeometry: THREE.BufferGeometry;
           let ownsSourceGeometry = false;
           let sourceSnapshot: {
-            sourcePositionsBase64: string;
+            sourcePositionsBase64?: string;
+            sourcePositionsRange?: VoxlFileRange;
             sourcePositionCount: number;
           };
 
@@ -1110,12 +1120,14 @@ export function useHolePunchManager({
             sourceGeometry = cloneResidentGeometry(activeModel.geometry.geometry);
             ownsSourceGeometry = true;
             sourceSnapshot = {
-              sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64 ?? '',
+              sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+              sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
               sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount ?? 0,
             };
           } else if (hasStoredPunchSource) {
             const restoredFromSnapshot = await restoreGeometryFromSnapshot({
               sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+              sourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
               sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
             });
 
@@ -1126,7 +1138,7 @@ export function useHolePunchManager({
 
             sourceGeometry = restoredFromSnapshot;
             ownsSourceGeometry = true;
-            sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
+            sourceSnapshot = snapshotOrReference(sourceGeometry);
           } else {
             sourceGeometry = cloneResidentGeometry(activeModel.geometry.geometry);
             ownsSourceGeometry = true;
@@ -1255,6 +1267,7 @@ export function useHolePunchManager({
                 holePunchAppliedPlacements: persisted,
                 holePunchesBakedIntoGeometry: true,
                 holePunchSourcePositionsBase64: sourceSnapshot.sourcePositionsBase64,
+                holePunchSourcePositionsRange: sourceSnapshot.sourcePositionsRange,
                 holePunchSourcePositionCount: sourceSnapshot.sourcePositionCount,
               },
             },

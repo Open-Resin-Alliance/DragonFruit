@@ -86,6 +86,32 @@ impl FileWriters {
         Ok(open.len)
     }
 
+    /// Runs `copy` on the handle's file to write `length` bytes at its end, and returns the
+    /// file's length. A copy that writes any other count is an error.
+    pub fn append_from(
+        &self,
+        handle: &str,
+        length: u64,
+        copy: impl FnOnce(&mut File) -> Result<u64, String>,
+    ) -> Result<u64, String> {
+        let open = self.get(handle)?;
+        let mut open = open
+            .lock()
+            .map_err(|e| format!("file-writer: lock poisoned: {e}"))?;
+        let copied = copy(&mut open.file)?;
+        if copied != length {
+            return Err(format!(
+                "file-writer: short copy into '{}': {copied} of {length} bytes",
+                open.path.display()
+            ));
+        }
+        open.file
+            .flush()
+            .map_err(|e| format!("file-writer: cannot write '{}': {e}", open.path.display()))?;
+        open.len = open.len.saturating_add(length);
+        Ok(open.len)
+    }
+
     /// Lets go of the handle's file and returns its length. Closing a handle that is not
     /// open is an error: it was never opened, or it was closed already.
     pub fn close(&self, handle: &str) -> Result<u64, String> {
@@ -162,6 +188,29 @@ mod tests {
 
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), vec![0xAA; 1024]);
         assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), vec![0xBB; 256]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_lands_between_appends_and_a_short_one_is_refused() {
+        let writers = FileWriters::new();
+        let dir = test_dir("append-from");
+        let handle = writers.open(&dir.join("out.bin")).unwrap();
+        writers.append(&handle, &[0x11; 8]).unwrap();
+        let copied = writers.append_from(&handle, 16, |out| {
+            out.write_all(&[0x22; 16]).map_err(|e| e.to_string())?;
+            Ok(16)
+        });
+        assert_eq!(copied.unwrap(), 24);
+        assert_eq!(writers.append(&handle, &[0x33; 4]).unwrap(), 28);
+        assert!(writers
+            .append_from(&handle, 16, |_| Ok(15))
+            .unwrap_err()
+            .contains("short copy"));
+        assert_eq!(writers.close(&handle).unwrap(), 28);
+
+        let expected = [vec![0x11; 8], vec![0x22; 16], vec![0x33; 4]].concat();
+        assert_eq!(std::fs::read(dir.join("out.bin")).unwrap(), expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
