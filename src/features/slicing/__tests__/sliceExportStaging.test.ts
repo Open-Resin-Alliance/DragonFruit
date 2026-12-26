@@ -67,18 +67,18 @@ test('slice input excludes raw hollowing output and preserves the model/support 
       case 'mesh_hollow_staged':
         hollowCalls += 1;
         // Native hollowing leaves its output mesh in the store, by id.
-        return JSON.stringify({ removedVoxels: 1, meshId: 'hollow-result' });
-      case 'mesh_store_read':
-        assert.equal((args as { meshId: string }).meshId, 'hollow-result');
-        return encodeDfim({ positions: hollowed, index: identityIndex(hollowed) });
+        return JSON.stringify({
+          removedVoxels: 1,
+          outputTriangleCount: hollowed.length / 9,
+          meshId: store.store(encodeDfim({ positions: hollowed, index: identityIndex(hollowed) })),
+        });
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
         return;
       case 'slice_solid_native_to_temp_path': {
         const input = store.takeSliceInput(args);
-        const metadata = JSON.parse(input.jobJson);
-        captured = { bytes: input.bytes, modelCount: metadata.model_triangle_count };
+        captured = { bytes: input.bytes, modelCount: input.modelTriangleCount };
         throw reachedSlicer;
       }
       default: {
@@ -188,11 +188,10 @@ test('slice input excludes models marked outside the build volume', async () => 
         return;
       case 'slice_solid_native_to_temp_path': {
         const input = store.takeSliceInput(args);
-        const metadata = JSON.parse(input.jobJson);
         captured = {
           bytes: input.bytes,
-          modelCount: metadata.model_triangle_count,
-          totalLayers: metadata.total_layers,
+          modelCount: input.modelTriangleCount,
+          totalLayers: JSON.parse(input.jobJson).total_layers,
         };
         throw reachedSlicer;
       }
@@ -227,9 +226,7 @@ test('slice input excludes models marked outside the build volume', async () => 
     assert.equal(captured.modelCount, 1);
     assert.equal(captured.totalLayers, 20);
     assert.equal(decodeDfim(captured.bytes).index.length, 3, 'only the selected model reaches the native slicer');
-    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1, 'a small mesh goes in whole');
-    assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
-    assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
+    assert.equal(store.entries.size, 1, 'the excluded model is never uploaded');
   } finally {
     restoreWindow();
     inside.geometry.geometry.dispose();
@@ -280,7 +277,7 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
         const job = JSON.parse(input.jobJson);
         assert.equal(Object.hasOwn(job, 'support_tip_shrink_percent'), false, 'tip shrink is geometry, not native metadata');
         assert.equal(Object.hasOwn(job, 'supportTipShrinkPercent'), false);
-        captured = { bytes: input.bytes, modelCount: job.model_triangle_count };
+        captured = { bytes: input.bytes, modelCount: input.modelTriangleCount };
         throw reachedSlicer;
       }
       default: {
@@ -413,7 +410,7 @@ function sliceStoreHarness(onSlice: (args: unknown) => Promise<unknown>) {
   return { store, cancels, restoreWindow, slice };
 }
 
-test('a slice that fails before taking its mesh leaves nothing in the native store', async () => {
+test('a slice that fails leaves no upload or lease behind, and the model resident', async () => {
   const model = modelFromPositions('store-leak', new Float32Array([-2, -2, 0, 2, -2, 0, 0, 2, 1]));
   const refused = new Error('the slice never started');
   const { store, restoreWindow, slice } = sliceStoreHarness(async () => {
@@ -421,9 +418,9 @@ test('a slice that fails before taking its mesh leaves nothing in the native sto
   });
   try {
     await assert.rejects(slice(model), refused);
-    assert.ok(store.calls.includes('mesh_store_finish'));
-    assert.ok(store.calls.includes('mesh_store_drop'), 'the orchestrator dropped the mesh the slice never took');
-    assert.equal(store.entries.size, 0);
+    assert.equal(store.buffers.size, 0, 'the support primitives were dropped');
+    assert.equal(store.leases.size, 0, 'the lease was released');
+    assert.equal(store.entries.size, 1, 'the model stays resident');
   } finally {
     restoreWindow();
     model.geometry.geometry.dispose();
@@ -448,7 +445,8 @@ test('aborting a slice cancels that run by its own token', async () => {
     await assert.rejects(run, (error: unknown) => (error as Error).name === 'AbortError');
     assert.ok(sliceToken);
     assert.deepEqual(harness.cancels, [{ cancelToken: sliceToken }]);
-    assert.equal(harness.store.entries.size, 0);
+    assert.equal(harness.store.buffers.size, 0);
+    assert.equal(harness.store.leases.size, 0);
   } finally {
     harness.restoreWindow();
     model.geometry.geometry.dispose();

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import * as THREE from 'three';
-import { classifyFromGeometry } from '@/utils/meshRepair';
+import { classifyStoredMesh } from '@/utils/meshRepair';
 import {
   serializeVoxlDocumentV2,
   parseVoxlBinaryV2,
@@ -10,8 +9,7 @@ import {
 import { parseVoxlAuto } from '../codec';
 import type { BuildVoxlDocumentInput, VoxlModelEntry, VoxlModelRuntimeLike } from '../types';
 import type { DragonfruitImportFormat } from '@/supports/types';
-import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
-import { encodeDfim } from '@/utils/dfim';
+import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
 import { readVoxlChunkText } from './voxlTestSupport';
 
 const EMPTY_SUPPORTS: DragonfruitImportFormat = {
@@ -124,53 +122,33 @@ test('toggleSupportDesignation action state toggling logic', async () => {
   assert.equal(models[2].isSupportGeometry, false);
 });
 
-test('classifyFromGeometry with assumeSupportGeometry: true preserves likely_support_geometry: true', async () => {
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), 3));
-  geom.setIndex([0, 1, 2]);
-
+test('classifyStoredMesh with assumeSupportGeometry: true preserves likely_support_geometry: true', async () => {
   let capturedOptionsJson: string | undefined;
 
-  const restoreWindow = installFakeWindow({
-    __TAURI_INTERNALS__: {
-      invoke: async (cmd: string, args?: { optionsJson?: string }) => {
-        if (cmd === 'mesh_store_open_client') return 0;
-        if (cmd === 'mesh_store_put') return 'm1';
-        if (cmd === 'mesh_store_drop') return 1;
-        if (cmd === 'mesh_classify_staged') {
-          capturedOptionsJson = args?.optionsJson;
-          const parsed = JSON.parse(args?.optionsJson ?? '{}');
-          return JSON.stringify({
-            version: 1,
-            pre: { triangle_count: 1 },
-            post: { triangle_count: 1 },
-            steps: [],
-            likely_support_geometry: parsed.assume_support_geometry === true,
-            residual_issues: [],
-            fully_repaired: true,
-            total_ms: 1,
-            meshId: 'm2',
-          });
-        }
-        if (cmd === 'mesh_store_read') {
-          return encodeDfim({
-            positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
-            index: new Uint32Array([0, 1, 2]),
-          }).buffer;
-        }
-        throw new Error(`Unexpected command: ${cmd}`);
-      },
+  const core = {
+    invoke: async (cmd: string, args?: { optionsJson?: string }) => {
+      if (cmd === 'mesh_classify_staged') {
+        capturedOptionsJson = args?.optionsJson;
+        const parsed = JSON.parse(args?.optionsJson ?? '{}');
+        return JSON.stringify({
+          version: 1,
+          pre: { triangle_count: 1 },
+          post: { triangle_count: 1 },
+          steps: [],
+          likely_support_geometry: parsed.assume_support_geometry === true,
+          residual_issues: [],
+          fully_repaired: true,
+          total_ms: 1,
+          meshId: 'm2',
+        });
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
     },
-  });
+  } as unknown as TauriCoreModule;
 
-  try {
-    const result = await classifyFromGeometry(geom, { assumeSupportGeometry: true });
-    assert.ok(result);
-    assert.ok(capturedOptionsJson);
-    const parsed = JSON.parse(capturedOptionsJson);
-    assert.equal(parsed.assume_support_geometry, true);
-    assert.equal(result.report.likely_support_geometry, true);
-  } finally {
-    restoreWindow();
-  }
+  const result = await classifyStoredMesh(core, 'm1', { assumeSupportGeometry: true });
+  assert.ok(capturedOptionsJson);
+  const parsed = JSON.parse(capturedOptionsJson);
+  assert.equal(parsed.assume_support_geometry, true);
+  assert.equal(result.report.likely_support_geometry, true);
 });

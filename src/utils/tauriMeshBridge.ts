@@ -1,3 +1,5 @@
+import type { MeshHealthReport } from './meshRepair';
+import { openNativeMeshClient } from './nativeMeshStore';
 import { isTauriRuntime } from './tauriRuntime';
 
 export type TauriInvoke = <T>(
@@ -284,37 +286,88 @@ export async function tetSurfaceStoredMesh(
   return JSON.parse(json) as StoredSurfacingReport<TetWrapReport>;
 }
 
+/** Where `mesh_load_resident` reads a mesh file: a whole file, or a (packed) byte range of one. */
+export type ResidentLoadSource =
+  | { kind: 'path'; path: string }
+  | { kind: 'range'; path: string; offset: number; length: number; compression: number };
+
+/** One body a native load left resident in the native mesh store. */
+export interface ResidentLoadBody {
+  meshId: string;
+  vertexCount: number;
+  triangleCount: number;
+}
+
+/** What a native load reports: its bodies by id, and the facts the import needs about them. */
+export interface ResidentLoadResult {
+  bodies: ResidentLoadBody[];
+  /** The bodies are a decimation of the file. */
+  isPreview: boolean;
+  /** Triangles in the file the bodies were made from. */
+  originalTriangleCount: number;
+  /** Model-section triangles of a preview, when the loader classified them. */
+  modelTriangleCount: number | null;
+  /** The classification of a single-body load, when it was asked for. */
+  report: MeshHealthReport | null;
+  /** Non-finite position components the load replaced with 0, over every body. */
+  repairedFloats: number;
+  totalVertices: number;
+}
+
+/** STEP tessellation quality: chord error in millimetres, angle between neighbouring edges in radians. */
+export type StepTolerance = { linearMm: number; angularRad: number };
+
 /**
- * Load a mesh that sits at a known offset inside a file on disk.
+ * Parse a mesh file natively and keep its bodies resident, for this page load's client.
  *
- * A VOXL stores each model's mesh as a packed STL chunk at a directory-recorded
- * offset. Handing the native loader those numbers lets it read and inflate the chunk
- * where it already parses, so the bytes never enter the webview: the alternative
- * inflated 677 MB across a 15-model scene in JS before any model work started.
- *
- * Desktop only, and only for a source that has a path — a file out of a zip has no
- * range to give.
+ * A `range` source is a VOXL's packed mesh chunk at a directory-recorded offset: the
+ * native side reads and inflates it, so the bytes never enter the webview. With
+ * `classify`, a single-body load is classified and section-ordered, and its report
+ * comes back with it. A STEP is tessellated at `stepTolerance` (the native default when
+ * absent) and never classified.
  */
-export async function loadMeshRangeFromNativePath(request: {
-  sourcePath: string;
-  offset: number;
-  compressedSize: number;
-  compression: number;
-  classify?: boolean;
-  /** The native mesh store client to keep the mesh for, when its AO will be baked. */
-  bakeClientId?: string;
-}): Promise<Uint8Array> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-  const bytes = await core.invoke<ArrayBuffer | Uint8Array>('load_mesh_range', {
-    sourcePath: request.sourcePath,
-    offset: request.offset,
-    length: request.compressedSize,
-    compression: request.compression,
-    classify: request.classify ?? false,
-    bakeClientId: request.bakeClientId ?? null,
+export async function loadResidentMesh(
+  core: TauriCoreModule,
+  source: ResidentLoadSource,
+  classify: boolean,
+  stepTolerance?: StepTolerance,
+): Promise<ResidentLoadResult> {
+  const clientId = await openNativeMeshClient(core);
+  const json = await core.invoke<string>('mesh_load_resident', {
+    source,
+    classify,
+    clientId,
+    ...(stepTolerance
+      ? { stepLinearMm: stepTolerance.linearMm, stepAngularRad: stepTolerance.angularRad }
+      : {}),
   });
-  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return JSON.parse(json) as ResidentLoadResult;
+}
+
+/**
+ * {@link loadResidentMesh} for a source with no on-disk path: a VOXL's embedded mesh
+ * chunk, or a file expanded out of a zip. The options ride in headers, because a
+ * raw-body command cannot also take JSON arguments.
+ */
+export async function loadResidentMeshBytes(
+  core: TauriCoreModule,
+  bytes: Uint8Array,
+  classify: boolean,
+  stepTolerance?: StepTolerance,
+): Promise<ResidentLoadResult> {
+  const clientId = await openNativeMeshClient(core);
+  const json = await core.invoke<string>('mesh_load_resident_bytes', bytes, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'x-mesh-client-id': clientId,
+      'x-mesh-classify': classify ? '1' : '0',
+      ...(stepTolerance
+        ? {
+          'x-mesh-step-linear': String(stepTolerance.linearMm),
+          'x-mesh-step-angular': String(stepTolerance.angularRad),
+        }
+        : {}),
+    },
+  });
+  return JSON.parse(json) as ResidentLoadResult;
 }

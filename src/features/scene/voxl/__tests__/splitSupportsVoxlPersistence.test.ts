@@ -76,7 +76,7 @@ test('splitSupports assigns isSupportGeometry: false to model and isSupportGeome
     polygonCount: 2,
   };
 
-  const split = splitClassifiedSupportGeometry(source, { interactive: false });
+  const split = await splitClassifiedSupportGeometry(source, { interactive: false });
   assert.ok(split);
 
   const modelModel: LoadedModel = {

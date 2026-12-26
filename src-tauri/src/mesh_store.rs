@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::IndexedMesh;
@@ -92,13 +93,6 @@ impl Entry {
     }
 }
 
-/// An upload in progress: the bytes received so far and who started it. It has an id, but
-/// nothing can read it until `finish_upload` turns it into an entry.
-struct Upload {
-    owner: Owner,
-    bytes: Vec<u8>,
-}
-
 /// What an indexed mesh costs the budget: its positions and its triangles.
 fn indexed_byte_len(mesh: &IndexedMesh) -> usize {
     mesh.positions.len() * 12 + mesh.triangles.len() * 12
@@ -111,6 +105,17 @@ pub enum Owner {
     Frontend(String),
 }
 
+impl Owner {
+    /// The frontend client `client_id` names; `command` names the caller in the error.
+    pub fn client(client_id: &str, command: &str) -> Result<Owner, String> {
+        let client = client_id.trim();
+        if client.is_empty() {
+            return Err(format!("{command} requires a non-empty client id"));
+        }
+        Ok(Owner::Frontend(client.to_string()))
+    }
+}
+
 /// Why an id did not resolve. The `Display` form starts with `mesh-store/<code>:` so a caller on
 /// the far side of IPC can tell the codes apart without matching on prose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +124,8 @@ pub enum StoreError {
     Expired(String),
     /// The id was never handed out, or its owner dropped it.
     Unknown(String),
+    /// Some of the ids a multi-id read named are expired or unknown.
+    Missing(Vec<String>),
     /// The id holds another kind of entry than the reader asked for.
     WrongKind {
         id: String,
@@ -132,6 +139,7 @@ impl StoreError {
         match self {
             StoreError::Expired(_) => "expired",
             StoreError::Unknown(_) => "unknown",
+            StoreError::Missing(_) => "missing",
             StoreError::WrongKind { .. } => "wrong_kind",
         }
     }
@@ -148,6 +156,7 @@ impl fmt::Display for StoreError {
                 f,
                 "mesh-store/unknown: no mesh '{id}' (never stored, or already dropped)"
             ),
+            StoreError::Missing(ids) => write!(f, "mesh-store/missing: {}", ids.join(",")),
             StoreError::WrongKind {
                 id,
                 expected,
@@ -179,10 +188,26 @@ pub struct StoreStats {
     pub expired_reads: u64,
 }
 
-/// Provisional. Explicit drops are what keep the store small; the budget is the net under a
-/// caller that forgets. It gets its real value once `StoreStats::peak_bytes` has been measured
-/// on a dense multi-plate scene.
-pub const DEFAULT_BUDGET_BYTES: usize = 2 * 1024 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+
+/// The budget for this machine: a quarter of its RAM, less when under 2 GiB would stay free,
+/// never under 512 MiB.
+pub fn resident_budget_bytes(total: u64, available: u64) -> usize {
+    (total / 4)
+        .min(available.saturating_sub(2048 * MIB))
+        .max(512 * MIB) as usize
+}
+
+/// Total and available RAM in bytes.
+fn read_ram() -> (u64, u64) {
+    let sys = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    );
+    (sys.total_memory(), sys.available_memory())
+}
+
+const BUDGET_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How many evicted ids are remembered, so a late read says `expired` rather than `unknown`.
 const REMEMBERED_EVICTIONS: usize = 4096;
@@ -190,10 +215,11 @@ const REMEMBERED_EVICTIONS: usize = 4096;
 struct Slot {
     entry: Arc<Entry>,
     owner: Owner,
-    /// What the entry costs the budget: its size, or 0 for an uploaded mesh (see
-    /// `finish_upload`), which the budget therefore never releases either.
+    /// What the entry costs the budget: its size.
     bytes: usize,
     last_used: u64,
+    /// Open leases naming this entry; a leased entry is never evicted.
+    leases: u32,
 }
 
 struct Inner {
@@ -204,17 +230,30 @@ struct Inner {
     evicted: HashSet<String>,
     evicted_order: VecDeque<String>,
     stats: StoreStats,
+    /// When the budget was last read from RAM; `None` keeps a fixed budget.
+    last_budget_refresh: Option<Instant>,
+    leases: HashMap<String, (Owner, Vec<String>)>,
 }
 
 pub struct MeshStore {
     inner: Mutex<Inner>,
-    /// Uploads in progress, apart from the entries so a chunk being copied in never holds up
-    /// a read of the store.
-    uploads: Mutex<HashMap<String, Arc<Mutex<Upload>>>>,
 }
 
 impl MeshStore {
+    /// A store with a fixed budget.
     pub fn new(budget_bytes: usize) -> Self {
+        Self::with_budget(budget_bytes, None)
+    }
+
+    /// A store whose budget follows the machine's RAM.
+    fn sized_from_ram() -> Self {
+        let (total, available) = read_ram();
+        let budget_bytes = resident_budget_bytes(total, available);
+        log_budget(budget_bytes, total, available);
+        Self::with_budget(budget_bytes, Some(Instant::now()))
+    }
+
+    fn with_budget(budget_bytes: usize, last_budget_refresh: Option<Instant>) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 slots: HashMap::new(),
@@ -227,15 +266,10 @@ impl MeshStore {
                     budget_bytes,
                     ..StoreStats::default()
                 },
+                last_budget_refresh,
+                leases: HashMap::new(),
             }),
-            uploads: Mutex::new(HashMap::new()),
         }
-    }
-
-    fn uploads(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Mutex<Upload>>>> {
-        self.uploads
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -248,21 +282,10 @@ impl MeshStore {
 
     /// Stores an entry and returns its id. Ids are opaque and never reused.
     pub fn put(&self, owner: Owner, entry: Entry) -> String {
-        let id = self.mint_id();
         let bytes = entry.byte_len();
-        self.insert(id.clone(), owner, entry, bytes);
-        id
-    }
-
-    fn mint_id(&self) -> String {
         let mut inner = self.lock();
         let id = format!("m{}", inner.next_id);
         inner.next_id += 1;
-        id
-    }
-
-    fn insert(&self, id: String, owner: Owner, entry: Entry, bytes: usize) {
-        let mut inner = self.lock();
         inner.clock += 1;
         let last_used = inner.clock;
         inner.slots.insert(
@@ -272,76 +295,14 @@ impl MeshStore {
                 owner,
                 bytes,
                 last_used,
+                leases: 0,
             },
         );
         inner.bytes += bytes;
         inner.stats.peak_bytes = inner.stats.peak_bytes.max(inner.bytes);
+        inner.refresh_budget();
         inner.evict_over_budget(&id);
-    }
-
-    /// Starts an upload of a DFIM mesh of about `total_bytes`, sent in chunks, and returns the
-    /// id its entry will have. It reserves `total_bytes` up front when it can, so the bytes are
-    /// not copied as they grow; when it cannot, it starts empty and grows.
-    pub fn begin_upload(&self, owner: Owner, total_bytes: usize) -> String {
-        let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(total_bytes).is_err() {
-            log::warn!("[mesh_store] could not reserve {total_bytes} bytes for an upload up front");
-        }
-        let id = self.mint_id();
-        self.uploads()
-            .insert(id.clone(), Arc::new(Mutex::new(Upload { owner, bytes })));
         id
-    }
-
-    /// Appends a chunk to the upload `id` and returns the bytes received so far. Running out
-    /// of memory is an error here rather than an abort of the whole app.
-    pub fn append_upload(&self, id: &str, chunk: &[u8]) -> Result<u64, String> {
-        let upload = self
-            .uploads()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| StoreError::Unknown(id.to_string()).to_string())?;
-        let mut upload = upload.lock().unwrap_or_else(|p| p.into_inner());
-        upload.bytes.try_reserve(chunk.len()).map_err(|_| {
-            format!(
-                "upload '{id}': out of memory growing past {} bytes",
-                upload.bytes.len()
-            )
-        })?;
-        upload.bytes.extend_from_slice(chunk);
-        Ok(upload.bytes.len() as u64)
-    }
-
-    /// Finishes the upload `id`: what it received is decoded as DFIM and becomes an indexed
-    /// mesh entry under that same id. Bytes that are not a valid mesh are refused and the
-    /// upload is gone.
-    ///
-    /// The entry costs the budget nothing. An upload is for one command to take straight away
-    /// (the slice), so counting it would only release other entries to make room for one that
-    /// leaves the store a moment later. Anything kept goes through `put`.
-    pub fn finish_upload(&self, id: &str) -> Result<FinishedUpload, String> {
-        let upload = self
-            .uploads()
-            .remove(id)
-            .ok_or_else(|| StoreError::Unknown(id.to_string()).to_string())?;
-        let upload = Arc::try_unwrap(upload)
-            .map_err(|_| format!("upload '{id}' finished while a chunk was still arriving"))?
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner());
-        let mesh =
-            dfim::decode(&upload.bytes).map_err(|err| format!("mesh-store/bad-mesh: {err}"))?;
-        let finished = FinishedUpload {
-            mesh_id: id.to_string(),
-            bytes: upload.bytes.len() as u64,
-        };
-        drop(upload.bytes);
-        self.insert(
-            id.to_string(),
-            upload.owner,
-            Entry::Indexed(Arc::new(mesh)),
-            0,
-        );
-        Ok(finished)
     }
 
     /// The entry under `id`, shared. An operation holds the `Arc` while it runs, so an eviction
@@ -365,6 +326,14 @@ impl MeshStore {
         match inner.slots.get(id) {
             Some(slot) => Ok(slot.owner.clone()),
             None => Err(inner.miss(id)),
+        }
+    }
+
+    /// Who owns a result: the client `client_id` names, or whoever owns `input`.
+    pub fn result_owner(&self, input: &str, client_id: Option<&str>) -> Result<Owner, StoreError> {
+        match client_id.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(client) => Ok(Owner::Frontend(client.to_string())),
+            None => self.owner_of(input),
         }
     }
 
@@ -416,6 +385,76 @@ impl MeshStore {
             Entry::Indexed(mesh) => Ok(mesh.clone()),
             other => Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
         }
+    }
+
+    /// The indexed meshes under `ids`, in order, read under one lock. Fails with `Missing`
+    /// naming every id that is expired or unknown.
+    pub fn get_indexed_many<S: AsRef<str>>(
+        &self,
+        ids: &[S],
+    ) -> Result<Vec<Arc<IndexedMesh>>, StoreError> {
+        let mut inner = self.lock();
+        inner.clock += 1;
+        let clock = inner.clock;
+        let mut meshes = Vec::with_capacity(ids.len());
+        let mut missing = Vec::new();
+        for id in ids {
+            let id = id.as_ref();
+            match inner.slots.get_mut(id) {
+                Some(slot) => {
+                    slot.last_used = clock;
+                    match &*slot.entry {
+                        Entry::Indexed(mesh) => meshes.push(mesh.clone()),
+                        other => {
+                            return Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind()))
+                        }
+                    }
+                }
+                None => {
+                    inner.miss(id);
+                    missing.push(id.to_string());
+                }
+            }
+        }
+        if missing.is_empty() {
+            Ok(meshes)
+        } else {
+            Err(StoreError::Missing(missing))
+        }
+    }
+
+    /// Keeps the present ids among `ids` from eviction until `release_lease(lease_id)`, and
+    /// returns the ids that are expired or unknown. A second call with the same `lease_id`
+    /// adds to it.
+    pub fn lease<S: AsRef<str>>(&self, lease_id: &str, owner: Owner, ids: &[S]) -> Vec<String> {
+        let mut inner = self.lock();
+        let mut leased = Vec::new();
+        let mut missing = Vec::new();
+        for id in ids {
+            let id = id.as_ref();
+            match inner.slots.get_mut(id) {
+                Some(slot) => {
+                    slot.leases += 1;
+                    leased.push(id.to_string());
+                }
+                None => {
+                    inner.miss(id);
+                    missing.push(id.to_string());
+                }
+            }
+        }
+        inner
+            .leases
+            .entry(lease_id.to_string())
+            .or_insert_with(|| (owner, Vec::new()))
+            .1
+            .extend(leased);
+        missing
+    }
+
+    /// Ends a lease. An unknown lease is not an error.
+    pub fn release_lease(&self, lease_id: &str) {
+        self.lock().release_lease(lease_id);
     }
 
     /// A copy of `id` as bytes: an indexed mesh as DFIM, a buffer as itself.
@@ -496,17 +535,8 @@ impl MeshStore {
 
     /// Drops these ids and returns how many were present. An id already gone is not an error:
     /// a drop in a `finally` must not fail because an eviction got there first.
-    /// An upload in progress is dropped the same way.
     pub fn drop_ids<S: AsRef<str>>(&self, ids: &[S]) -> usize {
         let mut dropped = 0;
-        {
-            let mut uploads = self.uploads();
-            for id in ids {
-                if uploads.remove(id.as_ref()).is_some() {
-                    dropped += 1;
-                }
-            }
-        }
         let mut inner = self.lock();
         for id in ids {
             if let Some(slot) = inner.slots.remove(id.as_ref()) {
@@ -522,18 +552,18 @@ impl MeshStore {
     /// The frontend calls this once per page load: whatever an earlier load left behind (a
     /// reload mid-operation, a crash, a forgotten drop) has no one left to read it.
     pub fn drop_other_frontend_clients(&self, current: &str) -> usize {
-        let stale_uploads = {
-            let mut uploads = self.uploads();
-            let before = uploads.len();
-            uploads.retain(|_, upload| {
-                let upload = upload.lock().unwrap_or_else(|p| p.into_inner());
-                match &upload.owner {
-                    Owner::Frontend(client) => client == current,
-                }
-            });
-            before - uploads.len()
-        };
         let mut inner = self.lock();
+        let stale_leases: Vec<String> = inner
+            .leases
+            .iter()
+            .filter(|(_, (owner, _))| match owner {
+                Owner::Frontend(client) => client != current,
+            })
+            .map(|(lease_id, _)| lease_id.clone())
+            .collect();
+        for lease_id in &stale_leases {
+            inner.release_lease(lease_id);
+        }
         let stale: Vec<String> = inner
             .slots
             .iter()
@@ -547,7 +577,7 @@ impl MeshStore {
                 inner.bytes -= slot.bytes;
             }
         }
-        stale.len() + stale_uploads
+        stale.len()
     }
 
     pub fn stats(&self) -> StoreStats {
@@ -571,15 +601,43 @@ impl Inner {
         }
     }
 
+    fn release_lease(&mut self, lease_id: &str) {
+        let Some((_, ids)) = self.leases.remove(lease_id) else {
+            return;
+        };
+        for id in ids {
+            if let Some(slot) = self.slots.get_mut(&id) {
+                slot.leases = slot.leases.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Re-reads the budget from RAM when the last read is older than the refresh interval.
+    fn refresh_budget(&mut self) {
+        let Some(last) = self.last_budget_refresh else {
+            return;
+        };
+        if last.elapsed() < BUDGET_REFRESH_INTERVAL {
+            return;
+        }
+        self.last_budget_refresh = Some(Instant::now());
+        let (total, available) = read_ram();
+        let budget_bytes = resident_budget_bytes(total, available);
+        if budget_bytes != self.stats.budget_bytes {
+            self.stats.budget_bytes = budget_bytes;
+            log_budget(budget_bytes, total, available);
+        }
+    }
+
     /// Releases least-recently-used entries until the store fits its budget. The entry just put
-    /// is never the one released, so a single mesh larger than the budget still goes through.
+    /// is never the one released, so a single mesh larger than the budget still goes through;
+    /// nor is a leased one, so the store can stay over budget until the lease ends.
     fn evict_over_budget(&mut self, keep: &str) {
         while self.bytes > self.stats.budget_bytes {
             let victim = self
                 .slots
                 .iter()
-                // An uploaded soup costs the budget nothing, so releasing one would not help.
-                .filter(|(id, slot)| id.as_str() != keep && slot.bytes > 0)
+                .filter(|(id, slot)| id.as_str() != keep && slot.leases == 0)
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(id, _)| id.clone());
             let Some(victim) = victim else { break };
@@ -599,14 +657,6 @@ impl Inner {
     }
 }
 
-/// A finished upload: the id of its entry and its size.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FinishedUpload {
-    pub mesh_id: String,
-    pub bytes: u64,
-}
-
 /// What `read_bytes` and `take_bytes` accept, as a `wrong_kind` error names it.
 const BYTES_KINDS: &str = "indexed mesh or buffer";
 
@@ -618,10 +668,19 @@ fn wrong_kind(id: &str, expected: &'static str, found: EntryKind) -> StoreError 
     }
 }
 
+fn log_budget(budget_bytes: usize, total: u64, available: u64) {
+    log::info!(
+        "[mesh_store] budget {} MiB (total {}, available {})",
+        budget_bytes as u64 / MIB,
+        total / MIB,
+        available / MIB
+    );
+}
+
 /// The process's store.
 pub fn global() -> &'static MeshStore {
     static STORE: OnceLock<MeshStore> = OnceLock::new();
-    STORE.get_or_init(|| MeshStore::new(DEFAULT_BUDGET_BYTES))
+    STORE.get_or_init(MeshStore::sized_from_ram)
 }
 
 #[cfg(test)]
@@ -698,6 +757,68 @@ mod tests {
         store.put(client("c"), buffer(40, 8));
         assert_eq!(store.get(&a).unwrap_err().code(), "expired");
         assert_eq!(held.bytes(), Some(&[7u8; 40][..]));
+    }
+
+    #[test]
+    fn the_budget_is_a_quarter_of_ram_capped_by_what_stays_free_and_never_under_512_mib() {
+        let gib = 1024 * MIB;
+        assert_eq!(
+            resident_budget_bytes(32 * gib, 20 * gib),
+            (8 * gib) as usize
+        );
+        assert_eq!(resident_budget_bytes(32 * gib, 5 * gib), (3 * gib) as usize);
+        assert_eq!(
+            resident_budget_bytes(8 * gib, 2 * gib),
+            (512 * MIB) as usize
+        );
+        assert_eq!(resident_budget_bytes(8 * gib, 0), (512 * MIB) as usize);
+    }
+
+    #[test]
+    fn a_leased_entry_is_not_evicted_until_the_lease_ends() {
+        let store = MeshStore::new(100);
+        let a = store.put(client("c"), buffer(40, 1));
+        let b = store.put(client("c"), buffer(40, 2));
+        let missing = store.lease("l", client("c"), &[a.clone(), b.clone(), "m999".into()]);
+        assert_eq!(missing, vec!["m999".to_string()]);
+
+        store.put(client("c"), buffer(40, 3));
+        assert!(store.get(&a).is_ok());
+        assert!(store.get(&b).is_ok());
+        assert!(store.stats().bytes > store.stats().budget_bytes);
+
+        store.release_lease("l");
+        store.release_lease("l");
+        store.get(&b).unwrap();
+        store.put(client("c"), buffer(40, 4));
+        assert_eq!(store.get(&a).unwrap_err().code(), "expired");
+    }
+
+    #[test]
+    fn a_multi_id_read_names_every_missing_id() {
+        let store = MeshStore::new(1 << 20);
+        let a = store.put(client("c"), indexed(one_triangle()));
+        let b = store.put(client("c"), indexed(one_triangle()));
+        assert_eq!(store.get_indexed_many(&[&a, &b]).unwrap().len(), 2);
+        store.drop_ids(std::slice::from_ref(&b));
+        let err = store
+            .get_indexed_many(&[a.as_str(), b.as_str(), "m999"])
+            .unwrap_err();
+        assert_eq!(err, StoreError::Missing(vec![b.clone(), "m999".into()]));
+        assert_eq!(err.to_string(), format!("mesh-store/missing: {b},m999"));
+    }
+
+    #[test]
+    fn a_reload_releases_an_earlier_page_loads_leases() {
+        let store = MeshStore::new(100);
+        let kept = store.put(client("new"), buffer(40, 1));
+        let old = store.put(client("old"), buffer(40, 2));
+        store.lease("l", client("new"), &[old.clone()]);
+        store.lease("stale", client("old"), &[kept.clone()]);
+        store.drop_other_frontend_clients("new");
+        store.put(client("new"), buffer(40, 3));
+        store.put(client("new"), buffer(40, 4));
+        assert_eq!(store.get(&kept).unwrap_err().code(), "expired");
     }
 
     #[test]
@@ -833,111 +954,6 @@ mod tests {
         assert_eq!(store.take_indexed(&id).unwrap().triangles, vec![[0, 1, 2]]);
         assert_eq!(store.take_indexed(&id).unwrap_err().code(), "unknown");
         assert_eq!(store.stats().bytes, 0);
-    }
-
-    #[test]
-    fn an_upload_becomes_an_indexed_mesh_under_the_id_begin_returned() {
-        let store = MeshStore::new(1 << 20);
-        let encoded = dfim::encode(&one_triangle());
-        let (first, second) = encoded.split_at(20);
-        let id = store.begin_upload(client("c"), encoded.len());
-        assert_eq!(store.append_upload(&id, first).unwrap(), 20);
-        assert_eq!(
-            store.append_upload(&id, second).unwrap(),
-            encoded.len() as u64
-        );
-        assert_eq!(
-            store.get(&id).unwrap_err().code(),
-            "unknown",
-            "nothing reads an upload before it finishes"
-        );
-
-        let finished = store.finish_upload(&id).unwrap();
-        assert_eq!(
-            (finished.mesh_id.as_str(), finished.bytes),
-            (id.as_str(), encoded.len() as u64)
-        );
-        assert_eq!(store.owner_of(&id).unwrap(), client("c"));
-        let (taken, copied) = store.take_indexed_counting_copies(&id).unwrap();
-        assert!(!copied);
-        assert_eq!(taken.positions, one_triangle().positions);
-        assert_eq!(taken.triangles, one_triangle().triangles);
-        assert_eq!(store.stats().entries, 0);
-    }
-
-    #[test]
-    fn an_upload_costs_the_budget_nothing_and_releases_nothing_to_make_room() {
-        let store = MeshStore::new(100);
-        let kept = store.put(client("c"), buffer(72, 1));
-        let upload = store.begin_upload(client("c"), 1_000);
-        store
-            .append_upload(&upload, &dfim::encode(&one_triangle()))
-            .unwrap();
-        store.finish_upload(&upload).unwrap();
-        assert!(
-            store.get(&kept).is_ok(),
-            "the slice mesh pushed nothing out"
-        );
-        assert_eq!(store.stats().bytes, 72);
-        assert_eq!(store.stats().evictions, 0);
-
-        // Nor does the budget release the upload to make room for a put.
-        store.put(client("c"), buffer(72, 3));
-        assert!(store.get(&upload).is_ok());
-        assert_eq!(store.get(&kept).unwrap_err().code(), "expired");
-        assert_eq!(store.take_indexed(&upload).unwrap().triangles.len(), 1);
-    }
-
-    #[test]
-    fn a_dropped_upload_is_gone() {
-        let store = MeshStore::new(1 << 20);
-        let id = store.begin_upload(client("c"), 36);
-        store.append_upload(&id, &[1u8; 36]).unwrap();
-        assert_eq!(store.drop_ids(std::slice::from_ref(&id)), 1);
-        assert_eq!(
-            store
-                .append_upload(&id, &[1u8; 36])
-                .unwrap_err()
-                .split(':')
-                .next(),
-            Some("mesh-store/unknown")
-        );
-        assert!(store.finish_upload(&id).is_err());
-    }
-
-    #[test]
-    fn a_malformed_upload_is_refused() {
-        let store = MeshStore::new(1 << 20);
-        let id = store.begin_upload(client("c"), 40);
-        store.append_upload(&id, &[1u8; 40]).unwrap();
-        let err = store.finish_upload(&id).unwrap_err();
-        assert_eq!(err, "mesh-store/bad-mesh: dfim/bad-magic");
-        assert_eq!(store.get(&id).unwrap_err().code(), "unknown");
-    }
-
-    #[test]
-    fn an_upload_too_large_to_reserve_still_starts() {
-        let store = MeshStore::new(1 << 20);
-        let encoded = dfim::encode(&one_triangle());
-        let id = store.begin_upload(client("c"), usize::MAX);
-        assert_eq!(
-            store.append_upload(&id, &encoded).unwrap(),
-            encoded.len() as u64
-        );
-        assert_eq!(
-            store.finish_upload(&id).unwrap().bytes,
-            encoded.len() as u64
-        );
-    }
-
-    #[test]
-    fn a_reload_drops_an_earlier_page_loads_uploads() {
-        let store = MeshStore::new(1 << 20);
-        let old = store.begin_upload(client("old"), 36);
-        let mine = store.begin_upload(client("new"), 36);
-        assert_eq!(store.drop_other_frontend_clients("new"), 1);
-        assert!(store.append_upload(&old, &[1u8; 36]).is_err());
-        assert_eq!(store.append_upload(&mine, &[1u8; 36]).unwrap(), 36);
     }
 
     #[test]

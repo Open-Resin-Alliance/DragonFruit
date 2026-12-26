@@ -203,23 +203,21 @@ Run from `rust/dragonfruit-islands/`:
 ## Tauri IPC Integration
 
 The island scan is exposed to the frontend through Tauri commands. All of them
-take geometry as an indexed mesh (DFIM, see `mesh-wire-formats.md`) put into the
-native mesh store (`mesh_store_put`, see `native-mesh-store.md`) and named by id;
-no mesh crosses the boundary as a JSON number array.
+name the model's resident mesh in the native mesh store (`withResidentMesh`, see
+`native-mesh-store.md`), which is uploaded as DFIM only when the store has no
+current copy, plus `world: { center, matrix, mode }`, the transform that places
+it on the plate; no mesh crosses the boundary as a JSON number array.
 
-| Command | Used for | Mesh source |
+| Command | Used for | Placement (`world.mode`) |
 |---|---|---|
-| `run_island_scan_native` | Volume Analysis (RLE volume + per-layer labels) | stored transformed geometry (`meshId`) |
-| `scan_islands_from_path` | Islands panel, model with a source file | file, loaded once in Rust |
-| `scan_islands_staged` | Islands panel, **pathless model (VOXL)** | stored world-space mesh (`meshId`) |
-| `scan_overhangs_staged` | last-resort client detector's overhang pass | stored world-space mesh (`meshId`) |
+| `run_island_scan_native` | Volume Analysis (RLE volume + per-layer labels) | `translateThenMatrix` (`prepareTransformedGeom`) |
+| `scan_islands_staged` | Islands panel | `oneRounding` (`useIslands` `worldPlacement`) |
+| `scan_overhangs_staged` | last-resort client detector's overhang pass | `oneRounding` |
+| `scan_mesh_minima` | last-resort client detector's minima pass | `oneRounding` |
 
-`scan_islands_from_path` and `scan_islands_staged` share one body: voxel
-islands, mesh minima and overhang classification run **concurrently on one
-welded mesh**, and the topple report comes from the same overhang pass. The path
-variant classifies overhang on the file mesh unless the frontend stores its
-world-space mesh and passes its id as `overhangMeshId`. The staged variant always
-uses the stored mesh, so its `triangleIds` index the rendered geometry.
+`scan_islands_staged` runs voxel islands, mesh minima and overhang
+classification **concurrently on one welded mesh**, and the topple report comes
+from the same overhang pass. Its `triangleIds` index the rendered geometry.
 
 ### IPC Flow
 
@@ -229,16 +227,17 @@ Frontend                         Tauri IPC                  Rust Backend
 mesh_store_put()         ────►  DFIM body        ──────►  native mesh store
   ◄─ meshId ─────────────────────────────────────────
 
-run_island_scan_native() ────►  { paramsJson,    ──────►  take the mesh by id
-                                  meshId }                spawn_blocking {
+run_island_scan_native() ────►  { paramsJson,    ──────►  read the mesh by id
+                                  meshId, world }         spawn_blocking {
+                                                           place it (world)
                                                            build triangles
   ◄─ islandscan://progress ──  window.emit()   ◄──────    rasterize (rayon, chunked)
   ◄─ islandscan://progress ──  window.emit()   ◄──────    run_island_scan_streaming()
   ◄─ NativeIslandScanResult ─  return JSON     ◄──────    serialize
 }
 
-scan_islands_staged(...)  ───►  meshId, params    ──────►  spawn_blocking {
-                                                           take the mesh by id
+scan_islands_staged(...)  ───►  meshId, world,    ──────►  spawn_blocking {
+                                  params                   read the mesh by id, place it
                                                            thread A: rasterize + scan (voxel)
                                                            thread B: minima
                                                            thread C: overhang classification
@@ -252,28 +251,28 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
 
 ### The stored-mesh contract
 
-- **Store the rendered triangles.** `prepareWorldGeom()` produces the world-space
-  indexed mesh (`transformedIndexedMesh`): the geometry's index in its own triangle
-  order, so an overhang `triangleId` is the rendered triangle id and the overlay can
-  copy the exact triangles it is shading.
-- **No matrix or center arguments.** The pose is baked into the stored
-  positions.
-- **The mesh is consumed.** A command takes it out of the store, so its id is
-  gone once the scan has it; `withNativeIndexedMesh` puts it for one scan and drops
-  it only if the scan never took it. Two scans store twice.
-- **A missing mesh is not fatal for `scan_islands_from_path`.** It logs and
-  classifies overhang on the file mesh instead of failing the scan.
+- **Place the rendered triangles.** `world.center` is the geometry's bounding-box
+  centre and `world.matrix` the model's `Matrix4.elements`; Rust builds the
+  world-space mesh exactly as `transformedIndexedMesh` (`oneRounding`) or
+  `BufferGeometry.translate` + `applyMatrix4` (`translateThenMatrix`) would. The
+  placed mesh keeps the geometry's triangle order, so an overhang `triangleId` is
+  the rendered triangle id and the overlay can copy the exact triangles it is
+  shading.
+- **The mesh stays resident.** A scan reads the model's resident copy and leaves it
+  in the store; a second scan of an unchanged model uploads nothing.
+- **The client-side fallback** (`detectVoxelIslands`) still builds the world-space
+  mesh in TypeScript, with `transformedIndexedMesh`.
 
 ### Files
 
 | File | Purpose |
 |---|---|
 | `src-tauri/src/main.rs` | `run_island_scan_native` IPC command (uses `dragonfruit_islands::*` directly) |
-| `src-tauri/src/mesh_minima.rs` | `scan_islands_from_path` and `scan_islands_staged` (voxel + minima + overhang) |
+| `src-tauri/src/mesh_minima.rs` | `scan_islands_staged` (voxel + minima + overhang) and `scan_mesh_minima` |
 | `src-tauri/src/overhang.rs` | `scan_overhangs_staged` for the client-detector fallback |
 | `src/volumeAnalysis/IslandScan/nativeIslandScan.ts` | TS bridge (`runIslandScanNative()`) |
 | `src/volumeAnalysis/IslandScan/useIslandManager.ts` | React hook with `useNativeScan` toggle |
-| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; stores the world-space mesh and maps the combined result |
+| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; sends the model's resident id and placement and maps the combined result |
 
 ## Design Notes
 

@@ -1898,6 +1898,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sysinfo",
  "tauri",
  "tauri-build",
  "tauri-plugin-log",
@@ -1929,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ahash 0.8.12",
  "bytemuck",
@@ -2013,13 +2014,15 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.6.0"
+version = "3.7.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
+ "bytemuck",
  "cbc",
  "crc32fast",
  "crossbeam-channel",
+ "dragonfruit-mesh-core",
  "libdeflater",
  "lumen-format",
  "md-5",

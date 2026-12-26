@@ -16,7 +16,8 @@ import type { HollowingPanelState } from '@/features/hollowing';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions, ModelHollowingModifier } from '@/features/mesh-modifiers/types';
 import type { HolePunchPanelState } from '@/features/hole-punching/HolePunchPanel';
 import type { HolePunchPlacementState } from '@/features/hole-punching/holePunchGeometry';
-import { snapshotGeometryPositions, geometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { snapshotGeometryPositions, geometryFromSnapshot, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { cloneResidentGeometry } from '@/utils/residentMesh';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import type { IndexedMeshArrays } from '@/utils/dfim';
 import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
@@ -264,11 +265,11 @@ export function useHollowingManager({
         }
 
         if (persistedHollowing?.enabled) {
-          const restoredFromSnapshot = geometryFromSnapshot(persistedHollowing);
-          sourceGeometry = restoredFromSnapshot ?? activeModel.geometry.geometry.clone();
+          const restoredFromSnapshot = await restoreGeometryFromSnapshot(persistedHollowing);
+          sourceGeometry = restoredFromSnapshot ?? cloneResidentGeometry(activeModel.geometry.geometry);
         } else {
           // Use the current geometry which may already have baked holes.
-          sourceGeometry = activeModel.geometry.geometry.clone();
+          sourceGeometry = cloneResidentGeometry(activeModel.geometry.geometry);
         }
 
         hollowingSourceByModelIdRef.current.set(activeModel.id, {
@@ -336,7 +337,7 @@ export function useHollowingManager({
           depsRef.current.beginFinalizing('hollowing');
           await depsRef.current.nextPaint();
 
-          const nextGeometry = geometryFromIndexedMesh(result.mesh);
+          const nextGeometry = result.geometry;
           nextGeometry.computeBoundingSphere();
 
           let cavityGeometry: THREE.BufferGeometry | undefined;
@@ -490,13 +491,13 @@ export function useHollowingManager({
     })();
   }, [_, blockedHollowVoxelIndices, hollowingDraftEnabled, hollowingState, isShellOpenFaceSelected, markCavityGeometryChanged, depsRef, replaceModelGeometry, sceneActiveModel, clearHollowPreview]);
 
-  const handleResetHollowing = React.useCallback(() => {
+  const handleResetHollowing = React.useCallback(async () => {
     const activeModel = sceneActiveModel;
     if (!activeModel) return;
 
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id)
-      ?? (() => {
-        const restored = geometryFromSnapshot(activeModel.meshModifiers?.hollowing ?? {});
+      ?? await (async () => {
+        const restored = await restoreGeometryFromSnapshot(activeModel.meshModifiers?.hollowing ?? {});
         if (!restored) return null;
         const entry = { geometry: restored };
         hollowingSourceByModelIdRef.current.set(activeModel.id, entry);
@@ -519,7 +520,7 @@ export function useHollowingManager({
     };
     delete nextModifiers.hollowing;
 
-    const restoredGeometry = sourceEntry.geometry.clone();
+    const restoredGeometry = cloneResidentGeometry(sourceEntry.geometry);
     const restored = replaceModelGeometry(activeModel.id, restoredGeometry, RESET_HOLLOWING_LABEL, {
       meshModifiersAfter: nextModifiers,
     });
@@ -538,13 +539,13 @@ export function useHollowingManager({
     setEditingBlockedHollowVoxelIndices([]);
   }, [_, defaultHollowingState, releaseHollowingCachesForModel, sceneActiveModel, depsRef, replaceModelGeometry]);
 
-  const handleClearAppliedHollowing = React.useCallback(() => {
+  const handleClearAppliedHollowing = React.useCallback(async () => {
     const activeModel = sceneActiveModel;
     if (!activeModel) return;
 
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id)
-      ?? (() => {
-        const restored = geometryFromSnapshot(activeModel.meshModifiers?.hollowing ?? {});
+      ?? await (async () => {
+        const restored = await restoreGeometryFromSnapshot(activeModel.meshModifiers?.hollowing ?? {});
         if (!restored) return null;
         const entry = { geometry: restored };
         hollowingSourceByModelIdRef.current.set(activeModel.id, entry);
@@ -564,7 +565,7 @@ export function useHollowingManager({
     };
     delete nextModifiers.hollowing;
 
-    const restoredGeometry = sourceEntry.geometry.clone();
+    const restoredGeometry = cloneResidentGeometry(sourceEntry.geometry);
     const restored = replaceModelGeometry(activeModel.id, restoredGeometry, CLEAR_HOLLOWING_LABEL, {
       meshModifiersAfter: nextModifiers,
     });

@@ -5,12 +5,17 @@
 
 use std::path::Path;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use dragonfruit_islands::geometry::{binary_stl_mesh, Triangle};
 use dragonfruit_islands::model::{RleLabels, RleMask};
 use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
+use dragonfruit_mesh_core::primitives::dfsp::{self, Dfsp};
+use dragonfruit_mesh_core::three::Mat4;
+use dragonfruit_slicing_engine::assembly::{
+    AssembledSlice, AssemblyPartRef, AssemblyRange, SliceAssembler,
+};
 use dragonfruit_slicing_engine::types::SliceJobV3;
 
 // ---------------------------------------------------------------------------
@@ -74,6 +79,103 @@ pub fn read_mesh_dfim(path: &Path) -> Result<IndexedMesh, String> {
 
 pub fn read_mesh_dfim_from_bytes(bytes: &[u8]) -> Result<IndexedMesh, String> {
     dfim::decode(bytes).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Slice assembly
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyJson {
+    plate_offset_mm: [f64; 2],
+    parts: Vec<AssemblyPartJson>,
+    support_primitives_file: Option<String>,
+    raft_mesh_file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyPartJson {
+    mesh_file: String,
+    center: Option<[f64; 3]>,
+    matrix: Option<Mat4>,
+    ranges: Vec<AssemblyRange>,
+}
+
+/// A slice assembly as `scene slice` writes it: `assembly.json` and the
+/// part, support primitive and raft files it names, beside it.
+pub struct SliceAssemblyDir {
+    pub plate: (f64, f64),
+    parts: Vec<(IndexedMesh, AssemblyPartJson)>,
+    supports: Option<Dfsp>,
+    raft: Option<IndexedMesh>,
+}
+
+impl SliceAssemblyDir {
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let json_path = dir.join("assembly.json");
+        let text = std::fs::read_to_string(&json_path)
+            .map_err(|e| format!("Failed to read {}: {e}", json_path.display()))?;
+        let assembly: AssemblyJson = serde_json::from_str(&text)
+            .map_err(|e| format!("Invalid {}: {e}", json_path.display()))?;
+        let parts = assembly
+            .parts
+            .into_iter()
+            .map(|part| Ok((read_mesh_dfim(&dir.join(&part.mesh_file))?, part)))
+            .collect::<Result<_, String>>()?;
+        let supports = match assembly.support_primitives_file {
+            Some(file) => {
+                let path = dir.join(file);
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+                Some(dfsp::decode(&bytes).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
+        let raft = match assembly.raft_mesh_file {
+            Some(file) => Some(read_mesh_dfim(&dir.join(file))?),
+            None => None,
+        };
+        Ok(Self {
+            plate: (assembly.plate_offset_mm[0], assembly.plate_offset_mm[1]),
+            parts,
+            supports,
+            raft,
+        })
+    }
+
+    pub fn parts(&self) -> Vec<AssemblyPartRef<'_>> {
+        self.parts
+            .iter()
+            .map(|(mesh, part)| AssemblyPartRef {
+                mesh,
+                center: part.center,
+                matrix: part.matrix,
+                ranges: part.ranges.clone(),
+            })
+            .collect()
+    }
+
+    /// The support primitives' meshes in record order, then the raft.
+    pub fn support_meshes(&self) -> impl Iterator<Item = IndexedMesh> + '_ {
+        self.supports
+            .iter()
+            .flat_map(dfsp::meshes)
+            .chain(self.raft.iter().cloned())
+    }
+
+    /// The whole assembled mesh, as `IndexedSliceMeshBuilder` builds it.
+    pub fn assemble_mesh(&self) -> AssembledSlice {
+        let mut assembler = SliceAssembler::new(self.plate.0, self.plate.1);
+        for part in self.parts() {
+            assembler.add_part(part.mesh, part.center, part.matrix.as_ref(), &part.ranges);
+        }
+        for mesh in self.support_meshes() {
+            assembler.add_support_mesh(&mesh);
+        }
+        assembler.finish()
+    }
 }
 
 // ---------------------------------------------------------------------------

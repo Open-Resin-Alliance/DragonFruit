@@ -5,14 +5,13 @@
 //! that engine: no model cache, no half-edge topology, no curvatures, no
 //! Dijkstra/brush proposals, no ROIs. It returns plain world-space coordinates
 //! (like the voxel island system), to be classified and rendered as green minima
-//! pucks. Stateless: one IPC call takes the stored mesh, computes face normals, walks
+//! pucks. Stateless: one IPC call places the stored mesh, computes face normals, walks
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
     model::{Connectivity, GridRef, IslandScanJob},
     pipeline::run_island_scan,
     rasterize::rasterize_for_island_scan,
-    stream::run_island_scan_streaming,
 };
 use dragonfruit_mesh_repair::{core::mesh::Vec3, IndexedMesh};
 use rayon::prelude::*;
@@ -21,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use tauri::Emitter;
 
+use crate::mesh_resident::WorldTransform;
 use crate::overhang;
 
 /// A detected local vertical minimum: a vertex whose Z is strictly below all its
@@ -246,17 +246,19 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
         .collect()
 }
 
-/// Tauri IPC command: return all local vertical minima of a stored world-space
-/// mesh. `vertex_index` and `seed_triangle_id` address that mesh. The command
-/// consumes the stored mesh. Stateless — no model cache (the cache in the
-/// original only served the dropped brush-proposal feature).
+/// Tauri IPC command: return all local vertical minima of a stored mesh placed in
+/// world space by `world`. `vertex_index` and `seed_triangle_id` address that
+/// placed mesh, which keeps the stored mesh's order. The stored mesh stays in the
+/// store. Stateless — no model cache (the cache in the original only served the
+/// dropped brush-proposal feature).
 #[tauri::command]
 pub async fn scan_mesh_minima(
     mesh_id: String,
+    world: WorldTransform,
     k: Option<usize>,
 ) -> Result<Vec<LocalMinimum>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mesh = crate::take_stored_mesh(&mesh_id, "Minima scan")?;
+        let mesh = world.apply(&*crate::stored_mesh(&mesh_id, "Minima scan")?);
         let tri_count = mesh.triangle_count();
         let vert_count = mesh.vertex_count();
 
@@ -272,118 +274,6 @@ pub async fn scan_mesh_minima(
     })
     .await
     .map_err(|e| format!("Minima scan task panicked: {e}"))?
-}
-
-fn load_and_transform_mesh(
-    file_path: &str,
-    matrix: [f32; 16],
-    center: [f32; 3],
-) -> Result<IndexedMesh, String> {
-    let path = std::path::Path::new(file_path);
-    let mut mesh = dragonfruit_mesh_repair::io::load_mesh_from_path(path)
-        .map_err(|e| format!("Failed to load mesh from path {}: {:?}", file_path, e))?;
-
-    // Replicate exactly what `processGeometry` + `prepareWorldGeom` do on the
-    // frontend so sideload and fallback produce identical world positions and
-    // thus identical triangleIds. `processGeometry` normalizes: center X/Z and
-    // set bottom (minY) to 0 via `translate(-preCenter.x, -preBBox.min.y,
-    // -preCenter.z)`. `prepareWorldGeom` then does `translate(-center2)` where
-    // `center2` is the bbox center of that normalized geometry, then
-    // `applyMatrix4(matrix)`. The old code did `matrix*(p - center)` where
-    // `center` was already the normalized geometry's center, missing the
-    // processGeometry offset and causing a world-space shift.
-    // Compute the same two-step centering from the raw file bbox.
-    let mut pre_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-    let mut pre_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for p in &mesh.positions {
-        pre_min.x = pre_min.x.min(p.x);
-        pre_min.y = pre_min.y.min(p.y);
-        pre_min.z = pre_min.z.min(p.z);
-        pre_max.x = pre_max.x.max(p.x);
-        pre_max.y = pre_max.y.max(p.y);
-        pre_max.z = pre_max.z.max(p.z);
-    }
-    let pre_center = Vec3::new(
-        (pre_min.x + pre_max.x) * 0.5,
-        (pre_min.y + pre_max.y) * 0.5,
-        (pre_min.z + pre_max.z) * 0.5,
-    );
-    // First normalization (processGeometry): center X/Z, bottom Y to 0.
-    for pos in &mut mesh.positions {
-        pos.x -= pre_center.x;
-        pos.y -= pre_min.y;
-        pos.z -= pre_center.z;
-    }
-    // Second centering (prepareWorldGeom): fully center the normalized mesh.
-    let mut norm_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-    let mut norm_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for p in &mesh.positions {
-        norm_min.x = norm_min.x.min(p.x);
-        norm_min.y = norm_min.y.min(p.y);
-        norm_min.z = norm_min.z.min(p.z);
-        norm_max.x = norm_max.x.max(p.x);
-        norm_max.y = norm_max.y.max(p.y);
-        norm_max.z = norm_max.z.max(p.z);
-    }
-    let norm_center = Vec3::new(
-        (norm_min.x + norm_max.x) * 0.5,
-        (norm_min.y + norm_max.y) * 0.5,
-        (norm_min.z + norm_max.z) * 0.5,
-    );
-    for pos in &mut mesh.positions {
-        pos.x -= norm_center.x;
-        pos.y -= norm_center.y;
-        pos.z -= norm_center.z;
-    }
-    // Finally apply the scene matrix (position/rotation/scale).
-    for pos in &mut mesh.positions {
-        let x =
-            matrix[0] * pos.x + matrix[4] * pos.y + matrix[8] * pos.z + matrix[12];
-        let y =
-            matrix[1] * pos.x + matrix[5] * pos.y + matrix[9] * pos.z + matrix[13];
-        let z =
-            matrix[2] * pos.x + matrix[6] * pos.y + matrix[10] * pos.z + matrix[14];
-        let w =
-            matrix[3] * pos.x + matrix[7] * pos.y + matrix[11] * pos.z + matrix[15];
-
-        if w.abs() > 1e-6 {
-            pos.x = x / w;
-            pos.y = y / w;
-            pos.z = z / w;
-        } else {
-            pos.x = x;
-            pos.y = y;
-            pos.z = z;
-        }
-    }
-    let _ = center;
-    Ok(mesh)
-}
-
-#[tauri::command]
-pub async fn scan_mesh_minima_from_path(
-    file_path: String,
-    matrix: [f32; 16],
-    center: [f32; 3],
-    k: Option<usize>,
-) -> Result<Vec<LocalMinimum>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
-        let tri_count = mesh.triangle_count();
-        let vert_count = mesh.vertex_count();
-
-        let local_minima = scan_minima_internal(&mesh, k);
-
-        log::info!(
-            "[mesh-minima-path] scan complete: {} minima from {} vertices / {} triangles",
-            local_minima.len(),
-            vert_count,
-            tri_count,
-        );
-        Ok(local_minima)
-    })
-    .await
-    .map_err(|e| format!("Minima path scan task panicked: {e}"))?
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -403,265 +293,6 @@ pub struct VoxelIsland {
     /// the same per-layer labels the island itself came from.
     #[serde(default)]
     pub contact_voxels: Vec<f32>,
-}
-
-#[tauri::command]
-pub async fn scan_voxel_islands_from_path(
-    file_path: String,
-    matrix: [f32; 16],
-    center: [f32; 3],
-    layer_height_mm: f64,
-    px_mm: f64,
-    support_buffer_mm: f64,
-    connectivity: u8,
-) -> Result<Vec<VoxelIsland>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        // 1. Load and transform mesh
-        let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
-
-        // 2. Rasterizer triangles straight from the mesh
-        let triangles = dragonfruit_slicing_engine::geometry::build_triangles(
-            crate::vertex_positions(&mesh),
-            &mesh.triangles,
-        );
-
-        // 3. Get transformed bounding box
-        let bbox = mesh.bbox();
-
-        // 4. Calculate grid bounds and dimensions (matching rasterize_for_island_scan)
-        let ox = bbox.min.x as f64;
-        let oz = -bbox.max.y as f64;
-        let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px_mm)
-            .ceil()
-            .max(1.0) as i32;
-        let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm)
-            .ceil()
-            .max(1.0) as i32;
-        let model_height = bbox.max.z as f64 - bbox.min.z as f64;
-        let num_layers = (model_height / layer_height_mm).ceil().max(0.0) as usize;
-
-        // 5. Run island scan pipeline using streaming
-        let connectivity_enum = if connectivity == 8 {
-            Connectivity::Eight
-        } else {
-            Connectivity::Four
-        };
-
-        let job = IslandScanJob {
-            px_mm,
-            support_buffer_mm,
-            connectivity: connectivity_enum,
-            min_island_area_mm2: 0.0001, // extremely small area threshold to catch all islands
-            layer_height_mm,
-            grid: GridRef {
-                origin_x: ox,
-                origin_z: oz,
-                width: gw,
-                height: gh,
-                px_mm,
-            },
-            num_layers: num_layers as u32,
-            min_overlap_px: 1,
-            overlap_neighborhood_px: 1,
-            candidate_only: true,
-        };
-
-        let scan_result =
-            run_island_scan_streaming(&job, &triangles, bbox.min.z as f64, bbox.max.z as f64, false, None);
-
-        // 5a. Build Z-bucket index for projection raycasting
-        let z_min = bbox.min.z;
-        let z_max = bbox.max.z;
-        let z_range = (z_max - z_min) as f32;
-        let num_buckets = 128;
-        let mut z_buckets = vec![Vec::new(); num_buckets];
-        let tri_count = mesh.triangle_count();
-        for fi in 0..tri_count {
-            let [v0, v1, v2] = mesh.tri_positions(fi as u32);
-            let t_min_z = v0.z.min(v1.z).min(v2.z);
-            let t_max_z = v0.z.max(v1.z).max(v2.z);
-            if z_range > 1e-5 {
-                let b_start = (((t_min_z - z_min) / z_range) * (num_buckets as f32 - 1.0))
-                    .floor()
-                    .max(0.0) as usize;
-                let b_end = (((t_max_z - z_min) / z_range) * (num_buckets as f32 - 1.0))
-                    .ceil()
-                    .min(num_buckets as f32 - 1.0) as usize;
-                for b in b_start..=b_end {
-                    z_buckets[b].push(fi as u32);
-                }
-            } else {
-                z_buckets[0].push(fi as u32);
-            }
-        }
-
-        // Define a helper closure to snap a raw world contact coordinate to the mesh surface
-        let snap_to_mesh = |raw_x: f32, raw_y: f32, raw_z: f32| -> Vec3 {
-            let epsilon = (layer_height_mm * 1.5) as f32;
-            let mut best_hit: Option<(Vec3, f32)> = None;
-            let mut best_hit_normal: Option<Vec3> = None;
-
-            let search_min_z = (raw_z - epsilon) as f64;
-            let search_max_z = (raw_z + epsilon) as f64;
-
-            let mut candidates = HashSet::new();
-            if z_range > 1e-5 {
-                let b_start = (((search_min_z - z_min as f64) / z_range as f64)
-                    * (num_buckets as f64 - 1.0))
-                    .floor()
-                    .max(0.0) as usize;
-                let b_end = (((search_max_z - z_min as f64) / z_range as f64)
-                    * (num_buckets as f64 - 1.0))
-                    .ceil()
-                    .min(num_buckets as f64 - 1.0) as usize;
-                for b in b_start..=b_end {
-                    for &fi in &z_buckets[b] {
-                        candidates.insert(fi);
-                    }
-                }
-            } else {
-                candidates.extend(z_buckets[0].iter().cloned());
-            }
-
-            let ray_down_orig = Vec3::new(raw_x, raw_y, raw_z + epsilon);
-            let ray_down_dir = Vec3::new(0.0, 0.0, -1.0);
-
-            let ray_up_orig = Vec3::new(raw_x, raw_y, raw_z - epsilon);
-            let ray_up_dir = Vec3::new(0.0, 0.0, 1.0);
-
-            for fi in candidates {
-                let [v0, v1, v2] = mesh.tri_positions(fi);
-
-                // Ray down test
-                if let Some(t) =
-                    ray_triangle_intersect(&ray_down_orig, &ray_down_dir, &v0, &v1, &v2)
-                {
-                    if t <= 2.0 * epsilon {
-                        let hit_z = ray_down_orig.z - t;
-                        let normal = mesh.tri_normal(fi);
-                        let is_downward = normal.z < 0.0;
-                        let dist_z = (hit_z - raw_z).abs();
-
-                        let replace = match best_hit {
-                            None => true,
-                            Some((_, best_dist)) => {
-                                let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
-                                let best_was_downward = best_normal.z < 0.0;
-                                if is_downward && !best_was_downward {
-                                    true
-                                } else if !is_downward && best_was_downward {
-                                    false
-                                } else {
-                                    dist_z < best_dist
-                                }
-                            }
-                        };
-
-                        if replace {
-                            best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
-                            best_hit_normal = Some(normal);
-                        }
-                    }
-                }
-
-                // Ray up test
-                if let Some(t) = ray_triangle_intersect(&ray_up_orig, &ray_up_dir, &v0, &v1, &v2) {
-                    if t <= 2.0 * epsilon {
-                        let hit_z = ray_up_orig.z + t;
-                        let normal = mesh.tri_normal(fi);
-                        let is_downward = normal.z < 0.0;
-                        let dist_z = (hit_z - raw_z).abs();
-
-                        let replace = match best_hit {
-                            None => true,
-                            Some((_, best_dist)) => {
-                                let best_normal = best_hit_normal.unwrap_or(Vec3::ZERO);
-                                let best_was_downward = best_normal.z < 0.0;
-                                if is_downward && !best_was_downward {
-                                    true
-                                } else if !is_downward && best_was_downward {
-                                    false
-                                } else {
-                                    dist_z < best_dist
-                                }
-                            }
-                        };
-
-                        if replace {
-                            best_hit = Some((Vec3::new(raw_x, raw_y, hit_z), dist_z));
-                            best_hit_normal = Some(normal);
-                        }
-                    }
-                }
-            }
-
-            if let Some((hit_pt, _)) = best_hit {
-                hit_pt
-            } else {
-                Vec3::new(raw_x, raw_y, raw_z)
-            }
-        };
-
-        // 6. Convert tracking result back to VoxelIslands
-        let mut voxel_islands = Vec::new();
-        for (idx, island) in scan_result.islands.iter().enumerate() {
-            // Retrieve first layer's centroid (seed_voxel)
-            if let Some(seed) = island.seed_voxel {
-                // Map pixel coordinates to world coordinates
-                let contact_x = ox + seed.x * px_mm + px_mm * 0.5;
-                let contact_y = -(oz + seed.y * px_mm);
-                let contact_z = bbox.min.z as f64 + island.first_layer as f64 * layer_height_mm;
-                let contact = snap_to_mesh(contact_x as f32, contact_y as f32, contact_z as f32);
-
-                voxel_islands.push(VoxelIsland {
-                    id: format!("v{}", idx),
-                    source: "voxel".to_string(),
-                    contact,
-                    base_z: contact_z,
-                    // Contact footprint = base-layer area, not accumulated area.
-                    area_mm2: island
-                        .per_layer_area_mm2
-                        .get(&island.first_layer)
-                        .copied()
-                        .unwrap_or(island.total_area_mm2) as f32,
-                    layer_span: [island.first_layer, island.last_layer],
-                    contact_voxels: Vec::new(),
-                });
-            } else {
-                // Fallback to global centroid if seed_voxel is somehow missing
-                if let Some(c) = island.centroid {
-                    let contact_x = ox + c.x * px_mm + px_mm * 0.5;
-                    let contact_y = -(oz + c.y * px_mm);
-                    let contact_z = bbox.min.z as f64 + island.first_layer as f64 * layer_height_mm;
-                    let contact =
-                        snap_to_mesh(contact_x as f32, contact_y as f32, contact_z as f32);
-
-                    voxel_islands.push(VoxelIsland {
-                        id: format!("v{}", idx),
-                        source: "voxel".to_string(),
-                        contact,
-                        base_z: contact_z,
-                        area_mm2: island
-                            .per_layer_area_mm2
-                            .get(&island.first_layer)
-                            .copied()
-                            .unwrap_or(island.total_area_mm2) as f32,
-                        layer_span: [island.first_layer, island.last_layer],
-                        contact_voxels: Vec::new(),
-                    });
-                }
-            }
-        }
-
-        log::info!(
-            "[voxel-islands-path] scan complete: {} islands from {} layers",
-            voxel_islands.len(),
-            num_layers
-        );
-        Ok(voxel_islands)
-    })
-    .await
-    .map_err(|e| format!("Voxel path scan task panicked: {e}"))?
 }
 
 /// Combined result from a single unified island scan (voxel + mesh minima).
@@ -690,7 +321,6 @@ pub struct CombinedIslandScanResult {
 fn scan_islands_from_mesh(
     app: crate::DragonFruitAppHandle,
     mesh: IndexedMesh,
-    overhang_mesh_input: Option<IndexedMesh>,
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: f64,
@@ -740,9 +370,7 @@ fn scan_islands_from_mesh(
     //       classification CONCURRENTLY (all share the loaded mesh) ──
     let angle_deg = overhang_self_support_angle_deg.unwrap_or(45.0);
     let oh_px_mm = overhang_px_mm.unwrap_or(0.25);
-    // The caller passes the geometry the frontend renders for overhang: the
-    // stored mesh when it supplied one, otherwise the scan mesh itself.
-    let overhang_mesh: &IndexedMesh = overhang_mesh_input.as_ref().unwrap_or(&mesh);
+    let overhang_mesh: &IndexedMesh = &mesh;
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
@@ -941,64 +569,17 @@ fn scan_islands_from_mesh(
     })
 }
 
-#[tauri::command]
-pub async fn scan_islands_from_path(
-    app: crate::DragonFruitAppHandle,
-    file_path: String,
-    matrix: [f32; 16],
-    center: [f32; 3],
-    layer_height_mm: f64,
-    px_mm: f64,
-    support_buffer_mm: f64,
-    connectivity: u8,
-    k: Option<usize>,
-    overhang_self_support_angle_deg: Option<f32>,
-    overhang_px_mm: Option<f32>,
-    overhang_mesh_id: Option<String>,
-    has_raft: Option<bool>,
-) -> Result<CombinedIslandScanResult, String> {
-    // The frontend stores the mesh it renders so overhang ids index the
-    // overlay geometry. A mesh the store no longer has falls back to the file mesh.
-    let staged_overhang_mesh = match overhang_mesh_id.as_deref() {
-        Some(id) => match crate::take_stored_mesh(id, "Overhang classification") {
-            Ok(mesh) => Some(mesh),
-            Err(err) => {
-                log::warn!("[islands-combined] no overhang mesh ({err}); using the file mesh");
-                None
-            }
-        },
-        None => None,
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
-        scan_islands_from_mesh(
-            app,
-            mesh,
-            staged_overhang_mesh,
-            layer_height_mm,
-            px_mm,
-            support_buffer_mm,
-            connectivity,
-            k,
-            overhang_self_support_angle_deg,
-            overhang_px_mm,
-            has_raft,
-        )
-    })
-    .await
-    .map_err(|e| format!("Combined island scan panicked: {e}"))?
-}
-
-/// Combined island scan against the stored world-space mesh.
+/// Combined island scan against a stored mesh placed in world space by `world`.
 ///
-/// This is the pathless-model entrypoint (a VOXL has no source file): the
-/// frontend stores exactly the mesh it renders, so every returned
-/// `triangleId` indexes the rendered geometry. It consumes the stored mesh.
+/// The Islands panel's entrypoint: the frontend names the resident mesh it
+/// renders, and the placed mesh keeps its
+/// order, so every returned `triangleId` indexes the rendered geometry. The
+/// stored mesh stays in the store.
 #[tauri::command]
 pub async fn scan_islands_staged(
     app: crate::DragonFruitAppHandle,
     mesh_id: String,
+    world: WorldTransform,
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: f64,
@@ -1009,11 +590,10 @@ pub async fn scan_islands_staged(
     has_raft: Option<bool>,
 ) -> Result<CombinedIslandScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mesh = crate::take_stored_mesh(&mesh_id, "Staged island scan")?;
+        let mesh = world.apply(&*crate::stored_mesh(&mesh_id, "Staged island scan")?);
         scan_islands_from_mesh(
             app,
             mesh,
-            None,
             layer_height_mm,
             px_mm,
             support_buffer_mm,

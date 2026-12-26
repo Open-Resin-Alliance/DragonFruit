@@ -4,6 +4,7 @@ import * as THREE from 'three';
 
 import { decodeDfim, encodeDfim } from '../dfim';
 import { solidRemeshFromGeometry, tetSurfaceFromGeometry } from '../meshShrinkwrap';
+import { residentMeshId } from '../residentMesh';
 import { installFakeWindow } from './helpers/fakeWindow';
 
 /**
@@ -77,7 +78,7 @@ const store = fakeSurfacingStore();
 const restoreWindow = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
 test.after(() => restoreWindow());
 
-test('two surfacing runs in flight at once each get their own mesh back, and leave nothing stored', async () => {
+test('two surfacing runs in flight at once each get their own mesh back, kept resident', async () => {
   const [solid, tet] = await Promise.all([
     solidRemeshFromGeometry(geometryWithTriangles(1, 1), { fill_holes_max_edges: 1e9, remove_noise_shells: true, tolerance: 0 }),
     tetSurfaceFromGeometry(geometryWithTriangles(3, 3), { switches: 'pQ', max_triangles: 0, tolerance: 0 }),
@@ -93,26 +94,7 @@ test('two surfacing runs in flight at once each get their own mesh back, and lea
   assert.ok(solidPositions.every((value) => value === 1), 'the shrink-wrap got the other mesh');
   assert.equal(tetPositions.length, 54);
   assert.ok(tetPositions.every((value) => value === 3), 'the tet surface got the other mesh');
-  assert.equal(store.entries.size, 0, 'inputs are dropped and results are released as read');
+  assert.ok(store.entries.has(residentMeshId(solid.geometry)!), 'the results stay resident');
+  assert.ok(store.entries.has(residentMeshId(tet.geometry)!), 'the results stay resident');
   assert.ok(!store.calls.includes('stage_mesh_binary_set'), 'nothing went through the staging register');
-});
-
-test('a surfacing run that fails still drops its input', async () => {
-  const restore = installFakeWindow({
-    __TAURI_INTERNALS__: {
-      invoke: async (cmd: string, args?: unknown, options?: { headers?: Record<string, string> }) => {
-        if (cmd === 'mesh_solid_remesh_staged') throw 'invalid shrink-wrap options JSON';
-        return store.invoke(cmd, args, options);
-      },
-    },
-  });
-  try {
-    await assert.rejects(
-      solidRemeshFromGeometry(geometryWithTriangles(2, 2), { fill_holes_max_edges: 1, remove_noise_shells: false, tolerance: 0 }),
-      /invalid shrink-wrap options/,
-    );
-  } finally {
-    restore();
-  }
-  assert.equal(store.entries.size, 0);
 });

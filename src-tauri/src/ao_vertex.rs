@@ -4,13 +4,12 @@
 //! the one that reads correctly on a finely detailed part, where a volumetric
 //! grid cannot resolve sub-voxel relief (measured, see `docs/dev/backlog.md`).
 //!
-//! The mesh is named by a native mesh store id: one a loader kept for this bake, or
-//! one the caller uploaded. The values come back one per vertex of that mesh, in its
-//! vertex order, so they attach to the geometry the mesh was read from.
+//! The mesh is named by a native mesh store id, usually the model's resident mesh, and is
+//! left in the store. The values come back one per vertex of that mesh, in its vertex
+//! order, so they attach to the geometry the mesh was read from.
 //!
 //! The bake itself lives in `dragonfruit-mesh-core::vertex_occlusion` so it is
-//! testable without Tauri; this module is only the IPC boundary, and the place a
-//! loader keeps a model's mesh for its bake (`keep_mesh_for_bake`).
+//! testable without Tauri; this module is only the IPC boundary.
 
 use std::sync::Arc;
 
@@ -20,35 +19,16 @@ use dragonfruit_mesh_core::vertex_occlusion::{
 };
 use tauri::ipc::Response;
 
-use crate::mesh_store::{self, Entry, MeshStore, Owner};
+use crate::mesh_store::{self, MeshStore};
 
-/// Keep a mesh a load (or a display-mesh refine) just built for the AO bake that needs
-/// it, and return the store id that names it. The caller writes the id into the `DFMX`
-/// payload it encodes from the same mesh.
-///
-/// A model's mesh crosses the IPC once (as `DFMX`); without this it would cross a second
-/// time *back* for the bake. The bake cannot avoid that by re-reading a range: measured,
-/// re-deriving a mesh costs 230-480 ms of native CPU a model against an upload that is
-/// already overlapped. It can avoid it by *keeping* the mesh: the loader has it in hand,
-/// a welded mesh is small (13 MB for a 726k-triangle model), and the bake needs exactly
-/// that mesh.
-///
-/// The entry is an indexed mesh in the native mesh store, owned by the frontend client
-/// that asked: a loader keeps a mesh only when its caller says a bake will follow, the
-/// bake takes the entry whether or not it can use it, a page reload drops whatever a
-/// bake never took, and the store's budget is the net under the rest.
-pub(crate) fn keep_mesh_for_bake(client_id: &str, mesh: Arc<IndexedMesh>) -> String {
-    mesh_store::global().put(Owner::Frontend(client_id.to_string()), Entry::Indexed(mesh))
-}
-
-/// Take the mesh `mesh_id` names, refusing it when its vertex count differs from the
-/// caller's (0 skips the check). The entry is taken either way.
-fn take_mesh_for_bake(
+/// The mesh `mesh_id` names, refused when its vertex count differs from the caller's (0 skips
+/// the check). The entry stays in the store.
+fn mesh_for_bake(
     store: &MeshStore,
     mesh_id: &str,
     expected_vertices: usize,
 ) -> Result<Arc<IndexedMesh>, String> {
-    let mesh = store.take_indexed(mesh_id)?;
+    let mesh = store.get_indexed(mesh_id)?;
     if expected_vertices != 0 && mesh.positions.len() != expected_vertices {
         return Err(format!(
             "mesh has {} vertices, caller expected {expected_vertices}",
@@ -91,7 +71,8 @@ pub fn ao_available() -> bool {
     dragonfruit_ao_gpu::has_discrete_adapter()
 }
 
-/// Takes the stored mesh `mesh_id` names and returns one LE `f32` occlusion value per vertex.
+/// Bakes the stored mesh `mesh_id` names, leaving it in the store, and returns one LE `f32`
+/// occlusion value per vertex.
 #[tauri::command]
 pub async fn bake_vertex_occlusion(
     mesh_id: String,
@@ -105,9 +86,8 @@ pub async fn bake_vertex_occlusion(
     }
     let rays = rays.unwrap_or(BAKED_RAYS);
     tauri::async_runtime::spawn_blocking(move || {
-        let mesh =
-            take_mesh_for_bake(mesh_store::global(), &mesh_id, expected_vertices as usize)
-                .map_err(|error| format!("bake_vertex_occlusion: {error}"))?;
+        let mesh = mesh_for_bake(mesh_store::global(), &mesh_id, expected_vertices as usize)
+            .map_err(|error| format!("bake_vertex_occlusion: {error}"))?;
         if mesh.positions.is_empty() {
             return Err("bake_vertex_occlusion: mesh has no vertices".to_string());
         }
@@ -134,6 +114,7 @@ pub async fn bake_vertex_occlusion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_store::{Entry, Owner};
     use dragonfruit_mesh_core::mesh::Vec3;
 
     fn one_triangle() -> Arc<IndexedMesh> {
@@ -147,32 +128,26 @@ mod tests {
         })
     }
 
-    fn kept(store: &MeshStore) -> String {
+    fn stored(store: &MeshStore) -> String {
         store.put(Owner::Frontend("c".into()), Entry::Indexed(one_triangle()))
     }
 
     #[test]
-    fn a_kept_mesh_is_baked_once_and_then_gone() {
+    fn a_baked_mesh_stays_in_the_store() {
         let store = MeshStore::new(1 << 20);
-        let id = kept(&store);
-        assert_eq!(
-            take_mesh_for_bake(&store, &id, 3).unwrap().triangles.len(),
-            1
-        );
-        let again = take_mesh_for_bake(&store, &id, 3).unwrap_err();
-        assert!(again.starts_with("mesh-store/unknown:"), "{again}");
+        let id = stored(&store);
+        for _ in 0..2 {
+            assert_eq!(mesh_for_bake(&store, &id, 3).unwrap().triangles.len(), 1);
+        }
+        assert!(store.get_indexed(&id).is_ok());
     }
 
     #[test]
-    fn a_vertex_count_that_disagrees_is_refused_and_still_takes_the_mesh() {
+    fn a_vertex_count_that_disagrees_is_refused() {
         let store = MeshStore::new(1 << 20);
-        let id = kept(&store);
-        let refused = take_mesh_for_bake(&store, &id, 4).unwrap_err();
+        let id = stored(&store);
+        let refused = mesh_for_bake(&store, &id, 4).unwrap_err();
         assert_eq!(refused, "mesh has 3 vertices, caller expected 4");
-        assert_eq!(
-            store.stats().entries,
-            0,
-            "a refused mesh is no use to a later bake"
-        );
+        assert!(store.get_indexed(&id).is_ok());
     }
 }
