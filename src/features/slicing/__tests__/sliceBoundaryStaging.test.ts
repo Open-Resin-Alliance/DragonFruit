@@ -36,7 +36,8 @@ test('staging preserves closed surfaces across plate borders and excludes disjoi
 
   const store = fakeSliceMeshStore();
   let sliceInput: Uint8Array | undefined;
-  let metadata: { model_triangle_count: number; total_layers: number } | undefined;
+  let modelTriangleCount: number | undefined;
+  let metadata: { total_layers: number } | undefined;
   const reachedSlicer = new Error('captured boundary staging input');
   const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
     switch (command) {
@@ -45,6 +46,7 @@ test('staging preserves closed surfaces across plate borders and excludes disjoi
       case 'slice_solid_native_to_temp_path': {
         const input = store.takeSliceInput(args);
         sliceInput = input.bytes;
+        modelTriangleCount = input.modelTriangleCount;
         metadata = JSON.parse(input.jobJson);
         throw reachedSlicer;
       }
@@ -74,13 +76,12 @@ test('staging preserves closed surfaces across plate borders and excludes disjoi
       filenameBase: 'closed-boundaries', outputMode: 'return',
     }), reachedSlicer);
     assert.ok(metadata);
-    assert.equal(metadata.model_triangle_count, 5 * 12);
+    assert.equal(modelTriangleCount, 5 * 12);
     assert.equal(metadata.total_layers, 400, 'build height limits layers, not geometry coordinates');
     assert.ok(sliceInput);
-    assert.deepEqual(store.begins, [sliceInput.byteLength], 'the upload announces the exact mesh size');
-    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1);
-    assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
-    assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
+    assert.equal(store.leases.size, 0, 'the run released its lease');
+    assert.equal(store.buffers.size, 0, 'the slice dropped its support primitives');
+    assert.equal(store.entries.size, 6, 'the sliced models stay resident');
 
     const { positions, index } = decodeDfim(sliceInput);
     assert.equal(index.length / 3, 6 * 12, 'five complete models and one support, without the fully-outside model');

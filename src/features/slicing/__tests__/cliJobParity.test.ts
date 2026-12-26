@@ -78,7 +78,7 @@ for (const printer of PRINTERS) {
         const run = buildSceneSliceRun(
           resolveSceneSliceJob({ printer: printer.cliPrinter(), material: material(materialFixture), ...aa.cli }),
           { maxZMm: 10, models: [describeSliceJobModel(cube)] },
-          'mesh.dfim',
+          ['mesh.dfim'],
           'out',
           'job.json',
         );

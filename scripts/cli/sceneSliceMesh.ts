@@ -1,8 +1,9 @@
 /**
  * Builds the slice mesh for `scene slice` with the app's own orchestrator
- * (`buildSolidSliceMeshForWasm`), so the model/support/raft geometry, the
- * model-vs-support split, and the layer count stay in exact parity with the GUI
- * slice path — and keep parity as that path evolves.
+ * (`buildSolidSliceMeshForWasm`), or the slice assembly the native slicer builds
+ * that mesh from, so the model/support/raft geometry, the model-vs-support
+ * split, and the layer count stay in exact parity with the GUI slice path — and
+ * keep parity as that path evolves.
  *
  * Isolated from the CLI entry point because it pulls in THREE and the slicing
  * stores; `dragonfruit-ts-cli.ts` loads it only for `scene slice`.
@@ -11,6 +12,12 @@ import * as THREE from 'three';
 import type { LoadedModel } from '../../src/features/scene/useSceneCollectionManager';
 import {
   buildSolidSliceMeshForWasm,
+  dfspSink,
+  getModelTriangleCount,
+  sliceMeshParts,
+  walkSupportPrimitives,
+  type DfspSupportPrimitives,
+  type IndexedSliceMeshRange,
   type SolidSliceMeshForWasm,
 } from '../../src/features/slicing/rasterLayerZipExport';
 import { loadFromImportFormat } from '../../src/supports/state';
@@ -20,7 +27,7 @@ import type { RaftBottomMode, RaftSettings } from '../../src/supports/Rafts/Cren
 import type { MaterialProfile, PrinterProfile } from '../../src/features/profiles/profileStore';
 import type { DragonfruitImportFormat } from '../../src/supports/types';
 import type { IndexedMeshArrays } from '../../src/utils/dfim';
-import { geometryFromIndexedMesh } from '../../src/utils/indexedGeometry';
+import { geometryFromIndexedMesh, indexedMeshFromGeometry } from '../../src/utils/indexedGeometry';
 
 /**
  * One visible model's already-world-space mesh plus the metadata the slice
@@ -100,12 +107,12 @@ function toLoadedModel(model: SceneSliceModelInput): LoadedModel {
 }
 
 /**
- * Assembles the slice mesh via the app orchestrator. The printer/material
- * profiles must already be active in the profile store (`resolveSceneSliceJob`
- * adds and activates them) so support tip penetration resolves the same way the
- * GUI does.
+ * Runs `build` with the scene's supports and raft loaded into the app stores.
+ * The printer/material profiles must already be active in the profile store
+ * (`resolveSceneSliceJob` adds and activates them) so support tip penetration
+ * resolves the same way the GUI does.
  */
-export async function buildSceneSliceMesh(options: SceneSliceMeshOptions): Promise<SolidSliceMeshForWasm> {
+async function withSceneSupports<T>(options: SceneSliceMeshOptions, build: () => T | Promise<T>): Promise<T> {
   // loadFromImportFormat chatters on stdout (console.log); keep it off the
   // `--json` channel for the duration of the build.
   const origLog = console.log;
@@ -113,16 +120,54 @@ export async function buildSceneSliceMesh(options: SceneSliceMeshOptions): Promi
   try {
     loadFromImportFormat(options.supports);
     setRaftSettings(resolveRaftSettings(options));
-    return await buildSolidSliceMeshForWasm({
-      models: options.models.map(toLoadedModel),
-      printerProfile: options.printerProfile,
-      materialProfile: options.materialProfile,
-      filenameBase: 'scene-slice',
-      supportTipShrinkPercent: options.supportTipShrinkPercent ?? 0,
-      plateOffsetMm: options.plateOffsetMm,
-      outputMode: 'return',
-    });
+    return await build();
   } finally {
     console.log = origLog;
   }
+}
+
+/** Assembles the slice mesh via the app orchestrator. */
+export async function buildSceneSliceMesh(options: SceneSliceMeshOptions): Promise<SolidSliceMeshForWasm> {
+  return withSceneSupports(options, () => buildSolidSliceMeshForWasm({
+    models: options.models.map(toLoadedModel),
+    printerProfile: options.printerProfile,
+    materialProfile: options.materialProfile,
+    filenameBase: 'scene-slice',
+    supportTipShrinkPercent: options.supportTipShrinkPercent ?? 0,
+    plateOffsetMm: options.plateOffsetMm,
+    outputMode: 'return',
+  }));
+}
+
+export type SceneSliceAssemblyPart = {
+  mesh: IndexedMeshArrays;
+  center: [number, number, number];
+  matrix: number[];
+  ranges: IndexedSliceMeshRange[];
+};
+
+/**
+ * The slice assembly of the mesh `buildSceneSliceMesh` builds: the model parts
+ * as the orchestrator takes them, the supports as DFSP records and the raft.
+ */
+export async function buildSceneSliceAssembly(
+  options: SceneSliceMeshOptions,
+): Promise<{ parts: SceneSliceAssemblyPart[]; supports: DfspSupportPrimitives }> {
+  return withSceneSupports(options, () => {
+    const models = options.models.map(toLoadedModel);
+    const sink = dfspSink();
+    walkSupportPrimitives(new Set(models.map((model) => model.id)), options.supportTipShrinkPercent ?? 0, models, sink);
+    return {
+      parts: sliceMeshParts(
+        models.map((model) => ({ model, triangleCount: getModelTriangleCount(model) })),
+        options.printerProfile,
+      ).map((part) => ({
+        mesh: indexedMeshFromGeometry(part.geometry),
+        center: part.center.toArray(),
+        matrix: part.matrix.elements,
+        ranges: part.ranges,
+      })),
+      supports: sink.finish(),
+    };
+  });
 }

@@ -12,8 +12,11 @@ import { type BakedChunk, meshChunkStore } from '@/features/scene/voxl/meshChunk
 import { buildScopedSupportExportDocument, buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { VOXL_PLATE_ORDERING_EXTENSION, VOXL_PLATE_ORIGIN_EXTENSION, type PlateOrdering } from '@/features/scene/plates/plateCascade';
 import type { PlateOriginMode } from '@/features/scene/plates/plateLayout';
-import { exportMeshToFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath } from '@/features/slicing/tauri/nativeSlicerBridge';
+import { exportMeshToFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath, type NativeExportPart } from '@/features/slicing/tauri/nativeSlicerBridge';
 import { DFIM_HEADER_BYTES, dfimByteLength, writeDfimHeader } from '@/utils/dfim';
+import { dropNativeMeshes, putNativeDfim } from '@/utils/nativeMeshStore';
+import { withResidentMeshes } from '@/utils/residentMesh';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { info as logInfo } from '@tauri-apps/plugin-log';
 import { getSnapshot } from '@/supports/state';
 import { SUPPORT_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
@@ -36,6 +39,11 @@ export interface ExportOptions {
   includeModel: boolean;
   embedOriginalMesh?: boolean;
 }
+
+/** A part of the scene for the native exporter, before its upload. */
+export type NativeExportScenePart =
+  | { kind: 'resident'; geometry: THREE.BufferGeometry; matrix: number[] }
+  | { kind: 'inline'; dfim: Uint8Array };
 
 export interface ExportSceneContext {
   models: LoadedModel[];
@@ -385,8 +393,8 @@ export class ExportManager {
     return count;
   }
 
-  /** The scene as one DFIM mesh for the native exporter, in traversal order. */
-  private static rawGeometryDfim(objects: THREE.Object3D[]): Uint8Array {
+  /** The objects as one DFIM mesh for the native exporter, in traversal order; null without triangles. */
+  private static rawGeometryDfim(objects: THREE.Object3D[]): Uint8Array | null {
     const tmpMat = new THREE.Matrix4();
     const comMat = new THREE.Matrix4();
     const visit = (fn: (geo: THREE.BufferGeometry, mat: THREE.Matrix4, node: THREE.Object3D) => void) => {
@@ -418,7 +426,7 @@ export class ExportManager {
       vertexCount += pos.count;
       triangleCount += Math.floor(idx.array.length / 3);
     });
-    if (triangleCount === 0) throw new Error('Cannot export: no triangle geometry found.');
+    if (triangleCount === 0) return null;
 
     const bytes = new Uint8Array(dfimByteLength(vertexCount, triangleCount));
     writeDfimHeader(new DataView(bytes.buffer), vertexCount, triangleCount);
@@ -444,6 +452,70 @@ export class ExportManager {
       vertexBase += pos.count;
     });
     return bytes;
+  }
+
+  /**
+   * The scene as `export_mesh_file` parts, in traversal order: each mesh of
+   * `modelObject` as its geometry placed by its world matrix, and each run of
+   * other objects as one world-space DFIM mesh.
+   */
+  static nativeExportParts(objects: THREE.Object3D[], modelObject: THREE.Object3D | null): NativeExportScenePart[] {
+    const parts: NativeExportScenePart[] = [];
+    let run: THREE.Object3D[] = [];
+    const flush = () => {
+      const dfim = run.length > 0 ? this.rawGeometryDfim(run) : null;
+      if (dfim) parts.push({ kind: 'inline', dfim });
+      run = [];
+    };
+    for (const obj of objects) {
+      if (obj !== modelObject) {
+        run.push(obj);
+        continue;
+      }
+      flush();
+      obj.traverse((node) => {
+        if (!(node instanceof THREE.Mesh) || node instanceof THREE.InstancedMesh) return;
+        if (!(node.geometry instanceof THREE.BufferGeometry) || !node.geometry.getAttribute('position')) return;
+        if (this.isMaterialHitbox(node.material)) return;
+        parts.push({ kind: 'resident', geometry: node.geometry, matrix: node.matrixWorld.toArray() });
+      });
+    }
+    flush();
+    if (parts.length === 0) throw new Error('Cannot export: no triangle geometry found.');
+    return parts;
+  }
+
+  /** Writes the scene with the native exporter: models by their resident ids, the rest uploaded. */
+  private static async exportNativeMeshFile(
+    objects: THREE.Object3D[],
+    modelObject: THREE.Object3D | null,
+    destPath: string,
+    format: 'stl' | '3mf',
+  ): Promise<void> {
+    const core = await loadTauriCore();
+    if (!core) throw new Error('Native mesh export needs DragonFruit Desktop (Tauri runtime).');
+    const parts = this.nativeExportParts(objects, modelObject);
+    const models = parts.flatMap((part) => (part.kind === 'resident' ? [part.geometry] : []));
+    await withResidentMeshes(core, models, async (meshIds) => {
+      const inlineIds: string[] = [];
+      try {
+        const sent: NativeExportPart[] = [];
+        let model = 0;
+        for (const part of parts) {
+          if (part.kind === 'resident') {
+            sent.push({ kind: 'resident', meshId: meshIds[model++], matrix: part.matrix });
+          } else {
+            const meshId = await putNativeDfim(core, part.dfim);
+            inlineIds.push(meshId);
+            sent.push({ kind: 'inline', meshId });
+          }
+        }
+        await exportMeshToFile(sent, destPath, format);
+      } finally {
+        // The export drops the inline parts it read; this lets go of any a failure left.
+        await dropNativeMeshes(core, inlineIds).catch(() => undefined);
+      }
+    });
   }
 
   /**
@@ -1062,12 +1134,11 @@ export class ExportManager {
     }
 
     // 5. Serialize and write
-    // ── Tauri path: upload raw geometry → Rust writes STL / compressed 3MF ──
+    // ── Tauri path: models by resident id, the rest uploaded → Rust writes STL / compressed 3MF ──
     if (prePickedNativePath && useNativeWrite) {
       try {
-        const dfim = this.rawGeometryDfim(exportObjects);
         const format = options.format === '3mf' ? '3mf' : 'stl';
-        await exportMeshToFile(dfim, prePickedNativePath, format);
+        await this.exportNativeMeshFile(exportObjects, modelObject, prePickedNativePath, format);
         return prePickedNativePath;
       } catch (err) {
         console.warn('[ExportManager] Rust export failed, falling back to JS serializer.', err);

@@ -3,8 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { decodeDfim, encodeDfim } from '../dfim';
-import { openPunchSource, punchFromGeometry, punchStoredSource, type PunchOptions } from '../meshPunching';
-import { NativeMeshStoreError } from '../nativeMeshStore';
+import { punchFromGeometry, type PunchOptions } from '../meshPunching';
+import { residentMeshId } from '../residentMesh';
 import { installFakeWindow } from './helpers/fakeWindow';
 
 /**
@@ -71,71 +71,38 @@ function triangles(count: number): THREE.BufferGeometry {
 
 const onePunch: PunchOptions = { punches: [{ centerNorm: [0.5, 0.5, 0.5], radiusMm: 2 }] };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-
-test('a punch source is stored once for its key and dropped when the key changes', async () => {
+test('punching a geometry again punches its resident copy without uploading it again', async () => {
   const store = fakePunchStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
-    const first = await openPunchSource(triangles(2), 'reuse::a');
-    assert.equal(await openPunchSource(triangles(2), 'reuse::a'), first);
-    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_put').length, 1);
-
-    const second = await openPunchSource(triangles(3), 'reuse::b');
-    assert.ok(second && second !== first);
-    await settle();
-    assert.deepEqual([...store.entries.keys()], [second], 'the previous source is dropped');
-  } finally {
-    restore();
-  }
-});
-
-test('punching the stored source keeps it and leaves no result behind', async () => {
-  const store = fakePunchStore();
-  const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
-  try {
-    const sourceId = await openPunchSource(triangles(4), 'punch::a');
-    assert.ok(sourceId);
+    const source = triangles(4);
     for (let run = 0; run < 2; run += 1) {
-      const result = await punchStoredSource(sourceId, onePunch);
+      const result = await punchFromGeometry(source, onePunch);
       assert.ok(result);
       assert.equal(result.report.sourceTriangleCount, 4);
       assert.equal('meshId' in result.report, false, 'the result id is not part of the report');
-      assert.deepEqual([...result.mesh.positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
-      assert.deepEqual([...result.mesh.index], [0, 1, 2]);
+      assert.deepEqual([...result.geometry.getAttribute('position').array], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+      const resultId = residentMeshId(result.geometry);
+      assert.ok(resultId && store.entries.has(resultId), 'the result stays resident');
     }
-    assert.deepEqual([...store.entries.keys()], [sourceId], 'only the source is left');
+    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_put').length, 1);
+    assert.ok(store.entries.has(residentMeshId(source)!), 'the source stays resident');
   } finally {
     restore();
   }
 });
 
-test('a one-shot punch leaves nothing in the store', async () => {
+test('a source the store no longer has is uploaded again and punched', async () => {
   const store = fakePunchStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
-    const result = await punchFromGeometry(triangles(5), onePunch);
-    assert.equal(result?.report.sourceTriangleCount, 5);
-    assert.equal(store.entries.size, 0);
-  } finally {
-    restore();
-  }
-});
+    const source = triangles(1);
+    await punchFromGeometry(source, onePunch);
+    store.entries.delete(residentMeshId(source)!);
 
-test('a source the store no longer has is stored again on the next open', async () => {
-  const store = fakePunchStore();
-  const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
-  try {
-    const geometry = triangles(1);
-    const lost = await openPunchSource(geometry, 'lost::a');
-    assert.ok(lost);
-    store.entries.delete(lost);
-
-    await assert.rejects(punchStoredSource(lost, onePunch), (error: unknown) => (
-      error instanceof NativeMeshStoreError && error.code === 'unknown'
-    ));
-    const reopened = await openPunchSource(geometry, 'lost::a');
-    assert.ok(reopened && reopened !== lost);
+    const result = await punchFromGeometry(source, onePunch);
+    assert.equal(result?.report.sourceTriangleCount, 1);
+    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_put').length, 2);
   } finally {
     restore();
   }

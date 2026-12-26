@@ -16,7 +16,6 @@ test('snaps before applying the bounds', () => {
   // 8.4 rounds to 8 and stays inside the range; 8.6 rounds to 9 and is capped.
   assert.equal(clampSliceJobNumber('zBlurRadiusLayers', 8.4), 8);
   assert.equal(clampSliceJobNumber('zBlurRadiusLayers', 8.6), 8);
-  assert.equal(clampSliceJobNumber('modelTriangleCount', 12.9), 12);
   assert.equal(clampSliceJobNumber('blurBrushRadiusPx', 2.5), 3);
 });
 
