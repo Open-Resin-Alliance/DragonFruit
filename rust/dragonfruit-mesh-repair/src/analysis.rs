@@ -148,7 +148,7 @@ fn analyze_uncached(mesh: &IndexedMesh) -> MeshAnalysis {
             [0.0; 3]
         },
         signed_volume,
-        duplicate_vertices: 0, // by construction from_triangle_soup welds; leave 0 unless raw load.
+        duplicate_vertices: 0, // by construction loaders weld; leave 0 unless raw load.
         degenerate_triangles,
         duplicate_triangles,
         non_manifold_edges,

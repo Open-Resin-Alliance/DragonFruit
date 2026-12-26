@@ -232,7 +232,8 @@ pub(crate) struct SupportSplitJobs {
 impl SupportSplitJobs {
     pub fn from_raster_job(job: &SliceJobV3) -> Self {
         let mut model_job = job.clone();
-        model_job.triangles_xyz = Vec::new();
+        model_job.vertices_xyz = Vec::new();
+        model_job.triangle_indices = Vec::new();
         model_job.triangle_tank_index = Vec::new();
         // Candidates are already partitioned. Do not re-enter the generic
         // support bypass, which materializes a full-frame model mask.

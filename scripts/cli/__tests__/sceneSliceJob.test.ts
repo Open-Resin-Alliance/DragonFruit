@@ -40,7 +40,7 @@ function assembleJobPayload(options: SceneSliceJobOptions): Record<string, unkno
     printer: S4U_16K_BUNDLE,
     ...options,
   });
-  const run = buildSceneSliceRun(job, TEST_GEOMETRY, 'positions.bin', 'out.ctb', 'job.json');
+  const run = buildSceneSliceRun(job, TEST_GEOMETRY, 'mesh.dfim', 'out.ctb', 'job.json');
   assert.ok(run.jobJson, 'Expected jobJson to be produced when printer is provided');
   return JSON.parse(run.jobJson) as Record<string, unknown>;
 }

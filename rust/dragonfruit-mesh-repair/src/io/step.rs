@@ -174,16 +174,16 @@ fn occt_bodies(bytes: &[u8], tolerance: StepTolerance) -> Result<Vec<IndexedMesh
     let _ = kernel.release_all();
     let mesh = outcome?;
 
-    let mut soup = Vec::with_capacity(mesh.indices.len() * 3);
-    for index in &mesh.indices {
-        let at = *index as usize * 3;
-        soup.extend_from_slice(&mesh.positions[at..at + 3]);
-    }
-    if soup.is_empty() {
+    if mesh.indices.is_empty() {
         return Err("OpenCASCADE: the file has no faces to draw".to_string());
     }
-    Ok(vec![IndexedMesh::from_triangle_soup(
-        &soup,
+    let corner = |i: usize| {
+        let at = mesh.indices[i] as usize * 3;
+        Vec3::new(mesh.positions[at], mesh.positions[at + 1], mesh.positions[at + 2])
+    };
+    Ok(vec![IndexedMesh::weld_corners(
+        mesh.indices.len(),
+        corner,
         super::DEFAULT_MERGE_EPSILON,
     )])
 }

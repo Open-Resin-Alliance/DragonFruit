@@ -26,11 +26,43 @@ Use when the caller needs final container bytes returned directly.
 
 Use when writing directly to disk/temp path to avoid extra large byte copies across boundaries.
 
+### Prebuilt triangles
+
+`slice_with_progress_v3_to_path_from_triangles(job, triangles, output_path, on_progress, cancel_flag)`
+and `slice_with_progress_v3_to_path_from_projected_triangles(…)` slice a
+`Vec<Triangle>` the caller built with `geometry::build_triangles` (or
+`geometry::build_triangles_projected`), ignoring the job's `vertices_xyz` and
+`triangle_indices`. A caller holding an indexed mesh builds the triangles, drops
+the mesh, then slices, so mesh and triangles are never resident together with a
+copy in the job.
+
+The `_projected_` variant takes triangles whose pixel fields already hold
+`PixelProjection::from_job(job)`; any raster pass with a different projection
+(an SSAA raster job, for instance) re-projects them, so the output is identical
+either way. `engine::can_preproject_triangles_for_job(job)` says whether that
+projection is the one the rasterizer will use, i.e. whether pre-projecting
+saves work:
+
+```rust
+use dragonfruit_slicing_engine::engine::*;
+use dragonfruit_slicing_engine::geometry::*;
+
+// positions: &[[f32; 3]], faces: &[[u32; 3]]
+let perf = if can_preproject_triangles_for_job(&job) {
+    let proj = PixelProjection::from_job(&job);
+    let triangles = build_triangles_projected(positions, faces, &proj);
+    slice_with_progress_v3_to_path_from_projected_triangles(&job, triangles, path, None, None)?
+} else {
+    let triangles = build_triangles(positions, faces);
+    slice_with_progress_v3_to_path_from_triangles(&job, triangles, path, None, None)?
+};
+```
+
 ## Core job contract: `SliceJobV3`
 
 Important fields:
 
-- geometry: `triangles_xyz`
+- geometry: `vertices_xyz` (`x,y,z` per vertex) and `triangle_indices` (three vertex indices per triangle)
 - layering: `layer_height_mm`, `total_layers`
 - raster dims: `source_width_px`, `source_height_px`
 - logical output dims: `width_px`, `height_px`
@@ -46,7 +78,7 @@ Important fields:
 ### Multi-tank jobs
 
 A job with `tank_count > 1` draws one film per tank. `triangle_tank_index` is
-aligned with `triangles_xyz` and names the tank each model triangle prints from
+aligned with the job's triangles and names the tank each model triangle prints from
 (`0` = Tank 1). An empty vector means every triangle is in Tank 1, which is what
 a single-material job sends, so the field is additive for existing callers.
 `aa_preserve_material_boundaries` defaults to `true` on deserialization and keeps
@@ -106,7 +138,8 @@ Primary variants:
 - `InvalidDimensions { .. }`
 - `InvalidLayerSettings { .. }`
 - `InvalidBuildVolume { .. }`
-- `InvalidTriangleBuffer(usize)`
+- `InvalidVertexBuffer(usize)`, `InvalidTriangleBuffer(usize)`, `TriangleIndexOutOfRange { .. }`
+- `InvalidModelTriangleCount { .. }`, `InvalidTankAssignment { .. }`
 - `Png(String)`
 - `Zip(String)`
 - `Json(String)`
@@ -127,4 +160,8 @@ If no encoder matches `output_format`, engine returns `UnsupportedOutput` with a
 - all pixel dimensions > 0
 - finite and positive layer/build settings
 - `total_layers > 0`
-- `triangles_xyz.len() % 9 == 0`
+
+Entry points that read the job's geometry also check `vertices_xyz.len() % 3 == 0`,
+`triangle_indices.len() % 3 == 0` and every index below the vertex count. Every
+entry point checks `model_triangle_count` against the triangle count and a
+non-empty `triangle_tank_index` has one entry per triangle.

@@ -229,9 +229,8 @@ impl ResolvedOptions {
     /// re-read welding the separated surfaces back. The other is the **loader's** weld, which is larger,
     /// and it is the one that decides what a caller sees.
     ///
-    /// The loader welds a triangle soup at `DEFAULT_MERGE_EPSILON` relative to the bbox diagonal, and a
-    /// soup is what every export path here produces: an STL carries no vertex indices, and the staged
-    /// `positions.bin` is nine floats per triangle. So a mesh whose separated surfaces are closer
+    /// The loader welds a triangle soup at `DEFAULT_MERGE_EPSILON` relative to the bbox diagonal, and an
+    /// STL export is a soup: it carries no vertex indices. So a mesh whose separated surfaces are closer
     /// together than the loader's weld does not survive a round trip through a file — the loader welds
     /// them back, and the defects the split resolved reappear in the file the user renders.
     ///
@@ -1927,8 +1926,7 @@ fn repair_passes(
     let t = std::time::Instant::now();
     // First, weld at the **loader's** tolerance, not this pipeline's.
     //
-    // Every export path here produces a triangle soup — an STL has no vertex indices and the staged
-    // `positions.bin` is nine floats per triangle — and the loader welds a soup at
+    // An STL export is a triangle soup — it has no vertex indices — and the loader welds a soup at
     // `DEFAULT_MERGE_EPSILON` relative to the diagonal. So the mesh a caller gets back from a file is
     // the mesh *this* weld produces, and a pipeline that ends finer than that is handing over a mesh it
     // has not finished: measured on the reported model, the repair's own output is 0/0/0/0 in memory and
@@ -2054,10 +2052,7 @@ fn repair_passes(
     // components 3,148 to 5,442. The weld merges those copies back into the single vertex they were, which
     // is what a re-read does with them anyway.
     let vertices_before_weld = mesh.positions.len();
-    {
-        let soup = mesh.to_triangle_soup();
-        mesh = IndexedMesh::from_triangle_soup(&soup, crate::io::DEFAULT_MERGE_EPSILON);
-    }
+    mesh = mesh.rewelded(crate::io::DEFAULT_MERGE_EPSILON);
     // The weld has a cost, and it is the same cost the loader charges: two corners of one triangle that
     // land in the same cell make a face with a repeated vertex, and such a face contributes both (a, b)
     // and (b, a), so it reads as a winding disagreement and as a non-manifold edge. Measured: corbu 0 ->

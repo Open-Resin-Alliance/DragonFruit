@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 
 import { buildKickstandData } from '../kickstandBuilder';
 import type { KickstandBuildInput } from '../types';
 
 /** A solid box centred on the origin, 20mm on a side. */
 function boxMesh(): THREE.Mesh {
-    const geometry = new THREE.BoxGeometry(20, 20, 20).toNonIndexed();
+    const geometry = weldExactGeometry(new THREE.BoxGeometry(20, 20, 20));
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
     return mesh;

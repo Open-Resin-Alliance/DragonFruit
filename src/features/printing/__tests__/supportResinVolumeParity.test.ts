@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeSupportAndRaftResinMl } from '../supportResinVolume';
-import { buildSupportAndRaftWorldTriangles } from '@/features/slicing/rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder } from '@/features/slicing/rasterLayerZipExport';
 import { DEFAULT_RAFT_SETTINGS } from '@/supports/Rafts/Crenelated/RaftDefaults';
 import { setRaftSettings } from '@/supports/Rafts/Crenelated/RaftState';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
@@ -62,17 +62,19 @@ function withRoots(roots: Roots[], trunks: Trunk[] = []): SupportCollections {
  *
  * Signed tetrahedron sum of the exporter's triangles, in ml.
  */
-function exportedMl(triangles: ReadonlyArray<{
-    ax: number; ay: number; az: number;
-    bx: number; by: number; bz: number;
-    cx: number; cy: number; cz: number;
-}>): number {
+function exportedMl(): number {
+    const builder = new IndexedSliceMeshBuilder();
+    buildSupportAndRaftWorldTriangles(new Set([MODEL_ID]), builder, 0, []);
+    const { positions: p, index } = builder.finish().toArrays();
     let mm3 = 0;
-    for (const t of triangles) {
+    for (let i = 0; i < index.length; i += 3) {
+        const a = index[i] * 3;
+        const b = index[i + 1] * 3;
+        const c = index[i + 2] * 3;
         mm3 += (
-            t.ax * (t.by * t.cz - t.bz * t.cy)
-            - t.ay * (t.bx * t.cz - t.bz * t.cx)
-            + t.az * (t.bx * t.cy - t.by * t.cx)
+            p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1])
+            - p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c])
+            + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c])
         ) / 6;
     }
     return Math.abs(mm3) / 1000;
@@ -101,8 +103,7 @@ test('the estimate matches the sliced supports and raft', () => {
 
     try {
         install(state, raft);
-        const triangles = buildSupportAndRaftWorldTriangles(new Set([MODEL_ID]), undefined, 0, []);
-        const printed = exportedMl(triangles);
+        const printed = exportedMl();
         const estimate = estimateMl(state, raft);
 
         assert.ok(printed > 0, 'the exporter produced no geometry');
@@ -120,8 +121,7 @@ test('the estimate matches the sliced supports with the raft off', () => {
 
     try {
         install(state, RAFT_OFF);
-        const triangles = buildSupportAndRaftWorldTriangles(new Set([MODEL_ID]), undefined, 0, []);
-        const printed = exportedMl(triangles);
+        const printed = exportedMl();
         const estimate = estimateMl(state, RAFT_OFF);
 
         assert.ok(printed > 0, 'the exporter produced no geometry');

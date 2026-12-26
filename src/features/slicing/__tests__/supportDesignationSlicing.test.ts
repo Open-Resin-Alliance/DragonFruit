@@ -8,6 +8,7 @@ import {
   getModelTriangleCount,
   buildSolidSliceMeshForWasm,
 } from '../rasterLayerZipExport';
+import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
 
@@ -23,6 +24,7 @@ function createMockModel(
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(Uint32Array.from({ length: triangleCount * 3 }, (_, i) => i), 1));
 
   return {
     id,
@@ -104,8 +106,52 @@ test('buildSolidSliceMeshForWasm partitions designated support models into suppo
 
   // Model triangle count must equal designated model triangles (2)
   assert.equal(solidMesh.modelTriangleCount, 2);
-  // Total triangle count in collector must equal 5 (2 model + 3 support)
-  assert.equal(solidMesh.trianglesXYZ.length / 9, 5);
+  // Total triangle count must equal 5 (2 model + 3 support)
+  assert.equal(solidMesh.mesh.triangleCount, 5);
+});
+
+test('a bounds tree leaves the classified model prefix on the model triangles', async () => {
+  initializeBVH();
+  const modelTriangles = 1000;
+  const totalTriangles = 2000;
+  const positions = new Float32Array(totalTriangles * 9);
+  for (let t = 0; t < totalTriangles; t++) {
+    // Model and support triangles interleave along X so a spatial sort mixes them.
+    const x = t < modelTriangles ? 2 * t : 2 * (t - modelTriangles) + 1;
+    positions.set([x, 0, 0, x + 0.5, 0, 0, x, 0.5, 0.5], t * 9);
+  }
+  const index = new Uint32Array(totalTriangles * 3);
+  for (let i = 0; i < index.length; i++) index[i] = i;
+  const model = createMockModel('m1', 1, undefined, { model_triangle_count: modelTriangles });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  accelerateGeometry(geometry);
+  model.geometry.geometry = geometry;
+  const center = model.geometry.center;
+
+  const solidMesh = await buildSolidSliceMeshForWasm({
+    models: [model],
+    printerProfile: mockPrinterProfile,
+    materialProfile: mockMaterialProfile,
+    filenameBase: 'test_bvh_order',
+  });
+
+  assert.equal(solidMesh.modelTriangleCount, modelTriangles);
+  const tuples = (floats: ArrayLike<number>) => {
+    const out: string[] = [];
+    for (let i = 0; i < floats.length; i += 9) out.push(Array.from({ length: 9 }, (_, k) => floats[i + k]).join(','));
+    return out;
+  };
+  const expected = new Float32Array(modelTriangles * 9);
+  for (let i = 0; i < expected.length; i++) expected[i] = positions[i] - center.getComponent(i % 3);
+  const modelSet = new Set(tuples(expected));
+  const sliced = solidMesh.mesh.toArrays();
+  const emittedCorners = Array.from(sliced.index.subarray(0, modelTriangles * 3), (v) => Array.from(sliced.positions.subarray(v * 3, v * 3 + 3)));
+  const emitted = tuples(emittedCorners.flat());
+  assert.equal(emitted.filter((triangle) => !modelSet.has(triangle)).length, 0, 'support triangles in the model prefix');
+  assert.equal(new Set(emitted).size, modelTriangles);
+  geometry.dispose();
 });
 
 function ringBoundsAtZ(triangles: Float32Array, z: number) {
@@ -188,15 +234,16 @@ test('twig contact disks shrink both the cylinder and round terminal without mov
       });
       assert.equal(mesh.modelTriangleCount, 2);
       // The authored 1 mm disk sets a 0.5 mm standoff, regardless of the transient radius.
-      assertRingAt(mesh.trianglesXYZ, 10, radius * 2);
-      assertRingAt(mesh.trianglesXYZ, 10.5, radius * 2);
+      const { positions: vertices } = mesh.mesh.toArrays();
+      assertRingAt(vertices, 10, radius * 2);
+      assertRingAt(vertices, 10.5, radius * 2);
       let terminalTop = -Infinity;
       let topX = 0;
       let topY = 0;
-      for (let i = 0; i < mesh.trianglesXYZ.length; i += 3) {
-        const x = mesh.trianglesXYZ[i];
-        const y = mesh.trianglesXYZ[i + 1];
-        const z = mesh.trianglesXYZ[i + 2];
+      for (let i = 0; i < vertices.length; i += 3) {
+        const x = vertices[i];
+        const y = vertices[i + 1];
+        const z = vertices[i + 2];
         if (z > 9 && z < 12 && z > terminalTop) {
           terminalTop = z;
           topX = x;
@@ -280,22 +327,23 @@ test('anchor contact cones shrink only the contact face, preserving socket, shaf
         supportTipShrinkPercent: percent,
       });
       assert.equal(mesh.modelTriangleCount, 2);
-      assert.ok(mesh.trianglesXYZ.length > baseline.trianglesXYZ.length);
-      assertRingAt(mesh.trianglesXYZ, 4, diameter);
-      assertRingAt(mesh.trianglesXYZ, 1.75, 1.4); // Contact cone socket/body ring.
+      assert.ok(mesh.mesh.triangleCount > baseline.mesh.triangleCount);
+      const { positions: vertices } = mesh.mesh.toArrays();
+      assertRingAt(vertices, 4, diameter);
+      assertRingAt(vertices, 1.75, 1.4); // Contact cone socket/body ring.
       assert.strictEqual(getSnapshot(), beforeBuilds);
       assert.deepEqual(getSnapshot().stumps, storedStumps);
-      meshes.push(mesh);
+      meshes.push(vertices);
     }
 
-    const authored = meshes[0].trianglesXYZ;
+    const authored = meshes[0];
     for (const reduced of meshes.slice(1)) {
-      assert.equal(reduced.trianglesXYZ.length, authored.length);
+      assert.equal(reduced.length, authored.length);
       for (let i = 0; i < authored.length; i += 3) {
-        assert.ok(Math.abs(reduced.trianglesXYZ[i + 2] - authored[i + 2]) < 1e-5, 'contact penetration and all other Z remain unchanged');
+        assert.ok(Math.abs(reduced[i + 2] - authored[i + 2]) < 1e-5, 'contact penetration and all other Z remain unchanged');
         if (Math.abs(authored[i + 2] - 4) < 1e-5) continue; // Only the contact-face XY may differ.
-        assert.equal(reduced.trianglesXYZ[i], authored[i], 'root, shaft and socket X remain unchanged');
-        assert.equal(reduced.trianglesXYZ[i + 1], authored[i + 1], 'root, shaft and socket Y remain unchanged');
+        assert.equal(reduced[i], authored[i], 'root, shaft and socket X remain unchanged');
+        assert.equal(reduced[i + 1], authored[i + 1], 'root, shaft and socket Y remain unchanged');
       }
     }
   } finally {

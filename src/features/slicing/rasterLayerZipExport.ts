@@ -2,7 +2,6 @@ import JSZip from 'jszip';
 import { asciiFileBaseName } from '@/features/slicing/plateSliceNaming';
 import * as THREE from 'three';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
-import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { type MaterialProfile, type PrinterProfile, getActiveMaterialProfile, getActivePrinterProfile } from '@/features/profiles/profileStore';
 import { calculateTipOffset } from '@/supports/rendering/calculateTipOffset';
 import {
@@ -30,10 +29,8 @@ import {
 } from '@/features/slicing/sliceJobAssembly';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { JOINT_DIAMETER_OFFSET_MM } from '@/supports/constants';
-
-const DEFAULT_MESH_CHUNK_TARGET_BYTES = 64 * 1024 * 1024;
-const MIN_MESH_CHUNK_TARGET_BYTES = 16 * 1024 * 1024;
-const MAX_MESH_CHUNK_TARGET_BYTES = 256 * 1024 * 1024;
+import { DFIM_HEADER_BYTES, dfimByteLength, writeDfimHeader, type IndexedMeshArrays } from '@/utils/dfim';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 
 export type RasterLayerZipExportOptions = {
   models: LoadedModel[];
@@ -44,8 +41,6 @@ export type RasterLayerZipExportOptions = {
   outputMode?: 'download' | 'return';
   abortSignal?: AbortSignal;
   onProgress?: (done: number, total: number, phase: string) => void;
-  flushBinaryMeshChunk?: (chunk: Uint8Array) => Promise<void>;
-  meshChunkTargetBytes?: number;
   /**
    * Where the plate being sliced sits in the cascade. The rasterizer maps the
    * origin to the plate centre, so a plate that is not the first one has to be
@@ -53,18 +48,6 @@ export type RasterLayerZipExportOptions = {
    */
   plateOffsetMm?: { dxMm: number; dyMm: number };
 };
-
-function normalizeMeshChunkTargetBytes(value: number | null | undefined): number {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_MESH_CHUNK_TARGET_BYTES;
-  }
-
-  const rounded = Math.floor(value as number);
-  return Math.max(
-    MIN_MESH_CHUNK_TARGET_BYTES,
-    Math.min(MAX_MESH_CHUNK_TARGET_BYTES, rounded),
-  );
-}
 
 function createAbortError(message = 'Slicing canceled by user.'): Error {
   if (typeof DOMException !== 'undefined') {
@@ -141,14 +124,14 @@ export type SolidSliceMeshForWasm = {
   modelTriangleCount: number;
   /** Resin tanks this job prints; `1` unless the printer splits its resin. */
   tankCount: number;
-  /** Tank per triangle, aligned with `trianglesXYZ`. Absent on single-tank jobs. */
+  /** Tank per triangle, in the mesh's triangle order. Absent on single-tank jobs. */
   triangleTankIndex?: Uint32Array;
   buildWidthMm: number;
   buildDepthMm: number;
   layerHeightMm: number;
   totalLayers: number;
   tallestObjectHeightMm: number;
-  trianglesXYZ: Float32Array;
+  mesh: IndexedSliceMesh;
   meshBounds: {
     minX: number;
     minY: number;
@@ -172,22 +155,10 @@ type RasterTriangle = {
   y3: number;
 };
 
-type WorldTriangle = {
-  ax: number;
-  ay: number;
-  az: number;
-  bx: number;
-  by: number;
-  bz: number;
-  cx: number;
-  cy: number;
-  cz: number;
-  zMin: number;
-  zMax: number;
-};
+type WorldMesh = IndexedMeshArrays & { zMin: Float32Array; zMax: Float32Array };
 
 export type ProjectedCrossSectionContext = {
-  triangles: WorldTriangle[];
+  mesh: WorldMesh;
   quantizedBucketsByStep: Map<string, ProjectedCrossSectionQuantizedBuckets>;
 };
 
@@ -279,15 +250,147 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }, 1000);
 }
 
-class TriangleFloatCollector {
-  private data: Float32Array;
+const MESH_BLOCK_ELEMENTS = 1 << 20;
 
-  private cursor = 0;
+type BlockElements = Float32Array | Uint32Array;
 
-  private triangleCountValue = 0;
+/** Append-only typed storage in fixed blocks, so growth never reallocates or copies. */
+class BlockArray<T extends BlockElements> {
+  private readonly blocks: T[] = [];
 
-  /** Tank per triangle, aligned with the published triangle order. */
-  private tankValues: number[] = [];
+  private readonly createBlock: (length: number) => T;
+
+  length = 0;
+
+  constructor(createBlock: (length: number) => T) {
+    this.createBlock = createBlock;
+  }
+
+  push(value: number): void {
+    const offset = this.length & (MESH_BLOCK_ELEMENTS - 1);
+    if (offset === 0) this.blocks.push(this.createBlock(MESH_BLOCK_ELEMENTS));
+    this.blocks[this.blocks.length - 1][offset] = value;
+    this.length += 1;
+  }
+
+  *filled(): Generator<T> {
+    for (let i = 0; i < this.blocks.length; i += 1) {
+      const used = Math.min(MESH_BLOCK_ELEMENTS, this.length - i * MESH_BLOCK_ELEMENTS);
+      yield this.blocks[i].subarray(0, used) as T;
+    }
+  }
+
+  copyInto(target: T, offset: number): void {
+    for (const block of this.filled()) {
+      target.set(block, offset);
+      offset += block.length;
+    }
+  }
+}
+
+type TankRun = { count: number; tank: number };
+
+function appendTankRun(runs: TankRun[], count: number, tank: number): void {
+  const last = runs[runs.length - 1];
+  if (last?.tank === tank) last.count += count;
+  else runs.push({ count, tank });
+}
+
+/** A slice mesh as one DFIM payload: the model section's triangles, then the support section's. */
+export class IndexedSliceMesh {
+  readonly vertexCount: number;
+
+  readonly triangleCount: number;
+
+  readonly modelTriangleCount: number;
+
+  readonly byteLength: number;
+
+  private readonly positions: BlockArray<Float32Array>;
+
+  private readonly modelIndices: BlockArray<Uint32Array>;
+
+  private readonly supportIndices: BlockArray<Uint32Array>;
+
+  private readonly tankRuns: readonly TankRun[];
+
+  constructor(
+    positions: BlockArray<Float32Array>,
+    modelIndices: BlockArray<Uint32Array>,
+    supportIndices: BlockArray<Uint32Array>,
+    tankRuns: readonly TankRun[],
+  ) {
+    this.positions = positions;
+    this.modelIndices = modelIndices;
+    this.supportIndices = supportIndices;
+    this.tankRuns = tankRuns;
+    this.vertexCount = positions.length / 3;
+    this.modelTriangleCount = modelIndices.length / 3;
+    this.triangleCount = this.modelTriangleCount + supportIndices.length / 3;
+    this.byteLength = dfimByteLength(this.vertexCount, this.triangleCount);
+  }
+
+  triangleTankIndex(): Uint32Array {
+    const tanks = new Uint32Array(this.triangleCount);
+    let at = 0;
+    for (const run of this.tankRuns) {
+      tanks.fill(run.tank, at, at + run.count);
+      at += run.count;
+    }
+    return tanks;
+  }
+
+  *chunks(targetBytes: number): Generator<Uint8Array> {
+    let remaining = this.byteLength;
+    let chunk = new Uint8Array(Math.min(targetBytes, remaining));
+    let filled = 0;
+    for (const segment of this.byteSegments()) {
+      for (let offset = 0; offset < segment.byteLength;) {
+        const count = Math.min(chunk.byteLength - filled, segment.byteLength - offset);
+        chunk.set(segment.subarray(offset, offset + count), filled);
+        filled += count;
+        offset += count;
+        if (filled === chunk.byteLength) {
+          yield chunk;
+          remaining -= filled;
+          chunk = new Uint8Array(Math.min(targetBytes, remaining));
+          filled = 0;
+        }
+      }
+    }
+  }
+
+  toArrays(): IndexedMeshArrays {
+    const positions = new Float32Array(this.vertexCount * 3);
+    this.positions.copyInto(positions, 0);
+    const index = new Uint32Array(this.triangleCount * 3);
+    this.modelIndices.copyInto(index, 0);
+    this.supportIndices.copyInto(index, this.modelIndices.length);
+    return { positions, index };
+  }
+
+  private *byteSegments(): Generator<Uint8Array> {
+    const header = new Uint8Array(DFIM_HEADER_BYTES);
+    writeDfimHeader(new DataView(header.buffer), this.vertexCount, this.triangleCount);
+    yield header;
+    for (const source of [this.positions, this.modelIndices, this.supportIndices]) {
+      for (const block of source.filled()) yield new Uint8Array(block.buffer, block.byteOffset, block.byteLength);
+    }
+  }
+}
+
+export type IndexedSliceMeshRange = { start: number; end: number; section: 'model' | 'support'; tank: number };
+
+export class IndexedSliceMeshBuilder {
+  private readonly positions = new BlockArray((length) => new Float32Array(length));
+
+  private readonly modelIndices = new BlockArray((length) => new Uint32Array(length));
+
+  private readonly supportIndices = new BlockArray((length) => new Uint32Array(length));
+
+  private readonly modelTankRuns: TankRun[] = [];
+
+  private readonly supportTankRuns: TankRun[] = [];
 
   private maxZValue = -Infinity;
 
@@ -300,15 +403,9 @@ class TriangleFloatCollector {
   private maxXValue = -Infinity;
 
   private maxYValue = -Infinity;
-  
-  private flushCallback?: (chunk: Uint8Array) => Promise<void>;
-  
-  private flushChain: Promise<void> = Promise.resolve();
-  
-  private chunkElementLimit = Number.POSITIVE_INFINITY;
 
   /**
-   * World -> plate-local shift, applied to every triangle this collector takes.
+   * World -> plate-local shift, applied to every vertex this builder takes.
    * Slicing a plate that is not the first one in the cascade has to hand the
    * rasterizer geometry centred on the origin, and both the models and their
    * supports arrive in world coordinates, so the shift lives here rather than at
@@ -318,29 +415,17 @@ class TriangleFloatCollector {
 
   private readonly offsetY: number;
 
-  constructor(
-    initialTriangleCapacity: number,
-    flushCallback?: (chunk: Uint8Array) => Promise<void>,
-    chunkTargetBytes?: number,
-    plateOffsetMm?: { dxMm: number; dyMm: number },
-  ) {
-    const safeTriangleCapacity = Math.max(1, Math.floor(initialTriangleCapacity));
-    this.data = new Float32Array(safeTriangleCapacity * 9);
-    this.flushCallback = flushCallback;
+  constructor(plateOffsetMm?: { dxMm: number; dyMm: number }) {
     this.offsetX = -(plateOffsetMm?.dxMm ?? 0);
     this.offsetY = -(plateOffsetMm?.dyMm ?? 0);
+  }
 
-    if (flushCallback) {
-      const normalizedChunkBytes = normalizeMeshChunkTargetBytes(chunkTargetBytes);
-      this.chunkElementLimit = Math.max(
-        9,
-        Math.floor(normalizedChunkBytes / Float32Array.BYTES_PER_ELEMENT),
-      );
-    }
+  get modelTriangleCount(): number {
+    return this.modelIndices.length / 3;
   }
 
   get triangleCount(): number {
-    return this.triangleCountValue;
+    return (this.modelIndices.length + this.supportIndices.length) / 3;
   }
 
   get maxZ(): number {
@@ -358,119 +443,66 @@ class TriangleFloatCollector {
     };
   }
 
-  pushTriangle(
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
-    cx: number,
-    cy: number,
-    cz: number,
-    tank = 0,
+  addGeometry(
+    geometry: THREE.BufferGeometry,
+    matrix: THREE.Matrix4 | null,
+    center: THREE.Vector3 | null,
+    ranges: readonly IndexedSliceMeshRange[],
   ): void {
-    this.ensureCapacity(9);
-    ax += this.offsetX;
-    ay += this.offsetY;
-    bx += this.offsetX;
-    by += this.offsetY;
-    cx += this.offsetX;
-    cy += this.offsetY;
-    const base = this.cursor;
-    this.data[base] = ax;
-    this.data[base + 1] = ay;
-    this.data[base + 2] = az;
-    this.data[base + 3] = bx;
-    this.data[base + 4] = by;
-    this.data[base + 5] = bz;
-    this.data[base + 6] = cx;
-    this.data[base + 7] = cy;
-    this.data[base + 8] = cz;
-    this.cursor = base + 9;
-    this.triangleCountValue += 1;
-    this.tankValues.push(tank);
+    const position = geometry.getAttribute('position');
+    if (!position) return;
+    const index = geometry.getIndex();
+    if (!index) throw new Error('IndexedSliceMeshBuilder.addGeometry: geometry has no index');
 
-    const triMaxZ = Math.max(az, bz, cz);
-    if (triMaxZ > this.maxZValue) {
-      this.maxZValue = triMaxZ;
-    }
-
-    const triMinX = Math.min(ax, bx, cx);
-    const triMinY = Math.min(ay, by, cy);
-    const triMinZ = Math.min(az, bz, cz);
-    const triMaxX = Math.max(ax, bx, cx);
-    const triMaxY = Math.max(ay, by, cy);
-
-    if (triMinX < this.minXValue) this.minXValue = triMinX;
-    if (triMinY < this.minYValue) this.minYValue = triMinY;
-    if (triMinZ < this.minZValue) this.minZValue = triMinZ;
-    if (triMaxX > this.maxXValue) this.maxXValue = triMaxX;
-    if (triMaxY > this.maxYValue) this.maxYValue = triMaxY;
-  }
-
-  appendWorldTriangles(triangles: WorldTriangle[], tank = 0): void {
-    for (let i = 0; i < triangles.length; i += 1) {
-      const tri = triangles[i];
-      this.pushTriangle(
-        tri.ax,
-        tri.ay,
-        tri.az,
-        tri.bx,
-        tri.by,
-        tri.bz,
-        tri.cx,
-        tri.cy,
-        tri.cz,
-        tank,
-      );
-    }
-  }
-
-  /** The tank each triangle prints from, in publish order. */
-  get tankIndices(): Uint32Array {
-    return Uint32Array.from(this.tankValues);
-  }
-
-  async finalize(): Promise<Float32Array> {
-    if (this.flushCallback) {
-      if (this.cursor > 0) {
-        const remaining = new Uint8Array(this.data.buffer, this.data.byteOffset, this.cursor * 4);
-        this.flushChain = this.flushChain.then(() => this.flushCallback!(remaining));
-        this.cursor = 0;
+    const base = this.positions.length / 3;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < position.count; i += 1) {
+      if (center) {
+        v.set(position.getX(i) - center.x, position.getY(i) - center.y, position.getZ(i) - center.z);
+      } else {
+        v.set(position.getX(i), position.getY(i), position.getZ(i));
       }
-      await this.flushChain;
-      return new Float32Array(0); // Sent gradually!
+      if (matrix) v.applyMatrix4(matrix);
+      const x = v.x + this.offsetX;
+      const y = v.y + this.offsetY;
+      const z = v.z;
+      this.positions.push(x);
+      this.positions.push(y);
+      this.positions.push(z);
+      if (x < this.minXValue) this.minXValue = x;
+      if (y < this.minYValue) this.minYValue = y;
+      if (z < this.minZValue) this.minZValue = z;
+      if (x > this.maxXValue) this.maxXValue = x;
+      if (y > this.maxYValue) this.maxYValue = y;
+      if (z > this.maxZValue) this.maxZValue = z;
     }
 
-    if (this.cursor === this.data.length) {
-      return this.data;
+    // A mirroring matrix inverts winding; the rasterizer fills by face-normal sign (fill_wind), so swap b<->c. (#334)
+    const flipWinding = matrix !== null && matrix.determinant() < 0;
+    const idx = index.array;
+    const triangleTotal = Math.floor(idx.length / 3);
+    for (const range of ranges) {
+      const end = Math.min(range.end, triangleTotal);
+      if (end <= range.start) continue;
+      const indices = range.section === 'model' ? this.modelIndices : this.supportIndices;
+      for (let t = range.start; t < end; t += 1) {
+        const b = idx[t * 3 + 1];
+        const c = idx[t * 3 + 2];
+        indices.push(base + idx[t * 3]);
+        indices.push(base + (flipWinding ? c : b));
+        indices.push(base + (flipWinding ? b : c));
+      }
+      appendTankRun(range.section === 'model' ? this.modelTankRuns : this.supportTankRuns, end - range.start, range.tank);
     }
-    return this.data.slice(0, this.cursor);
   }
 
-  private ensureCapacity(additionalFloats: number): void {
-    const required = this.cursor + additionalFloats;
-
-    if (this.flushCallback && required >= this.chunkElementLimit) {
-      const chunk = new Uint8Array(this.data.buffer, this.data.byteOffset, this.cursor * 4);
-      this.flushChain = this.flushChain.then(() => this.flushCallback!(chunk));
-      
-      this.data = new Float32Array(this.chunkElementLimit);
-      this.cursor = 0;
-      return;
-    }
-
-    if (required <= this.data.length) return;
-
-    let nextLength = Math.max(this.data.length * 2, 9);
-    while (nextLength < required) {
-      nextLength *= 2;
-    }
-
-    const next = new Float32Array(nextLength);
-    next.set(this.data);
-    this.data = next;
+  finish(): IndexedSliceMesh {
+    return new IndexedSliceMesh(
+      this.positions,
+      this.modelIndices,
+      this.supportIndices,
+      [...this.modelTankRuns, ...this.supportTankRuns],
+    );
   }
 }
 
@@ -479,100 +511,11 @@ function composeModelMatrix(transform: LoadedModel['transform']): THREE.Matrix4 
   return new THREE.Matrix4().compose(transform.position, q, transform.scale);
 }
 
-function pushWorldTriangle(
-  triangles: WorldTriangle[],
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  cx: number,
-  cy: number,
-  cz: number,
-): void {
-  const zMin = Math.min(az, bz, cz);
-  const zMax = Math.max(az, bz, cz);
-  triangles.push({ ax, ay, az, bx, by, bz, cx, cy, cz, zMin, zMax });
-}
-
-type TriangleSink = WorldTriangle[] | TriangleFloatCollector;
-
-function pushTriangleIntoSink(
-  sink: TriangleSink,
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  cx: number,
-  cy: number,
-  cz: number,
-): void {
-  if (sink instanceof TriangleFloatCollector) {
-    sink.pushTriangle(ax, ay, az, bx, by, bz, cx, cy, cz);
-    return;
-  }
-
-  pushWorldTriangle(sink, ax, ay, az, bx, by, bz, cx, cy, cz);
-}
-
-function appendGeometryTriangles(
-  sink: TriangleSink,
-  geometry: THREE.BufferGeometry,
-  matrix?: THREE.Matrix4,
-): void {
-  const position = geometry.getAttribute('position');
-  if (!position) return;
-
-  // A negative-determinant matrix (mirror / negative scale, e.g. a model
-  // matrix from a mirrored .lys import) reflects vertices without reordering
-  // them, inverting each triangle's winding. Swap b<->c to keep the baked
-  // geometry outward-wound for the rasterizer. Support/raft callers pass
-  // rotation-only matrices (determinant +1) or none, so they never flip. (#334)
-  const flipWinding = matrix ? matrix.determinant() < 0 : false;
-
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-
-  const writeTri = (a: number, b: number, c: number) => {
-    const b2 = flipWinding ? c : b;
-    const c2 = flipWinding ? b : c;
-    v0.set(position.getX(a), position.getY(a), position.getZ(a));
-    v1.set(position.getX(b2), position.getY(b2), position.getZ(b2));
-    v2.set(position.getX(c2), position.getY(c2), position.getZ(c2));
-
-    if (matrix) {
-      v0.applyMatrix4(matrix);
-      v1.applyMatrix4(matrix);
-      v2.applyMatrix4(matrix);
-    }
-
-    pushTriangleIntoSink(sink, v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
-  };
-
-  const index = geometry.getIndex();
-  if (index) {
-    const idx = index.array;
-    for (let i = 0; i < idx.length; i += 3) {
-      writeTri(Number(idx[i]), Number(idx[i + 1]), Number(idx[i + 2]));
-    }
-    return;
-  }
-
-  for (let i = 0; i + 2 < position.count; i += 3) {
-    writeTri(i, i + 1, i + 2);
-  }
-}
-
-function appendGeometryWorldTriangles(
-  triangles: WorldTriangle[],
-  geometry: THREE.BufferGeometry,
-  matrix?: THREE.Matrix4,
-): void {
-  appendGeometryTriangles(triangles, geometry, matrix);
+function appendGeometryTriangles(sink: IndexedSliceMeshBuilder, geometry: THREE.BufferGeometry): void {
+  if (!geometry.getAttribute('position')) return;
+  // Extruded raft parts are unindexed; the exact weld keeps every coordinate and the triangle order.
+  const indexed = geometry.getIndex() ? geometry : weldExactGeometry(geometry);
+  sink.addGeometry(indexed, null, null, [{ start: 0, end: geometryTriangleCount(indexed), section: 'support', tank: 0 }]);
 }
 
 function createFrustumGeometryBetween(
@@ -600,7 +543,7 @@ function createFrustumGeometryBetween(
 }
 
 function appendJointSphere(
-  sink: TriangleSink,
+  sink: IndexedSliceMeshBuilder,
   pos: { x: number; y: number; z: number },
   diameter: number,
   radialSegments: number,
@@ -692,7 +635,7 @@ export function resolveSupportSliceTessellation(
 }
 
 function appendSegmentPrimitive(
-  sink: TriangleSink,
+  sink: IndexedSliceMeshBuilder,
   start: THREE.Vector3,
   end: THREE.Vector3,
   diameter: number,
@@ -732,7 +675,7 @@ function appendSegmentPrimitive(
 }
 
 function appendContactConePrimitive(
-  sink: TriangleSink,
+  sink: IndexedSliceMeshBuilder,
   cone: {
     pos: { x: number; y: number; z: number };
     normal: { x: number; y: number; z: number };
@@ -765,7 +708,7 @@ function appendContactConePrimitive(
 }
 
 function appendContactDiskPrimitive(
-  sink: TriangleSink,
+  sink: IndexedSliceMeshBuilder,
   disk: ContactDisk,
   radialSegments: number,
   penetrationMm = 0.05,
@@ -804,16 +747,14 @@ function appendContactDiskPrimitive(
 /** Exported for `local-only/slice-goldens/`; not part of the public surface. */
 export function buildSupportAndRaftWorldTriangles(
   visibleModelIds: Set<string>,
-  collector?: TriangleFloatCollector,
+  sink: IndexedSliceMeshBuilder,
   supportTipShrinkPercent = 0,
   /** Visible models, whose plate footprint the raft has to clear. */
   plateClearanceModels: readonly PlateFootprintSource[] = [],
-): WorldTriangle[] {
-  if (visibleModelIds.size === 0) return [];
+): void {
+  if (visibleModelIds.size === 0) return;
 
-  const out: WorldTriangle[] = [];
   const supportState = getSupportSnapshot();
-  const sink: TriangleSink = collector ?? out;
   const tipScale = 1 - supportTipShrinkPercent / 100;
   const raftSettings = getRaftSettings();
   const seenJointIds = new Set<string>();
@@ -1051,8 +992,6 @@ export function buildSupportAndRaftWorldTriangles(
       }
     }
   }
-
-  return out;
 }
 
 function mirrorWorldX(xMm: number, mirrorX: boolean): number {
@@ -1287,217 +1226,57 @@ function buildTriangles(
   return triangles;
 }
 
-function buildWorldTriangles(models: LoadedModel[]): WorldTriangle[] {
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-
-  const triangles: WorldTriangle[] = [];
-
+function buildWorldMesh(models: LoadedModel[]): WorldMesh {
+  const builder = new IndexedSliceMeshBuilder();
   for (const model of models) {
-    const matrix = composeModelMatrix(model.transform);
-    // A negative-determinant model transform (mirror / negative scale) reflects
-    // vertices without reordering them, inverting each triangle's winding. Swap
-    // b<->c so the baked model stays outward-wound for the rasterizer. (#334)
-    const flipWinding = matrix.determinant() < 0;
-    const center = model.geometry.center;
-    const geometry = model.geometry.geometry;
-    const position = geometry.getAttribute('position');
-    const index = geometry.getIndex();
-
-    if (!position) continue;
-
-    const readVertex = (vertexIndex: number, target: THREE.Vector3) => {
-      target.set(
-        position.getX(vertexIndex) - center.x,
-        position.getY(vertexIndex) - center.y,
-        position.getZ(vertexIndex) - center.z,
-      );
-      target.applyMatrix4(matrix);
-      return target;
-    };
-
-    if (index) {
-      const idx = index.array;
-      for (let i = 0; i < idx.length; i += 3) {
-        const a = Number(idx[i]);
-        const b = Number(idx[i + 1]);
-        const c = Number(idx[i + 2]);
-
-        readVertex(a, v0);
-        readVertex(flipWinding ? c : b, v1);
-        readVertex(flipWinding ? b : c, v2);
-
-        const zMin = Math.min(v0.z, v1.z, v2.z);
-        const zMax = Math.max(v0.z, v1.z, v2.z);
-
-        triangles.push({
-          ax: v0.x,
-          ay: v0.y,
-          az: v0.z,
-          bx: v1.x,
-          by: v1.y,
-          bz: v1.z,
-          cx: v2.x,
-          cy: v2.y,
-          cz: v2.z,
-          zMin,
-          zMax,
-        });
-      }
-    } else {
-      const count = position.count;
-      for (let i = 0; i < count; i += 3) {
-        readVertex(i, v0);
-        readVertex(flipWinding ? i + 2 : i + 1, v1);
-        readVertex(flipWinding ? i + 1 : i + 2, v2);
-
-        const zMin = Math.min(v0.z, v1.z, v2.z);
-        const zMax = Math.max(v0.z, v1.z, v2.z);
-
-        triangles.push({
-          ax: v0.x,
-          ay: v0.y,
-          az: v0.z,
-          bx: v1.x,
-          by: v1.y,
-          bz: v1.z,
-          cx: v2.x,
-          cy: v2.y,
-          cz: v2.z,
-          zMin,
-          zMax,
-        });
-      }
-    }
+    builder.addGeometry(model.geometry.geometry, composeModelMatrix(model.transform), model.geometry.center, [
+      { start: 0, end: getModelTriangleCount(model), section: 'model', tank: 0 },
+    ]);
   }
 
   const visibleModelIds = new Set(models.filter((model) => model.visible).map((model) => model.id));
-  const supportAndRaftTriangles = buildSupportAndRaftWorldTriangles(visibleModelIds, undefined, 0, models);
-  // Avoid stack overflow from spreading huge arrays - push one by one instead
-  for (let i = 0; i < supportAndRaftTriangles.length; i++) {
-    triangles.push(supportAndRaftTriangles[i]);
-  }
+  buildSupportAndRaftWorldTriangles(visibleModelIds, builder, 0, models);
 
-  return triangles;
+  const { positions, index } = builder.finish().toArrays();
+  const triangleCount = index.length / 3;
+  const zMin = new Float32Array(triangleCount);
+  const zMax = new Float32Array(triangleCount);
+  for (let t = 0; t < triangleCount; t += 1) {
+    const az = positions[index[t * 3] * 3 + 2];
+    const bz = positions[index[t * 3 + 1] * 3 + 2];
+    const cz = positions[index[t * 3 + 2] * 3 + 2];
+    zMin[t] = Math.min(az, bz, cz);
+    zMax[t] = Math.max(az, bz, cz);
+  }
+  return { positions, index, zMin, zMax };
 }
 
-/**
- * Appends one 3MF body as model geometry, in the merged model's own space: the
- * bodies were processed in that space, so the same centre subtraction and model
- * matrix place them exactly where the merged mesh would.
- */
-function appendBodyTrianglesInModelSpace(
-  model: LoadedModel,
-  body: GeometryWithBounds,
-  collector: TriangleFloatCollector,
-  tank: number,
-): void {
-  const matrix = composeModelMatrix(model.transform);
-  const flipWinding = matrix.determinant() < 0;
-  const center = model.geometry.center;
-  const geometry = body.geometry;
-  const position = geometry.getAttribute('position');
-  const index = geometry.getIndex();
-  if (!position) return;
+type TriangleCorners = {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+};
 
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-  const readVertex = (vertexIndex: number, target: THREE.Vector3) => {
-    target.set(
-      position.getX(vertexIndex) - center.x,
-      position.getY(vertexIndex) - center.y,
-      position.getZ(vertexIndex) - center.z,
-    );
-    target.applyMatrix4(matrix);
-    return target;
-  };
-  const push = () => (
-    flipWinding
-      ? collector.pushTriangle(v0.x, v0.y, v0.z, v2.x, v2.y, v2.z, v1.x, v1.y, v1.z, tank)
-      : collector.pushTriangle(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, tank)
-  );
-
-  if (index) {
-    const idx = index.array;
-    for (let i = 0; i + 2 < idx.length; i += 3) {
-      readVertex(Number(idx[i]), v0);
-      readVertex(Number(idx[i + 1]), v1);
-      readVertex(Number(idx[i + 2]), v2);
-      push();
-    }
-  } else {
-    for (let i = 0; i + 2 < position.count; i += 3) {
-      readVertex(i, v0);
-      readVertex(i + 1, v1);
-      readVertex(i + 2, v2);
-      push();
-    }
-  }
-}
-
-function appendModelTrianglesInRange(
-  model: LoadedModel,
-  collector: TriangleFloatCollector,
-  startTri: number,
-  endTri: number,
-  tank = 0,
-): void {
-  const matrix = composeModelMatrix(model.transform);
-  // A negative-determinant model transform (a mirror / negative scale, e.g.
-  // from a Lychee-mirrored .lys import or a transient live mirror preview)
-  // reflects the vertices without reordering them, which inverts every model
-  // triangle's winding. The rasterizer decides fill from face-normal X sign
-  // (geometry.rs: fill_wind), so an inside-out model overlapping the
-  // always-outward supports produces mixed-sign scanlines and dropped fill.
-  // Swap b<->c to keep the baked model consistently outward-wound. (#334)
-  const flipWinding = matrix.determinant() < 0;
-  const center = model.geometry.center;
-  const geometry = model.geometry.geometry;
-  const position = geometry.getAttribute('position');
-  const index = geometry.getIndex();
-  if (!position) return;
-
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-
-  const readVertex = (vertexIndex: number, target: THREE.Vector3) => {
-    target.set(
-      position.getX(vertexIndex) - center.x,
-      position.getY(vertexIndex) - center.y,
-      position.getZ(vertexIndex) - center.z,
-    );
-    target.applyMatrix4(matrix);
-    return target;
-  };
-
-  const push = () =>
-    flipWinding
-      ? collector.pushTriangle(v0.x, v0.y, v0.z, v2.x, v2.y, v2.z, v1.x, v1.y, v1.z, tank)
-      : collector.pushTriangle(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, tank);
-
-  if (index) {
-    const idx = index.array;
-    const triStart = startTri * 3;
-    const triEnd = Math.min(endTri * 3, idx.length);
-    for (let i = triStart; i < triEnd; i += 3) {
-      readVertex(Number(idx[i]), v0);
-      readVertex(Number(idx[i + 1]), v1);
-      readVertex(Number(idx[i + 2]), v2);
-      push();
-    }
-  } else {
-    const triStart = startTri * 3;
-    const triEnd = Math.min(endTri * 3, position.count);
-    for (let i = triStart; i < triEnd; i += 3) {
-      readVertex(i, v0);
-      readVertex(i + 1, v1);
-      readVertex(i + 2, v2);
-      push();
-    }
-  }
+function readTriangleCorners(mesh: WorldMesh, triangle: number, out: TriangleCorners): void {
+  const { positions, index } = mesh;
+  const a = index[triangle * 3] * 3;
+  const b = index[triangle * 3 + 1] * 3;
+  const c = index[triangle * 3 + 2] * 3;
+  out.ax = positions[a];
+  out.ay = positions[a + 1];
+  out.az = positions[a + 2];
+  out.bx = positions[b];
+  out.by = positions[b + 1];
+  out.bz = positions[b + 2];
+  out.cx = positions[c];
+  out.cy = positions[c + 1];
+  out.cz = positions[c + 2];
 }
 
 /** Returns the number of triangles in a model that belong to the actual
@@ -1526,7 +1305,10 @@ export function effectiveModelTriangleCount(model: LoadedModel): number {
 /** Returns the total triangle count for a model's geometry
  *  (used for both counting and iteration bounds). */
 export function getModelTriangleCount(model: LoadedModel): number {
-  const geometry = model.geometry.geometry;
+  return geometryTriangleCount(model.geometry.geometry);
+}
+
+function geometryTriangleCount(geometry: THREE.BufferGeometry): number {
   const position = geometry.getAttribute('position');
   if (!position) return 0;
   const index = geometry.getIndex();
@@ -1542,63 +1324,30 @@ function countModelWorldTriangles(models: LoadedModel[]): number {
   return count;
 }
 
-function fingerprintTriangleFloats(
-  floats: Float32Array,
-  startFloat: number,
-  endFloat: number,
-): string {
-  const start = Math.max(0, Math.min(floats.length, Math.floor(startFloat)));
-  const end = Math.max(start, Math.min(floats.length, Math.floor(endFloat)));
-  const words = new Uint32Array(floats.buffer, floats.byteOffset, floats.length);
-  let hash = 0x811c9dc5;
-  for (let i = start; i < end; i += 1) {
-    hash ^= words[i];
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
-function fingerprintTriangleFloatMultiset(
-  floats: Float32Array,
-  startFloat: number,
-  endFloat: number,
-): string {
-  const start = Math.max(0, Math.min(floats.length, Math.floor(startFloat)));
-  const end = Math.max(start, Math.min(floats.length, Math.floor(endFloat)));
-  const words = new Uint32Array(floats.buffer, floats.byteOffset, floats.length);
-  let xor = 0;
-  let sum = 0;
-  for (let i = start; i < end; i += 1) {
-    xor ^= words[i];
-    sum = (sum + words[i]) >>> 0;
-  }
-  return `${(xor >>> 0).toString(16).padStart(8, '0')}:${sum.toString(16).padStart(8, '0')}`;
-}
-
 export function buildProjectedCrossSectionZRange(models: LoadedModel[]): { min: number; max: number } | null {
   const visibleModels = models.filter((model) => model.visible);
   if (visibleModels.length === 0) return null;
 
-  const triangles = buildWorldTriangles(visibleModels);
-  if (triangles.length === 0) return null;
+  const mesh = buildWorldMesh(visibleModels);
+  if (mesh.zMin.length === 0) return null;
 
   let minZ = Infinity;
   let maxZ = -Infinity;
-  for (let i = 0; i < triangles.length; i += 1) {
-    minZ = Math.min(minZ, triangles[i].zMin);
-    maxZ = Math.max(maxZ, triangles[i].zMax);
+  for (let i = 0; i < mesh.zMin.length; i += 1) {
+    minZ = Math.min(minZ, mesh.zMin[i]);
+    maxZ = Math.max(maxZ, mesh.zMax[i]);
   }
 
   if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return null;
   return { min: minZ, max: maxZ };
 }
 
-function layerRangeForTriangle(tri: WorldTriangle, layerHeightMm: number, totalLayers: number): [number, number] | null {
+function layerRangeForTriangle(zMin: number, zMax: number, layerHeightMm: number, totalLayers: number): [number, number] | null {
   if (totalLayers <= 0 || layerHeightMm <= 0) return null;
 
   const last = totalLayers - 1;
-  const start = Math.ceil((tri.zMin / layerHeightMm) - 0.5);
-  const end = Math.floor((tri.zMax / layerHeightMm) - 0.5);
+  const start = Math.ceil((zMin / layerHeightMm) - 0.5);
+  const end = Math.floor((zMax / layerHeightMm) - 0.5);
 
   if (end < 0 || start > last) return null;
 
@@ -1609,15 +1358,14 @@ function layerRangeForTriangle(tri: WorldTriangle, layerHeightMm: number, totalL
 }
 
 function buildLayerWorldTriangleBuckets(
-  triangles: WorldTriangle[],
+  mesh: WorldMesh,
   totalLayers: number,
   layerHeightMm: number,
 ): number[][] {
   const buckets: number[][] = Array.from({ length: totalLayers }, () => []);
 
-  for (let triIndex = 0; triIndex < triangles.length; triIndex += 1) {
-    const tri = triangles[triIndex];
-    const range = layerRangeForTriangle(tri, layerHeightMm, totalLayers);
+  for (let triIndex = 0; triIndex < mesh.zMin.length; triIndex += 1) {
+    const range = layerRangeForTriangle(mesh.zMin[triIndex], mesh.zMax[triIndex], layerHeightMm, totalLayers);
     if (!range) continue;
 
     const [start, end] = range;
@@ -1630,7 +1378,7 @@ function buildLayerWorldTriangleBuckets(
 }
 
 function buildProjectedCrossSectionQuantizedBuckets(
-  triangles: WorldTriangle[],
+  mesh: WorldMesh,
   stepMm: number,
 ): ProjectedCrossSectionQuantizedBuckets {
   const safeStepMm = Math.max(0.0001, stepMm);
@@ -1638,10 +1386,9 @@ function buildProjectedCrossSectionQuantizedBuckets(
   let minLayer = Infinity;
   let maxLayer = -Infinity;
 
-  for (let triIndex = 0; triIndex < triangles.length; triIndex += 1) {
-    const tri = triangles[triIndex];
-    const start = Math.ceil((tri.zMin - eps) / safeStepMm);
-    const end = Math.floor((tri.zMax + eps) / safeStepMm);
+  for (let triIndex = 0; triIndex < mesh.zMin.length; triIndex += 1) {
+    const start = Math.ceil((mesh.zMin[triIndex] - eps) / safeStepMm);
+    const end = Math.floor((mesh.zMax[triIndex] + eps) / safeStepMm);
     if (end < start) continue;
     if (start < minLayer) minLayer = start;
     if (end > maxLayer) maxLayer = end;
@@ -1657,10 +1404,9 @@ function buildProjectedCrossSectionQuantizedBuckets(
 
   const buckets = Array.from({ length: Math.max(0, maxLayer - minLayer + 1) }, () => [] as number[]);
 
-  for (let triIndex = 0; triIndex < triangles.length; triIndex += 1) {
-    const tri = triangles[triIndex];
-    const start = Math.ceil((tri.zMin - eps) / safeStepMm);
-    const end = Math.floor((tri.zMax + eps) / safeStepMm);
+  for (let triIndex = 0; triIndex < mesh.zMin.length; triIndex += 1) {
+    const start = Math.ceil((mesh.zMin[triIndex] - eps) / safeStepMm);
+    const end = Math.floor((mesh.zMax[triIndex] + eps) / safeStepMm);
     if (end < start) continue;
 
     for (let layer = start; layer <= end; layer += 1) {
@@ -1688,7 +1434,7 @@ function getProjectedCrossSectionTriangleIndicesAtZ(
   const bucketKey = safeStepMm.toFixed(5);
   let bucketSet = context.quantizedBucketsByStep.get(bucketKey);
   if (!bucketSet) {
-    bucketSet = buildProjectedCrossSectionQuantizedBuckets(context.triangles, safeStepMm);
+    bucketSet = buildProjectedCrossSectionQuantizedBuckets(context.mesh, safeStepMm);
     context.quantizedBucketsByStep.set(bucketKey, bucketSet);
   }
 
@@ -1733,7 +1479,7 @@ function pushDistinctPoint(points: Array<[number, number]>, point: [number, numb
 }
 
 function buildLayerSegmentsFromWorldTriangles(
-  triangles: WorldTriangle[],
+  mesh: WorldMesh,
   triangleIndices: number[],
   zMm: number,
   settings: SliceRasterSettings,
@@ -1745,10 +1491,12 @@ function buildLayerSegmentsFromWorldTriangles(
   const minY = -depthMm * 0.5;
 
   const segments: SliceSegment2D[] = [];
+  const tri: TriangleCorners = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, cx: 0, cy: 0, cz: 0 };
 
   for (let i = 0; i < triangleIndices.length; i += 1) {
-    const tri = triangles[triangleIndices[i]];
-    if (zMm < tri.zMin || zMm > tri.zMax) continue;
+    const triIndex = triangleIndices[i];
+    if (zMm < mesh.zMin[triIndex] || zMm > mesh.zMax[triIndex]) continue;
+    readTriangleCorners(mesh, triIndex, tri);
 
     const ux = tri.bx - tri.ax;
     const uy = tri.by - tri.ay;
@@ -1902,14 +1650,14 @@ async function rasterizeLayerStack(options: RasterLayerZipExportOptions): Promis
   }
 
   const settings = resolveSliceRasterSettings(options);
-  const triangles = buildWorldTriangles(visibleModels);
-  if (triangles.length === 0) {
+  const mesh = buildWorldMesh(visibleModels);
+  if (mesh.zMax.length === 0) {
     throw new Error('Unable to prepare world-space triangles from visible models.');
   }
 
   let maxZ = 0;
-  for (let i = 0; i < triangles.length; i += 1) {
-    maxZ = Math.max(maxZ, triangles[i].zMax);
+  for (let i = 0; i < mesh.zMax.length; i += 1) {
+    maxZ = Math.max(maxZ, mesh.zMax[i]);
   }
 
   const { totalLayers, tallestObjectHeightMm } = resolveSliceLayerCount({
@@ -1927,7 +1675,7 @@ async function rasterizeLayerStack(options: RasterLayerZipExportOptions): Promis
     throw new Error('Failed to create 2D rendering context for slicing.');
   }
 
-  const layerTriangleBuckets = buildLayerWorldTriangleBuckets(triangles, totalLayers, settings.layerHeightMm);
+  const layerTriangleBuckets = buildLayerWorldTriangleBuckets(mesh, totalLayers, settings.layerHeightMm);
   let emptyLayerPngBlob: Blob | null = null;
   let previousLayerTriangleIndices: number[] | null = null;
   let previousLayerPngBlob: Blob | null = null;
@@ -1969,7 +1717,7 @@ async function rasterizeLayerStack(options: RasterLayerZipExportOptions): Promis
       pngBlob = previousLayerPngBlob;
     } else {
       const segments = buildLayerSegmentsFromWorldTriangles(
-        triangles,
+        mesh,
         activeTriangleIndices,
         zSample,
           {
@@ -2054,7 +1802,7 @@ async function rasterizeLayerStack(options: RasterLayerZipExportOptions): Promis
   };
 
   emitMeshPrepDiagnostic('Mesh prep: complete', 4, 4, {
-    triangleFloatCount: triangles.length * 9,
+    triangleCount: mesh.zMax.length,
     totalLayers,
   });
 
@@ -2125,12 +1873,7 @@ export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOp
   });
   // Preserve closed surfaces, including their out-of-volume portions. The
   // rasterizer needs those crossings to determine winding at the plate edge.
-  const collector = new TriangleFloatCollector(
-    modelTriangleEstimate + 4096,
-    options.flushBinaryMeshChunk,
-    options.meshChunkTargetBytes,
-    options.plateOffsetMm,
-  );
+  const builder = new IndexedSliceMeshBuilder(options.plateOffsetMm);
 
   // A multi-tank printer prints a body from the tank its material sits in. The
   // mapping is the material's position in the printer's tank list; anything
@@ -2148,48 +1891,47 @@ export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOp
     && (model.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
   );
 
-  // Push model-only triangles first (across all models), then support-only.
-  // This produces the same collector layout as manually splitting before slicing.
+  // Model section first (the native side takes it as the prefix), then support.
   for (const model of visibleModels) {
-    if (usesBodyTanks(model)) {
-      model.splitBodies?.forEach((body, index) => {
-        const materialId = model.bodyMaterialProfileIds?.[index] ?? model.materialProfileId;
-        appendBodyTrianglesInModelSpace(model, body, collector, tankForMaterial(materialId));
-      });
-      continue;
-    }
-    const modelTriCount = effectiveModelTriangleCount(model);
-    if (modelTriCount > 0) {
-      appendModelTrianglesInRange(model, collector, 0, modelTriCount, tankForMaterial(model.materialProfileId));
-    }
-  }
-  // The native side splits the buffer here, before support-classified meshes
-  // and generated support/raft geometry are appended.
-  const modelTriangleCount = collector.triangleCount;
-  for (const model of visibleModels) {
+    const matrix = composeModelMatrix(model.transform);
+    const center = model.geometry.center;
     const totalTris = getModelTriangleCount(model);
     const modelTriCount = effectiveModelTriangleCount(model);
-    if (modelTriCount < totalTris) {
-      appendModelTrianglesInRange(model, collector, modelTriCount, totalTris);
+    const supportRange = { start: modelTriCount, end: totalTris, section: 'support', tank: 0 } as const;
+    if (usesBodyTanks(model)) {
+      // Bodies live in the merged model's space, so its center and matrix apply.
+      model.splitBodies?.forEach((body, index) => {
+        const materialId = model.bodyMaterialProfileIds?.[index] ?? model.materialProfileId;
+        builder.addGeometry(body.geometry, matrix, center, [
+          { start: 0, end: geometryTriangleCount(body.geometry), section: 'model', tank: tankForMaterial(materialId) },
+        ]);
+      });
+      if (modelTriCount < totalTris) builder.addGeometry(model.geometry.geometry, matrix, center, [supportRange]);
+      continue;
     }
+    builder.addGeometry(model.geometry.geometry, matrix, center, [
+      { start: 0, end: modelTriCount, section: 'model', tank: tankForMaterial(model.materialProfileId) },
+      supportRange,
+    ]);
   }
+  const modelTriangleCount = builder.modelTriangleCount;
   emitMeshPrepDiagnostic('Mesh prep: models', 1, 4, {
     modelTriangleEstimate,
-    triangleCountAfterModels: collector.triangleCount,
+    triangleCountAfterModels: builder.triangleCount,
   });
 
   const visibleModelIds = new Set(visibleModels.map((model) => model.id));
-  buildSupportAndRaftWorldTriangles(visibleModelIds, collector, options.supportTipShrinkPercent ?? 0, visibleModels);
+  buildSupportAndRaftWorldTriangles(visibleModelIds, builder, options.supportTipShrinkPercent ?? 0, visibleModels);
   emitMeshPrepDiagnostic('Mesh prep: supports', 2, 4, {
-    triangleCountAfterSupports: collector.triangleCount,
+    triangleCountAfterSupports: builder.triangleCount,
   });
 
-  if (collector.triangleCount === 0) {
+  if (builder.triangleCount === 0) {
     throw new Error('Unable to prepare world-space triangles from visible models.');
   }
 
-  const maxZ = Number.isFinite(collector.maxZ)
-    ? Math.max(0, collector.maxZ)
+  const maxZ = Number.isFinite(builder.maxZ)
+    ? Math.max(0, builder.maxZ)
     : 0;
 
   const { totalLayers, tallestObjectHeightMm } = resolveSliceLayerCount({
@@ -2198,41 +1940,21 @@ export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOp
     layerHeightMm: settings.layerHeightMm,
   });
 
-  const trianglesXYZ = await collector.finalize();
+  const mesh = builder.finish();
   console.warn('[SupportAA] collector finalized', {
     modelTriangleCount,
-    totalTriangleCount: collector.triangleCount,
-    supportTriangleCount: Math.max(0, collector.triangleCount - modelTriangleCount),
-    triangleFloatCount: trianglesXYZ.length,
-    streamed: options.flushBinaryMeshChunk != null,
-    modelFloatFingerprint: fingerprintTriangleFloats(
-      trianglesXYZ,
-      0,
-      Math.min(trianglesXYZ.length, modelTriangleCount * 9),
-    ),
-    supportFloatFingerprint: fingerprintTriangleFloats(
-      trianglesXYZ,
-      Math.min(trianglesXYZ.length, modelTriangleCount * 9),
-      trianglesXYZ.length,
-    ),
-    modelFloatMultisetFingerprint: fingerprintTriangleFloatMultiset(
-      trianglesXYZ,
-      0,
-      Math.min(trianglesXYZ.length, modelTriangleCount * 9),
-    ),
-    supportFloatMultisetFingerprint: fingerprintTriangleFloatMultiset(
-      trianglesXYZ,
-      Math.min(trianglesXYZ.length, modelTriangleCount * 9),
-      trianglesXYZ.length,
-    ),
-    meshBounds: collector.meshBounds,
+    totalTriangleCount: mesh.triangleCount,
+    supportTriangleCount: mesh.triangleCount - modelTriangleCount,
+    vertexCount: mesh.vertexCount,
+    meshBytes: mesh.byteLength,
+    meshBounds: builder.meshBounds,
   });
   emitMeshPrepDiagnostic('Mesh prep: finalize', 3, 4, {
-    triangleFloatCount: trianglesXYZ.length,
-    triangleBytes: trianglesXYZ.byteLength,
+    vertexCount: mesh.vertexCount,
+    triangleCount: mesh.triangleCount,
+    meshBytes: mesh.byteLength,
     totalLayers,
     modelTriangleCount,
-    totalCollectorTris: collector.triangleCount,
   });
 
   return {
@@ -2246,14 +1968,14 @@ export async function buildSolidSliceMeshForWasm(options: RasterLayerZipExportOp
     mirrorY: settings.mirrorY,
     modelTriangleCount,
     tankCount: multiTank ? tankMaterials.length : 1,
-    ...(multiTank ? { triangleTankIndex: collector.tankIndices } : {}),
+    ...(multiTank ? { triangleTankIndex: mesh.triangleTankIndex() } : {}),
     buildWidthMm: Math.max(1, options.printerProfile.buildVolumeMm.width),
     buildDepthMm: Math.max(1, options.printerProfile.buildVolumeMm.depth),
     layerHeightMm: settings.layerHeightMm,
     totalLayers,
     tallestObjectHeightMm,
-    trianglesXYZ,
-    meshBounds: collector.meshBounds,
+    mesh,
+    meshBounds: builder.meshBounds,
     models: visibleModels.map(describeSliceJobModel),
   };
 }
@@ -2262,11 +1984,11 @@ export function buildProjectedCrossSectionContext(models: LoadedModel[]): Projec
   const visibleModels = models.filter((model) => model.visible);
   if (visibleModels.length === 0) return null;
 
-  const triangles = buildWorldTriangles(visibleModels);
-  if (triangles.length === 0) return null;
+  const mesh = buildWorldMesh(visibleModels);
+  if (mesh.zMin.length === 0) return null;
 
   return {
-    triangles,
+    mesh,
     quantizedBucketsByStep: new Map(),
   };
 }
@@ -2276,8 +1998,8 @@ export function buildProjectedCrossSectionLoopsAtZFromContext(options: {
   zMm: number;
   quantizedStepMm?: number;
 }): THREE.Vector2[][] {
-  const triangles = options.context.triangles;
-  if (triangles.length === 0) return [];
+  const mesh = options.context.mesh;
+  if (mesh.zMin.length === 0) return [];
 
   const zMm = options.zMm + 1e-5;
   const triangleIndices = getProjectedCrossSectionTriangleIndicesAtZ(
@@ -2287,10 +2009,12 @@ export function buildProjectedCrossSectionLoopsAtZFromContext(options: {
   );
   const segments: Array<[[number, number], [number, number]]> = [];
 
-  const triangleCount = triangleIndices ? triangleIndices.length : triangles.length;
+  const triangleCount = triangleIndices ? triangleIndices.length : mesh.zMin.length;
+  const tri: TriangleCorners = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, cx: 0, cy: 0, cz: 0 };
   for (let i = 0; i < triangleCount; i += 1) {
-    const tri = triangleIndices ? triangles[triangleIndices[i]] : triangles[i];
-    if (zMm < tri.zMin || zMm > tri.zMax) continue;
+    const triIndex = triangleIndices ? triangleIndices[i] : i;
+    if (zMm < mesh.zMin[triIndex] || zMm > mesh.zMax[triIndex]) continue;
+    readTriangleCorners(mesh, triIndex, tri);
 
     const ux = tri.bx - tri.ax;
     const uy = tri.by - tri.ay;

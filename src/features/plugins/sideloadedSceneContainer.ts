@@ -16,8 +16,8 @@ import * as THREE from 'three';
  *                          positionCount, indexCount, hasNormals,
  *                          meshModifiers?, skipClassification? }
  *   f32  positions       positionCount * 3
- *   f32  normals         positionCount * 3, only when hasNormals
- *   u32  indices         indexCount, only when indexCount > 0
+ *   f32  normals         positionCount * 3, only when hasNormals; read past, never used
+ *   u32  indices         indexCount, a positive multiple of 3
  *   utf8 support         supportLength bytes, only when supportLength > 0
  * ```
  *
@@ -95,13 +95,17 @@ export function parseSideloadedSceneContainer(buffer: ArrayBuffer): SideloadedSc
     if (positionCount == null || indexCount == null) {
       throw new Error('Scene container model has no vertex counts.');
     }
+    // The host keeps meshes indexed end to end, so a bare triangle list is refused here.
+    if (indexCount === 0 || indexCount % 3 !== 0) {
+      throw new Error('Scene container model has no triangle index: indexCount must be a positive multiple of 3.');
+    }
 
     const positions = readFloats(buffer, offset, positionCount * 3);
     offset += positionCount * 3 * 4;
-    const normals = hasNormals ? readFloats(buffer, offset, positionCount * 3) : null;
+    // Models carry positions and an index only, like every other import.
     if (hasNormals) offset += positionCount * 3 * 4;
-    const indices = indexCount > 0 ? readUint32s(buffer, offset, indexCount) : null;
-    if (indexCount > 0) offset += indexCount * 4;
+    const indices = readUint32s(buffer, offset, indexCount);
+    offset += indexCount * 4;
 
     const supportLength = countOrNull(meta.supportLength ?? 0) ?? 0;
     let supportData: unknown;
@@ -119,14 +123,7 @@ export function parseSideloadedSceneContainer(buffer: ArrayBuffer): SideloadedSc
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    if (normals) {
-      geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-    } else {
-      geometry.computeVertexNormals();
-    }
-    if (indices) {
-      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    }
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
 
     models.push({
       modelId: typeof meta.modelId === 'string' ? meta.modelId : undefined,

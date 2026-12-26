@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { FootprintProfile, RaftSettings } from '../RaftTypes';
 import { insetConvexPolygon } from './insetConvexPolygon';
 
@@ -40,8 +41,7 @@ export function generatePerimeterWall(
     curveSegments: 24,
   };
 
-  const geom = new THREE.ExtrudeGeometry(outer, extrudeSettings);
-  geom.computeVertexNormals();
+  const geom = weldExactGeometry(new THREE.ExtrudeGeometry(outer, extrudeSettings));
   // Position wall so its bottom sits on top of the base plate at Z = thickness
   geom.translate(0, 0, Math.max(0, settings.thickness));
 

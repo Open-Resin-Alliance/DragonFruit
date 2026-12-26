@@ -11,6 +11,7 @@ import { parseVoxlAuto } from '../codec';
 import type { BuildVoxlDocumentInput, VoxlModelEntry, VoxlModelRuntimeLike } from '../types';
 import type { DragonfruitImportFormat } from '@/supports/types';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { encodeDfim } from '@/utils/dfim';
 import { readVoxlChunkText } from './voxlTestSupport';
 
 const EMPTY_SUPPORTS: DragonfruitImportFormat = {
@@ -126,6 +127,7 @@ test('toggleSupportDesignation action state toggling logic', async () => {
 test('classifyFromGeometry with assumeSupportGeometry: true preserves likely_support_geometry: true', async () => {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), 3));
+  geom.setIndex([0, 1, 2]);
 
   let capturedOptionsJson: string | undefined;
 
@@ -151,7 +153,10 @@ test('classifyFromGeometry with assumeSupportGeometry: true preserves likely_sup
           });
         }
         if (cmd === 'mesh_store_read') {
-          return new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]).buffer;
+          return encodeDfim({
+            positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+            index: new Uint32Array([0, 1, 2]),
+          }).buffer;
         }
         throw new Error(`Unexpected command: ${cmd}`);
       },

@@ -19,10 +19,12 @@ import { DEFAULT_RAFT_SETTINGS } from '../../src/supports/Rafts/Crenelated/RaftD
 import type { RaftBottomMode, RaftSettings } from '../../src/supports/Rafts/Crenelated/RaftTypes';
 import type { MaterialProfile, PrinterProfile } from '../../src/features/profiles/profileStore';
 import type { DragonfruitImportFormat } from '../../src/supports/types';
+import type { IndexedMeshArrays } from '../../src/utils/dfim';
+import { geometryFromIndexedMesh } from '../../src/utils/indexedGeometry';
 
 /**
- * One visible model's already-world-space triangles plus the metadata the slice
- * mesh needs. The CLI bakes the VOXL transform into `positions`, so the model
+ * One visible model's already-world-space mesh plus the metadata the slice
+ * mesh needs. The CLI bakes the VOXL transform into `mesh`, so the model
  * enters the orchestrator with an identity transform and zero center — the
  * orchestrator then passes the vertices straight through, matching the CLI's
  * validated world output while the support/raft/split logic comes from the app.
@@ -33,8 +35,8 @@ export type SceneSliceModelInput = {
   color: string;
   polygonCount: number;
   isSupportGeometry: boolean;
-  /** World-space triangle positions, 9 floats per triangle. */
-  positions: Float32Array;
+  /** World-space indexed mesh. */
+  mesh: IndexedMeshArrays;
 };
 
 export type SceneSliceMeshOptions = {
@@ -70,9 +72,7 @@ function resolveRaftSettings(options: SceneSliceMeshOptions): RaftSettings {
 }
 
 function toLoadedModel(model: SceneSliceModelInput): LoadedModel {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(model.positions, 3));
-  geometry.computeBoundingBox();
+  const geometry = geometryFromIndexedMesh(model.mesh);
   const bbox = geometry.boundingBox ?? new THREE.Box3();
   const size = new THREE.Vector3();
   bbox.getSize(size);

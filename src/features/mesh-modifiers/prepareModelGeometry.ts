@@ -15,6 +15,8 @@ import {
 import { hollowFromGeometry, type HollowOptions } from '@/utils/meshHollowing';
 import { punchFromGeometry, type PunchOptions } from '@/utils/meshPunching';
 import { splitClassifiedSupportGeometry } from '@/features/scene/splitClassifiedSupports';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromIndexedMesh, indexedMeshFromGeometry } from '@/utils/indexedGeometry';
 
 export type PreparedModelGeometry = {
   model: LoadedModel;
@@ -29,7 +31,10 @@ export type PreparedLoadedModelsForOutput = {
 };
 
 const PREPARED_GEOMETRY_CACHE_LIMIT = 8;
-const preparedGeometryCache = new Map<string, Float32Array>();
+const preparedGeometryCache = new Map<string, IndexedMeshArrays>();
+// Index arrays get a numeric id so a replaced index never reuses a cached key.
+const indexArrayIds = new WeakMap<object, number>();
+let nextIndexArrayId = 1;
 
 export function clearPreparedGeometryCacheForModel(modelId: string): void {
   const prefix = `${modelId}:`;
@@ -41,12 +46,17 @@ export function clearPreparedGeometryCacheForModel(modelId: string): void {
 function computeGeometrySignature(geometry: THREE.BufferGeometry): string {
   const position = geometry.getAttribute('position');
   const index = geometry.getIndex();
+  let indexArrayId = 0;
+  if (index) {
+    indexArrayId = indexArrayIds.get(index.array) ?? nextIndexArrayId++;
+    indexArrayIds.set(index.array, indexArrayId);
+  }
   const vertexCount = position?.count ?? 0;
   const positionVersionRaw = position ? Reflect.get(position as object, 'version') : undefined;
   const positionVersion = typeof positionVersionRaw === 'number' ? positionVersionRaw : 0;
   const indexVersionRaw = index ? Reflect.get(index as object, 'version') : undefined;
   const indexVersion = typeof indexVersionRaw === 'number' ? indexVersionRaw : 0;
-  return `${geometry.uuid}:${vertexCount}:${positionVersion}:${indexVersion}`;
+  return `${geometry.uuid}:${vertexCount}:${positionVersion}:${indexArrayId}:${indexVersion}`;
 }
 
 // The blocked voxels forwarded to slice-time hollowing (and folded into the
@@ -122,7 +132,7 @@ function getPreparedGeometryCacheKey(model: LoadedModel): string | null {
   return `${model.id}:${geometrySignature}:${modifierSignature}`;
 }
 
-function getCachedPreparedPositions(cacheKey: string): Float32Array | null {
+function getCachedPreparedMesh(cacheKey: string): IndexedMeshArrays | null {
   const hit = preparedGeometryCache.get(cacheKey);
   if (!hit) return null;
   // Refresh LRU order.
@@ -131,19 +141,13 @@ function getCachedPreparedPositions(cacheKey: string): Float32Array | null {
   return hit;
 }
 
-function setCachedPreparedPositions(cacheKey: string, positions: Float32Array): void {
-  preparedGeometryCache.set(cacheKey, positions);
+function setCachedPreparedMesh(cacheKey: string, mesh: IndexedMeshArrays): void {
+  preparedGeometryCache.set(cacheKey, mesh);
   while (preparedGeometryCache.size > PREPARED_GEOMETRY_CACHE_LIMIT) {
     const oldestKey = preparedGeometryCache.keys().next().value as string | undefined;
     if (!oldestKey) break;
     preparedGeometryCache.delete(oldestKey);
   }
-}
-
-function createGeometryFromPositions(positions: Float32Array): THREE.BufferGeometry {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  return geometry;
 }
 
 function splitClassifiedModelForOutput(model: LoadedModel): {
@@ -248,11 +252,11 @@ function buildPunchOptionsFromPlacements(
 export async function prepareModelGeometryForOutput(model: LoadedModel): Promise<PreparedModelGeometry> {
   const cacheKey = getPreparedGeometryCacheKey(model);
   if (cacheKey) {
-    const cachedPositions = getCachedPreparedPositions(cacheKey);
-    if (cachedPositions) {
+    const cachedMesh = getCachedPreparedMesh(cacheKey);
+    if (cachedMesh) {
       return {
         model,
-        geometry: createGeometryFromPositions(cachedPositions),
+        geometry: geometryFromIndexedMesh(cachedMesh),
         disposeAfterUse: true,
       };
     }
@@ -321,7 +325,7 @@ export async function prepareModelGeometryForOutput(model: LoadedModel): Promise
       throw new Error(`Hollowing for "${model.name}" is only available in DragonFruit Desktop.`);
     }
 
-    createdGeometry = createGeometryFromPositions(hollowResult.positions);
+    createdGeometry = geometryFromIndexedMesh(hollowResult.mesh);
     workingGeometry = createdGeometry;
   }
 
@@ -336,15 +340,12 @@ export async function prepareModelGeometryForOutput(model: LoadedModel): Promise
     if (createdGeometry) {
       createdGeometry.dispose();
     }
-    createdGeometry = createGeometryFromPositions(punchResult.positions);
+    createdGeometry = geometryFromIndexedMesh(punchResult.mesh);
     workingGeometry = createdGeometry;
   }
 
   if (cacheKey && createdGeometry) {
-    const positionAttribute = createdGeometry.getAttribute('position') as THREE.BufferAttribute;
-    if (positionAttribute?.array instanceof Float32Array) {
-      setCachedPreparedPositions(cacheKey, positionAttribute.array);
-    }
+    setCachedPreparedMesh(cacheKey, indexedMeshFromGeometry(createdGeometry));
   }
 
   return {

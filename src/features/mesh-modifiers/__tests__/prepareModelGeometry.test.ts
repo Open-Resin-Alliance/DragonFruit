@@ -10,8 +10,8 @@ test('classified support shells are materialized as a support-only slice model',
     0, 0, 0, 2, 0, 0, 0, 2, 0,
     10, 0, 0, 12, 0, 0, 10, 2, 0,
   ], 3));
-  // Classification is recorded against the reordered position soup. A later
-  // index must not redefine the model/support boundary.
+  // Classification addresses triangles in index order, so the index defines the
+  // model/support boundary, not the position order.
   geometry.setIndex([3, 4, 5, 0, 1, 2]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
@@ -51,19 +51,19 @@ test('classified support shells are materialized as a support-only slice model',
     const [modelPart, supportPart] = prepared.models;
     assert.equal(modelPart.polygonCount, 1);
     assert.equal(supportPart.polygonCount, 1);
-    assert.equal(modelPart.geometry.geometry.getIndex(), null);
-    assert.equal(supportPart.geometry.geometry.getIndex(), null);
+    assert.deepEqual(Array.from(modelPart.geometry.geometry.getIndex()!.array), [0, 1, 2]);
+    assert.deepEqual(Array.from(supportPart.geometry.geometry.getIndex()!.array), [0, 1, 2]);
     assert.equal(
       modelPart.polygonCount + supportPart.polygonCount,
       source.polygonCount,
     );
     assert.deepEqual(
       Array.from(modelPart.geometry.geometry.getAttribute('position').array),
-      [0, 0, 0, 2, 0, 0, 0, 2, 0],
+      [10, 0, 0, 12, 0, 0, 10, 2, 0],
     );
     assert.deepEqual(
       Array.from(supportPart.geometry.geometry.getAttribute('position').array),
-      [10, 0, 0, 12, 0, 0, 10, 2, 0],
+      [0, 0, 0, 2, 0, 0, 0, 2, 0],
     );
     assert.equal(
       supportPart.geometry.meshDefects?.nativeRepairReport?.likely_support_geometry,
@@ -74,7 +74,7 @@ test('classified support shells are materialized as a support-only slice model',
       null,
     );
 
-    const sourceVertex = new THREE.Vector3(10, 0, 0)
+    const sourceVertex = new THREE.Vector3(0, 0, 0)
       .sub(source.geometry.center)
       .multiply(source.transform.scale)
       .applyEuler(source.transform.rotation)

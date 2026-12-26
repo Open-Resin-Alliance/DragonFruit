@@ -16,7 +16,7 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 │  print ─── save, read-bytes, read-layer, cleanup            │
 │  info                                                       │
 └─────────────────────────────────────────────────────────────┘
-        ▲ positions.bin / .nanodlp
+        ▲ mesh.dfim / .nanodlp
         │
 ┌─────────────────────────────────────────────────────────────┐
 │  dragonfruit-ts-cli (TypeScript / tsx)                       │
@@ -31,7 +31,7 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 
 **Shared file formats** — both CLIs and the GUI operate on the same data:
 - `.voxl` — scene + support state (VOXL V2 binary container)
-- `positions.bin` — flat `f32` triangle vertices `[x,y,z,...]`
+- `mesh.dfim` — indexed mesh (DFIM: `f32` vertex positions + `u32` triangle indices; see `docs/dev/mesh-wire-formats.md`)
 - `.nanodlp` — sliced layer archive (ZIP of PNGs)
 
 ---
@@ -71,9 +71,9 @@ Every command prints `[command] Xms` timing to stderr.
 
 | Command | Description | Wraps |
 |---------|-------------|-------|
-| `mesh read-stl <input.stl> -o <dir>` | Parse binary STL → `positions.bin` + `mesh-info.json` | `cli::load_binary_stl` |
-| `mesh info <dir-or-stl> [--json]` | Print triangles, bbox, volume | `geometry::parse_triangles` + `cli::compute_bbox` |
-| `mesh export-stl -i <dir> -o <out.stl>` | Write `positions.bin` back to binary STL | `cli::read_positions_bin` |
+| `mesh read-stl <input.stl> -o <dir>` | Parse binary STL → `mesh.dfim` + `mesh-info.json` | `cli::load_binary_stl` |
+| `mesh info <dir-or-stl> [--json]` | Print triangles, bbox, volume | `islands::geometry::mesh_triangles` + `cli::compute_bbox` |
+| `mesh export-stl -i <dir> -o <out.stl>` | Write `mesh.dfim` back to binary STL | `cli::read_mesh_dfim` |
 
 **Example:**
 ```bash
@@ -122,7 +122,7 @@ dragonfruit-cli island full model.stl -o /tmp/islands --json
 | `slice preview-layer <archive> --layer N -o <out.png>` | Extract layer PNG | Same as Tauri `read_print_layer_png` |
 | `slice info` | List formats + defaults | `encoders::registry::supported_output_formats` |
 
-**Input:** STL file or `positions.bin` (from `mesh read-stl` or `scene slice` merge).
+**Input:** STL file, `.voxl`, or `mesh.dfim` (from `mesh read-stl` or `scene slice` merge).
 
 **`--job <job.json>`** takes the whole job instead of the flags below: the
 payload the app hands the native slicer (`toNativeMetadataPayload`), without the
@@ -451,7 +451,7 @@ Non-JSON mode prints `[command] Xms` to stderr.
 |---|---|
 | `slice_solid_native` | `slice run` (to stdout via `--json`) |
 | `slice_solid_native_to_temp_path` | `slice run -o <path>` |
-| `mesh_store_put` / `mesh_store_begin` | implicit (CLI reads STL/positions.bin directly) |
+| `mesh_store_put` / `mesh_store_begin` | implicit (CLI reads STL/mesh.dfim directly) |
 | `cancel_slicing` | N/A (CLI runs to completion) |
 | `run_island_scan_native` | `island full` |
 | `save_print_file` / `save_print_file_from_path` | `print save` |
@@ -504,9 +504,9 @@ Comprehensive audit of every data-producing operation across Rust, Tauri IPC, an
 
 | Module | Public Functions | Used in CLI | Not in CLI |
 |--------|-----------------|-------------|------------|
-| `engine` | `slice_with_progress_v3`, `slice_with_progress_v3_to_path`, `slice_and_rasterize_v3`, `dispatch_encode_by_format`, `dispatch_encode_by_format_to_path` | `slice_with_progress_v3_to_path` | `slice_and_rasterize_v3` (internal), `dispatch_encode_*` (internal) |
-| `cli` | `load_binary_stl`, `write_positions_bin`, `read_positions_bin`, `compute_bbox`, `write_json`, `read_json`, `write_rle_mask_json`, `read_rle_mask_json`, `write_rle_labels_json`, `read_rle_labels_json`, `ensure_dir` | All 11 | — |
-| `geometry` | `parse_triangles` | Yes | — |
+| `engine` | `slice_with_progress_v3`, `slice_with_progress_v3_to_path`, `slice_with_progress_v3_to_path_from_triangles`, `slice_and_rasterize_v3`, `dispatch_encode_by_format`, `dispatch_encode_by_format_to_path` | `slice_with_progress_v3_to_path_from_triangles` | `slice_and_rasterize_v3` (internal), `dispatch_encode_*` (internal) |
+| `cli` | `load_binary_stl`, `write_mesh_dfim`, `read_mesh_dfim`, `compute_bbox`, `write_json`, `read_json`, `write_rle_mask_json`, `read_rle_mask_json`, `write_rle_labels_json`, `read_rle_labels_json`, `ensure_dir` | All 11 | — |
+| `geometry` | `build_triangles` | Yes | — |
 | `islands::rasterize` | `rasterize_for_island_scan` | Yes | — |
 | `islands::scan` | `scan_layer` | Yes | — |
 | `islands::tracker` | `IslandTracker::new`, `process_layer`, `get_islands`, `finalize_islands` | All 4 | — |

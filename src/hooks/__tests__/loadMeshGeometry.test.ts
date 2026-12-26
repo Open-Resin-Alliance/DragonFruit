@@ -52,6 +52,7 @@ function buildTriangleGeometryWithVertexColors(): THREE.BufferGeometry {
     0, 1, 0,
     0, 0, 1,
   ], 3));
+  geometry.setIndex([0, 1, 2]);
   return geometry;
 }
 
@@ -236,6 +237,7 @@ describe('processGeometry classification bypass', () => {
   it('skips native processing entirely when skipClassification is true', async () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geom.setIndex([0, 1, 2]);
     let classifyCalled = false;
     let repairCalled = false;
     await processGeometry(geom, {
@@ -251,6 +253,7 @@ describe('processGeometry classification bypass', () => {
   it('calls only classification when skipClassification is false and nativeProcessingMode is classify-only', async () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geom.setIndex([0, 1, 2]);
     let classifyCalled = false;
     let repairCalled = false;
     await processGeometry(geom, {
@@ -267,6 +270,7 @@ describe('processGeometry classification bypass', () => {
   it('runs classification when nativeProcessingMode is none but skipClassification is not true', async () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geom.setIndex([0, 1, 2]);
     let classifyCalled = false;
     let repairCalled = false;
     await processGeometry(geom, {
@@ -295,6 +299,7 @@ describe('processGeometry classification bypass', () => {
       0,0,2, 1,0,2, 0,1,2,
       0,0,3, 1,0,3, 0,1,3,
     ], 3));
+    geom.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     let classifyCalled = false;
     let repairCalled = false;
 
@@ -323,6 +328,7 @@ describe('processGeometry classification bypass', () => {
   it('honours a baked classification that found no split', async () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geom.setIndex([0, 1, 2]);
     let classifyCalled = false;
 
     const result = await processGeometry(geom, {
@@ -351,6 +357,7 @@ describe('processGeometry parts flow', () => {
       0,0,0, 1,0,0, 0,1,0,
       0,0,1, 1,0,1, 0,1,1,
     ], 3));
+    geom.setIndex([0, 1, 2, 3, 4, 5]);
 
     let partsCalled = false;
     let confirmAsked = 0;
@@ -386,7 +393,13 @@ describe('processGeometry parts flow', () => {
       // off the loader path, and the loader path is the one the parts runner needs (it reads the file).
       _repairPartsFromPath: async () => {
         partsCalled = true;
-        return { report, positions: new Float32Array([0,0,0, 1,0,0, 0,1,0, 0,0,1, 1,0,1, 0,1,1]) };
+        return {
+          report,
+          mesh: {
+            positions: new Float32Array([0,0,0, 1,0,0, 0,1,0, 0,0,1, 1,0,1, 0,1,1]),
+            index: new Uint32Array([0, 1, 2, 3, 4, 5]),
+          },
+        };
       },
     });
 
@@ -398,6 +411,7 @@ describe('processGeometry parts flow', () => {
   it('falls back to the whole-file repair when the import has no source path', async () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geom.setIndex([0, 1, 2]);
 
     let partsCalled = false;
     let wholeCalled = false;

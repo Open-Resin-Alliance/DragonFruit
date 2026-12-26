@@ -6,8 +6,10 @@
 //! without the app around it, so a GPU-side failure on a large model can be
 //! reproduced and measured from a terminal.
 
-use dragonfruit_mesh_core::mesh::IndexedMesh;
-use dragonfruit_mesh_core::vertex_occlusion::SOUP_MERGE_EPSILON;
+use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
+
+/// The desktop loader's weld tolerance (`dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON`).
+const MERGE_EPSILON: f32 = 1e-6;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,17 +19,17 @@ fn main() {
     let bytes = std::fs::read(&path).expect("read STL");
     let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
     let count = count.min((bytes.len() - 84) / 50);
-    let mut soup = Vec::with_capacity(count * 9);
-    for t in 0..count {
-        let at = 84 + t * 50 + 12;
-        for k in 0..9 {
-            let o = at + k * 4;
-            soup.push(f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()));
-        }
-    }
 
     let welded_at = std::time::Instant::now();
-    let (mesh, _) = IndexedMesh::from_triangle_soup_with_corner_map(&soup, SOUP_MERGE_EPSILON);
+    let read = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    let mesh = IndexedMesh::weld_corners(
+        count * 3,
+        |i| {
+            let at = 84 + (i / 3) * 50 + 12 + (i % 3) * 12;
+            Vec3::new(read(at), read(at + 4), read(at + 8))
+        },
+        MERGE_EPSILON,
+    );
     println!(
         "weld {}ms: {} triangles, {} vertices",
         welded_at.elapsed().as_millis(),

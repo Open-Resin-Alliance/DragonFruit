@@ -2,7 +2,7 @@
  * Native (Rust) island scan bridge via Tauri IPC.
  *
  * Two IPC calls:
- *   1. mesh_store_put — send the geometry's positions as raw bytes; returns an id
+ *   1. mesh_store_put — send the geometry as a DFIM indexed mesh; returns an id
  *   2. run_island_scan_native(meshId) — run the scan on that id, which it consumes
  *
  * Returns a `ScanResults`-compatible object so all existing overlay/voxel
@@ -10,7 +10,8 @@
  */
 
 import type * as THREE from 'three';
-import { withNativeSoup } from '@/utils/nativeMeshStore';
+import { indexedMeshFromGeometry } from '@/utils/indexedGeometry';
+import { withNativeIndexedMesh } from '@/utils/nativeMeshStore';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { ScanResults, ScanParams, GridRef, ScanLayerResult } from './ScanOrchestrator';
 import type { Island } from './types';
@@ -125,7 +126,7 @@ export async function runIslandScanNative(
 ): Promise<ScanResults> {
   const core = await loadTauriCore();
   if (!core) throw new Error('The native island scan needs the Tauri runtime');
-  const positions = geom.geometry.getAttribute('position').array as Float32Array;
+  const mesh = indexedMeshFromGeometry(geom.geometry);
 
   let unlisten: (() => void) | null = null;
   if (onProgress) {
@@ -135,7 +136,7 @@ export async function runIslandScanNative(
   }
 
   try {
-    // Build the params JSON and run the scan on the stored positions
+    // Build the params JSON and run the scan on the stored mesh
     const bb = geom.bbox;
     const paramsJson = JSON.stringify({
       px_mm: params.px_mm,
@@ -153,7 +154,7 @@ export async function runIslandScanNative(
       bbox_max_z: bb.max.z,
     });
 
-    const native = await withNativeSoup(core, positions, (meshId) => (
+    const native = await withNativeIndexedMesh(core, mesh, (meshId) => (
       core.invoke<NativeIslandScanResult>('run_island_scan_native', { paramsJson, meshId })
     ));
 

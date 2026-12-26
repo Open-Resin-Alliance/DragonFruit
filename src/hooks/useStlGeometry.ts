@@ -18,10 +18,16 @@ import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
 import { decodeDfmx, type DecodedMesh } from '@/utils/dfmx';
+import {
+  extractTriangleRange,
+  geometryFromIndexedMesh,
+  weldExactGeometry,
+  weldExactPositions,
+} from '@/utils/indexedGeometry';
 import { computeFlatteningPlanes, type FlatteningPlane } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 import {
   analyzeFromGeometry,
-  applyRepairedPositions,
+  applyRepairedMesh,
   classifyFromGeometry,
   isHeavyRepair,
   repairFromGeometry,
@@ -151,15 +157,10 @@ export interface ProcessGeometryOptions {
   /**
    * When running in Tauri, the on-disk file path for native (Rust-side) mesh
    * loading. If provided, `loadStlGeometry` will use a Tauri IPC command to
-   * parse the STL in Rust and return pre-computed positions + normals,
+   * parse and weld the STL in Rust,
    * avoiding holding the raw file data in webview memory.
    */
   filePath?: string;
-  /**
-   * Skip `computeVertexNormals()` — the geometry already has a `normal`
-   * attribute (e.g. from the Rust-side STL parser).
-   * @internal
-   */
   assumeSupportGeometry?: boolean;
   /**
    * Hears each repair stage as it starts, and receives the run's token so the
@@ -172,8 +173,7 @@ export interface ProcessGeometryOptions {
    *
    * With a path the repair reads the file through the native loader, which is the same
    * path the import took: it classifies the mesh at load and keeps the file's own
-   * indexing. Without one the geometry is expanded to a triangle
-   * soup and staged, which costs an upload and re-derives every vertex.
+   * indexing. Without one the geometry is staged as it is, which costs an upload.
    */
   sourcePath?: string;
   /** Skip nonessential analysis for a native reduced-detail preview. @internal */
@@ -217,8 +217,6 @@ export interface ProcessGeometryOptions {
    * from it before then misses the attribute. @internal
    */
   _deferOcclusionBake?: (bake: Promise<boolean>) => void;
-  /** Skip `computeVertexNormals()` - the geometry already has a `normal` attribute */
-  _skipComputeNormals?: boolean;
   _isTauriRuntime?: () => boolean;
   _classifyFromGeometry?: typeof classifyFromGeometry;
   _repairFromGeometry?: typeof repairFromGeometry;
@@ -229,7 +227,7 @@ export interface ProcessGeometryOptions {
 // Cloning extremely large position buffers can require hundreds of MB and can
 // fail with `RangeError: Array buffer allocation failed` on constrained heaps.
 // Above this threshold we process the source geometry in place to avoid
-// allocating a second full copy before normals/BVH work begins.
+// allocating a second full copy before BVH work begins.
 const IN_PLACE_PROCESSING_VERTEX_THRESHOLD = 12_000_000;
 // Native analyze/repair on extremely large meshes can take minutes with little
 // practical benefit in auto-import flows. In auto mode, skip native processing
@@ -242,7 +240,7 @@ const AUTO_NATIVE_PROCESSING_TRIANGLE_THRESHOLD = 3_000_000;
 const EDGE_GEOMETRY_MAX_TRIANGLES = 800_000;
 // Loading an STL file larger than this will be rejected with a user-facing
 // error. A 300 MB binary STL contains ~6M triangles, which after Three.js
-// processing (positions + normals + BVH) can consume 1-2 GB of RAM.
+// processing (positions + index + BVH) can consume 1-2 GB of RAM.
 // STL files above this vertex count skip non-critical post-processing
 // (flattening planes) to keep memory pressure manageable.
 const HUGE_STL_VERTEX_THRESHOLD = 15_000_000;
@@ -322,7 +320,7 @@ function stripEmbeddedColorAttributes(geometry: THREE.BufferGeometry): void {
 }
 
 /**
- * Splits the geometry's position soup at `modelTriangleCount` into the two
+ * Splits the geometry's triangles at `modelTriangleCount` into the two
  * section geometries the scene renders: the support section (orange overlay)
  * and the model section (scopes the non-manifold red flag to the part, so it
  * never stripes the supports). Both classifiers and baked classifications
@@ -335,22 +333,15 @@ function buildSectionGeometries(
   geometry: THREE.BufferGeometry,
   modelTriangleCount: number,
 ): Pick<MeshDefects, 'supportSectionGeometry' | 'modelSectionGeometry'> | null {
-  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!posAttr) return null;
-  const allPos = posAttr.array as Float32Array;
-  const modelFloatEnd = modelTriangleCount * 9; // 3 vertices × 3 floats per tri
-  if (modelFloatEnd >= allPos.length) return null;
+  const index = geometry.getIndex();
+  if (!index) return null;
+  const triangleCount = index.count / 3;
+  if (modelTriangleCount >= triangleCount) return null;
 
-  const supportPositions = allPos.slice(modelFloatEnd);
-  const supportGeo = new THREE.BufferGeometry();
-  supportGeo.setAttribute('position', new THREE.BufferAttribute(supportPositions, 3));
-  supportGeo.computeVertexNormals();
-
-  const modelPositions = allPos.slice(0, modelFloatEnd);
-  const modelGeo = new THREE.BufferGeometry();
-  modelGeo.setAttribute('position', new THREE.BufferAttribute(modelPositions, 3));
-
-  return { supportSectionGeometry: supportGeo, modelSectionGeometry: modelGeo };
+  return {
+    supportSectionGeometry: extractTriangleRange(geometry, modelTriangleCount, triangleCount),
+    modelSectionGeometry: extractTriangleRange(geometry, 0, modelTriangleCount),
+  };
 }
 
 /** The geometry the viewport draws for a model: its display mesh, or the mesh itself. */
@@ -391,12 +382,13 @@ export function buildModelEdgeGeometry(geometry: THREE.BufferGeometry): THREE.Ed
 }
 
 export async function processGeometry(bufferGeometry: THREE.BufferGeometry, options: ProcessGeometryOptions = { center: true }): Promise<GeometryWithBounds> {
+  const sourceIndex = bufferGeometry.getIndex();
+  if (!sourceIndex) throw new Error('processGeometry: geometry must be indexed');
   console.log(`[${new Date().toISOString()}] [processGeometry] Starting Geometry Prep`);
   const startPrep = performance.now();
   const sourcePosition = bufferGeometry.getAttribute('position') as THREE.BufferAttribute | null;
   const sourceVertexCount = sourcePosition?.count ?? 0;
-  const sourceIndex = bufferGeometry.getIndex();
-  const sourceTriangleEstimate = Math.floor((sourceIndex?.count ?? sourceVertexCount) / 3);
+  const sourceTriangleEstimate = sourceIndex.count / 3;
 
   let geometry: THREE.BufferGeometry;
   if (sourceVertexCount >= IN_PLACE_PROCESSING_VERTEX_THRESHOLD) {
@@ -439,7 +431,6 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // unless the user explicitly requests manual repair.
   // In the browser we fall back to the legacy Manifold WASM path (which only
   // activates when NaN defects were detected).
-  let nativeModifiedGeometry = false;
   // Time spent in the native pass — the analysis, the user's answer to the heavy
   // repair prompt, the repair and its round trip — kept out of the prep figure.
   // A five-minute repair logged as "prep 319008ms" sent the reading the wrong way.
@@ -568,14 +559,13 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
         }
 
         if (shouldApplyPositions) {
-          applyRepairedPositions(geometry, effectiveResult.positions);
-          nativeModifiedGeometry = true;
+          applyRepairedMesh(geometry, effectiveResult.mesh);
         }
 
         const { report } = effectiveResult;
         const nativeSummary =
           `[processGeometry] Native ${classifyOnly ? 'classification' : usedFallbackClassification ? 'repair/classification (fallback classify applied)' : 'repair/classification'} finished in ${(performance.now() - nativeStart).toFixed(0)}ms ` +
-          `(rust ${report.total_ms.toFixed(0)}ms; the rest is soup expand + staging IPC + apply). ` +
+          `(rust ${report.total_ms.toFixed(0)}ms; the rest is staging IPC + apply). ` +
           `pre=${report.pre.triangle_count}t/${report.pre.non_manifold_edges}nme/${report.pre.boundary_edges}be, ` +
           `post=${report.post.triangle_count}t/${report.post.non_manifold_edges}nme/${report.post.boundary_edges}be, ` +
           `watertight=${report.post.is_watertight}`;
@@ -594,7 +584,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
         const positionsWereApplied = shouldApplyPositions;
         const effectiveModelTriCount = report.model_triangle_count ?? options._nativeModelTriangleCount;
 
-        if ((positionsWereApplied || options._skipComputeNormals) && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
+        if (positionsWereApplied && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
           if (!report.model_triangle_count) {
             report.model_triangle_count = effectiveModelTriCount;
           }
@@ -638,20 +628,6 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // Yield to let the loading indicator repaint before each heavy synchronous op
   await new Promise<void>(r => setTimeout(r, 0));
 
-  // A geometry with no `normal` attribute at all must be given one, whatever the
-  // caller asked for: `_skipComputeNormals` means "the loader already computed
-  // them", and a native repair invalidates that promise by rewriting the
-  // positions and index and dropping the stale normals for the caller to
-  // recompute. Without this the repaired geometry kept no normals, so it shaded
-  // from a zeroed attribute — which reads as garbage on exactly the imports that
-  // needed repair, and is easy to mistake for the baked occlusion being wrong.
-  if (!options._skipComputeNormals || nativeModifiedGeometry || !geometry.getAttribute('normal')) {
-    console.log(`[${new Date().toISOString()}] [processGeometry] Computing Normals${nativeModifiedGeometry ? ' (geometry modified by native processing)' : geometry.getAttribute('normal') ? '' : ' (geometry has none)'}`);
-    geometry.computeVertexNormals();
-  } else {
-    console.log(`[${new Date().toISOString()}] [processGeometry] Normals already present — skipping computeVertexNormals`);
-  }
-
   console.log(`[${new Date().toISOString()}] [processGeometry] Computing BBox`);
   geometry.computeBoundingBox();
 
@@ -679,11 +655,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // measured below — while the BVH, the flattening planes and the edge overlay
   // are main-thread work. Both are wanted before the model reaches the scene, and
   // in that order they were one after the other; started here the bake runs during
-  // them. What it reads is the geometry's positions, final by now (the centering
-  // translate above is the last write to them) and its corner table, which
-  // `bakeOcclusionForGeometry` snapshots with the request — so whatever prep does
-  // to either afterwards cannot move the values. It does do something: the BVH
-  // build gives a non-indexed geometry an index it did not have.
+  // them. It reads the geometry's final mesh; the indirect BVH leaves the index as it is.
   //
   // Deferring the bake to idle was tried and reverted: paying it while the user is
   // already waiting beats stuttering while they are interacting. Moving the *wait*
@@ -920,13 +892,9 @@ export async function loadStlBinaryStreaming(fileUrl: string): Promise<THREE.Buf
       );
     }
 
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(
+    return geometryFromIndexedMesh(weldExactPositions(
       posIndex === positions.length ? positions : positions.slice(0, posIndex),
-      3,
     ));
-
-    return geometry;
   } catch (error) {
     if (error instanceof StlWebviewMemoryError) throw error;
     console.warn('[loadStlGeometry] Streaming STL failed; falling back to STLLoader.', error);
@@ -938,8 +906,7 @@ export async function loadStlBinaryStreaming(fileUrl: string): Promise<THREE.Buf
 }
 
 /**
- * Use the Rust-side STL parser via Tauri IPC. Returns a BufferGeometry with
- * pre-computed vertex normals, skipping the expensive JS-side computation.
+ * Use the Rust-side STL parser via Tauri IPC. Returns a welded indexed BufferGeometry.
  * Uses dynamic import to avoid loading @tauri-apps/api at module init time.
  */
 type NativeStlLoadResult = {
@@ -1147,13 +1114,12 @@ export async function loadMeshGeometryFromRange(
   });
   const decoded = await decodeDfmx(payload);
   const merged = mergeBodyGeometries(decoded.bodies);
-  // Before prep, while `merged` is still the loader's soup: a classify or repair pass
+  // Before prep, while `merged` is still the loader's mesh: a classify or repair pass
   // below replaces the position attribute, and the kept mesh has to go stale with it.
   if (decoded.keptMeshId) rememberKeptMesh(merged, decoded.keptMeshId);
   try {
     return await processGeometry(merged, {
       ...options,
-      _skipComputeNormals: true,
       bakedClassification: classificationForPayload(
         decoded.report,
         options.bakedClassification,
@@ -1175,7 +1141,7 @@ function mergeBodyGeometries(bodies: THREE.BufferGeometry[]): THREE.BufferGeomet
 
 export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
   // In Tauri with a file path, use the Rust-side STL parser.
-  // It reads the file directly from disk, computes normals, and avoids
+  // It reads the file directly from disk, welds it, and avoids
   // holding the raw STL bytes in webview memory — critical for huge files.
   if (isTauriRuntime() && options.filePath) {
     // A classify-only import has nothing left to run: ask the loader to classify
@@ -1183,10 +1149,8 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
     // than staging the mesh back for the same answer.
     const nativeResult = await loadStlViaTauri(options.filePath, wantsLoaderClassification(options));
     if (nativeResult) {
-      // Normals are already computed — skip computeVertexNormals in processGeometry
       const processed = await processGeometry(nativeResult.geometry, {
         ...options,
-        _skipComputeNormals: true,
         _isNativePreview: nativeResult.isPreview,
         _nativeModelTriangleCount: nativeResult.modelTriangleCount,
         // The loader's report when it classified, the caller's stored one when it
@@ -1226,7 +1190,7 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
       fileUrl,
       (bufferGeometry) => {
         console.log(`[${new Date().toISOString()}] [loadStlGeometry] STLLoader finished. Took ${(performance.now() - startLoad).toFixed(2)}ms`);
-        processGeometry(bufferGeometry, options).then(resolve).catch(reject);
+        processGeometry(weldExactGeometry(bufferGeometry), options).then(resolve).catch(reject);
       },
       undefined,
       (error) => {
@@ -1253,7 +1217,6 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
   if (decoded) {
     return processGeometry(mergeBodyGeometries(decoded.bodies), {
       ...options,
-      _skipComputeNormals: true,
       bakedClassification: classificationForPayload(
         decoded.report,
         options.bakedClassification,
@@ -1264,14 +1227,13 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
 
   const loader = new STLLoader();
   const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
-  const geometry = loader.parse(arrayBuffer);
+  const geometry = weldExactGeometry(loader.parse(arrayBuffer));
 
   // No native decode here, so nothing produced a report to check the stored one
   // against — check it against what three parsed: the same rule the native paths
   // apply, because a boundary that does not address these triangles would slice them
   // at the wrong index. Dropping it just means the classify pass runs.
-  const position = geometry.getAttribute('position');
-  const triangles = Math.floor((geometry.getIndex()?.count ?? position?.count ?? 0) / 3);
+  const triangles = geometry.getIndex()!.count / 3;
   return processGeometry(geometry, {
     ...options,
     bakedClassification: classificationForPayload(undefined, options.bakedClassification, triangles),
@@ -1289,12 +1251,8 @@ function collectMergedGeometryFromObject3d(root: THREE.Object3D, sourceLabel: '3
     if (!(mesh.geometry instanceof THREE.BufferGeometry)) return;
 
     const cloned = mesh.geometry.clone();
-    // DragonFruit controls mesh tinting centrally; ignore per-file vertex colors.
-    if (cloned.getAttribute('color')) {
-      cloned.deleteAttribute('color');
-    }
     cloned.applyMatrix4(mesh.matrixWorld);
-    geometries.push(cloned);
+    geometries.push(weldExactGeometry(cloned));
   });
 
   if (geometries.length === 0) {
@@ -1414,12 +1372,8 @@ function collectIndividualGeometriesFromObject3d(root: THREE.Object3D): THREE.Bu
     if (!(mesh.geometry instanceof THREE.BufferGeometry)) return;
 
     const cloned = mesh.geometry.clone();
-    // DragonFruit controls mesh tinting centrally; ignore per-file vertex colors.
-    if (cloned.getAttribute('color')) {
-      cloned.deleteAttribute('color');
-    }
     cloned.applyMatrix4(mesh.matrixWorld);
-    geometries.push(cloned);
+    geometries.push(weldExactGeometry(cloned));
   });
 
   return geometries;
@@ -1554,9 +1508,8 @@ export async function load3mfGeometryMergedWithSplitData(
       if (!mesh.isMesh) return;
       if (!(mesh.geometry instanceof THREE.BufferGeometry)) return;
       const cloned = mesh.geometry.clone();
-      if (cloned.getAttribute('color')) cloned.deleteAttribute('color');
       cloned.applyMatrix4(mesh.matrixWorld);
-      geoms.push(cloned);
+      geoms.push(weldExactGeometry(cloned));
     });
     return geoms;
   };

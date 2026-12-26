@@ -7,11 +7,11 @@
 - positive pixel dimensions
 - positive, finite layer/build settings
 - non-zero layer count
-- triangle buffer length multiple of 9
+- vertex and triangle index buffer lengths multiple of 3, every index below the vertex count
 
-## 2) Geometry parse
+## 2) Triangle build
 
-`geometry::parse_triangles` converts packed f32 data into typed triangles used downstream by index and raster stages.
+`geometry::build_triangles` turns the job's vertex positions and triangle indices into the typed triangles used downstream by index and raster stages; callers that already hold triangles enter through `engine::slice_with_progress_v3_to_path_from_triangles`.
 
 ## 3) Layer index build
 

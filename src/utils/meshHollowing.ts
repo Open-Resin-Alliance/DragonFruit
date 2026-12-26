@@ -14,6 +14,7 @@ import {
   resultMeshId,
   withNativeMesh,
 } from './nativeMeshStore';
+import type { IndexedMeshArrays } from './dfim';
 import { type TauriCoreModule, loadTauriCore } from './tauriMeshBridge';
 
 export type HollowMode = 'cavity' | 'infill' | 'shell_open_face';
@@ -65,10 +66,10 @@ export interface HollowReport {
 
 export interface HollowResult {
   report: HollowReport;
-  positions: Float32Array;
-  /** Interior cavity surface mesh positions (for Interior View Mode). */
-  cavityPositions?: Float32Array;
-  infillPositions?: Float32Array;
+  mesh: IndexedMeshArrays;
+  /** Interior cavity surface mesh (for Interior View Mode). */
+  cavity?: IndexedMeshArrays;
+  infill?: IndexedMeshArrays;
   removedVoxelCenters?: Float32Array;
   removedVoxelIndices?: Uint32Array;
   blockedVoxelCenters?: Float32Array;
@@ -122,14 +123,17 @@ async function collectHollowOutputs(
   for (const key of HOLLOW_OUTPUT_ID_KEYS) delete report[key];
 
   const take = (id: string | undefined) => (id ? readNativeMesh(core, id, { release: true }) : undefined);
+  const takeF32 = async (id: string | undefined) => (
+    id ? new Float32Array(await readNativeBuffer(core, id, { release: true })) : undefined
+  );
   const takeU32 = async (id: string | undefined) => (
     id ? new Uint32Array(await readNativeBuffer(core, id, { release: true })) : undefined
   );
   try {
     const [
-      positions,
-      cavityPositions,
-      infillPositions,
+      mesh,
+      cavity,
+      infillMesh,
       removedVoxelCenters,
       removedVoxelIndices,
       blockedVoxelCenters,
@@ -138,16 +142,16 @@ async function collectHollowOutputs(
       readNativeMesh(core, resultMeshId(raw, command), { release: true }),
       take(raw.cavityId),
       infill ? take(raw.infillId) : undefined,
-      take(raw.removedVoxelCentersId),
+      takeF32(raw.removedVoxelCentersId),
       takeU32(raw.removedVoxelIndicesId),
-      take(raw.blockedVoxelCentersId),
+      takeF32(raw.blockedVoxelCentersId),
       takeU32(raw.blockedVoxelIndicesId),
     ]);
     return {
       report,
-      positions,
-      cavityPositions,
-      infillPositions,
+      mesh,
+      cavity,
+      infill: infillMesh,
       removedVoxelCenters,
       removedVoxelIndices,
       blockedVoxelCenters,
@@ -296,16 +300,4 @@ export async function selectRemovedVoxelsInPolygon(
   const copy = new Uint8Array(u8.byteLength);
   copy.set(u8);
   return new Uint32Array(copy.buffer);
-}
-
-export function applyHollowedPositions(geometry: THREE.BufferGeometry, positions: Float32Array): void {
-  geometry.setIndex(null);
-  const attrNames = Object.keys(geometry.attributes);
-  for (const name of attrNames) {
-    if (name !== 'position') geometry.deleteAttribute(name);
-  }
-  geometry.deleteAttribute('position');
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
 }

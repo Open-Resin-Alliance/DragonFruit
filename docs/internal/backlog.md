@@ -435,3 +435,8 @@
 - Fix: `cargo audit` per `Cargo.lock`, warn and skip when it is not installed, and accept holds
   with a reason in the policy (e.g. `rand 0.7.3` via `tauri-runtime-cef` → `kuchikiki`,
   dismissed as Dependabot alert #44 because it cannot move without the CEF fork).
+
+### [perf] Larger BVH leaves to halve tree memory — M · medium risk
+- Where: `BVH_OPTIONS` in src/utils/bvh.ts.
+- What: `maxLeafTris: 24` (default 10) roughly halves node memory per model, but changes auto-support placement: queries that take the first hit or break ties by traversal order answer differently (`npm run bench:auto-supports -- --check`: overhang-slab 208→209 roots, 3671→291 router probes; narrow-rib +3 braces).
+- Why: needs discussion of the placement differences, a regenerated baseline, and app testing before it ships as its own PR. Do not re-investigate the cause; the bench diff above reproduces it.

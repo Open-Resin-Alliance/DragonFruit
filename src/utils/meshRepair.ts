@@ -6,7 +6,7 @@
  * under an id of its own that is read once and dropped. Passes in flight at the same
  * time each work on their own mesh, so nothing here queues them.
  *   - `repairFromPath(filePath)` — Rust reads the file directly (STL/OBJ/3MF),
- *     runs analyze + repair, and returns the repaired positions.
+ *     runs analyze + repair, and returns the repaired mesh.
  *   - `repairFromGeometry(geometry)` — Stores the geometry and runs
  *     `mesh_repair_staged` on it.
  *   - `classifyFromGeometry(geometry)` — Stores the geometry and runs
@@ -17,10 +17,11 @@
  * the WASM Manifold repair path.
  */
 import * as THREE from 'three';
+import type { IndexedMeshArrays } from './dfim';
 import { loadTauriCore } from './tauriMeshBridge';
 import {
   openNativeMeshClient,
-  takeResultPositions,
+  takeResultMesh,
   withNativeMesh,
 } from './nativeMeshStore';
 
@@ -121,8 +122,8 @@ export interface MeshRepairOptions {
 export interface MeshRepairResult {
   /** Report JSON emitted by the Rust engine */
   report: MeshHealthReport;
-  /** Repaired positions buffer — ready to drop into a THREE.BufferGeometry */
-  positions: Float32Array;
+  /** Repaired indexed mesh — ready for `applyRepairedMesh` */
+  mesh: IndexedMeshArrays;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -308,8 +309,8 @@ export async function repairFromPath(
     });
     const raw: unknown = JSON.parse(reportJson);
     const report = normalizeMeshHealthReport(raw);
-    const positions = await takeResultPositions(core, raw, 'mesh_repair_from_path');
-    return { report, positions };
+    const mesh = await takeResultMesh(core, raw, 'mesh_repair_from_path');
+    return { report, mesh };
   } finally {
     unlisten?.();
   }
@@ -359,25 +360,25 @@ export async function repairPartsFromPath(
     });
     const raw: unknown = JSON.parse(reportJson);
     const report = normalizeMeshHealthReport(raw);
-    const positions = await takeResultPositions(core, raw, 'mesh_repair_parts_from_path');
-    return { report, positions };
+    const mesh = await takeResultMesh(core, raw, 'mesh_repair_parts_from_path');
+    return { report, mesh };
   } finally {
     unlisten?.();
   }
 }
 
 /**
- * Loads a mesh from a file path and returns its positions, repairing nothing.
+ * Loads a mesh from a file path and returns it, repairing nothing.
  *
  * The webview refuses a `file://` fetch, so a path goes through Rust the way `repairFromPath` does
  * and stops before the repair. Used to put a model back to how it arrived.
  */
-export async function loadMeshFromPath(filePath: string): Promise<Float32Array | null> {
+export async function loadMeshFromPath(filePath: string): Promise<IndexedMeshArrays | null> {
   const core = await loadTauriCore();
   if (!core) return null;
   const clientId = await openNativeMeshClient(core);
   const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
-  return takeResultPositions(core, { meshId }, 'mesh_load_from_path');
+  return takeResultMesh(core, { meshId }, 'mesh_load_from_path');
 }
 
 /**
@@ -496,8 +497,8 @@ export async function repairFromGeometry(
       });
       const raw: unknown = JSON.parse(reportJson);
       const report = normalizeMeshHealthReport(raw);
-      const positions = await takeResultPositions(core, raw, 'mesh_repair_staged');
-      return { report, positions };
+      const mesh = await takeResultMesh(core, raw, 'mesh_repair_staged');
+      return { report, mesh };
     });
   } finally {
     unlisten?.();
@@ -531,28 +532,21 @@ export async function classifyFromGeometry(
     });
     const raw: unknown = JSON.parse(reportJson);
     const report = normalizeMeshHealthReport(raw);
-    const positions = await takeResultPositions(core, raw, 'mesh_classify_staged');
-    return { report, positions };
+    const mesh = await takeResultMesh(core, raw, 'mesh_classify_staged');
+    return { report, mesh };
   });
 }
 
-/**
- * Replaces the content of a BufferGeometry with a freshly-repaired triangle-
- * soup position buffer. Drops any existing normals/index; `processGeometry`
- * will rebuild them.
- */
-export function applyRepairedPositions(
+/** Replaces the geometry's content with `mesh`, dropping every attribute keyed to the old vertices. */
+export function applyRepairedMesh(
   geometry: THREE.BufferGeometry,
-  positions: Float32Array,
+  mesh: IndexedMeshArrays,
 ): void {
-  geometry.setIndex(null);
-  // Remove any stale attributes keyed to the old vertex layout.
-  const attrNames = Object.keys(geometry.attributes);
-  for (const name of attrNames) {
-    if (name !== 'position') geometry.deleteAttribute(name);
+  for (const name of Object.keys(geometry.attributes)) {
+    geometry.deleteAttribute(name);
   }
-  geometry.deleteAttribute('position');
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(mesh.index, 1));
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 }

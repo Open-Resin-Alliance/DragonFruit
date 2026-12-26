@@ -4,6 +4,7 @@ import type { MaterialProfile, PrinterProfile } from '@/features/profiles/profil
 import { runSliceExportOrchestrator, type SliceExportOrchestratorOptions } from '../../sliceExportOrchestrator';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
 import { fakeSliceMeshStore, NOT_A_STORE_COMMAND } from './fakeSliceMeshStore';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 
 /**
  * The job the app hands the native slicer, captured at the Tauri boundary.
@@ -26,10 +27,10 @@ export function cubeModel(id: string, sizeMm: number): LoadedModel {
     [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
     [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
   ];
-  const positions = new Float32Array(faces.flatMap((face) => face.flatMap((i) => v[i])));
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.computeBoundingBox();
+  const geometry = geometryFromIndexedMesh({
+    positions: new Float32Array(v.flat()),
+    index: new Uint32Array(faces.flat()),
+  });
   const bbox = geometry.boundingBox!;
   const center = bbox.getCenter(new THREE.Vector3());
   return {
@@ -38,7 +39,7 @@ export function cubeModel(id: string, sizeMm: number): LoadedModel {
     fileUrl: '',
     color: '#a3a3a3',
     visible: true,
-    polygonCount: positions.length / 9,
+    polygonCount: faces.length,
     geometry: { geometry, bbox, center, size: bbox.getSize(new THREE.Vector3()), flatteningPlanes: [] },
     transform: { position: center.clone(), rotation: new THREE.Euler(), scale: new THREE.Vector3(1, 1, 1) },
   };

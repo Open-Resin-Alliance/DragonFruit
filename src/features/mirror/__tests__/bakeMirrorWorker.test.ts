@@ -1,40 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-type Baked = { positions: Float32Array; normals: Float32Array | null };
+type Baked = { positions: Float32Array; indices: Uint32Array };
 
-/**
- * The worker reverses a non-indexed soup's winding by swapping two corners. It
- * swapped the positions and left the normals where they were, so each corner kept
- * the normal of the one it traded places with.
- */
-test('a non-indexed mirror moves each normal with its corner', async () => {
+test('each mirrored axis negates its component and reverses the winding', async () => {
   const posted: Baked[] = [];
   const stub = { postMessage: (message: Baked) => posted.push(message) } as {
     postMessage: (message: Baked) => void;
     onmessage?: (event: { data: unknown }) => void;
   };
   (globalThis as { self?: unknown }).self = stub;
+  // Imported after the stub: the worker binds `self.onmessage` on load.
   await import('../workers/bakeMirrorWorker');
 
-  // One triangle, each corner's normal pointing at its own corner.
-  const corners = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   stub.onmessage?.({
     data: {
-      positions: new Float32Array(corners.flat()),
-      normals: new Float32Array(corners.flat()),
-      indices: null,
+      positions: new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+      indices: new Uint32Array([0, 1, 2]),
       posItemSize: 3,
-      normItemSize: 3,
-      axes: [0],
+      axes: [0, 2],
     },
   });
 
-  const { positions, normals } = posted[0];
-  assert.ok(normals);
-  for (let corner = 0; corner < 3; corner++) {
-    const p: number[] = Array.from(positions.slice(corner * 3, corner * 3 + 3));
-    const n: number[] = Array.from(normals.slice(corner * 3, corner * 3 + 3));
-    assert.deepEqual(n, p, `corner ${corner}: its normal still points at its own position`);
-  }
+  const { positions, indices } = posted[0];
+  assert.deepEqual(Array.from(positions), [-1, 2, -3, -4, 5, -6, -7, 8, -9]);
+  assert.deepEqual(Array.from(indices), [0, 1, 2], 'two reflections restore the winding');
+
+  stub.onmessage?.({
+    data: {
+      positions: new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+      indices: new Uint32Array([0, 1, 2]),
+      posItemSize: 3,
+      axes: [1],
+    },
+  });
+  assert.deepEqual(Array.from(posted[1].indices), [0, 2, 1]);
 });

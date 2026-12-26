@@ -11,6 +11,7 @@ import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { recomputeOn } from '@/utils/compilerControlFlow';
 import { convexHull2d } from '../geometry/convexHull2d';
 import { signedArea2d } from '../geometry/signedArea2d';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 
 interface SliceSatBoundingMeshRendererProps {
   modelGeometry: GeometryWithBounds | null;
@@ -436,7 +437,6 @@ function buildSliceMeshGeometry(rings: SliceRing[], pointCapHeight = 0): THREE.B
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
   return geometry;
 }
 
@@ -553,12 +553,12 @@ function buildHullMeshGeometry(
     }
   }
 
-  // ConvexGeometry produces non-indexed geometry (per-face vertices).
-  // To expand uniformly we need averaged normals at shared positions.
-  hullGeo.computeVertexNormals(); // gives flat face normals for non-indexed geo
-  const normalAttr = hullGeo.getAttribute('normal') as THREE.BufferAttribute;
-
   if (margin > 0) {
+    // ConvexGeometry produces non-indexed geometry (per-face vertices).
+    // To expand uniformly we need averaged normals at shared positions.
+    hullGeo.computeVertexNormals(); // gives flat face normals for non-indexed geo
+    const normalAttr = hullGeo.getAttribute('normal') as THREE.BufferAttribute;
+
     // Quantize positions to group duplicates.
     const QUANT = 1e-5;
     const vertexGroups = new Map<string, { indices: number[]; nx: number; ny: number; nz: number }>();
@@ -602,19 +602,17 @@ function buildHullMeshGeometry(
         );
       }
     }
-
-    posAttr.needsUpdate = true;
-    hullGeo.computeVertexNormals();
   }
 
-  hullGeo.computeBoundingBox();
-  hullGeo.computeBoundingSphere();
+  const welded = weldExactGeometry(hullGeo);
+  hullGeo.dispose();
+  welded.computeBoundingSphere();
 
   // EdgesGeometry extracts only the hard silhouette edges (angle > threshold),
   // giving a clean wireframe like game-engine collision hulls.
-  const edgeGeo = new THREE.EdgesGeometry(hullGeo, 15);
+  const edgeGeo = new THREE.EdgesGeometry(welded, 15);
 
-  return { hullMesh: hullGeo, hullEdges: edgeGeo };
+  return { hullMesh: welded, hullEdges: edgeGeo };
 }
 
 export default function SliceSatBoundingMeshRenderer({
@@ -982,6 +980,7 @@ export default function SliceSatBoundingMeshRenderer({
             side={THREE.DoubleSide}
             roughness={0.6}
             metalness={0.02}
+            flatShading
             depthWrite={false}
           />
         </mesh>
@@ -1026,6 +1025,7 @@ export default function SliceSatBoundingMeshRenderer({
         side={THREE.DoubleSide}
         roughness={0.5}
         metalness={0.03}
+        flatShading
         depthWrite={false}
       />
     </mesh>

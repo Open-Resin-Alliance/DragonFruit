@@ -5,7 +5,7 @@ import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
 import type { SupportState } from '@/supports/types';
 import { getRaftSettings, setRaftSettings, updateRaftSettings } from '@/supports/Rafts/Crenelated/RaftState';
-import { buildSupportAndRaftWorldTriangles, resolveSupportSliceTessellation } from '../rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder, resolveSupportSliceTessellation } from '../rasterLayerZipExport';
 
 const MODEL_ID = 'exported-plate-model';
 const OTHER_MODEL_ID = 'other-plate-model';
@@ -48,8 +48,10 @@ function withSupportState(run: () => void): void {
 
 function bakedGeometry(state: SupportState): string {
   setSnapshot(state);
-  const triangles = buildSupportAndRaftWorldTriangles(MODEL_IDS);
-  return createHash('sha256').update(JSON.stringify(triangles)).digest('hex');
+  const builder = new IndexedSliceMeshBuilder();
+  buildSupportAndRaftWorldTriangles(MODEL_IDS, builder);
+  const { positions, index } = builder.finish().toArrays();
+  return createHash('sha256').update(positions).update(index).digest('hex');
 }
 
 test('a shaft forest on another plate cannot change the exported support mesh', () => withSupportState(() => {

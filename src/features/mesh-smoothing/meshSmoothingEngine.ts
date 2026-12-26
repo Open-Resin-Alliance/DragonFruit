@@ -3,6 +3,7 @@ import { type SmoothingScratch } from './smoothingAlgorithms';
 import { getMeshTopology, queryUniqueVerticesInSphere } from './topologyCache';
 import { clampMeshSmoothingBrushSizeMm, getMeshSmoothingSettings, type MeshSmoothingSettings } from './settings';
 import { refineUnderStroke, STROKE_EDGE_PER_RADIUS } from './refineUnderStroke';
+import { accelerateGeometry } from '@/utils/bvh';
 
 export type MeshSmoothingStrokeFinalizedPayload = {
   geometryKey: number;
@@ -449,11 +450,6 @@ function finalizeStrokeGeometry(geometry: THREE.BufferGeometry): void {
     hs.colorAttr.needsUpdate = true;
   }
 
-  // Normals are needed for proper shading after geometry edits.
-  geometry.computeVertexNormals();
-  const normalAttr = geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  if (normalAttr) normalAttr.needsUpdate = true;
-
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
@@ -467,17 +463,13 @@ function finalizeStrokeGeometry(geometry: THREE.BufferGeometry): void {
       if (typeof g.disposeBoundsTree === 'function') {
         try { g.disposeBoundsTree(); } catch { }
       }
-      if (typeof g.computeBoundsTree === 'function') {
-        try { g.computeBoundsTree(); } catch { }
-      }
+      try { accelerateGeometry(g); } catch { }
     }
   } else {
     if (typeof g.disposeBoundsTree === 'function') {
       try { g.disposeBoundsTree(); } catch { }
     }
-    if (typeof g.computeBoundsTree === 'function') {
-      try { g.computeBoundsTree(); } catch { }
-    }
+    try { accelerateGeometry(g); } catch { }
   }
 
   // Topology cache remains valid for vertex position edits (neighbors/groups unchanged).
@@ -851,7 +843,6 @@ export function smoothStrokeOnGeometry(
 
   const applied = applyUniformSmoothingToTopology(topo, Uint32Array.from(affected), settings, maxVertices);
   writeBackUniquePositions(topo, applied);
-  geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return applied.length;
