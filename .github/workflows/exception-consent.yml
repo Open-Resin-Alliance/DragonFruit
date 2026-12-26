@@ -1,0 +1,90 @@
+name: Exception consent
+
+# Gates the pull request that adopts LICENSE-EXCEPTION: every copyright holder
+# listed in LICENSE-EXCEPTION-CONSENT.json must have consented, either by
+# commenting the agreed phrase on that pull request or by a recorded consent
+# in the manifest.
+
+# pull_request runs the workflow from the pull request itself, so the gate works
+# before it has been merged to the default branch. issue_comment only ever runs a
+# workflow that is already on the default branch, which is why both are here:
+# comments re-evaluate automatically once the gate has landed, and
+# workflow_dispatch covers the window before that.
+on:
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  consent:
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate consent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          api="repos/${REPO}"
+          sha=$(gh api "${api}/pulls/${PR}" --jq .head.sha)
+
+          if ! gh api "${api}/pulls/${PR}/files" --paginate --jq '.[].filename' \
+              | grep -qx 'LICENSE-EXCEPTION'; then
+            echo "not an exception pull request; nothing to gate"
+            gh api -X POST "${api}/statuses/${sha}" \
+              -f state=success -f context=consent/exception \
+              -f description='not an exception pull request' >/dev/null
+            exit 0
+          fi
+
+          # Both files are read from the pull request itself: the gate has to work
+          # before it is merged, when neither file exists on the base branch.
+          gh api "${api}/contents/LICENSE-EXCEPTION-CONSENT.json?ref=${sha}" \
+            --jq .content | base64 -d > manifest.json
+          gh api "${api}/contents/scripts/exception-consent.py?ref=${sha}" \
+            --jq .content | base64 -d > gate.py
+          gh api "${api}/issues/${PR}/comments" --paginate > comments_raw.json
+          jq -s 'add | map({login: .user.login, body: .body})' comments_raw.json > comments.json
+
+          read -r have need missing \
+            < <(python3 gate.py manifest.json comments.json checklist.md)
+
+          if [ "${have}" = "${need}" ]; then
+            state=success
+            summary="all ${need} copyright holders consented"
+          else
+            state=failure
+            summary="${have}/${need} consented — awaiting ${missing}"
+          fi
+          summary="${summary:0:140}"
+
+          gh api -X POST "${api}/statuses/${sha}" \
+            -f state="${state}" -f context=consent/exception \
+            -f description="${summary}" >/dev/null
+
+          # One comment, always the newest on the thread: remove the previous
+          # copy and post a fresh one, so the checklist stays in view instead of
+          # being buried under the consent comments it reports on.
+          for comment_id in $(gh api "${api}/issues/${PR}/comments" --paginate \
+              --jq '.[] | select(.body | startswith("<!-- exception-consent-checklist -->")) | .id'); do
+            gh api -X DELETE "${api}/issues/comments/${comment_id}" >/dev/null
+          done
+          gh api -X POST "${api}/issues/${PR}/comments" \
+            -F body=@checklist.md >/dev/null
+
+          echo "${summary}"
+          [ "${state}" = success ]
