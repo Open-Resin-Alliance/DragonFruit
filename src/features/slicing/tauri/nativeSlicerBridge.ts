@@ -1,5 +1,6 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { clampSliceJobNumber } from '../sliceJobLimits';
+import type { VoxlFileRange } from '@/features/scene/voxl/types';
 import { clampSupportHaloNumber, SUPPORT_HALO_DEFAULTS, type SupportHaloProfile, type SupportHaloScope } from '../supportHalo';
 
 type TauriCoreModule = {
@@ -577,6 +578,12 @@ export async function writeBytesToNativePath(
  */
 export type NativeWriteInvoke = TauriCoreModule['invoke'];
 
+/** Produces a streamed payload through `emit` (bytes) and `emitRange` (a range of an opened scene file). */
+export type StreamedPayloadProducer = (
+  emit: (bytes: Uint8Array) => Promise<void>,
+  emitRange: (range: VoxlFileRange) => Promise<void>,
+) => Promise<void>;
+
 /**
  * Keeps scene-file writes in the order they were asked for.
  *
@@ -605,10 +612,10 @@ export function runExclusiveNativeWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Opens `path` for a chunked write and returns a function that appends one chunk and one
- * that closes the file. The path is a JSON argument, so a non-ASCII path (`Tatsächliche
- * Dokumente`) arrives as it is; only the ASCII handle rides in the `x-file-write-handle`
- * header of each chunk.
+ * Opens `path` for a chunked write and returns a function that appends one chunk, one
+ * that appends a range of an opened scene file natively, and one that closes the file.
+ * The path is a JSON argument, so a non-ASCII path (`Tatsächliche Dokumente`) arrives as
+ * it is; only the ASCII handle rides in the `x-file-write-handle` header of each chunk.
  */
 async function openNativeFile(invoke: NativeWriteInvoke, path: string) {
   const handle = await invoke<string>('file_write_open', { path });
@@ -618,6 +625,12 @@ async function openNativeFile(invoke: NativeWriteInvoke, path: string) {
         'Content-Type': 'application/octet-stream',
         'x-file-write-handle': handle,
       },
+    }),
+    appendRange: (range: VoxlFileRange) => invoke<number>('file_write_append_range', {
+      handle,
+      sourceId: range.sourceId,
+      offset: range.offset,
+      length: range.compressedSize,
     }),
     // Always close, even after a failed chunk, so the OS handle is released at once
     // (Explorer thumbnail reads, and the rename of an atomic write).
@@ -718,7 +731,8 @@ export async function writeFileAtomicUnlocked(
  *
  * `produce` is handed an `emit` function and calls it as many times as it likes;
  * emissions are re-chunked at `chunkSize` and appended in order to one open file,
- * so the caller never has to materialise the whole payload.
+ * so the caller never has to materialise the whole payload. Its `emitRange` copies
+ * a range of an opened scene file into the same stream without it entering the webview.
  *
  * The atomic contract is unchanged: temp → fsync → rename, destination untouched
  * until the payload is complete.
@@ -726,7 +740,7 @@ export async function writeFileAtomicUnlocked(
 export async function writeFileAtomicStreamedUnlocked(
   invoke: NativeWriteInvoke,
   destinationPath: string,
-  produce: (emit: (bytes: Uint8Array) => Promise<void>) => Promise<void>,
+  produce: StreamedPayloadProducer,
   chunkSize = 4 * 1024 * 1024,
 ): Promise<number> {
   const tempPath = await invoke<string>('scene_file_begin_atomic_write', {
@@ -745,6 +759,9 @@ export async function writeFileAtomicStreamedUnlocked(
           local += chunk.length;
           written += chunk.length;
         }
+      }, async (range: VoxlFileRange) => {
+        await file.appendRange(range);
+        written += range.compressedSize;
       });
     } finally {
       // The handle must be released before the commit renames the file.
@@ -774,7 +791,7 @@ export async function writeFileAtomicStreamedUnlocked(
  */
 export async function writeFileAtomicStreamedToNativePath(
   destinationPath: string,
-  produce: (emit: (bytes: Uint8Array) => Promise<void>) => Promise<void>,
+  produce: StreamedPayloadProducer,
   chunkSize = 4 * 1024 * 1024,
 ): Promise<number> {
   const core = await loadTauriCore();

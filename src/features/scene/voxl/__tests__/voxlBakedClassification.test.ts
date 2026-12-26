@@ -3,20 +3,16 @@ import test from 'node:test';
 
 import { parseVoxlAuto } from '../codec';
 import { parseVoxlBinaryV2, serializeVoxlDocumentV2 } from '../codec-v2';
-import { loadMeshGeometry } from '@/hooks/useStlGeometry';
 import type { MeshAnalysisJson, MeshHealthReport } from '@/utils/meshRepair';
-import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
 import { meshLike, readVoxlChunkText, testInput, testModel } from './voxlTestSupport';
 
 /**
  * VOXL V3.3 — baked mesh classification.
  *
- * The model/support split used to be recomputed on every load: the classifier
- * ran again over triangles it had already classified when the file was saved.
- * V3.3 persists the classify-only report in the `MODL` entry so a reader that
- * honours it can restore the split without the native round trip. These tests
- * pin the container contract: the writer emits it, the reader returns it whole,
- * and a model that has none stays byte-wise as it was.
+ * V3.3 persists the classify-only report in the `MODL` entry. Readers classify
+ * the payload they load and do not use it. These tests pin the container
+ * contract: the writer emits it, the reader returns it whole, and a model that
+ * has none stays byte-wise as it was.
  */
 
 const analysis = (triangleCount: number, componentCount: number): MeshAnalysisJson => ({
@@ -90,107 +86,3 @@ test('a model without a classification writes no classification key', async () =
   assert.equal(readVoxlChunkText(binary, 'MODL').includes('"classification"'), false);
   assert.equal((await parseVoxlBinaryV2(binary)).document.models[0].classification, undefined);
 });
-
-/** Minimal binary STL: 80-byte header + count, then 50 bytes per triangle. */
-function binaryStl(triangles: number[][]): Uint8Array {
-  const bytes = new Uint8Array(84 + triangles.length * 50);
-  const view = new DataView(bytes.buffer);
-  view.setUint32(80, triangles.length, true);
-  triangles.forEach((triangle, index) => {
-    const base = 84 + index * 50 + 12; // skip the face normal
-    triangle.forEach((value, slot) => view.setFloat32(base + slot * 4, value, true));
-  });
-  return bytes;
-}
-
-test('the classification a VOXL writes is the one its loader consumes', async () => {
-  // Four model-first triangles, so the baked boundary is observable in the
-  // sections the loader rebuilds.
-  const mesh = binaryStl([
-    [0, 0, 0, 1, 0, 0, 0, 1, 0],
-    [0, 0, 1, 1, 0, 1, 0, 1, 1],
-    [0, 0, 2, 1, 0, 2, 0, 1, 2],
-    [0, 0, 3, 1, 0, 3, 0, 1, 3],
-  ]);
-
-  const binary = await serializeVoxlDocumentV2(
-    testInput([testModel('m1', { classification: classification(3) })]),
-    new Map<number, Uint8Array>([[0, mesh]]),
-  );
-  const parsed = await parseVoxlBinaryV2(binary);
-  const payload = parsed.meshBytes.get('m1');
-  const baked = parsed.document.models[0].classification;
-  assert.ok(payload);
-  assert.ok(baked);
-
-  let classifyCalled = false;
-  const geometry = await loadMeshGeometry(payload, 'm1.stl', {
-    bakedClassification: baked,
-    nativeProcessingMode: 'none',
-    _core: fakeMeshStoreCore().core,
-    _classifyResident: async () => { classifyCalled = true; return null; },
-  });
-
-  assert.equal(classifyCalled, false, 'loading the file it wrote must not re-classify');
-  assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-  assert.equal(
-    geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count,
-    3,
-    'the restored split must address the stored triangle order',
-  );
-});
-
-/**
- * A repair report's boundary addresses the mesh the pass *ended* with, so `post` is
- * the count a reader checks — `pre` is the mesh that was sent in. Checking `pre` is
- * what made a repaired model drop its split on every reload and reclassify, and the
- * classifier reorders the soup as it reports.
- */
-function repairedClassification(pre: number, post: number, modelTriangleCount: number | null): MeshHealthReport {
-  return { ...classification(modelTriangleCount), pre: analysis(pre, 9), post: analysis(post, 2) };
-}
-
-const fourTriangles = (): Uint8Array => binaryStl([
-  [0, 0, 0, 1, 0, 0, 0, 1, 0],
-  [0, 0, 1, 1, 0, 1, 0, 1, 1],
-  [0, 0, 2, 1, 0, 2, 0, 1, 2],
-  [0, 0, 3, 1, 0, 3, 0, 1, 3],
-]);
-
-async function loadStored(baked: MeshHealthReport) {
-  const parsed = await parseVoxlBinaryV2(await serializeVoxlDocumentV2(
-    testInput([testModel('m1', { classification: baked })]),
-    new Map<number, Uint8Array>([[0, fourTriangles()]]),
-  ));
-  const payload = parsed.meshBytes.get('m1');
-  assert.ok(payload);
-
-  let classifyCalled = false;
-  const geometry = await loadMeshGeometry(payload, 'm1.stl', {
-    bakedClassification: parsed.document.models[0].classification,
-    nativeProcessingMode: 'none',
-    _core: fakeMeshStoreCore().core,
-    _classifyResident: async () => { classifyCalled = true; return null; },
-  });
-  return { geometry, classifyCalled };
-}
-
-test('a repaired classification is honoured: its post count is the payload', async () => {
-  const { geometry, classifyCalled } = await loadStored(repairedClassification(6, 4, 3));
-
-  assert.equal(classifyCalled, false, 'the boundary addresses these four triangles');
-  assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-  assert.equal(geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count, 3);
-});
-
-test('a classification whose post count disagrees is dropped and the mesh reclassified', async () => {
-  const { geometry, classifyCalled } = await loadStored(repairedClassification(4, 5, 3));
-
-  assert.equal(
-    classifyCalled,
-    true,
-    'a boundary that addresses five triangles cannot slice a soup of four',
-  );
-  assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, undefined);
-});
-

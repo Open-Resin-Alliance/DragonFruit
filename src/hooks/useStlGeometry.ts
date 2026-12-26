@@ -16,7 +16,6 @@ import {
 } from '@/utils/tauriMeshBridge';
 import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
 import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
-import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
@@ -39,7 +38,6 @@ import {
   type MeshRepairProgressSink,
   type StoredRepairResult,
 } from '@/utils/meshRepair';
-import { reportAddressesTriangleSoup } from '@/features/scene/voxl/classification';
 
 export type MeshDefects = {
   /** Whether any non-finite vertex position values were found */
@@ -190,8 +188,8 @@ export interface ProcessGeometryOptions {
    */
   stepTolerance?: StepTolerance;
   /**
-   * Classification the source container already carries for this exact
-   * geometry (VOXL V3.3 model entries). When present the native classify pass
+   * Classification the loader already produced for this exact payload. When
+   * present the native classify pass
    * is skipped — the report describes the triangles as they are, so re-running
    * the classifier over the same bytes could only reproduce it. The report is
    * consumed exactly where a native classify-only result would be, including
@@ -1153,17 +1151,10 @@ async function loadNativeMeshBodies(filePath: string | undefined): Promise<Nativ
  *
  * A classify-only import does: it has nothing else to run. One that may
  * auto-repair does not, because that pass classifies too. Nor does a mesh already
- * known to be support-only, which skips classification entirely. Nor, finally,
- * one whose report is *already in hand*: a VOXL scene stores a classification per
- * model (V3.3), and paying the loader's whole pass — 0.6-1.7 s on a
- * million-triangle model, measured on a 13-model scene where it was the largest
- * single cost — to replace the stored answer with an identical one is the wrong
- * trade. {@link classificationForPayload} still checks the stored report against
- * the payload that comes back, and drops it when the two do not fit.
+ * known to be support-only, which skips classification entirely.
  */
-function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
+export function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
   if (options.skipClassification) return false;
-  if (options.bakedClassification) return false;
   const mode = options.nativeProcessingMode ?? 'auto';
   return mode === 'none' || mode === 'classify-only';
 }
@@ -1181,46 +1172,6 @@ export function skipsNativePassForModelOnly(
   autoRepair: boolean,
 ): boolean {
   return modelOnly && !autoRepair;
-}
-
-/**
- * The classification report that describes the payload the loader just produced.
- *
- * The loader's own report when it classified, since it describes exactly what it
- * built. Otherwise a caller's stored one — a VOXL model carries the report its
- * file was written with, and the format requires a reader that honours it *not*
- * to re-run the classifier — but only while it still addresses this payload:
- * `reportAddressesTriangleSoup` compares the boundary's `post.triangle_count`,
- * the mesh the pass ended with, against the triangles just loaded. A section
- * boundary is a triangle index, so a file whose stored mesh is not the one this
- * build loads — one written while the loaders still refined, read back now that
- * they do not — describes a mesh this build does not produce.
- *
- * A split boundary in a stored report is honoured as written. The writer's rule
- * (same document) is that a report is stamped only when that same predicate holds
- * for the bytes it stores — and the classifier reorders the mesh as it reports —
- * so the payload is in the order the boundary addresses, and the sections can be
- * sliced by count alone.
- *
- * Dropping the report is safe: prep falls back to the classify pass, which is a
- * round trip and the cost this reuse exists to avoid, paid only by a file whose
- * stored mesh no longer matches what the app loads.
- */
-export function classificationForPayload(
-  loaderReport: MeshHealthReport | undefined,
-  storedReport: MeshHealthReport | undefined,
-  triangles: number,
-): MeshHealthReport | undefined {
-  if (loaderReport) return loaderReport;
-  if (!storedReport) return undefined;
-  if (!reportAddressesTriangleSoup(storedReport, triangles)) {
-    console.warn(
-      `[loadMeshFile] Ignoring the stored mesh classification: its boundary addresses ` +
-      `${storedReport.post.triangle_count} triangles and this mesh has ${triangles}. Running the classify pass.`,
-    );
-    return undefined;
-  }
-  return storedReport;
 }
 
 /** The byte-source twin of {@link loadNativeMeshBodies}: null means fall back. */
@@ -1253,41 +1204,6 @@ async function loadNativeMeshBytes(
   }
 }
 
-/**
- * Load a mesh from a byte range of a file on disk, natively.
- *
- * The VOXL twin of the byte-source loader: the container already told us where each
- * model's mesh chunk sits, so the native side reads, inflates and keeps it, and
- * nothing crosses the IPC but the prepared mesh. Same load, same prep as every
- * other native load — which is what keeps the two paths from drifting.
- */
-export async function loadMeshGeometryFromRange(
-  sourcePath: string,
-  range: VoxlMeshRange,
-  fileName: string | undefined,
-  options: ProcessGeometryOptions = {},
-): Promise<GeometryWithBounds> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-  const load = await loadResidentMesh(core, {
-    kind: 'range',
-    path: sourcePath,
-    offset: range.offset,
-    length: range.compressedSize,
-    compression: range.compression,
-  }, wantsLoaderClassification(options));
-  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
-    ...options,
-    bakedClassification: classificationForPayload(
-      load.report ?? undefined,
-      options.bakedClassification,
-      residentTriangleCount(load),
-    ),
-  });
-}
-
 export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
   // In Tauri with a file path, use the Rust-side STL parser.
   // It reads the file directly from disk, welds it, and avoids
@@ -1303,14 +1219,7 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
       ...options,
       _isNativePreview: load.isPreview,
       _nativeModelTriangleCount: load.modelTriangleCount ?? undefined,
-      // The loader's report when it classified, the caller's stored one when it
-      // still fits this payload, and nothing when neither holds: that last case
-      // is what sends prep down the classify pass.
-      bakedClassification: classificationForPayload(
-        load.report ?? undefined,
-        options.bakedClassification,
-        triangles,
-      ),
+      bakedClassification: load.report ?? undefined,
       ...(load.isPreview ? { nativeProcessingMode: 'none' as const } : {}),
     });
     if (load.isPreview) {
@@ -1367,11 +1276,7 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
     const { core, load } = native;
     return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
       ...options,
-      bakedClassification: classificationForPayload(
-        load.report ?? undefined,
-        options.bakedClassification,
-        residentTriangleCount(load),
-      ),
+      bakedClassification: load.report ?? undefined,
     });
   }
 
@@ -1379,15 +1284,7 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
   const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
   const geometry = weldExactGeometry(loader.parse(arrayBuffer));
 
-  // No native decode here, so nothing produced a report to check the stored one
-  // against — check it against what three parsed: the same rule the native paths
-  // apply, because a boundary that does not address these triangles would slice them
-  // at the wrong index. Dropping it just means the classify pass runs.
-  const triangles = geometry.getIndex()!.count / 3;
-  return processGeometry(geometry, {
-    ...options,
-    bakedClassification: classificationForPayload(undefined, options.bakedClassification, triangles),
-  });
+  return processGeometry(geometry, { ...options, bakedClassification: undefined });
 }
 
 function collectMergedGeometryFromObject3d(root: THREE.Object3D, sourceLabel: '3MF' | 'OBJ'): THREE.BufferGeometry {

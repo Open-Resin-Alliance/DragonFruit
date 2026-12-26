@@ -59,20 +59,11 @@ impl WorldTransform {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LoadSource {
-    Path {
-        path: String,
-    },
-    /// A container's mesh chunk: `length` bytes at `offset`, `compression` 0 none, 1 zlib.
-    Range {
-        path: String,
-        offset: u64,
-        length: u64,
-        compression: u16,
-    },
+    Path { path: String },
 }
 
 /// A parsed load, before its bodies go into the store.
-struct LoadedBodies {
+pub(crate) struct LoadedBodies {
     bodies: Vec<IndexedMesh>,
     is_preview: bool,
     original_triangle_count: u32,
@@ -83,15 +74,15 @@ struct LoadedBodies {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResidentBody {
-    mesh_id: String,
-    vertex_count: usize,
-    triangle_count: usize,
+    pub(crate) mesh_id: String,
+    pub(crate) vertex_count: usize,
+    pub(crate) triangle_count: usize,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadResidentResponse {
-    bodies: Vec<ResidentBody>,
+    pub(crate) bodies: Vec<ResidentBody>,
     is_preview: bool,
     original_triangle_count: u32,
     model_triangle_count: Option<u32>,
@@ -116,19 +107,8 @@ pub async fn mesh_load_resident(
     let owner = Owner::client(&client_id, "mesh_load_resident")?;
     let step = step_tolerance(step_linear_mm, step_angular_rad);
     tauri::async_runtime::spawn_blocking(move || {
-        let loaded = match source {
-            LoadSource::Path { path } => load_path(&path, classify, step)?,
-            LoadSource::Range {
-                path,
-                offset,
-                length,
-                compression,
-            } => load_bytes(
-                &read_range(&path, offset, length, compression)?,
-                classify,
-                step,
-            )?,
-        };
+        let LoadSource::Path { path } = source;
+        let loaded = load_path(&path, classify, step)?;
         response_json(&keep_resident(mesh_store::global(), &owner, loaded))
     })
     .await
@@ -174,12 +154,16 @@ fn step_tolerance(linear_mm: Option<f64>, angular_rad: Option<f64>) -> io::step:
     )
 }
 
-fn response_json(response: &LoadResidentResponse) -> Result<String, String> {
+pub(crate) fn response_json(response: &LoadResidentResponse) -> Result<String, String> {
     serde_json::to_string(response).map_err(|e| format!("serialize load response: {e}"))
 }
 
 /// Sanitises each body and stores it for `owner`.
-fn keep_resident(store: &MeshStore, owner: &Owner, loaded: LoadedBodies) -> LoadResidentResponse {
+pub(crate) fn keep_resident(
+    store: &MeshStore,
+    owner: &Owner,
+    loaded: LoadedBodies,
+) -> LoadResidentResponse {
     let mut repaired_floats = 0;
     let mut total_vertices = 0;
     let bodies = loaded
@@ -255,7 +239,7 @@ fn load_bytes(
 }
 
 /// The bodies as loaded, a single one classified when asked.
-fn classified(mut bodies: Vec<IndexedMesh>, classify: bool) -> LoadedBodies {
+pub(crate) fn classified(mut bodies: Vec<IndexedMesh>, classify: bool) -> LoadedBodies {
     let report = match bodies.as_mut_slice() {
         [body] if classify => {
             let (mesh, report) = classify_single_body(std::mem::take(body));
@@ -298,40 +282,6 @@ fn classify_single_body(mesh: IndexedMesh) -> (IndexedMesh, MeshHealthReport) {
         outcome.report.total_ms
     );
     (outcome.mesh, outcome.report)
-}
-
-/// `length` bytes at `offset` in `path`, inflated when `compression` is 1. A short read or an
-/// unknown compression is an error.
-fn read_range(path: &str, offset: u64, length: u64, compression: u16) -> Result<Vec<u8>, String> {
-    let started = std::time::Instant::now();
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("Failed to seek to {offset} in '{path}': {e}"))?;
-    let mut raw = vec![0u8; length as usize];
-    file.read_exact(&mut raw)
-        .map_err(|e| format!("Failed to read {length} bytes at {offset} in '{path}': {e}"))?;
-    let bytes = match compression {
-        0 => raw,
-        1 => {
-            let mut inflated = Vec::with_capacity(raw.len() * 3);
-            flate2::read::ZlibDecoder::new(raw.as_slice())
-                .read_to_end(&mut inflated)
-                .map_err(|e| format!("Failed to inflate the mesh chunk at {offset}: {e}"))?;
-            inflated
-        }
-        other => {
-            return Err(format!(
-                "Unsupported mesh chunk compression {other} at {offset} in '{path}'"
-            ))
-        }
-    };
-    log::info!(
-        "[mesh_load_resident] {} bytes at {offset} read in {}ms",
-        bytes.len(),
-        started.elapsed().as_millis()
-    );
-    Ok(bytes)
 }
 
 /// The STL-only step of a native load.
@@ -647,7 +597,7 @@ fn bbox(store: &MeshStore, mesh_id: &str) -> Result<BboxResult, String> {
 }
 
 /// Runs `work` off the async runtime.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     command: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -1022,29 +972,6 @@ mod tests {
         assert_eq!(loaded.bodies.len(), 1);
         assert!(!loaded.bodies[0].triangles.is_empty());
         assert!(loaded.report.is_none(), "a STEP is never classified");
-    }
-
-    #[test]
-    fn a_range_is_read_and_inflated_and_a_bad_one_refused() {
-        use std::io::Write;
-        let stl = binary_stl(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&stl).unwrap();
-        let packed = encoder.finish().unwrap();
-        let path = std::env::temp_dir().join(format!("df-resident-range-{}", std::process::id()));
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(&[0xAB; 64]).unwrap();
-        file.write_all(&packed).unwrap();
-        drop(file);
-        let path_str = path.to_str().unwrap();
-
-        assert_eq!(
-            read_range(path_str, 64, packed.len() as u64, 1).unwrap(),
-            stl
-        );
-        assert!(read_range(path_str, 64, packed.len() as u64, 7).is_err());
-        assert!(read_range(path_str, 64, 100_000_000, 1).is_err());
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
