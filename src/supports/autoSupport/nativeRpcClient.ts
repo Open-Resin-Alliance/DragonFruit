@@ -20,9 +20,10 @@ export interface NativeFrameSystemInput {
     stiff: Float64Array;
 }
 
-export interface NativeFrameCgResult {
-    converged: boolean;
-    u: Float64Array;
+export interface NativeFrameBatchResult {
+    converged: boolean[];
+    /** Column-major displacement array of length `dof * rhsCount`. */
+    uCols: Float64Array;
     /** Rust solve time reported in the response header (excludes worker IPC). */
     solveMs: number;
 }
@@ -43,9 +44,20 @@ export interface SyncNativeRpcTransportOptions {
     singleItemOps?: boolean;
 }
 
+export interface NativeFrameCgResult {
+    converged: boolean;
+    u: Float64Array;
+    /** Rust solve time reported in the response header (excludes worker IPC). */
+    solveMs: number;
+}
+
 const FRAME_MAGIC = 0x31465341; // "ASF1"
+const FRAME_BATCH_MAGIC = 0x32465341; // "ASF2"
 const FRAME_RESPONSE_HEADER_BYTES = 16;
+const FRAME_BATCH_RESPONSE_HEADER_BYTES = 24;
 const FRAME_REQUEST_HEADER_BYTES = 24;
+const FRAME_BATCH_REQUEST_HEADER_BYTES = 28;
+const TEXT_ENCODER = new TextEncoder();
 
 let transport: SyncNativeRpcTransport | null = null;
 let singleItemOpsEnabled = true;
@@ -117,8 +129,7 @@ function encodeFrameRequest(
     rhs: Float64Array,
     maxIter: number,
 ): Uint8Array {
-    const encoder = new TextEncoder();
-    const keyBytes = encoder.encode(key);
+    const keyBytes = TEXT_ENCODER.encode(key);
     const dof = system.freeCount * 6;
     const keyEnd = FRAME_REQUEST_HEADER_BYTES + keyBytes.byteLength;
     let offset = align8(keyEnd);
@@ -212,6 +223,106 @@ export function solveFrameCgNative(
         if (!decoded.result) return null;
         uploadedFrameSystemKeys.add(key);
         return decoded.result;
+    }
+    return null;
+}
+
+function encodeFrameBatchRequest(
+    key: string,
+    includeSystem: boolean,
+    system: NativeFrameSystemInput,
+    rhsCols: Float64Array,
+    rhsCount: number,
+    maxIter: number,
+): Uint8Array {
+    const keyBytes = TEXT_ENCODER.encode(key);
+    const keyEnd = FRAME_BATCH_REQUEST_HEADER_BYTES + keyBytes.byteLength;
+    let offset = align8(keyEnd);
+    const skipInvDiag = system.invDiag.length === 0;
+    const rhsByteLength = rhsCols.byteLength;
+    const invDiagBytes = skipInvDiag ? 0 : system.invDiag.byteLength;
+    const systemByteLength = includeSystem
+        ? invDiagBytes + system.freeA.byteLength + system.freeB.byteLength
+            + system.rot.byteLength + system.stiff.byteLength
+        : 0;
+    const bytes = new Uint8Array(offset + rhsByteLength + systemByteLength);
+    const view = new DataView(bytes.buffer);
+    const flags = (includeSystem ? 1 : 0) | (skipInvDiag ? 2 : 0);
+    view.setUint32(0, FRAME_BATCH_MAGIC, true);
+    view.setUint32(4, flags, true);
+    view.setUint32(8, system.freeCount, true);
+    view.setUint32(12, system.elementCount, true);
+    view.setUint32(16, maxIter, true);
+    view.setUint32(20, keyBytes.byteLength, true);
+    view.setUint32(24, rhsCount, true);
+    bytes.set(keyBytes, FRAME_BATCH_REQUEST_HEADER_BYTES);
+    offset = align8(keyEnd);
+    writeTypedArrayLE(bytes, offset, rhsCols);
+    offset += rhsByteLength;
+    if (includeSystem) {
+        if (!skipInvDiag) {
+            writeTypedArrayLE(bytes, offset, system.invDiag);
+            offset += system.invDiag.byteLength;
+        }
+        writeTypedArrayLE(bytes, offset, system.freeA);
+        offset += system.freeA.byteLength;
+        writeTypedArrayLE(bytes, offset, system.freeB);
+        offset += system.freeB.byteLength;
+        writeTypedArrayLE(bytes, offset, system.rot);
+        offset += system.rot.byteLength;
+        writeTypedArrayLE(bytes, offset, system.stiff);
+    }
+    return bytes;
+}
+
+/**
+ * Solve multiple column-major frame RHS vectors in one sync native RPC call.
+ * Returns null when native is unavailable so callers fall back to per-layer solves.
+ */
+export function solveFrameBatchCgNative(
+    key: string,
+    system: NativeFrameSystemInput,
+    rhsCols: Float64Array,
+    rhsCount: number,
+    maxIter: number,
+): NativeFrameBatchResult | null {
+    if (!nativeSolverEnabled || !transport) return null;
+    const dof = system.freeCount * 6;
+    if (system.freeCount <= 0 || rhsCount <= 0 || rhsCols.length !== dof * rhsCount) return null;
+    if (system.invDiag.length !== 0 && system.invDiag.length !== system.freeCount * 36) return null;
+    const maskPadded = align8(rhsCount);
+    let includeSystem = !uploadedFrameSystemKeys.has(key);
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const request = encodeFrameBatchRequest(key, includeSystem, system, rhsCols, rhsCount, maxIter);
+        const responseBytes = FRAME_BATCH_RESPONSE_HEADER_BYTES + maskPadded + dof * rhsCount * 8;
+        const response = callNativeSyncRpc('auto_support_frame_solve_raw', request, responseBytes);
+        if (!response || response.byteLength < FRAME_BATCH_RESPONSE_HEADER_BYTES) return null;
+        const view = new DataView(response.buffer, response.byteOffset, FRAME_BATCH_RESPONSE_HEADER_BYTES);
+        const status = view.getUint32(0, true);
+        if (status === 2 && !includeSystem) {
+            includeSystem = true;
+            uploadedFrameSystemKeys.delete(key);
+            continue;
+        }
+        const respDof = view.getUint32(4, true);
+        const respRhsCount = view.getUint32(8, true);
+        const solveMs = view.getFloat64(16, true);
+        if (status !== 0 || respDof !== dof || respRhsCount !== rhsCount) return null;
+        const expectedLen = FRAME_BATCH_RESPONSE_HEADER_BYTES + maskPadded + dof * rhsCount * 8;
+        if (response.byteLength < expectedLen) return null;
+        const converged: boolean[] = new Array(rhsCount);
+        for (let i = 0; i < rhsCount; i++) {
+            converged[i] = response[FRAME_BATCH_RESPONSE_HEADER_BYTES + i] !== 0;
+        }
+        const uOffset = FRAME_BATCH_RESPONSE_HEADER_BYTES + maskPadded;
+        const raw = new Uint8Array(dof * rhsCount * 8);
+        raw.set(response.subarray(uOffset, expectedLen));
+        uploadedFrameSystemKeys.add(key);
+        return {
+            converged,
+            uCols: new Float64Array(raw.buffer),
+            solveMs: Number.isFinite(solveMs) ? solveMs : 0,
+        };
     }
     return null;
 }

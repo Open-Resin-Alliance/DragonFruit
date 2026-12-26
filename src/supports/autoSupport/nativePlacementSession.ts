@@ -8,7 +8,7 @@
  * the planner runs its JS path unchanged.
  */
 import type * as THREE from 'three';
-import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { getSettings } from '../Settings/state';
 import { encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import type { SupportSettings } from '../Settings/types';
@@ -2753,13 +2753,16 @@ export function deduplicateCandidatesNative(
     candidates: readonly NativeCandidateDedupDto[],
     settings: NativeCandidateDedupSettingsDto,
 ): NativeCandidateDedupResultDto | null {
+    if (!canUseNativeRpc()) return null;
     if (candidates.length <= 1) {
         return {
             retainedIds: candidates.map((candidate) => candidate.id),
             updates: {},
         };
     }
-    const cacheKey = mesh ? getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey : undefined;
+    const cacheKey = mesh && hasWarmSDFCache(mesh)
+        ? getOrCreateSDFCache(mesh).getNativeQueryContext()?.cacheKey
+        : undefined;
     if (mesh && !cacheKey) return null;
     const response = sendRequest<RawSessionResponse>({
         op: 'deduplicate_candidates',

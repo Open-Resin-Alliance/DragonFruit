@@ -11,6 +11,7 @@ import { TOPPLE_ADHESION_THRESHOLD_MPA } from './toppleRisk';
 import {
     canUseNativeFrameSolver,
     createNativeFrameSystemKey,
+    solveFrameBatchCgNative,
     solveFrameCgNative,
     type NativeFrameSystemInput,
 } from './nativeRpcClient';
@@ -1825,8 +1826,8 @@ export function solveSupportFrameStress(
             if (!grounded[m.nodeA] || !grounded[m.nodeB]) continue;
             elements.push(buildElementStiffness(graph, mi));
         }
-        if (nativeWillRun && freeNodeCount <= 3000 && options?.maxCgIterations === undefined) {
-            invDiagBlocks = new Float64Array(freeNodeCount * 36);
+        if (nativeWillRun && options?.maxCgIterations === undefined) {
+            invDiagBlocks = new Float64Array(0);
         } else {
             ensureInvDiagBlocks();
         }
@@ -1976,14 +1977,14 @@ export function solveSupportFrameStress(
         }
     };
 
-    const solveCG = (): boolean => {
-        const iterCap = freeNodeCount > 1200 ? 1000 : 800;
-        const maxIter = options?.maxCgIterations !== undefined
-            ? Math.max(1, Math.floor(options.maxCgIterations))
-            : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
+    const iterCap = freeNodeCount > 1200 ? 1000 : 800;
+    const maxCgIter = options?.maxCgIterations !== undefined
+        ? Math.max(1, Math.floor(options.maxCgIterations))
+        : Math.min(iterCap, Math.max(80, freeNodeCount * 4));
 
+    const solveCG = (): boolean => {
         if (nativeFrameKey && nativeFrameSystem) {
-            const native = solveFrameCgNative(nativeFrameKey, nativeFrameSystem, rhs, maxIter);
+            const native = solveFrameCgNative(nativeFrameKey, nativeFrameSystem, rhs, maxCgIter);
             if (native) {
                 noteNativeFrameSolve(true, native.solveMs);
                 u.set(native.u);
@@ -2006,7 +2007,7 @@ export function solveSupportFrameStress(
 
         const tolSq = 1e-10 * rhsNormSq;
 
-        for (let iter = 0; iter < maxIter; iter++) {
+        for (let iter = 0; iter < maxCgIter; iter++) {
             applyK(pVec, apVec);
             let pAp = 0;
             for (let i = 0; i < dofCount; i++) pAp += pVec[i] * apVec[i];
@@ -2072,14 +2073,26 @@ export function solveSupportFrameStress(
         contactDiameterMm: 2 * Math.sqrt(contact.areaMm2 / Math.PI),
     }));
 
-    for (const layer of criticalLayers) {
+    const useBatchSolve = solverMode === 'frame3d'
+        && !explicitLoads
+        && Boolean(nativeFrameKey && nativeFrameSystem)
+        && criticalLayers.length >= 2;
+    const queuedLayers: Array<{
+        layer: (typeof criticalLayers)[number];
+        layerActiveTips: number[];
+        layerLateralForceByNode: Map<number, number>;
+        layerMaxTipUtilPct: number;
+        rhsCopy: Float64Array;
+    }> = [];
+
+    for (let layerIdx = 0; layerIdx < criticalLayers.length; layerIdx++) {
+        const layer = criticalLayers[layerIdx];
         if (layer.peelForceN > peakLayerPeelForceN) {
             peakLayerPeelForceN = layer.peelForceN;
             peakLayerZMm = layer.zMm;
         }
         rhs.fill(0);
         let layerMaxTipUtilPct = 0;
-        let layerMaxMemberUtilPct = 0;
 
         let layerActiveTips: number[] = tipNodes;
         const layerLateralForceByNode = new Map<number, number>();
@@ -2241,8 +2254,45 @@ export function solveSupportFrameStress(
             }
         }
 
+        queuedLayers.push({
+            layer,
+            layerActiveTips,
+            layerLateralForceByNode,
+            layerMaxTipUtilPct,
+            rhsCopy: solverMode === 'frame3d' ? rhs.slice() : new Float64Array(0),
+        });
+    }
+
+    const batchSolve = useBatchSolve && queuedLayers.length > 0 && nativeFrameKey && nativeFrameSystem
+        ? (() => {
+            const rhsCols = new Float64Array(dofCount * queuedLayers.length);
+            for (let col = 0; col < queuedLayers.length; col++) {
+                rhsCols.set(queuedLayers[col].rhsCopy, col * dofCount);
+            }
+            const res = solveFrameBatchCgNative(
+                nativeFrameKey,
+                nativeFrameSystem,
+                rhsCols,
+                queuedLayers.length,
+                maxCgIter,
+            );
+            if (res) noteNativeFrameSolve(true, res.solveMs);
+            return res;
+        })()
+        : null;
+
+    for (let col = 0; col < queuedLayers.length; col++) {
+        const { layer, layerActiveTips, layerLateralForceByNode, layerMaxTipUtilPct, rhsCopy } = queuedLayers[col];
+        let layerMaxMemberUtilPct = 0;
         if (solverMode === 'frame3d') {
-            const layerConverged = solveCG();
+            let layerConverged: boolean;
+            if (batchSolve) {
+                u.set(batchSolve.uCols.subarray(col * dofCount, (col + 1) * dofCount));
+                layerConverged = batchSolve.converged[col];
+            } else {
+                rhs.set(rhsCopy);
+                layerConverged = solveCG();
+            }
             if (!layerConverged) solverConverged = false;
 
             const layerTipDisplacements: NonNullable<SupportFrameStressReport['tipDisplacements']> = [];

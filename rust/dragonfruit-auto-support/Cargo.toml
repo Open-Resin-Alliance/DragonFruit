@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 dragonfruit-mesh-core = { path = "../dragonfruit-mesh-core" }
+faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

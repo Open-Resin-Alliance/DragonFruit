@@ -106,8 +106,37 @@ pub async fn auto_support_precompute_read(
 }
 
 const FRAME_SOLVE_MAGIC: u32 = 0x3146_5341; // "ASF1"
+const FRAME_SOLVE_BATCH_MAGIC: u32 = 0x3246_5341; // "ASF2"
 const FRAME_RESPONSE_HEADER_BYTES: usize = 16;
+const FRAME_BATCH_RESPONSE_HEADER_BYTES: usize = 24;
 const MAX_CACHED_FRAME_SYSTEMS: usize = 16;
+
+fn frame_batch_response(
+    status: u32,
+    dof: usize,
+    rhs_count: usize,
+    converged: &[bool],
+    u: &[f64],
+    solve_ms: f64,
+) -> Vec<u8> {
+    let mask_padded = (rhs_count + 7) & !7;
+    let mut out = Vec::with_capacity(
+        FRAME_BATCH_RESPONSE_HEADER_BYTES + mask_padded + u.len().saturating_mul(8),
+    );
+    out.extend_from_slice(&status.to_le_bytes());
+    out.extend_from_slice(&(dof as u32).to_le_bytes());
+    out.extend_from_slice(&(rhs_count as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&solve_ms.to_le_bytes());
+    for &c in converged {
+        out.push(if c { 1 } else { 0 });
+    }
+    out.resize(FRAME_BATCH_RESPONSE_HEADER_BYTES + mask_padded, 0);
+    for &value in u {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
 
 struct CachedFrameSystem {
     system: std::sync::Arc<PreparedFrameSystem>,
@@ -209,8 +238,13 @@ fn parse_frame_system(
     reader: &mut ByteReader<'_>,
     free_count: usize,
     element_count: usize,
+    skip_inv_diag: bool,
 ) -> Result<FrameSystem, String> {
-    let inv_diag = reader.read_f64_vec(free_count * 36)?;
+    let inv_diag = if skip_inv_diag {
+        vec![0.0; free_count * 36]
+    } else {
+        reader.read_f64_vec(free_count * 36)?
+    };
     let free_a = reader.read_i32_vec(element_count)?;
     let free_b = reader.read_i32_vec(element_count)?;
     let rot = reader.read_f64_vec(element_count * 9)?;
@@ -334,6 +368,105 @@ pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Respo
 fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut reader = ByteReader::new(bytes);
     let magic = reader.read_u32()?;
+    if magic == FRAME_SOLVE_BATCH_MAGIC {
+        let flags = reader.read_u32()?;
+        let has_system = (flags & 1) != 0;
+        let skip_inv_diag = (flags & 2) != 0;
+        let free_count = reader.read_u32()? as usize;
+        let element_count = reader.read_u32()? as usize;
+        let max_iter = reader.read_u32()? as usize;
+        let key_len = reader.read_u32()? as usize;
+        let rhs_count = reader.read_u32()? as usize;
+        let key_bytes = reader.read_bytes(key_len)?;
+        let key = String::from_utf8_lossy(key_bytes).into_owned();
+        reader.align8()?;
+        let dof = free_count
+            .checked_mul(6)
+            .ok_or_else(|| "frame free node count overflow".to_string())?;
+        if free_count > 8000 || element_count > 200_000 || rhs_count > 128 {
+            return Ok(frame_batch_response(3, dof, rhs_count, &[], &[], 0.0));
+        }
+        let total_rhs = dof
+            .checked_mul(rhs_count)
+            .ok_or_else(|| "frame batch rhs overflow".to_string())?;
+        let rhs_all = reader.read_f64_vec(total_rhs)?;
+        let system = if has_system {
+            let parsed = parse_frame_system(&mut reader, free_count, element_count, skip_inv_diag)?;
+            let build_started = std::time::Instant::now();
+            let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
+            let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
+            if let Some(s) = system.faer_build_stats {
+                log::info!(
+                    "[auto-support-frame] build free={} elements={} direct={} total={:.1}ms (triplets={:.1} sym={:.1} reused={} num={:.1})",
+                    free_count,
+                    element_count,
+                    system.has_direct_factor(),
+                    build_ms,
+                    s.triplets_ms,
+                    s.symbolic_ms,
+                    s.reused_symbolic,
+                    s.numeric_ms,
+                );
+            } else {
+                log::info!(
+                    "[auto-support-frame] build free={} elements={} direct={} {:.1}ms",
+                    free_count,
+                    element_count,
+                    system.has_direct_factor(),
+                    build_ms,
+                );
+            }
+            let mut cache = FRAME_CACHE.lock().unwrap();
+            cache.tick += 1;
+            let tick = cache.tick;
+            cache.systems.insert(
+                key.clone(),
+                CachedFrameSystem {
+                    system: system.clone(),
+                    tick,
+                },
+            );
+            if cache.systems.len() > MAX_CACHED_FRAME_SYSTEMS {
+                if let Some(oldest_key) = cache
+                    .systems
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.tick)
+                    .map(|(k, _)| k.clone())
+                {
+                    if oldest_key != key {
+                        cache.systems.remove(&oldest_key);
+                    }
+                }
+            }
+            system
+        } else {
+            let mut cache = FRAME_CACHE.lock().unwrap();
+            cache.tick += 1;
+            let tick = cache.tick;
+            let Some(entry) = cache.systems.get_mut(&key) else {
+                return Ok(frame_batch_response(2, dof, rhs_count, &[], &[], 0.0));
+            };
+            entry.tick = tick;
+            entry.system.clone()
+        };
+        if system.system.free_count != free_count || system.system.element_count != element_count {
+            return Ok(frame_batch_response(3, dof, rhs_count, &[], &[], 0.0));
+        }
+        let started = std::time::Instant::now();
+        let (converged, u) = system.solve_batch(&rhs_all, rhs_count, max_iter);
+        let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let conv_count = converged.iter().filter(|&&c| c).count();
+        log::info!(
+            "[auto-support-frame] batch free={} elements={} rhs={} converged={}/{} {:.1}ms",
+            free_count,
+            element_count,
+            rhs_count,
+            conv_count,
+            rhs_count,
+            solve_ms,
+        );
+        return Ok(frame_batch_response(0, dof, rhs_count, &converged, &u, solve_ms));
+    }
     if magic != FRAME_SOLVE_MAGIC {
         return Ok(frame_response(3, 0, &[], 0.0));
     }
@@ -354,8 +487,17 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let rhs = reader.read_f64_vec(dof)?;
 
     let system = if has_system {
-        let parsed = parse_frame_system(&mut reader, free_count, element_count)?;
+        let parsed = parse_frame_system(&mut reader, free_count, element_count, false)?;
+        let build_started = std::time::Instant::now();
         let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
+        let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
+        log::info!(
+            "[auto-support-frame] build free={} elements={} direct={} {:.1}ms",
+            free_count,
+            element_count,
+            system.has_direct_factor(),
+            build_ms,
+        );
         let mut cache = FRAME_CACHE.lock().unwrap();
         cache.tick += 1;
         let tick = cache.tick;

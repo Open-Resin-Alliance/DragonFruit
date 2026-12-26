@@ -5,8 +5,15 @@
 //! matrix-free block-Jacobi PCG fallback for degenerate components or explicit
 //! tiny iteration caps.
 
+use faer::linalg::solvers::SolveCore;
+use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
+use faer::sparse::{SparseColMat, Triplet};
+use faer::{Conj, MatMut, Side};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug)]
 pub struct FrameSystem {
@@ -317,8 +324,8 @@ struct SparseLdl {
     d: Vec<f64>,
 }
 
-const MAX_LDL_COMPONENT_NODES: usize = 3000;
-const MAX_LDL_FILL_EDGES: usize = 250_000;
+const MAX_LDL_COMPONENT_NODES: usize = 8000;
+const MAX_LDL_FILL_EDGES: usize = 400_000;
 
 fn minimum_degree_order(n: usize, edges: &[(usize, usize)]) -> Option<Vec<usize>> {
     if n <= 2 {
@@ -338,24 +345,20 @@ fn minimum_degree_order(n: usize, edges: &[(usize, usize)]) -> Option<Vec<usize>
         list.sort_unstable();
         list.dedup();
     }
+    let mut heap: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::with_capacity(n);
+    for (u, list) in adj.iter().enumerate() {
+        heap.push(Reverse((list.len(), u)));
+    }
     let mut alive = vec![true; n];
     let mut perm = Vec::with_capacity(n);
     let mut fill_edges = edges.len();
 
-    for _ in 0..n {
+    while perm.len() < n {
         let mut best_u = usize::MAX;
-        let mut best_deg = usize::MAX;
-        for u in 0..n {
-            if !alive[u] {
-                continue;
-            }
-            let deg = adj[u].len();
-            if deg < best_deg {
-                best_deg = deg;
+        while let Some(Reverse((deg, u))) = heap.pop() {
+            if alive[u] && adj[u].len() == deg {
                 best_u = u;
-                if deg <= 1 {
-                    break;
-                }
+                break;
             }
         }
         if best_u == usize::MAX {
@@ -388,6 +391,11 @@ fn minimum_degree_order(n: usize, edges: &[(usize, usize)]) -> Option<Vec<usize>
                         adj[v].insert(pos, u);
                     }
                 }
+            }
+        }
+        for &w in &nbrs {
+            if alive[w] {
+                heap.push(Reverse((adj[w].len(), w)));
             }
         }
     }
@@ -684,19 +692,155 @@ impl SparseLdl {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaerBuildStats {
+    pub triplets_ms: f64,
+    pub symbolic_ms: f64,
+    pub numeric_ms: f64,
+    pub reused_symbolic: bool,
+}
+
+type SymbolicCacheEntry = (u64, Vec<usize>, Vec<usize>, SymbolicLlt<usize>);
+static FAER_SYMBOLIC_CACHE: LazyLock<Mutex<Option<SymbolicCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn topology_hash(free_a: &[i32], free_b: &[i32]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    free_a.hash(&mut hasher);
+    free_b.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_faer_llt(system: &FrameSystem) -> (Option<Llt<usize, f64>>, FaerBuildStats) {
+    let mut stats = FaerBuildStats::default();
+    let Some(dof) = system.free_count.checked_mul(6) else {
+        return (None, stats);
+    };
+    if dof == 0 || system.element_count == 0 {
+        return (None, stats);
+    }
+    let t0 = std::time::Instant::now();
+    let mut triplets: Vec<Triplet<usize, usize, f64>> =
+        Vec::with_capacity(system.element_count * 78);
+    let mut push_sym = |a: usize, b: usize, v: f64| {
+        if v == 0.0 {
+            return;
+        }
+        let (r, c) = if a >= b { (a, b) } else { (b, a) };
+        triplets.push(Triplet::new(r, c, v));
+    };
+    for e in 0..system.element_count {
+        let fa = system.free_a[e];
+        let fb = system.free_b[e];
+        let k12 = element_global_k12(system, e);
+        if fa >= 0 {
+            let base = fa as usize * 6;
+            for r in 0..6 {
+                for c in r..6 {
+                    push_sym(base + r, base + c, k12[r * 12 + c]);
+                }
+            }
+        }
+        if fb >= 0 {
+            let base = fb as usize * 6;
+            for r in 0..6 {
+                for c in r..6 {
+                    push_sym(base + r, base + c, k12[(6 + r) * 12 + (6 + c)]);
+                }
+            }
+        }
+        if fa >= 0 && fb >= 0 {
+            let ba = fa as usize * 6;
+            let bb = fb as usize * 6;
+            for r in 0..6 {
+                for c in 0..6 {
+                    push_sym(ba + r, bb + c, k12[r * 12 + (6 + c)]);
+                }
+            }
+        }
+    }
+    let Ok(mat) = SparseColMat::<usize, f64>::try_new_from_triplets(dof, dof, &triplets) else {
+        return (None, stats);
+    };
+    stats.triplets_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = std::time::Instant::now();
+    let hash = topology_hash(&system.free_a, &system.free_b);
+    let sym_ref = mat.symbolic();
+    let col_ptr = sym_ref.col_ptr();
+    let row_idx = sym_ref.row_idx();
+    let cached = {
+        let guard = FAER_SYMBOLIC_CACHE.lock().unwrap();
+        if let Some((cached_hash, cached_col, cached_row, cached_sym)) = guard.as_ref() {
+            if *cached_hash == hash
+                && cached_col.as_slice() == col_ptr
+                && cached_row.as_slice() == row_idx
+            {
+                Some(cached_sym.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let symbolic = if let Some(sym) = cached {
+        stats.reused_symbolic = true;
+        sym
+    } else {
+        let Ok(sym) = SymbolicLlt::try_new(sym_ref, Side::Lower) else {
+            return (None, stats);
+        };
+        let mut guard = FAER_SYMBOLIC_CACHE.lock().unwrap();
+        *guard = Some((hash, col_ptr.to_vec(), row_idx.to_vec(), sym.clone()));
+        sym
+    };
+    stats.symbolic_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let t2 = std::time::Instant::now();
+    let llt = Llt::try_new_with_symbolic(symbolic, mat.as_ref(), Side::Lower).ok();
+    stats.numeric_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    (llt, stats)
+}
+
 /// Pre-factored frame solver cached alongside a support graph across layers.
 pub struct PreparedFrameSystem {
     pub system: FrameSystem,
     direct_components: Option<Vec<SparseLdl>>,
+    faer_llt: Option<Llt<usize, f64>>,
+    pub faer_build_stats: Option<FaerBuildStats>,
+    inv_diag: Vec<f64>,
 }
 
 impl PreparedFrameSystem {
     pub fn build(system: FrameSystem) -> Self {
         let direct_components = build_direct_components(&system);
+        let (faer_llt, faer_build_stats) = if direct_components.is_none() && system.free_count > 0 {
+            let (llt, stats) = build_faer_llt(&system);
+            (llt, Some(stats))
+        } else {
+            (None, None)
+        };
+        let inv_diag = if direct_components.is_none()
+            && faer_llt.is_none()
+            && system.free_count > 0
+            && system.inv_diag.iter().all(|&v| v == 0.0)
+        {
+            build_inv_diag_from_elements(&system)
+        } else {
+            Vec::new()
+        };
         Self {
             system,
             direct_components,
+            faer_llt,
+            faer_build_stats,
+            inv_diag,
         }
+    }
+
+    pub fn has_direct_factor(&self) -> bool {
+        self.direct_components.is_some() || self.faer_llt.is_some()
     }
 
     pub fn solve(&self, rhs: &[f64], max_iter: usize) -> (bool, Vec<f64>) {
@@ -782,10 +926,103 @@ impl PreparedFrameSystem {
             if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
                 return (true, u);
             }
-            return solve_frame_cg_from(&self.system, rhs, max_iter, Some(u));
+            return solve_frame_cg_from(&self.system, rhs, max_iter, Some(u), None);
         }
 
-        solve_frame_cg(&self.system, rhs, max_iter)
+        if let Some(llt) = &self.faer_llt {
+            let mut u = rhs.to_vec();
+            let rhs_mat = MatMut::from_column_major_slice_mut(&mut u, dof, 1);
+            llt.solve_in_place_with_conj(Conj::No, rhs_mat);
+            let mut ku = vec![0.0; dof];
+            apply_k(&self.system, &u, &mut ku);
+            let mut res_norm_sq = 0.0;
+            for i in 0..dof {
+                let ri = rhs[i] - ku[i];
+                res_norm_sq += ri * ri;
+            }
+            if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
+                return (true, u);
+            }
+            return solve_frame_cg_from(&self.system, rhs, max_iter, Some(u), None);
+        }
+
+        let cached_inv = if !self.inv_diag.is_empty() {
+            Some(self.inv_diag.as_slice())
+        } else {
+            None
+        };
+        solve_frame_cg_from(&self.system, rhs, max_iter, None, cached_inv)
+    }
+
+    /// Solve `rhs_count` column-major RHS vectors in one pass. Uses `faer`'s
+    /// multi-RHS triangular solve when available so the L factor is read once.
+    pub fn solve_batch(
+        &self,
+        rhs_all: &[f64],
+        rhs_count: usize,
+        max_iter: usize,
+    ) -> (Vec<bool>, Vec<f64>) {
+        let dof = self.system.free_count * 6;
+        if rhs_count == 0 || dof == 0 {
+            return (vec![true; rhs_count], vec![0.0; dof * rhs_count]);
+        }
+        if rhs_count == 1 || max_iter <= 5 {
+            let mut conv = Vec::with_capacity(rhs_count);
+            let mut out = vec![0.0; dof * rhs_count];
+            for col in 0..rhs_count {
+                let src = &rhs_all[col * dof..(col + 1) * dof];
+                let (c, u) = self.solve(src, max_iter);
+                conv.push(c);
+                out[col * dof..(col + 1) * dof].copy_from_slice(&u);
+            }
+            return (conv, out);
+        }
+
+        if let Some(llt) = &self.faer_llt {
+            let mut u = rhs_all.to_vec();
+            let rhs_mat = MatMut::from_column_major_slice_mut(&mut u, dof, rhs_count);
+            llt.solve_in_place_with_conj(Conj::No, rhs_mat);
+            let mut conv = Vec::with_capacity(rhs_count);
+            let mut ku = vec![0.0; dof];
+            for col in 0..rhs_count {
+                let b = &rhs_all[col * dof..(col + 1) * dof];
+                let x = &mut u[col * dof..(col + 1) * dof];
+                let mut rhs_norm_sq = 0.0;
+                for &v in b {
+                    rhs_norm_sq += v * v;
+                }
+                if rhs_norm_sq <= 1e-20 {
+                    x.fill(0.0);
+                    conv.push(true);
+                    continue;
+                }
+                apply_k(&self.system, x, &mut ku);
+                let mut res_norm_sq = 0.0;
+                for i in 0..dof {
+                    let ri = b[i] - ku[i];
+                    res_norm_sq += ri * ri;
+                }
+                if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
+                    conv.push(true);
+                } else {
+                    let (c, polished) =
+                        solve_frame_cg_from(&self.system, b, max_iter, Some(x.to_vec()), None);
+                    x.copy_from_slice(&polished);
+                    conv.push(c);
+                }
+            }
+            return (conv, u);
+        }
+
+        let mut conv = Vec::with_capacity(rhs_count);
+        let mut out = vec![0.0; dof * rhs_count];
+        for col in 0..rhs_count {
+            let src = &rhs_all[col * dof..(col + 1) * dof];
+            let (c, u) = self.solve(src, max_iter);
+            conv.push(c);
+            out[col * dof..(col + 1) * dof].copy_from_slice(&u);
+        }
+        (conv, out)
     }
 }
 
@@ -869,7 +1106,7 @@ pub fn solve_frame_cg(
     rhs: &[f64],
     max_iter: usize,
 ) -> (bool, Vec<f64>) {
-    solve_frame_cg_from(system, rhs, max_iter, None)
+    solve_frame_cg_from(system, rhs, max_iter, None, None)
 }
 
 fn solve_frame_cg_from(
@@ -877,6 +1114,7 @@ fn solve_frame_cg_from(
     rhs: &[f64],
     max_iter: usize,
     initial_u: Option<Vec<f64>>,
+    cached_inv_diag: Option<&[f64]>,
 ) -> (bool, Vec<f64>) {
     let dof = system.free_count * 6;
     let mut u = initial_u.unwrap_or_else(|| vec![0.0; dof]);
@@ -909,7 +1147,9 @@ fn solve_frame_cg_from(
     }
 
     let owned_inv_diag;
-    let inv_diag: &[f64] = if system.free_count > 0 && system.inv_diag.iter().all(|&v| v == 0.0) {
+    let inv_diag: &[f64] = if let Some(cached) = cached_inv_diag {
+        cached
+    } else if system.free_count > 0 && system.inv_diag.iter().all(|&v| v == 0.0) {
         owned_inv_diag = build_inv_diag_from_elements(system);
         &owned_inv_diag
     } else {
@@ -1072,5 +1312,87 @@ mod tests {
         for (idx, (&a, &b)) in ku.iter().zip(rhs.iter()).enumerate() {
             assert!((a - b).abs() < 1e-10, "residual mismatch at dof {idx}: ku={a}, rhs={b}");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_large_braced_slab() {
+        let nx = 26usize;
+        let ny = 26usize;
+        let nz = 8usize;
+        let free_count = nx * ny * nz;
+        let node_id = |x: usize, y: usize, z: usize| -> i32 { (z * nx * ny + y * nx + x) as i32 };
+        let mut free_a = Vec::new();
+        let mut free_b = Vec::new();
+        let mut rot = Vec::new();
+        let mut stiff = Vec::new();
+        let push_el = |a: i32, b: i32, d: [f64; 3], free_a: &mut Vec<i32>, free_b: &mut Vec<i32>, rot: &mut Vec<f64>, stiff: &mut Vec<f64>| {
+            free_a.push(a);
+            free_b.push(b);
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let l0 = [d[0] / len, d[1] / len, d[2] / len];
+            let ref_v = if l0[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+            let mut l1 = [
+                l0[1] * ref_v[2] - l0[2] * ref_v[1],
+                l0[2] * ref_v[0] - l0[0] * ref_v[2],
+                l0[0] * ref_v[1] - l0[1] * ref_v[0],
+            ];
+            let l1n = (l1[0] * l1[0] + l1[1] * l1[1] + l1[2] * l1[2]).sqrt();
+            l1[0] /= l1n; l1[1] /= l1n; l1[2] /= l1n;
+            let l2 = [
+                l0[1] * l1[2] - l0[2] * l1[1],
+                l0[2] * l1[0] - l0[0] * l1[2],
+                l0[0] * l1[1] - l0[1] * l1[0],
+            ];
+            rot.extend_from_slice(&l0);
+            rot.extend_from_slice(&l1);
+            rot.extend_from_slice(&l2);
+            stiff.extend_from_slice(&[5000.0, 40.0, 12.0, 30.0, 100.0, 50.0]);
+        };
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let cur = node_id(x, y, z);
+                    let below = if z == 0 { -1 } else { node_id(x, y, z - 1) };
+                    push_el(cur, below, [0.0, 0.0, 1.0], &mut free_a, &mut free_b, &mut rot, &mut stiff);
+                    if z % 2 == 1 {
+                        if x + 1 < nx {
+                            push_el(cur, node_id(x + 1, y, z - 1), [1.0, 0.0, 1.0], &mut free_a, &mut free_b, &mut rot, &mut stiff);
+                        }
+                        if y + 1 < ny {
+                            push_el(cur, node_id(x, y + 1, z - 1), [0.0, 1.0, 1.0], &mut free_a, &mut free_b, &mut rot, &mut stiff);
+                        }
+                    }
+                }
+            }
+        }
+        let system = FrameSystem {
+            free_count,
+            element_count: free_a.len(),
+            inv_diag: vec![0.0; free_count * 36],
+            free_a,
+            free_b,
+            rot,
+            stiff,
+        };
+        let mut rhs = vec![0.0; free_count * 6];
+        for i in 0..rhs.len() {
+            rhs[i] = ((i % 7) as f64 - 3.0) * 0.25;
+        }
+        let t0 = std::time::Instant::now();
+        let prepared = PreparedFrameSystem::build(system);
+        let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = std::time::Instant::now();
+        let (converged, _u) = prepared.solve(&rhs, 1000);
+        let solve_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "free={} elements={} direct={} build_ms={:.1} converged={} solve_ms={:.1}",
+            prepared.system.free_count,
+            prepared.system.element_count,
+            prepared.has_direct_factor(),
+            build_ms,
+            converged,
+            solve_ms
+        );
     }
 }

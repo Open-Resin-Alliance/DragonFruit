@@ -84,7 +84,7 @@ const pending = new Map<number, {
     resolve: (result: WorkerPendingResult) => void;
     reject: (error: Error) => void;
     /** Cleared by the worker's ack; fires if the worker never gets that far. */
-    startupTimer: ReturnType<typeof setTimeout>;
+    startupTimer?: ReturnType<typeof setTimeout>;
     /** Called for each progress message the run posts. */
     onProgress?: (progress: AutoPlaceProgress) => void;
 }>();
@@ -222,6 +222,7 @@ const encodeIslandsForWorker = (
  * failure is logged loudly rather than silently retried on every Generate.
  */
 let workerUnusable = false;
+let workerConfirmedAlive = false;
 
 const dropWorker = (target: Worker) => {
     try {
@@ -231,6 +232,7 @@ const dropWorker = (target: Worker) => {
     }
     if (worker === target) {
         worker = null;
+        workerConfirmedAlive = false;
         clearWorkerSessionCaches();
     }
 };
@@ -327,6 +329,7 @@ const ensureWorker = (): Worker | null => {
             if (!msg || !entry) return;
             const response = msg as AutoPlaceWorkerResponse;
             if (response.type === 'started') {
+                workerConfirmedAlive = true;
                 clearTimeout(entry.startupTimer);
                 return;
             }
@@ -545,16 +548,18 @@ const requestPlan = (
 ): Promise<AutoSupportPlan | null> => {
     const requestId = requestSeq++;
     return new Promise<AutoSupportPlan | null>((resolve, reject) => {
-        const startupTimer = setTimeout(() => {
-            pending.delete(requestId);
-            workerUnusable = true;
-            dropWorker(target);
-            reject(new Error(
-                'auto-support worker did not start. It failed while loading its module graph — ' +
-                'check the console for the module error (a DOM access at module scope will do it). ' +
-                'Run auto-supports again to retry.',
-            ));
-        }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS);
+        const startupTimer = !workerConfirmedAlive && pending.size === 0
+            ? setTimeout(() => {
+                pending.delete(requestId);
+                workerUnusable = true;
+                dropWorker(target);
+                reject(new Error(
+                    'auto-support worker did not start. It failed while loading its module graph — ' +
+                    'check the console for the module error (a DOM access at module scope will do it). ' +
+                    'Run auto-supports again to retry.',
+                ));
+            }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS)
+            : undefined;
 
         pending.set(requestId, {
             resolve: (result) => resolve(result as AutoSupportPlan | null),
@@ -640,12 +645,14 @@ const requestAnalysis = (
 ): Promise<SupportAnalysisResult> => {
     const requestId = requestSeq++;
     return new Promise<SupportAnalysisResult>((resolve, reject) => {
-        const startupTimer = setTimeout(() => {
-            pending.delete(requestId);
-            workerUnusable = true;
-            dropWorker(target);
-            reject(new Error('support-analysis worker did not start'));
-        }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS);
+        const startupTimer = !workerConfirmedAlive && pending.size === 0
+            ? setTimeout(() => {
+                pending.delete(requestId);
+                workerUnusable = true;
+                dropWorker(target);
+                reject(new Error('support-analysis worker did not start'));
+            }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS)
+            : undefined;
         pending.set(requestId, {
             resolve: (result) => resolve(result as SupportAnalysisResult),
             reject,
