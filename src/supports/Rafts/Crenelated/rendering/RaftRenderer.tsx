@@ -176,7 +176,7 @@ export default function RaftRenderer({
         wallMesh.userData.modelId = modelId;
         wallMesh.userData.isWall = true;
         wallMesh.renderOrder = ghostRenderOrder;
-        wallMesh.material = new THREE.MeshStandardMaterial({ color: '#a3a3a3', roughness: 0.9, metalness: 0.0, opacity: raftOpacity, transparent: raftTransparent, depthWrite: !raftTransparent, clippingPlanes });
+        wallMesh.material = new THREE.MeshStandardMaterial({ color: '#a3a3a3', roughness: 0.9, metalness: 0.0, flatShading: true, opacity: raftOpacity, transparent: raftTransparent, depthWrite: !raftTransparent, clippingPlanes });
         wallMesh.castShadow = false;
         wallMesh.receiveShadow = true;
       } else {

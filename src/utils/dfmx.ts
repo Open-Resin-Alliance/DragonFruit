@@ -6,26 +6,16 @@
  * `encode_mesh_bodies` in `src-tauri/src/mesh_repair.rs`; keep the offsets in step.
  */
 import * as THREE from 'three';
+import { decodeDfim } from '@/utils/dfim';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 import { inflateZlib } from '@/utils/inflateZlib';
 import type { MeshHealthReport } from '@/utils/meshRepair';
 import { runWithConcurrency } from '@/utils/runWithConcurrency';
 
 const MESH_RESPONSE_HEADER_BYTES = 32;
 const MESH_RESPONSE_BODY_ENTRY_BYTES = 8;
-const SOUP_BYTES_PER_TRIANGLE = 9 * Float32Array.BYTES_PER_ELEMENT * 2;
-/**
- * Version 2: each body is a zlib stream holding that body's soup (positions, then
- * one normal per corner). A scene's payloads are 910 MB across thirteen models, and
- * the channel only does ~75 MB/s effective during an import because the transfer
- * and the main thread that receives each model take turns — the volume is what the
- * load pays. The native encoder packs each body at zlib level 1 (2.7x on real
- * geometry) and the bodies are unpacked here with the platform's
- * `DecompressionStream`, off the main thread.
- *
- * Version 3: the header's last slot is the byte length of the kept mesh's store id,
- * and the id follows the body table. Version 2 put a registry token there.
- */
-const MESH_RESPONSE_VERSION = 3;
+/** Bodies are zlib-packed DFIM; the header's last slot is the kept mesh id's length, the id follows the body table. */
+const MESH_RESPONSE_VERSION = 4;
 /** Bodies unpacked at once: 52-129 MB each once inflated, so not all at once. */
 const BODY_INFLATE_CONCURRENCY = 4;
 
@@ -46,9 +36,8 @@ export type DecodedMesh = {
   report?: MeshHealthReport;
   /** The native mesh store id of the mesh the loader kept for this payload's AO
    *  bake, when the caller asked it to keep one and the load had a single body. The
-   *  bake names it instead of being sent the soup back: 36 bytes a triangle, 430 MB
-   *  across a scene. Absent means the caller sends the soup, which is what every
-   *  other geometry does. */
+   *  bake names it instead of uploading the mesh again. Absent means the caller
+   *  uploads it, which is what every other geometry does. */
   keptMeshId?: string;
 };
 
@@ -59,38 +48,24 @@ export type DecodedMesh = {
  * unlike `fflate`'s pool, which waits on its workers through `SharedArrayBuffer` in
  * a `crossOriginIsolated` webview and blocks the thread it should free. Its output
  * is a fresh `ArrayBuffer`, so the geometry can view it directly rather than copying
- * the soup again. `inflateZlib` falls back to a synchronous inflate on webviews
+ * the mesh again. `inflateZlib` falls back to a synchronous inflate on webviews
  * older than Safari 16.4.
  */
 async function decodeBody(packed: Uint8Array, triangleCount: number): Promise<THREE.BufferGeometry> {
-  const soup = await inflateZlib(packed);
-  const expected = triangleCount * SOUP_BYTES_PER_TRIANGLE;
-  if (soup.byteLength !== expected) {
+  const mesh = decodeDfim(await inflateZlib(packed));
+  if (mesh.index.length !== triangleCount * 3) {
     throw new Error(
-      `Native mesh loader returned a body that unpacks to ${soup.byteLength} bytes, ` +
-      `not the ${expected} its table entry claims.`,
+      `Native mesh loader returned a body of ${mesh.index.length / 3} triangles, ` +
+      `not the ${triangleCount} its table entry claims.`,
     );
   }
-  const corners = triangleCount * 9;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute(
-    'position',
-    new THREE.BufferAttribute(new Float32Array(soup.buffer, soup.byteOffset, corners), 3),
-  );
-  geometry.setAttribute(
-    'normal',
-    new THREE.BufferAttribute(
-      new Float32Array(soup.buffer, soup.byteOffset + corners * Float32Array.BYTES_PER_ELEMENT, corners),
-      3,
-    ),
-  );
-  return geometry;
+  return geometryFromIndexedMesh(mesh);
 }
 
 /**
  * Decode a DFMX payload into one geometry per body.
  *
- * Each body arrives packed (version 2) and is unpacked four at a time; the packed
+ * Each body arrives packed and is unpacked four at a time; the packed
  * bytes are views into the payload buffer, which belongs to this call — Tauri's IPC
  * is a `fetch` against a custom-protocol URL (`tauri`'s `ipc-protocol.js`), so
  * `response.arrayBuffer()` hands back a buffer nothing reuses or shortens.

@@ -10,34 +10,34 @@
 //! No Tauri types here, so `cargo test` drives it directly.
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use dragonfruit_mesh_repair::IndexedMesh;
 use dragonfruit_organic_cut::GeodesicSolver;
 
 /// The source mesh an organic cut session was opened on, and the geodesic solver built from it.
 ///
-/// The session keeps its own parsed copy of the source, so the stored mesh it was opened from
-/// can be dropped as soon as it is open.
+/// The session shares the stored mesh it was opened from, so that entry can be dropped as soon
+/// as the session is open without copying the mesh.
 pub struct OrganicCutSource {
-    mesh: IndexedMesh,
+    mesh: Arc<IndexedMesh>,
     solver: OnceLock<GeodesicSolver>,
 }
 
 impl OrganicCutSource {
-    pub fn new(mesh: IndexedMesh) -> Self {
+    pub fn new(mesh: Arc<IndexedMesh>) -> Self {
         Self {
             mesh,
             solver: OnceLock::new(),
         }
     }
 
-    /// The parsed source, for the previews that read it.
+    /// The source mesh, for the previews that read it.
     pub fn mesh(&self) -> &IndexedMesh {
         &self.mesh
     }
 
-    /// What the store counts for this entry: the parsed source. The solver is not counted yet;
+    /// What the store counts for this entry: the source mesh. The solver is not counted yet;
     /// it is built on the first seam and holds a refined copy whose size depends on the mesh.
     pub fn byte_len(&self) -> usize {
         self.mesh.positions.len() * 12 + self.mesh.triangles.len() * 12
@@ -48,7 +48,7 @@ impl OrganicCutSource {
     /// build the same solver twice.
     pub fn solver(&self) -> &GeodesicSolver {
         self.solver
-            .get_or_init(|| GeodesicSolver::build(self.mesh.clone()))
+            .get_or_init(|| GeodesicSolver::build((*self.mesh).clone()))
     }
 }
 

@@ -138,6 +138,9 @@ jobs:
       - name: Check the React Compiler skips nothing new
         run: npm run check:compiler-skips
 
+      - name: Check no triangle-soup code
+        run: npm run check:no-soup
+
   support-metrics:
     name: Auto-support metrics
     runs-on: ubuntu-latest

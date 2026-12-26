@@ -8,9 +8,12 @@ import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionMa
 import { useTransformManager } from '@/features/transform/useTransformManager';
 import { clearHistory, getUndoCount, redo, undo } from '@/history/historyStore';
 import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
+import { encodeDfim } from '@/utils/dfim';
 
 type Scene = ReturnType<typeof useSceneCollectionManager>;
 type Hollowing = ReturnType<typeof useHollowingManager>;
+
+const TWO_TRIANGLES = new Uint32Array([0, 1, 2, 3, 4, 5]);
 
 const CUBE_STL = `solid cube
 ${[
@@ -166,7 +169,10 @@ test('hollowing edits land in undo history', async (t) => {
     });
 
     await t.test('undoing Apply returns to the draft, blockers included', async () => {
-      const hollowed = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0]);
+      const hollowed = encodeDfim({
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0]),
+        index: TWO_TRIANGLES,
+      });
       const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown };
       tauriWindow.__TAURI_INTERNALS__ ??= {};
       mockIPC((cmd) => {
@@ -175,7 +181,7 @@ test('hollowing edits land in undo history', async (t) => {
         if (cmd === 'mesh_hollow_session_apply') {
           return JSON.stringify({ removedVoxels: 100, outputTriangleCount: 2, meshId: 'hollowed' });
         }
-        if (cmd === 'mesh_store_read') return new Uint8Array(hollowed.buffer);
+        if (cmd === 'mesh_store_read') return hollowed.slice();
         return null;
       });
       try {
@@ -204,8 +210,14 @@ test('hollowing edits land in undo history', async (t) => {
     await t.test('a cavity rebuilt after undo and redo stays inside its model', async () => {
       // Both sit off the origin, the way a model on the plate does: the hollowed
       // model spans z 10..30 and its cavity z 15..25.
-      const hollowed = new Float32Array([0, 0, 10, 10, 0, 10, 0, 10, 30, 10, 10, 30, 10, 0, 10, 0, 10, 30]);
-      const cavity = new Float32Array([2, 2, 15, 8, 2, 15, 2, 8, 25, 8, 8, 25, 8, 2, 15, 2, 8, 25]);
+      const hollowed = encodeDfim({
+        positions: new Float32Array([0, 0, 10, 10, 0, 10, 0, 10, 30, 10, 10, 30, 10, 0, 10, 0, 10, 30]),
+        index: TWO_TRIANGLES,
+      });
+      const cavity = encodeDfim({
+        positions: new Float32Array([2, 2, 15, 8, 2, 15, 2, 8, 25, 8, 8, 25, 8, 2, 15, 2, 8, 25]),
+        index: TWO_TRIANGLES,
+      });
       const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown };
       tauriWindow.__TAURI_INTERNALS__ ??= {};
       mockIPC((cmd, args) => {
@@ -216,7 +228,7 @@ test('hollowing edits land in undo history', async (t) => {
         }
         if (cmd === 'mesh_store_read') {
           const meshId = (args as { meshId?: string } | undefined)?.meshId;
-          return new Uint8Array((meshId === 'cavity' ? cavity : hollowed).slice().buffer);
+          return (meshId === 'cavity' ? cavity : hollowed).slice();
         }
         return null;
       });

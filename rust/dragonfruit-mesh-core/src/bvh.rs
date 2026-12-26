@@ -801,7 +801,11 @@ mod gpu_layout_tests {
         let mut soup = box_soup([0.0, 0.0, 0.0], [20.0, 20.0, 4.0]);
         soup.extend(box_soup([0.0, 8.5, 4.0], [20.0, 9.0, 10.0]));
         soup.extend(box_soup([0.0, 11.0, 4.0], [20.0, 11.5, 10.0]));
-        IndexedMesh::from_triangle_soup(&soup, 1e-5)
+        IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        )
     }
 
     /// Slab test against one node's AABB: the entry distance, or infinity when

@@ -4,7 +4,7 @@
  * Every call runs on an organic cut session in the native mesh store
  * (`src/utils/nativeMeshStore.ts`). The session is opened once per source geometry and keeps
  * the parsed mesh and its geodesic solver, so a seam, a preview or the cut itself names the
- * session's id instead of sending the mesh again. Every soup a command returns comes back as
+ * session's id instead of sending the mesh again. Every mesh a command returns comes back as
  * an id, read once and dropped here. An organic cut returns N parts (≥2 — a multi-loop cut
  * frees several pieces) rather than one modified mesh, so its report carries `partIds`. See
  * `docs/dev/native-mesh-store.md`.
@@ -13,13 +13,14 @@ import * as THREE from 'three';
 import {
   asNativeMeshStoreError,
   dropNativeMeshes,
-  putNativeSoup,
+  putNativeIndexedMesh,
   readNativeMesh,
 } from '@/utils/nativeMeshStore';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromIndexedMesh, indexedMeshFromGeometry } from '@/utils/indexedGeometry';
 import {
   type TauriCoreModule,
   decodeF32,
-  expandGeometryToTriangleSoup,
   loadTauriCore,
 } from '@/utils/tauriMeshBridge';
 import type { TenonPreviewFrame, OrganicCutLoopPoint, OrganicCutOptions, OrganicCutReport, OrganicCutResult } from './types';
@@ -58,16 +59,17 @@ interface OpenCutSource {
 
 let openSource: OpenCutSource | null = null;
 
-/** `geometry` as a triangle soup at the model's scale, so Rust works in printed millimetres. */
-function scaledSoup(geometry: THREE.BufferGeometry, scale: CutScale): Float32Array {
-  const soup = expandGeometryToTriangleSoup(geometry);
-  if (isIdentityCutScale(scale)) return soup;
-  for (let i = 0; i < soup.length; i += 3) {
-    soup[i] *= scale[0];
-    soup[i + 1] *= scale[1];
-    soup[i + 2] *= scale[2];
+/** `geometry` at the model's scale, so Rust works in printed millimetres. The index is shared. */
+function scaledMesh(geometry: THREE.BufferGeometry, scale: CutScale): IndexedMeshArrays {
+  const mesh = indexedMeshFromGeometry(geometry);
+  if (isIdentityCutScale(scale)) return mesh;
+  const positions = mesh.positions.slice();
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] *= scale[0];
+    positions[i + 1] *= scale[1];
+    positions[i + 2] *= scale[2];
   }
-  return soup;
+  return { positions, index: mesh.index };
 }
 
 /**
@@ -97,7 +99,7 @@ export async function openCutSource(
 
   const previous = openSource;
   const source = (async (): Promise<CutSource> => {
-    const meshId = await putNativeSoup(core, scaledSoup(geometry, scale));
+    const meshId = await putNativeIndexedMesh(core, scaledMesh(geometry, scale));
     try {
       const id = await core.invoke<string>('mesh_organic_cut_session_open', { meshId });
       return { id, scale };
@@ -148,17 +150,18 @@ async function invokeOnSource<T>(
 }
 
 /**
- * Reads every stored soup a command returned, unscaled, and drops them all, including any a
+ * Reads every stored mesh a command returned, unscaled, and drops them all, including any a
  * failed read left behind.
  */
-async function takeSoups(
+async function takeMeshes(
   core: TauriCoreModule,
   ids: readonly string[],
   scale: CutScale,
-): Promise<Float32Array[]> {
+): Promise<IndexedMeshArrays[]> {
   try {
-    const soups = await Promise.all(ids.map((id) => readNativeMesh(core, id, { release: true })));
-    return soups.map((soup) => pointsFromCutSpace(soup, scale));
+    const meshes = await Promise.all(ids.map((id) => readNativeMesh(core, id, { release: true })));
+    for (const mesh of meshes) pointsFromCutSpace(mesh.positions, scale);
+    return meshes;
   } finally {
     // Ids already read with `release` are gone; dropping them again is a no-op.
     await dropNativeMeshes(core, [...ids]).catch(() => undefined);
@@ -180,7 +183,7 @@ export async function cutFromSource(
   const optionsJson = JSON.stringify({ ...options, cut: specToCutSpace(options.cut, source.scale) });
   const reportJson = await invokeOnSource<string>(core, source, 'mesh_organic_cut_session_apply', { optionsJson });
   const { partIds = [], ...raw } = JSON.parse(reportJson) as OrganicCutReport & { partIds?: string[] };
-  const parts = await takeSoups(core, partIds, source.scale);
+  const parts = await takeMeshes(core, partIds, source.scale);
   return { report: reportFromCutSpace(raw, source.scale), parts };
 }
 
@@ -231,17 +234,16 @@ export async function computeGeodesicLoop(
 export type TenonPreviewKind = 'frustum' | 'dome' | 'none';
 
 /**
- * Result of the contour-cut preview round-trip: the membrane cutter soup plus,
- * when a tenon was requested, the tenon (tenon + mortise) soup and the chosen-rung kind
+ * Result of the contour-cut preview round-trip: the membrane cutter mesh plus,
+ * when a tenon was requested, the tenon (tenon + mortise) mesh and the chosen-rung kind
  * + a human-readable reason (for the fell-back/no-tenon alert).
  */
 export interface MembranePreviewResult {
-  /** The cutter membrane/slab soup (9 floats per triangle), or null. */
-  membrane: Float32Array | null;
-  /** The tenon (tenon + mortise) soup, or null when no tenon / not requested. */
-  tenonPreview: Float32Array | null;
+  membrane: IndexedMeshArrays | null;
+  /** The tenon (tenon + mortise) mesh, or null when no tenon / not requested. */
+  tenonPreview: IndexedMeshArrays | null;
   /**
-   * How many of `tenonPreview`'s triangles are the TENON — the soup is the tenon
+   * How many of `tenonPreview`'s triangles are the TENON — the mesh is the tenon
    * followed by the mortise. The two are drawn in different colours, which is what
    * makes Fit Tolerance legible: it grows the mortise and never moves the tenon.
    */
@@ -250,7 +252,7 @@ export interface MembranePreviewResult {
   tenonKind: TenonPreviewKind;
   /**
    * Whether the previewed tenon can actually be placed where it sits. False means
-   * "draw it in the won't-fit colour and refuse the cut" — the soup is still a
+   * "draw it in the won't-fit colour and refuse the cut" — the mesh is still a
    * full tenon at the requested size, so the user can see and move it.
    */
   tenonFits: boolean;
@@ -273,7 +275,7 @@ const EMPTY_PREVIEW: MembranePreviewResult = {
   tenonFrame: null,
 };
 
-/** What a preview command reports: its counts and tenon details, and the ids of its soups. */
+/** What a preview command reports: its counts and tenon details, and the ids of its meshes. */
 interface PreviewReport {
   triangleCount: number;
   jointTriangleCount?: number;
@@ -286,7 +288,7 @@ interface PreviewReport {
   tenonId?: string;
 }
 
-/** Collects a preview command's result: reads its soups, drops them, and unscales it all. */
+/** Collects a preview command's result: reads its meshes, drops them, and unscales it all. */
 async function collectPreview(
   core: TauriCoreModule,
   source: CutSource,
@@ -294,11 +296,11 @@ async function collectPreview(
 ): Promise<MembranePreviewResult> {
   const report = JSON.parse(reportJson) as PreviewReport;
   const ids = [report.membraneId, report.tenonId].filter((id): id is string => !!id);
-  const soups = await takeSoups(core, ids, source.scale);
-  const soupFor = (id: string | undefined) => (id ? soups[ids.indexOf(id)] : null);
+  const meshes = await takeMeshes(core, ids, source.scale);
+  const meshFor = (id: string | undefined) => (id ? meshes[ids.indexOf(id)] : null);
   return {
-    membrane: soupFor(report.membraneId),
-    tenonPreview: soupFor(report.tenonId),
+    membrane: meshFor(report.membraneId),
+    tenonPreview: meshFor(report.tenonId),
     tenonTriangleCount: report.tenonTriangleCount ?? 0,
     tenonKind: report.tenonKind ?? 'none',
     tenonFits: report.tenonFits ?? true,
@@ -309,9 +311,9 @@ async function collectPreview(
 
 /**
  * Builds the contour-cut MEMBRANE (and, when `generateTenon`, the registration tenon) for the
- * given loop on an open session, returning each as a flat triangle soup (9 floats per
- * triangle, model-local) for previewing in the scene. Returns a result with null soups
- * outside Tauri / on failure / <3 points.
+ * given loop on an open session, returning each as an indexed mesh (model-local) for
+ * previewing in the scene. Returns a result with null meshes outside Tauri / on failure /
+ * <3 points.
  */
 export async function computeMembranePreview(
   source: CutSource,
@@ -416,12 +418,8 @@ export async function computePlaneTenonPreview(
   }
 }
 
-/** Builds a position-only BufferGeometry from a returned triangle-soup part. */
-export function partToGeometry(part: Float32Array): THREE.BufferGeometry {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(part, 3));
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
+export function partToGeometry(part: IndexedMeshArrays): THREE.BufferGeometry {
+  const geometry = geometryFromIndexedMesh(part);
   geometry.computeBoundingSphere();
   return geometry;
 }

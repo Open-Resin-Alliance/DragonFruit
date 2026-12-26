@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 import type { HollowPreviewCacheEntry } from './hollowingPreviewTypes';
 
 export function buildGeometryVersionKey(geometry: THREE.BufferGeometry): string {
@@ -14,14 +16,11 @@ export function buildGeometryVersionKey(geometry: THREE.BufferGeometry): string 
   ].join(':');
 }
 
-export function createGeometryFromPreviewPositions(positions: Float32Array): THREE.BufferGeometry {
-  const copied = new Float32Array(positions.length);
-  copied.set(positions);
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(copied, 3));
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
+export function createGeometryFromPreviewMesh(mesh: IndexedMeshArrays): THREE.BufferGeometry {
+  const geometry = geometryFromIndexedMesh({
+    positions: mesh.positions.slice(),
+    index: mesh.index.slice(),
+  });
   geometry.computeBoundingSphere();
   return geometry;
 }

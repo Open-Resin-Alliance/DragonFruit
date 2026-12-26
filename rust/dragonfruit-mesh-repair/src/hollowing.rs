@@ -1531,8 +1531,8 @@ fn select_removed_voxels_in_polygon(
 
 #[cfg(not(feature = "manifold"))]
 fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) -> IndexedMesh {
-    let mut soup = Vec::<f32>::new();
-    soup.reserve(keep.len() / 2 * 36);
+    let mut corners = Vec::<Vec3>::new();
+    corners.reserve(keep.len() / 2 * 12);
 
     let s = grid.voxel_mm;
     for z in 0..grid.nz {
@@ -1552,7 +1552,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // +X face (only where neighboring voxel is carved interior)
                 if is_cavity_neighbor(grid, solid, keep, x as isize + 1, y as isize, z as isize) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x + s, base.y, base.z),
                         Vec3::new(base.x + s, base.y + s, base.z),
                         Vec3::new(base.x + s, base.y + s, base.z + s),
@@ -1563,7 +1563,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // -X face
                 if is_cavity_neighbor(grid, solid, keep, x as isize - 1, y as isize, z as isize) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x, base.y, base.z),
                         Vec3::new(base.x, base.y, base.z + s),
                         Vec3::new(base.x, base.y + s, base.z + s),
@@ -1574,7 +1574,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // +Y face
                 if is_cavity_neighbor(grid, solid, keep, x as isize, y as isize + 1, z as isize) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x, base.y + s, base.z),
                         Vec3::new(base.x, base.y + s, base.z + s),
                         Vec3::new(base.x + s, base.y + s, base.z + s),
@@ -1585,7 +1585,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // -Y face
                 if is_cavity_neighbor(grid, solid, keep, x as isize, y as isize - 1, z as isize) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x, base.y, base.z),
                         Vec3::new(base.x + s, base.y, base.z),
                         Vec3::new(base.x + s, base.y, base.z + s),
@@ -1596,7 +1596,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // +Z face
                 if is_cavity_neighbor(grid, solid, keep, x as isize, y as isize, z as isize + 1) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x, base.y, base.z + s),
                         Vec3::new(base.x + s, base.y, base.z + s),
                         Vec3::new(base.x + s, base.y + s, base.z + s),
@@ -1607,7 +1607,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
                 // -Z face
                 if is_cavity_neighbor(grid, solid, keep, x as isize, y as isize, z as isize - 1) {
                     emit_quad(
-                        &mut soup,
+                        &mut corners,
                         Vec3::new(base.x, base.y, base.z),
                         Vec3::new(base.x, base.y + s, base.z),
                         Vec3::new(base.x + s, base.y + s, base.z),
@@ -1618,7 +1618,7 @@ fn voxel_cavity_boundary_mesh(grid: &GridSpec, solid: &[bool], keep: &[bool]) ->
         }
     }
 
-    IndexedMesh::from_triangle_soup(&soup, 1e-6)
+    IndexedMesh::weld_corners(corners.len(), |i| corners[i], 1e-6)
 }
 
 const CUBE_CORNERS: [(usize, usize, usize); 8] = [
@@ -1647,7 +1647,7 @@ fn organic_boundary_mesh(
     negative: &[bool],
     scalar_field: &[f32],
 ) -> IndexedMesh {
-    let mut soup = Vec::<f32>::new();
+    let mut corners = Vec::<Vec3>::new();
     let mut corner_pos = [Vec3::ZERO; 8];
     let mut corner_scalar = [0.0f32; 8];
     let mut corner_kept = [false; 8];
@@ -1688,7 +1688,7 @@ fn organic_boundary_mesh(
 
                 for tet in TETRAHEDRA_IN_CUBE {
                     polygonize_cavity_tetrahedron(
-                        &mut soup,
+                        &mut corners,
                         tet,
                         &corner_pos,
                         &corner_scalar,
@@ -1700,7 +1700,7 @@ fn organic_boundary_mesh(
         }
     }
 
-    IndexedMesh::from_triangle_soup(&soup, 1e-6)
+    IndexedMesh::weld_corners(corners.len(), |i| corners[i], 1e-6)
 }
 
 fn build_smoothed_cavity_scalar_field(
@@ -1967,7 +1967,7 @@ fn build_cavity_inner_mesh(
 }
 
 fn polygonize_cavity_tetrahedron(
-    soup: &mut Vec<f32>,
+    corners: &mut Vec<Vec3>,
     tet: [usize; 4],
     positions: &[Vec3; 8],
     scalar: &[f32; 8],
@@ -2071,7 +2071,7 @@ fn polygonize_cavity_tetrahedron(
 
     if intersection_count == 3 {
         emit_oriented_triangle(
-            soup,
+            corners,
             intersections[0],
             intersections[1],
             intersections[2],
@@ -2095,17 +2095,17 @@ fn polygonize_cavity_tetrahedron(
         ];
         sort_points_around_axis(&mut ordered, center, desired_normal);
 
-        emit_oriented_triangle(soup, ordered[0], ordered[1], ordered[2], desired_normal);
-        emit_oriented_triangle(soup, ordered[0], ordered[2], ordered[3], desired_normal);
+        emit_oriented_triangle(corners, ordered[0], ordered[1], ordered[2], desired_normal);
+        emit_oriented_triangle(corners, ordered[0], ordered[2], ordered[3], desired_normal);
     }
 }
 
-fn emit_oriented_triangle(soup: &mut Vec<f32>, a: Vec3, b: Vec3, c: Vec3, desired_normal: Vec3) {
+fn emit_oriented_triangle(corners: &mut Vec<Vec3>, a: Vec3, b: Vec3, c: Vec3, desired_normal: Vec3) {
     let normal = b.sub(a).cross(c.sub(a));
     if normal.dot(desired_normal) < 0.0 {
-        soup.extend_from_slice(&[a.x, a.y, a.z, c.x, c.y, c.z, b.x, b.y, b.z]);
+        corners.extend_from_slice(&[a, c, b]);
     } else {
-        soup.extend_from_slice(&[a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z]);
+        corners.extend_from_slice(&[a, b, c]);
     }
 }
 
@@ -2546,7 +2546,7 @@ fn normalize_mesh_for_boolean(mesh: IndexedMesh) -> IndexedMesh {
 
 fn normalize_mesh_for_boolean_with_weld(mesh: IndexedMesh, weld_epsilon: f32) -> IndexedMesh {
     let weld_epsilon = weld_epsilon.clamp(1e-7, 1e-3);
-    let mut normalized = IndexedMesh::from_triangle_soup(&mesh.to_triangle_soup(), weld_epsilon);
+    let mut normalized = mesh.rewelded(weld_epsilon);
     let positions = normalized.positions.clone();
     normalized.triangles.retain(|tri| {
         if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
@@ -3124,7 +3124,7 @@ fn build_smooth_infill_mesh(
         InfillMode::Pillar => &[Vec3::new(0.0, 0.0, 1.0)],
     };
 
-    let mut soup = Vec::<f32>::new();
+    let mut beams = IndexedMesh::default();
     for direction in directions {
         let axis = vec3_normalize(*direction).unwrap_or(Vec3::new(1.0, 1.0, 1.0));
         let helper = if axis.z.abs() < 0.95 {
@@ -3164,7 +3164,7 @@ fn build_smooth_infill_mesh(
                         last_inside_t = t;
                     } else if let Some(start_t) = run_start.take() {
                         append_infill_beam_segment(
-                            &mut soup,
+                            &mut beams,
                             line_origin,
                             axis,
                             start_t,
@@ -3179,7 +3179,7 @@ fn build_smooth_infill_mesh(
 
                 if let Some(start_t) = run_start.take() {
                     append_infill_beam_segment(
-                        &mut soup,
+                        &mut beams,
                         line_origin,
                         axis,
                         start_t,
@@ -3194,15 +3194,15 @@ fn build_smooth_infill_mesh(
         }
     }
 
-    if soup.is_empty() {
+    if beams.triangles.is_empty() {
         return IndexedMesh::default();
     }
 
-    normalize_mesh_for_boolean(IndexedMesh::from_triangle_soup(&soup, 1e-6))
+    normalize_mesh_for_boolean(beams.rewelded(1e-6))
 }
 
 fn append_infill_beam_segment(
-    soup: &mut Vec<f32>,
+    beams: &mut IndexedMesh,
     line_origin: Vec3,
     axis: Vec3,
     start_t: f32,
@@ -3219,7 +3219,13 @@ fn append_infill_beam_segment(
 
     let origin = line_origin.add(axis.scale((start_t - embed_pad).max(0.0)));
     let beam = build_cylinder_mesh(origin, axis, radius_mm, radius_mm, length, radial_segments);
-    soup.extend_from_slice(&beam.to_triangle_soup());
+    let offset = beams.positions.len() as u32;
+    beams.positions.extend_from_slice(&beam.positions);
+    beams.triangles.extend(
+        beam.triangles
+            .iter()
+            .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+    );
 }
 
 #[inline]
@@ -4903,13 +4909,13 @@ mod tests {
         let scalar = [1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
         let kept = [true; 8];
         let carved = [false; 8];
-        let mut soup = Vec::new();
+        let mut corners = Vec::new();
 
-        polygonize_cavity_tetrahedron(&mut soup, [0, 5, 1, 6], &positions, &scalar, &kept, &carved);
+        polygonize_cavity_tetrahedron(&mut corners, [0, 5, 1, 6], &positions, &scalar, &kept, &carved);
 
         assert_eq!(
-            soup.len(),
-            9,
+            corners.len(),
+            3,
             "scalar sign changes should contour through same-label voxel edges"
         );
     }
@@ -5017,11 +5023,8 @@ mod tests {
 
 #[cfg(not(feature = "manifold"))]
 #[inline]
-fn emit_quad(out: &mut Vec<f32>, v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3) {
-    // Tri 1: v0, v1, v2
-    out.extend_from_slice(&[v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z]);
-    // Tri 2: v0, v2, v3
-    out.extend_from_slice(&[v0.x, v0.y, v0.z, v2.x, v2.y, v2.z, v3.x, v3.y, v3.z]);
+fn emit_quad(out: &mut Vec<Vec3>, v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3) {
+    out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
 }
 
 #[inline]

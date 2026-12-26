@@ -40,6 +40,7 @@ export function buildSolidRaftPreviewMeshes(args: {
             metalness: 0.0,
             opacity: 1.0,
             transparent: false,
+            flatShading: true,
         });
         wallMesh.castShadow = false;
         wallMesh.receiveShadow = true;

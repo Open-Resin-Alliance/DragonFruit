@@ -3,6 +3,7 @@ import * as THREE from 'three';
 
 import { createTypedHistory } from '@/history/typedHistory';
 import { forgetDisplayGeometry } from '@/features/scene/displayMesh';
+import { accelerateGeometry } from '@/utils/bvh';
 
 import { MESH_SMOOTHING_STROKE, type MeshSmoothingHistoryPayloadMap } from './actionTypes';
 import { getMeshSmoothingGeometryByKey, subscribeToMeshSmoothingStrokeFinalized } from '../meshSmoothingEngine';
@@ -13,7 +14,6 @@ type BVHGeometry = THREE.BufferGeometry & {
   boundsTree?: {
     refit?: () => void;
   };
-  computeBoundsTree?: () => void;
   disposeBoundsTree?: () => void;
 };
 
@@ -54,10 +54,6 @@ function applyUniquePositions(geometry: THREE.BufferGeometry, uniqueIds: Uint32A
 
   posAttr.needsUpdate = true;
 
-  geometry.computeVertexNormals();
-  const normalAttr = geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  if (normalAttr) normalAttr.needsUpdate = true;
-
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
@@ -71,11 +67,9 @@ function applyUniquePositions(geometry: THREE.BufferGeometry, uniqueIds: Uint32A
           g.disposeBoundsTree();
         } catch {}
       }
-      if (typeof g.computeBoundsTree === 'function') {
-        try {
-          g.computeBoundsTree();
-        } catch {}
-      }
+      try {
+        accelerateGeometry(g);
+      } catch {}
     }
   } else {
     if (typeof g.disposeBoundsTree === 'function') {
@@ -83,11 +77,9 @@ function applyUniquePositions(geometry: THREE.BufferGeometry, uniqueIds: Uint32A
         g.disposeBoundsTree();
       } catch {}
     }
-    if (typeof g.computeBoundsTree === 'function') {
-      try {
-        g.computeBoundsTree();
-      } catch {}
-    }
+    try {
+      accelerateGeometry(g);
+    } catch {}
   }
 
   return true;

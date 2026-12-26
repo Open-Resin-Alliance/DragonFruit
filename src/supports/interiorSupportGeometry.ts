@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { accelerateGeometry } from '@/utils/bvh';
+
 import { anyContactMatches, contactEndpointsFor, SUPPORT_TYPES } from './supportTypeRegistry';
 import type { Segment, SupportState, Vec3 } from './types';
 
@@ -64,13 +66,8 @@ export function createCavityTester(
         THREE.BufferGeometry & { boundsTree?: BvhBoundsTree }
     >();
     for (const [, geometry] of cavityGeometryByModelId) {
-        const g = geometry as THREE.BufferGeometry & {
-            boundsTree?: BvhBoundsTree;
-            computeBoundsTree?: () => void;
-        };
-        if (!g.boundsTree && typeof g.computeBoundsTree === 'function') {
-            g.computeBoundsTree();
-        }
+        const g = geometry as THREE.BufferGeometry & { boundsTree?: BvhBoundsTree };
+        if (!g.boundsTree) accelerateGeometry(g);
         cavityBvhByGeometry.set(geometry, g);
     }
 
