@@ -314,6 +314,11 @@ if (canBuildFlatpak) {
               path.join(staging, "dragonfruit-mime.xml")
             );
 
+            cpSync(
+              path.join(repoRoot, "src-tauri", "dragonfruit-imports.xml"),
+              path.join(staging, "dragonfruit-imports.xml")
+            );
+
             // Icons
             const iconsDir = path.join(repoRoot, "src-tauri", "icons");
             cpSync(path.join(iconsDir, "32x32.png"), path.join(staging, "icons", "32x32.png"));

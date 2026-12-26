@@ -25,13 +25,17 @@ import {
   getNativeSceneDialogExtensions,
   getWebSceneAcceptString,
   type LaunchSceneFileEntry,
-  type SceneFileHandoffPayload,
 } from '@/features/import-export/fileHandling';
 import { attempt, attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type SceneManager = ReturnType<typeof useSceneCollectionManager>;
 
-const COLD_START_SCENE_HANDOFF_DELAY_MS = 1150;
+const COLD_START_HANDOFF_DELAY_MS = 1150;
+
+function isShellMeshFile(name: string): boolean {
+  const extension = getFileExtension(name);
+  return extension === '.stl' || extension === '.obj' || extension === '.3mf';
+}
 
 /** Late / cross-domain dependencies read at event/effect time via deps.current.*.
  *  Home populates this ref AFTER the slicing manager and the select-all model
@@ -65,6 +69,7 @@ export type UseImportExportManagerOptions = {
    *  fresh scenes are the newest (chunked) format. */
   setSceneFormatChunked: React.Dispatch<React.SetStateAction<boolean>>;
   sceneImportAutosaveSuppressMs: number;
+  waitingForAutosaveRecovery: boolean;
   /** Late / cross-domain deps (see ImportExportManagerDeps). */
   deps: React.MutableRefObject<ImportExportManagerDeps>;
 };
@@ -86,6 +91,7 @@ export function useImportExportManager({
   setLoadedSceneSaveSource,
   setSceneFormatChunked,
   sceneImportAutosaveSuppressMs,
+  waitingForAutosaveRecovery,
   // Renamed so the compiler sees a ref: its `.current` is read when a callback
   // runs, never during render.
   deps: depsRef,
@@ -125,20 +131,11 @@ export function useImportExportManager({
 
   const dragDepthRef = React.useRef(0);
 
-  const launchSceneFilesHandledRef = React.useRef(false);
-
-  const startupSceneHandoffReadyRef = React.useRef(false);
-
-  const queuedLaunchSceneEntriesRef = React.useRef<LaunchSceneFileEntry[]>([]);
-
-  const coldStartSceneHandoffTimerRef = React.useRef<number | null>(null);
-
-  const launchSceneImportInFlightRef = React.useRef(false);
-
-  // Stable ref so the launch effect can always call the latest version of
-  // this callback without listing it as a dep (which causes effect re-runs
-  // and cancelled-flag races during scene initialization).
-  const importSceneFromLaunchEntriesRef = React.useRef<((entries: LaunchSceneFileEntry[]) => Promise<boolean>) | null>(null);
+  const startupHandoffReadyRef = React.useRef(false);
+  const waitingForAutosaveRecoveryRef = React.useRef(waitingForAutosaveRecovery);
+  const queuedLaunchEntriesRef = React.useRef<Map<string, LaunchSceneFileEntry> | null>(null);
+  const launchImportInFlightRef = React.useRef(false);
+  const importFromLaunchEntriesRef = React.useRef<((entries: LaunchSceneFileEntry[]) => Promise<void>) | null>(null);
 
   const [pendingStartupSceneHandoff, setPendingStartupSceneHandoff] = React.useState(false);
 
@@ -702,201 +699,134 @@ export function useImportExportManager({
     }
   }, [importSceneFilesWithPluginWarning, pickSceneFilesWithNativeDialog, pickFilesWithWebInput, expandPickedFilesWithZip, loadSceneMeshFiles]);
 
-  const importSceneFromLaunchEntries = React.useCallback(async (entries: LaunchSceneFileEntry[]): Promise<boolean> => {
-    if (!entries || entries.length === 0) return false;
-
-    const sceneEntries = entries.filter((entry) => {
-      const name = (entry.name || getFileNameFromPath(entry.path)).trim();
-      return isSceneFileName(name);
-    });
-
-    if (sceneEntries.length === 0) return false;
-
+  const importFromLaunchEntries = React.useCallback(async (entries: LaunchSceneFileEntry[]) => {
     const core = await importTauriCore();
-
-    const files: File[] = [];
-    for (const sceneEntry of sceneEntries) {
-      const sourcePath = sceneEntry.path.trim();
-      if (!sourcePath) continue;
-
-      const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
-      const name = sceneEntry.name || getFileNameFromPath(sourcePath);
-      files.push(new File([new Uint8Array(bytes)], name, {
-        type: getDroppedFileMimeType(name),
-        lastModified: Date.now(),
-      }));
+    const scenes: File[] = [];
+    const sourcePaths: string[] = [];
+    const meshEntries: LaunchSceneFileEntry[] = [];
+    for (const entry of entries) {
+      const { name, path } = entry;
+      if (isShellMeshFile(name)) {
+        meshEntries.push(entry);
+        continue;
+      }
+      const result = await attemptAsync(() => core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath: path }));
+      if (!result.ok) {
+        console.warn('[LaunchOpen] Failed to read scene file.', result.error);
+        continue;
+      }
+      scenes.push(new File([result.value], name, { type: getDroppedFileMimeType(name) }));
+      sourcePaths.push(path);
+    }
+    if (scenes.length > 0) {
+      await importSceneFilesWithPluginWarning(scenes, {
+        resultingScenePath: scenes.length === 1 ? sourcePaths[0] : null,
+        sourcePaths,
+      });
     }
 
-    if (files.length === 0) return false;
-    return await importSceneFilesWithPluginWarning(files, {
-      resultingScenePath: files.length === 1 ? sceneEntries[0]?.path ?? null : null,
-      sourcePaths: sceneEntries.map((entry) => entry.path),
-    });
-  }, [importSceneFilesWithPluginWarning]);
-
-  // Keep the ref in sync with the latest callback.
-  React.useEffect(() => {
-    importSceneFromLaunchEntriesRef.current = importSceneFromLaunchEntries;
-  }, [importSceneFromLaunchEntries]);
-
-  const flushQueuedLaunchSceneImports = React.useCallback(async (): Promise<void> => {
-    // Entries queued while a batch imports get their own batch once it settles.
-    // (A loop rather than calling itself, which the React Compiler cannot follow.)
-    while (true) {
-      if (!startupSceneHandoffReadyRef.current) return;
-      if (launchSceneImportInFlightRef.current) return;
-
-      const queuedEntries = queuedLaunchSceneEntriesRef.current;
-      if (!queuedEntries || queuedEntries.length === 0) {
-        setPendingStartupSceneHandoff(false);
-        return;
-      }
-
-      queuedLaunchSceneEntriesRef.current = [];
-      launchSceneImportInFlightRef.current = true;
-
-      await withCleanupAsync(async () => {
-        const outcome = await attemptAsync(async () => {
-          const handler = importSceneFromLaunchEntriesRef.current;
-          if (!handler) return;
-
-          const imported = await handler(queuedEntries);
-          if (!imported) {
-            console.warn('[LaunchOpen] App launched with file arguments, but no supported scene file (.voxl/.lys) was found.');
-          }
-        });
-        if (!outcome.ok) {
-          console.warn('[LaunchOpen] Failed handling queued launch scene file arguments.', outcome.error);
+    const meshes: File[] = [];
+    for (const { name, path } of meshEntries) {
+      const result = await attemptAsync(async () => {
+        if (getFileExtension(name) === '.stl') {
+          return createPathBackedMeshFile(path, name, await readNativeFileSize(path));
         }
-      }, () => {
-        launchSceneImportInFlightRef.current = false;
-        const stillQueued = queuedLaunchSceneEntriesRef.current.length > 0;
-        setPendingStartupSceneHandoff(stillQueued && !startupSceneHandoffReadyRef.current);
+        const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath: path });
+        return createPathBackedMeshFile(path, name, null, bytes);
       });
+      if (result.ok) meshes.push(result.value);
+      else console.warn('[LaunchOpen] Failed to read mesh file.', result.error);
+    }
+    if (meshes.length > 0) await loadFiles(meshes);
+  }, [createPathBackedMeshFile, importSceneFilesWithPluginWarning, loadFiles]);
 
-      if (queuedLaunchSceneEntriesRef.current.length === 0) return;
+  React.useEffect(() => {
+    importFromLaunchEntriesRef.current = importFromLaunchEntries;
+  }, [importFromLaunchEntries]);
+
+  const flushQueuedLaunchImports = React.useCallback(async () => {
+    if (!startupHandoffReadyRef.current || waitingForAutosaveRecoveryRef.current || launchImportInFlightRef.current) return;
+
+    // Files arriving during an import are handled in the next batch.
+    while (queuedLaunchEntriesRef.current?.size) {
+      const entries = Array.from(queuedLaunchEntriesRef.current.values());
+      queuedLaunchEntriesRef.current = null;
+      setPendingStartupSceneHandoff(false);
+      launchImportInFlightRef.current = true;
+      const outcome = await withCleanupAsync(
+        () => attemptAsync(async () => importFromLaunchEntriesRef.current?.(entries)),
+        () => { launchImportInFlightRef.current = false; },
+      );
+      if (!outcome.ok) console.warn('[LaunchOpen] Failed to import shell-opened files.', outcome.error);
     }
   }, []);
 
-  const queueLaunchSceneEntries = React.useCallback((entries: LaunchSceneFileEntry[]) => {
-    if (!entries || entries.length === 0) return;
-
-    const merged = new Map<string, LaunchSceneFileEntry>();
-    for (const entry of queuedLaunchSceneEntriesRef.current) {
-      const key = entry.path.trim().toLowerCase();
-      if (!key) continue;
-      merged.set(key, entry);
-    }
+  const queueLaunchEntries = React.useCallback((entries: LaunchSceneFileEntry[]) => {
+    let hasScene = false;
     for (const entry of entries) {
-      const key = entry.path.trim().toLowerCase();
-      if (!key) continue;
-      merged.set(key, entry);
+      if (isSceneFileName(entry.name)) hasScene = true;
+      else if (!isShellMeshFile(entry.name)) continue;
+      if (!queuedLaunchEntriesRef.current) queuedLaunchEntriesRef.current = new Map();
+      queuedLaunchEntriesRef.current.set(entry.path, entry);
     }
-
-    queuedLaunchSceneEntriesRef.current = Array.from(merged.values());
-
-    if (!startupSceneHandoffReadyRef.current) {
+    if (hasScene && (!startupHandoffReadyRef.current || waitingForAutosaveRecoveryRef.current)) {
       setPendingStartupSceneHandoff(true);
-      return;
     }
-
-    void flushQueuedLaunchSceneImports();
-  }, [flushQueuedLaunchSceneImports]);
+    void flushQueuedLaunchImports();
+  }, [flushQueuedLaunchImports]);
 
   React.useEffect(() => {
-    if (!depsRef.current.isDesktopRuntime()) {
-      startupSceneHandoffReadyRef.current = true;
-      return;
-    }
+    waitingForAutosaveRecoveryRef.current = waitingForAutosaveRecovery;
+    void flushQueuedLaunchImports();
+  }, [waitingForAutosaveRecovery, flushQueuedLaunchImports]);
 
-    if (coldStartSceneHandoffTimerRef.current !== null) {
-      window.clearTimeout(coldStartSceneHandoffTimerRef.current);
-    }
-
-    coldStartSceneHandoffTimerRef.current = window.setTimeout(() => {
-      coldStartSceneHandoffTimerRef.current = null;
-      startupSceneHandoffReadyRef.current = true;
-      void flushQueuedLaunchSceneImports();
-    }, COLD_START_SCENE_HANDOFF_DELAY_MS);
-
-    return () => {
-      if (coldStartSceneHandoffTimerRef.current !== null) {
-        window.clearTimeout(coldStartSceneHandoffTimerRef.current);
-        coldStartSceneHandoffTimerRef.current = null;
-      }
-      startupSceneHandoffReadyRef.current = true;
-    };
-  }, [flushQueuedLaunchSceneImports, depsRef]);
-
-  // Primary-launch file loading. Uses importSceneFromLaunchEntriesRef (a
-  // stable ref) so this effect only runs once on mount and is never
-  // cancelled mid-flight by scene re-renders during initialization.
   React.useEffect(() => {
-    if (launchSceneFilesHandledRef.current) return;
-    launchSceneFilesHandledRef.current = true;
-
     if (!depsRef.current.isDesktopRuntime()) return;
 
-    void (async () => {
-      const outcome = await attemptAsync(async () => {
-        const core = await importTauriCore();
-        const launchEntries = await core.invoke<LaunchSceneFileEntry[]>('get_launch_scene_files');
-        if (!launchEntries || launchEntries.length === 0) return;
-
-        queueLaunchSceneEntries(launchEntries);
-      });
-      if (!outcome.ok) {
-        console.warn('[LaunchOpen] Failed handling launch scene file arguments.', outcome.error);
-      }
-    })();
-  }, [depsRef, queueLaunchSceneEntries]);
+    // Leave the startup animation unblocked by import work.
+    const timer = window.setTimeout(() => {
+      startupHandoffReadyRef.current = true;
+      void flushQueuedLaunchImports();
+    }, COLD_START_HANDOFF_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [flushQueuedLaunchImports, depsRef]);
 
   React.useEffect(() => {
     if (!depsRef.current.isDesktopRuntime()) return;
 
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    let unlisten: (() => void) | undefined;
+    void attemptAsync(async () => {
+      const [core, { listen }] = await Promise.all([importTauriCore(), importTauriEvent()]);
+      if (disposed) return;
 
-    void (async () => {
-      try {
-        const { listen } = await importTauriEvent();
-
-        unlisten = await listen<SceneFileHandoffPayload>('dragonfruit://scene-file-handoff', (event) => {
+      let pendingDrain = Promise.resolve();
+      const requestDrain = () => {
+        pendingDrain = pendingDrain.then(async () => {
           if (disposed) return;
-          const paths = Array.isArray(event.payload?.paths) ? event.payload.paths : [];
-          if (paths.length === 0) return;
-
-          const entries: LaunchSceneFileEntry[] = paths
-            .map((path) => {
-              const trimmed = path.trim();
-              if (!trimmed) return null;
-              return {
-                path: trimmed,
-                name: getFileNameFromPath(trimmed),
-              } satisfies LaunchSceneFileEntry;
-            })
-            .filter((entry): entry is LaunchSceneFileEntry => Boolean(entry));
-
-          queueLaunchSceneEntries(entries);
+          const result = await attemptAsync(() => core.invoke<LaunchSceneFileEntry[]>('notify_launch_scene_handoff'));
+          if (result.ok) queueLaunchEntries(result.value);
+          else console.warn('[LaunchOpen] Failed to receive shell-opened files.', result.error);
         });
-      } catch (error) {
-        if (!disposed) {
-          console.warn('[LaunchOpen] Failed subscribing to scene-file handoff events.', error);
-        }
+      };
+
+      // Subscribe before the first drain so files arriving on either side are delivered.
+      const stop = await listen('dragonfruit://scene-file-handoff', requestDrain, { target: 'main' });
+      if (disposed) {
+        stop();
+        return;
       }
-    })();
+      unlisten = stop;
+      requestDrain();
+    }).then((result) => {
+      if (!result.ok && !disposed) console.warn('[LaunchOpen] Failed to subscribe to shell file handoff.', result.error);
+    });
 
     return () => {
       disposed = true;
-      if (unlisten) {
-        try {
-          unlisten();
-        } catch {
-          // noop
-        }
-      }
+      unlisten?.();
     };
-  }, [queueLaunchSceneEntries, depsRef]);
+  }, [queueLaunchEntries, depsRef]);
 
   const handleTopBarOpenScene = React.useCallback(() => {
     void handleOpenSceneDialog();
@@ -1340,7 +1270,6 @@ export function useImportExportManager({
     nativePickerPreparationState,
     setNativePickerPreparationState,
     pendingStartupSceneHandoff,
-    setPendingStartupSceneHandoff,
     handleTopBarOpenScene,
     handleImportSceneInputChange,
     handleLoadMeshChangeWithZip,

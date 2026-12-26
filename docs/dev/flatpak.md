@@ -13,7 +13,7 @@ install path alongside the existing `.deb`, `.rpm`, and `.AppImage` bundles.
 - **No thumbnailer**: the file-manager thumbnailer is intentionally not
   included — host file managers cannot execute binaries inside a Flatpak
   sandbox. See [ADR-0041](../adr/0041-flatpak-thumbnailer.md) for the investigation. Users wanting file
-  manager thumbnails should install the `.deb`/`.rpm`.
+  manager thumbnails should install the `.deb`.
 
 ## Files in `flatpak/`
 
@@ -22,7 +22,8 @@ install path alongside the existing `.deb`, `.rpm`, and `.AppImage` bundles.
 | `org.openresinalliance.dragonfruit.yml` | flatpak-builder manifest (fast path — consumes pre-built binary) |
 | `org.openresinalliance.dragonfruit.metainfo.xml` | AppStream metadata |
 | `org.openresinalliance.dragonfruit.desktop` | Desktop entry |
-| `staging/dragonfruit-mime.xml` | MIME registrations for every declared file type (staged from the generated payload) |
+| `staging/dragonfruit-mime.xml` | MIME definitions for DragonFruit's output formats (staged from the generated payload) |
+| `staging/dragonfruit-imports.xml` | MIME definitions for LYS, CHITUBOX, and CTP (shared with `.deb` and `.rpm`) |
 | `launcher.sh` | `/app/bin/dragonfruit` wrapper — sets CEF flags and `LD_LIBRARY_PATH` |
 
 ## Building the bundle
@@ -77,6 +78,12 @@ Output: `src-tauri/target/release/bundle/flatpak/dragonfruit-<version>-x86_64.fl
 flatpak install --user -y src-tauri/target/release/bundle/flatpak/dragonfruit-*.flatpak
 flatpak run org.openresinalliance.dragonfruit
 ```
+
+Use the file manager’s **Open With → DragonFruit** for VOXL, LUMEN, STL, OBJ,
+3MF, LYS, CHITUBOX, and CTP files. Flatpak forwards the selected files without
+needing access to the rest of their directories. Installing the bundle does not
+set your default-app preferences. LYS, CHITUBOX, and CTP import requires the
+corresponding plugin to be enabled in DragonFruit.
 
 ## Building inside the `cef-linux-build` Docker container
 

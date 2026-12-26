@@ -426,6 +426,20 @@ To check a downloaded installer by hand, where the root is present:
 Get-AuthenticodeSignature .\DragonFruit_0.3.1_x64-setup.exe | Format-List Status, SignerCertificate
 ```
 
+## File associations
+
+Windows NSIS setup offers separate **Open with** checkboxes for VOXL, STL, OBJ,
+3MF, LYS, CHITUBOX and CTP. `src-tauri/nsis/file-associations.nsh` registers
+only the selected types and leaves another app's defaults alone. Passive and
+silent installs keep existing selections without enabling new types. A normal
+uninstall removes this installation's entries. The existing LUMEN registration
+is unchanged. The Windows config keeps only LUMEN in Tauri's `fileAssociations`
+so the bundler does not register the optional types unconditionally.
+
+The macOS app bundle and Linux desktop entry advertise support to the OS;
+their packages have no file-association wizard. None of these registrations
+turns on the **Chitubox File Import** experiment.
+
 ## Windows Microsoft C++ prerequisite
 
 Windows installers contain neither Microsoft CRT DLLs nor its redistributable.

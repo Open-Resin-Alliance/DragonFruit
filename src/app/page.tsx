@@ -247,7 +247,6 @@ import {
   getPrepareDropSupportStateFromDataTransfer,
   buildDroppedFilesSignature,
   type LaunchSceneFileEntry,
-  type SceneFileHandoffPayload,
 } from '@/features/import-export/fileHandling';
 import { getPluginSceneOverlayLoader } from '@/features/plugins/pluginRegistry';
 import { isExperimentEnabled, subscribeToExperiments } from '@/features/experiments/experimentsRegistry';
@@ -1294,6 +1293,7 @@ export default function Home() {
   const [showSceneSaveChoiceModal, setShowSceneSaveChoiceModal] = React.useState(false);
   const [sceneSaveChoiceFileName, setSceneSaveChoiceFileName] = React.useState<string | null>(null);
   const [sceneSaveChoicePath, setSceneSaveChoicePath] = React.useState<string | null>(null);
+  const [autosaveRecoveryStatus, setAutosaveRecoveryStatus] = React.useState<'checking' | 'handling' | 'settled'>('checking');
   const [autosaveRecovery, setAutosaveRecovery] = React.useState<{
     savedAt: string;
     /** The payload discovery resolved — the restore reads this exact file. */
@@ -2022,6 +2022,7 @@ export default function Home() {
     setLoadedSceneSaveSource,
     setSceneFormatChunked,
     sceneImportAutosaveSuppressMs,
+    waitingForAutosaveRecovery: autosaveRecoveryStatus !== 'settled',
     deps: importExportDepsRef,
   });
   const {
@@ -2039,7 +2040,6 @@ export default function Home() {
     nativePickerPreparationState,
     setNativePickerPreparationState,
     pendingStartupSceneHandoff,
-    setPendingStartupSceneHandoff,
     handleTopBarOpenScene,
     handleImportSceneInputChange,
     handleLoadMeshChangeWithZip,
@@ -4309,6 +4309,7 @@ export default function Home() {
 
   const handleAutosaveRestore = React.useCallback(async () => {
     const recoverySnapshot = autosaveRecovery;
+    setAutosaveRecoveryStatus('handling');
     setAutosaveRecovery(null);
     setNativePickerPreparationState({
       active: true,
@@ -4373,12 +4374,14 @@ export default function Home() {
         detail: '',
         progress: null,
       });
+      setAutosaveRecoveryStatus('settled');
     });
   }, [autosaveRecovery, clearAutosave, importSceneFile, setSceneSaveError, _, setNativePickerPreparationState]);
 
   const handleAutosaveDiscard = React.useCallback(async () => {
+    setAutosaveRecoveryStatus('handling');
     setAutosaveRecovery(null);
-    await clearAutosave();
+    await withCleanupAsync(clearAutosave, () => setAutosaveRecoveryStatus('settled'));
   }, [clearAutosave]);
 
   const queueTopBarSaveScene = React.useCallback((nativePathOverride?: string | null) => {
@@ -4581,66 +4584,37 @@ export default function Home() {
   }, []);
 
   React.useEffect(() => {
-    if (!sceneAutosaveSettings.recoveryPromptEnabled) {
+    if (autosaveRecoveryStatus !== 'checking' || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    if (!sceneAutosaveSettings.recoveryPromptEnabled || pendingStartupSceneHandoff) {
       setAutosaveRecovery(null);
-      return;
-    }
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
-    // Don't show recovery when the app was launched with a scene file (double-click VOXL etc.).
-    // In that case DragonFruit is already in a loading state (pendingStartupSceneHandoff).
-    if (pendingStartupSceneHandoff) {
-      setAutosaveRecovery(null);
+      setAutosaveRecoveryStatus('settled');
       return;
     }
 
     let cancelled = false;
-    // Failures are non-fatal: no autosave recovery available.
     void attemptAsync(async () => {
-      // If launched with a file, suppress recovery even if the pending flag wasn't yet set
-      // when this effect first ran (race between launch-file fetch and recovery fetch).
-      // Outside Tauri, or with invoke unavailable, this fails and falls through to the
-      // normal recovery check.
+      // Shell scenes take precedence; shell meshes wait to be added after recovery.
       const launch = await attemptAsync(async () => {
         const core = await importTauriCore();
-        return core.invoke<unknown[]>('get_launch_scene_files');
+        return core.invoke<LaunchSceneFileEntry[]>('get_launch_scene_files');
       });
-      if (launch.ok && Array.isArray(launch.value) && launch.value.length > 0) {
-        if (!cancelled) setAutosaveRecovery(null);
-        return;
-      }
-
-      // Discovery, not a bare manifest read: the payload may be a sidecar
-      // beside the project, the generic location, or a legacy `scene.voxl`
-      // from before Ph0.1. `resolveAutosaveRecovery` validates that whichever
-      // it finds actually exists and really is a VOXL file, so the prompt is
-      // never offered for a payload that cannot be restored.
-      const candidate = await resolveAutosaveRecovery();
-      if (!cancelled && candidate && !candidate.clean) {
-        // Re-check pending handoff after async fetch — it may have become pending while we were fetching.
-        if (pendingStartupSceneHandoff) {
-          setAutosaveRecovery(null);
-          return;
-        }
+      if (launch.ok && launch.value.some((file) => isSceneFileName(file.name))) return null;
+      return resolveAutosaveRecovery();
+    }).then((result) => {
+      if (cancelled) return;
+      const candidate = result.ok ? result.value : null;
+      if (candidate && !candidate.clean) {
         setAutosaveRecovery({
           savedAt: candidate.savedAt ?? new Date().toISOString(),
           voxlPath: candidate.voxlPath,
           origin: candidate.origin,
         });
+      } else {
+        setAutosaveRecoveryStatus('settled');
       }
     });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sceneAutosaveSettings.recoveryPromptEnabled, pendingStartupSceneHandoff]);
-
-  // If a launch file arrives after the recovery prompt is already shown, dismiss it
-  // — the app is already loading a scene, so recovery would be a confusing fork.
-  React.useEffect(() => {
-    if (pendingStartupSceneHandoff && autosaveRecovery) {
-      setAutosaveRecovery(null);
-    }
-  }, [pendingStartupSceneHandoff, autosaveRecovery]);
+    return () => { cancelled = true; };
+  }, [autosaveRecoveryStatus, sceneAutosaveSettings.recoveryPromptEnabled, pendingStartupSceneHandoff]);
 
   const isDesktopRuntime = React.useCallback(() => {
     if (typeof window === 'undefined') return false;

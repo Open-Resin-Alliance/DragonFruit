@@ -18,7 +18,7 @@ sdk: org.freedesktop.Sdk
 command: dragonfruit
 # Keep local/self-hosted builds working on minimal hosts where the legacy
 # `appstream-compose` executable is absent. We still validate metainfo explicitly
-# in flatpak/build.sh before invoking flatpak-builder.
+# in scripts/tauri-build.mjs before invoking flatpak-builder.
 appstream-compose: false
 
 finish-args:
@@ -89,8 +89,9 @@ modules:
       # AppStream metainfo
       - install -Dm644 staging/org.openresinalliance.dragonfruit.metainfo.xml /app/share/metainfo/org.openresinalliance.dragonfruit.metainfo.xml
 
-      # MIME types for every file type the app declares
+      # MIME types for native containers and imported projects
       - install -Dm644 staging/dragonfruit-mime.xml /app/share/mime/packages/org.openresinalliance.dragonfruit.xml
+      - install -Dm644 staging/dragonfruit-imports.xml /app/share/mime/packages/org.openresinalliance.dragonfruit.imports.xml
 
       # Icons — hicolor theme
       - install -Dm644 staging/icons/32x32.png   /app/share/icons/hicolor/32x32/apps/org.openresinalliance.dragonfruit.png
@@ -100,7 +101,7 @@ modules:
       - install -Dm644 staging/icons/512x512.png /app/share/icons/hicolor/512x512/apps/org.openresinalliance.dragonfruit.png
     sources:
       - type: dir
-        # Staged by flatpak/build.sh prior to invocation. Keeps the flatpak-builder
+        # Staged by scripts/tauri-build.mjs prior to invocation. Keeps the flatpak-builder
         # copy scope small (pre-built binary + CEF blobs only) — the alternative
         # would pull node_modules + src-tauri/target/{deps,build} into the builder
         # context (many GB, slow copy even with --disable-rofiles-fuse).

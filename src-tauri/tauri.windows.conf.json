@@ -4,6 +4,14 @@
   },
   "bundle": {
     "targets": ["nsis"],
+    "fileAssociations": [
+      {
+        "ext": ["lumen"],
+        "name": "ORA LUMEN File",
+        "description": "LUMEN Print File",
+        "mimeType": "application/vnd.openresin.lumen"
+      }
+    ],
     "licenseFile": "nsis/assets/license.txt",
     "resources": {
       "windows-resources/dragonfruit_voxl_thumbnail_com.dll": "dragonfruit_voxl_thumbnail_com.dll",

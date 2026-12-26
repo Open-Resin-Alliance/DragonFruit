@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-lys">
+    <comment>Lychee Slicer Scene</comment>
+    <glob pattern="*.lys"/>
+  </mime-type>
+  <mime-type type="application/x-chitubox">
+    <comment>CHITUBOX Project</comment>
+    <glob pattern="*.chitubox"/>
+  </mime-type>
+  <mime-type type="application/x-ctp">
+    <comment>CHITUBOX Pro Project</comment>
+    <glob pattern="*.ctp"/>
+  </mime-type>
+</mime-info>

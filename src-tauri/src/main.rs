@@ -89,7 +89,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Response;
 use tauri::Emitter;
 use tauri::Manager;
@@ -1722,7 +1722,7 @@ struct PickOpenFilesArgs {
     scene_extensions: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PickedOpenFile {
     path: String,
@@ -2898,35 +2898,55 @@ fn is_scene_file_path(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_scene_file_paths_from_args(args: &[String]) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
-
-    for arg in args.iter().skip(1) {
-        let trimmed = arg.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let path = std::path::PathBuf::from(trimmed);
-        if !path.is_file() {
-            continue;
-        }
-
-        if !is_scene_file_path(&path) {
-            continue;
-        }
-
-        files.push(path.to_string_lossy().to_string());
-    }
-
-    files
+fn collect_shell_open_files(
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Vec<PickedOpenFile> {
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let is_mesh = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["stl", "obj", "3mf"]
+                        .iter()
+                        .any(|mesh_ext| ext.eq_ignore_ascii_case(mesh_ext))
+                });
+            if !(is_mesh || is_scene_file_path(&path)) || !path.is_file() {
+                return None;
+            }
+            Some(PickedOpenFile {
+                name: path.file_name()?.to_str()?.to_owned(),
+                path: path.into_os_string().into_string().ok()?,
+            })
+        })
+        .collect()
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SceneFileHandoffPayload {
-    paths: Vec<String>,
-    source: String,
+#[derive(Default)]
+struct LaunchFileHandoff {
+    pending: Vec<PickedOpenFile>,
+    startup_scenes: Vec<PickedOpenFile>,
+    listener_ready: bool,
+}
+
+impl LaunchFileHandoff {
+    fn enqueue(&mut self, files: Vec<PickedOpenFile>) {
+        if !self.listener_ready {
+            self.startup_scenes.extend(
+                files
+                    .iter()
+                    .filter(|file| is_scene_file_path(std::path::Path::new(&file.path)))
+                    .cloned(),
+            );
+        }
+        self.pending.extend(files);
+    }
+
+    fn drain(&mut self) -> Vec<PickedOpenFile> {
+        self.listener_ready = true;
+        std::mem::take(&mut self.pending)
+    }
 }
 
 fn build_open_dialog_with_filters(
@@ -3119,41 +3139,31 @@ async fn pick_open_files(args: PickOpenFilesArgs) -> Result<Vec<PickedOpenFile>,
 }
 
 #[tauri::command]
-async fn get_launch_scene_files() -> Result<Vec<PickedOpenFile>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let files = collect_scene_file_paths_from_args(&std::env::args().collect::<Vec<_>>())
-            .into_iter()
-            .map(|path_text| {
-                let path = std::path::PathBuf::from(&path_text);
-                PickedOpenFile {
-                    name: path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("file")
-                        .to_string(),
-                    path: path_text,
-                }
-            })
-            .collect::<Vec<_>>();
-
-        Ok(files)
-    })
-    .await
-    .map_err(|err| format!("Launch scene-files task failed to join: {err}"))?
+fn get_launch_scene_files(handoff: tauri::State<'_, Mutex<LaunchFileHandoff>>) -> Vec<PickedOpenFile> {
+    handoff.lock().unwrap().startup_scenes.clone()
 }
 
-fn emit_scene_file_handoff(app: &DragonFruitAppHandle, args: &[String], source: &str) {
-    let paths = collect_scene_file_paths_from_args(args);
-    if paths.is_empty() {
-        return;
+#[cfg(any(not(feature = "tauri-cef"), target_os = "macos"))]
+fn queue_shell_open_files(
+    app: &DragonFruitAppHandle,
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+) -> bool {
+    let files = collect_shell_open_files(paths);
+    if files.is_empty() {
+        return false;
     }
 
-    let payload = SceneFileHandoffPayload {
-        paths,
-        source: source.to_string(),
+    let ready = {
+        let state = app.state::<Mutex<LaunchFileHandoff>>();
+        let mut handoff = state.lock().unwrap();
+        handoff.enqueue(files);
+        handoff.listener_ready
     };
-
-    let _ = app.emit("dragonfruit://scene-file-handoff", payload);
+    // Keep paths queued until the webview drains them. An event only wakes an attached listener.
+    if ready {
+        let _ = app.emit_to("main", "dragonfruit://scene-file-handoff", ());
+    }
+    true
 }
 
 fn focus_main_window(app: &DragonFruitAppHandle) {
@@ -3181,10 +3191,10 @@ fn get_slicer_engine_version() -> &'static str {
 }
 
 #[tauri::command]
-async fn notify_launch_scene_handoff(app: DragonFruitAppHandle) -> Result<(), String> {
-    let args = std::env::args().collect::<Vec<_>>();
-    emit_scene_file_handoff(&app, &args, "primary-launch");
-    Ok(())
+fn notify_launch_scene_handoff(
+    handoff: tauri::State<'_, Mutex<LaunchFileHandoff>>,
+) -> Vec<PickedOpenFile> {
+    handoff.lock().unwrap().drain()
 }
 
 #[tauri::command]
@@ -4127,7 +4137,12 @@ fn main() {
             .build()
     };
 
-    let builder = tauri::Builder::default();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut launch_files = LaunchFileHandoff::default();
+    launch_files.enqueue(collect_shell_open_files(
+        std::env::args_os().skip(1).map(|arg| cwd.join(arg)),
+    ));
+    let builder = tauri::Builder::default().manage(Mutex::new(launch_files));
     #[cfg(feature = "logging")]
     let builder = builder.plugin(log_plugin);
     let builder = builder.setup(|app| {
@@ -4222,15 +4237,11 @@ fn main() {
 
     // Single-instance plugin also disabled on CEF (same wry collision).
     #[cfg(not(feature = "tauri-cef"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         log::info!("Single-instance activated: second launch detected (args={argv:?})");
-        let has_scene_files = !collect_scene_file_paths_from_args(&argv).is_empty();
-        emit_scene_file_handoff(app, &argv, "single-instance");
-
-        // Only force foreground when this second launch is handing off a scene file.
-        // Avoiding unconditional focus here reduces Windows "error" chimes when users
-        // launch the app again while it's already running.
-        if has_scene_files {
+        let cwd = std::path::Path::new(&cwd);
+        // Avoid Windows focus-stealing chimes on second launches without files.
+        if queue_shell_open_files(app, argv.into_iter().skip(1).map(|arg| cwd.join(arg))) {
             focus_main_window(app);
         }
     }));
@@ -4372,16 +4383,22 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running DragonFruit desktop app")
-        .run(|app_handle, event| {
-            // CloseRequested does not fire on macOS Cmd+Q, so also flush the
-            // tracked window state when the app itself is quitting.
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
+        .run(|app_handle, event| match event {
+            // CloseRequested does not fire on macOS Cmd+Q.
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                 window_state::save(app_handle);
                 plugin_sideload_runtime::shutdown_all();
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                if queue_shell_open_files(
+                    app_handle,
+                    urls.into_iter().filter_map(|url| url.to_file_path().ok()),
+                ) {
+                    focus_main_window(app_handle);
+                }
+            }
+            _ => {}
         });
 }
 
@@ -4403,6 +4420,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("failed creating test dir");
         dir
+    }
+
+    #[test]
+    fn shell_open_drains_cold_and_warm_files_without_treating_meshes_as_scenes() {
+        let dir = unique_test_dir("shell-open");
+        let mut handoff = super::LaunchFileHandoff::default();
+        let cold_names = [
+            "my scene.VOXL",
+            "mesh.STL",
+            "mesh.obj",
+            "mesh.3mf",
+            "legacy.lys",
+            "old.chitubox",
+            "new.CTP",
+        ];
+        for name in cold_names.into_iter().chain(["ignore.txt", "warm.voxl"]) {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        std::fs::create_dir(dir.join("directory.stl")).unwrap();
+        handoff.enqueue(super::collect_shell_open_files(
+            cold_names
+                .into_iter()
+                .chain(["ignore.txt", "directory.stl", "missing.stl"])
+                .map(|name| dir.join(name)),
+        ));
+        assert_eq!(
+            handoff
+                .drain()
+                .into_iter()
+                .map(|file| file.name)
+                .collect::<Vec<_>>(),
+            cold_names,
+        );
+
+        handoff.enqueue(super::collect_shell_open_files([dir.join("warm.voxl")]));
+        assert_eq!(
+            handoff
+                .drain()
+                .into_iter()
+                .map(|file| file.name)
+                .collect::<Vec<_>>(),
+            ["warm.voxl"],
+        );
+        assert!(handoff.drain().is_empty());
+        assert_eq!(
+            handoff
+                .startup_scenes
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
+            ["my scene.VOXL", "legacy.lys", "old.chitubox", "new.CTP"],
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Mirrors the frontend's native VOXL write seam

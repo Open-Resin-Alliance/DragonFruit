@@ -28,6 +28,60 @@
         "name": "ORA LUMEN File",
         "description": "LUMEN Print File",
         "mimeType": "application/vnd.openresin.lumen"
+      },
+      {
+        "ext": [
+          "stl"
+        ],
+        "name": "STL Model",
+        "mimeType": "model/stl",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "obj"
+        ],
+        "name": "OBJ Model",
+        "mimeType": "model/obj",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "3mf"
+        ],
+        "name": "3MF Model",
+        "mimeType": "model/3mf",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "lys"
+        ],
+        "name": "Lychee Slicer Scene",
+        "mimeType": "application/x-lys",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "chitubox"
+        ],
+        "name": "CHITUBOX Project",
+        "mimeType": "application/x-chitubox",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "ctp"
+        ],
+        "name": "CHITUBOX Pro Project",
+        "mimeType": "application/x-ctp",
+        "role": "Viewer",
+        "rank": "Alternate"
       }
     ],
     "icon": [

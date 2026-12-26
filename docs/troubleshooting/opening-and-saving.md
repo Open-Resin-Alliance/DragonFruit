@@ -14,6 +14,11 @@ Problems getting models and scenes in and out of DragonFruit: importing STL, OBJ
 
 ## Opening files
 
+Windows setup lets you add DragonFruit to **Open with** for `.voxl`, `.stl`,
+`.obj`, `.3mf`, `.lys`, `.chitubox` and `.ctp` separately. An unchecked box won't
+register that file type. Setup doesn't replace another app's default. On macOS
+and Linux, choose DragonFruit from your file manager's **Open With** menu.
+
 ### "Unsupported file format"
 
 <!-- source: src/app/page.tsx -->

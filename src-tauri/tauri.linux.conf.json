@@ -5,13 +5,24 @@
   "bundle": {
     "linux": {
       "deb": {
+        "depends": ["shared-mime-info"],
+        "desktopTemplate": "dragonfruit.desktop.hbs",
         "files": {
           "usr/bin/dragonfruit-voxl-thumbnailer": "../rust/dragonfruit-voxl-thumbnail/target/release/dragonfruit-voxl-thumbnailer",
           "usr/share/thumbnailers/dragonfruit.thumbnailer": "../rust/dragonfruit-voxl-thumbnail/generated/dragonfruit.thumbnailer",
-          "usr/share/mime/packages/dragonfruit.xml": "../rust/dragonfruit-voxl-thumbnail/generated/dragonfruit-mime.xml"
+          "usr/share/mime/packages/dragonfruit.xml": "../rust/dragonfruit-voxl-thumbnail/generated/dragonfruit-mime.xml",
+          "usr/share/mime/packages/dragonfruit-imports.xml": "dragonfruit-imports.xml"
         },
         "postInstallScript": "../rust/dragonfruit-voxl-thumbnail/platform/linux/deb-postinst.sh",
         "postRemoveScript": "../rust/dragonfruit-voxl-thumbnail/platform/linux/deb-postrm.sh"
+      },
+      "rpm": {
+        "depends": ["shared-mime-info"],
+        "desktopTemplate": "dragonfruit.desktop.hbs",
+        "files": {
+          "/usr/share/mime/packages/dragonfruit.xml": "../rust/dragonfruit-voxl-thumbnail/generated/dragonfruit-mime.xml",
+          "/usr/share/mime/packages/dragonfruit-imports.xml": "dragonfruit-imports.xml"
+        }
       }
     }
   }

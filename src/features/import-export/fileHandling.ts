@@ -141,11 +141,6 @@ export type LaunchSceneFileEntry = {
   name: string;
 };
 
-export type SceneFileHandoffPayload = {
-  paths?: string[];
-  source?: string;
-};
-
 export function extractTauriDroppedPaths(payload: unknown): string[] {
   const isStringArray = (value: unknown): value is string[] => (
     Array.isArray(value) && value.every((item) => typeof item === 'string')

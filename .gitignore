@@ -84,7 +84,8 @@ conversion/
 
 # Generated build artifacts that cause rebuild loops
 src-tauri/generated_crate_requirements.toml
-src-tauri/nsis/
+src-tauri/nsis/*
+!src-tauri/nsis/file-associations.nsh
 src-tauri/binding.rs
 src-tauri/permissions.toml
 

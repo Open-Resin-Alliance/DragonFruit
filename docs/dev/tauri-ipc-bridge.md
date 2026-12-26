@@ -483,6 +483,21 @@ Native pickers are wrapped with explicit filter control:
 - `pick_save_path` takes `defaultFilename` + `filters`.
 - `local_backup_pick_directory` is a folder picker.
 
+### Files opened from the desktop shell
+
+`src-tauri/src/main.rs` queues local files from launch arguments, Windows
+single-instance handoffs, and Finder open events. The importer in
+`src/features/import-export/useImportExportManager.ts` handles meshes and
+scenes through their normal import paths, including plugin experiment gates.
+
+The main webview listens for `dragonfruit://scene-file-handoff` first, then
+calls `invoke('notify_launch_scene_handoff')` once and again on each event.
+The command drains the queue and returns entries with `name` and `path`.
+The event only signals that there is work; it does not carry the files.
+`get_launch_scene_files` is a separate read-only query used by autosave: startup
+scenes take precedence over recovery, while meshes wait for restore or discard.
+See [Release Process](releases.md#file-associations) for OS registration.
+
 ## Guardrails
 
 - `npm run build` type-checks the TS side, so a wrapper whose *signature* drifts

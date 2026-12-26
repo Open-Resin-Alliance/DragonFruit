@@ -4,6 +4,7 @@
 ; Provides:
 ;   - Dark-mode page backgrounds via WM_CTLCOLOR message handling
 ;   - Direct-from-Microsoft Visual C++ prerequisite deployment
+;   - Optional Explorer file associations
 ;   - VOXL thumbnail COM DLL registration
 ;
 ; Note on dark mode: NSIS MUI2 does not support dark mode natively.
@@ -13,6 +14,7 @@
 ; installer window background as much as NSIS allows through hooks.
 
 !include "${__FILEDIR__}\runtime-prerequisite.nsh"
+!include "${__FILEDIR__}\file-associations.nsh"
 
 !macro NSIS_HOOK_PREINSTALL
   !if "${ARCH}" != "x64"
@@ -34,6 +36,8 @@
 ; and adds the CLSID to the Shell Extensions Approved list.
 
 !macro NSIS_HOOK_POSTINSTALL
+  Call DF_LoadAssociationChoices
+  !insertmacro DF_AssociationTypes DF_ApplyAssociation
   ; Register the thumbnail provider (per-user, no elevation needed)
   ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\resources\dragonfruit_voxl_thumbnail_com.dll"'
   ; Notify Explorer so open windows pick up the new handler immediately
@@ -41,5 +45,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    !insertmacro DF_AssociationTypes DF_UninstallAssociation
+    System::Call 'shell32::SHChangeNotify(i 0x8000000, i 0, p 0, p 0)'
+  ${EndIf}
   ExecWait '"$SYSDIR\regsvr32.exe" /s /u "$INSTDIR\resources\dragonfruit_voxl_thumbnail_com.dll"'
 !macroend

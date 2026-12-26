@@ -39,6 +39,13 @@
     <binary>dragonfruit</binary>
     <mediatype>application/vnd.dragonfruit.voxl+json</mediatype>
     <mediatype>application/x-voxl</mediatype>
+    <mediatype>application/vnd.openresin.lumen</mediatype>
+    <mediatype>model/stl</mediatype>
+    <mediatype>model/obj</mediatype>
+    <mediatype>model/3mf</mediatype>
+    <mediatype>application/x-lys</mediatype>
+    <mediatype>application/x-chitubox</mediatype>
+    <mediatype>application/x-ctp</mediatype>
   </provides>
 
   <recommends>
