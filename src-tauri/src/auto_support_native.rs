@@ -301,6 +301,23 @@ pub async fn auto_support_contact_tip_cap_raw(request: Request<'_>) -> Result<Re
     .map_err(|e| format!("Auto-support contact tip cap task panicked: {e}"))?
 }
 
+fn escape_joint_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let response = match serde_json::from_slice::<EscapeJointRequest>(bytes) {
+        Ok(parsed) => router_search::search_cached(&parsed.cache_key, &parsed),
+        Err(_) => router_search::empty_response(3, "bad-request"),
+    };
+    if response.status == 0 {
+        log::debug!(
+            "[auto-support-escape] outcome={} probes={} roots={} {:.2}ms",
+            response.outcome,
+            response.probes,
+            response.roots_checks,
+            response.solve_ms,
+        );
+    }
+    serde_json::to_vec(&response).map_err(|e| format!("auto_support_escape_joint_raw encode: {e}"))
+}
+
 #[tauri::command]
 pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
@@ -309,26 +326,107 @@ pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Respo
             return Err("auto_support_escape_joint_raw expects a raw binary body".into())
         }
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let response = match serde_json::from_slice::<EscapeJointRequest>(&bytes) {
-            Ok(parsed) => router_search::search_cached(&parsed.cache_key, &parsed),
-            Err(_) => router_search::empty_response(3, "bad-request"),
-        };
-        if response.status == 0 {
-            log::debug!(
-                "[auto-support-escape] outcome={} probes={} roots={} {:.2}ms",
-                response.outcome,
-                response.probes,
-                response.roots_checks,
-                response.solve_ms,
-            );
+    tauri::async_runtime::spawn_blocking(move || Ok::<Response, String>(Response::new(escape_joint_bytes(&bytes)?)))
+        .await
+        .map_err(|e| format!("Auto-support escape search panicked: {e}"))?
+}
+
+fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut reader = ByteReader::new(bytes);
+    let magic = reader.read_u32()?;
+    if magic != FRAME_SOLVE_MAGIC {
+        return Ok(frame_response(3, 0, &[], 0.0));
+    }
+    let has_system = reader.read_u32()? != 0;
+    let free_count = reader.read_u32()? as usize;
+    let element_count = reader.read_u32()? as usize;
+    let max_iter = reader.read_u32()? as usize;
+    let key_len = reader.read_u32()? as usize;
+    let key_bytes = reader.read_bytes(key_len)?;
+    let key = String::from_utf8_lossy(key_bytes).into_owned();
+    reader.align8()?;
+    let dof = free_count
+        .checked_mul(6)
+        .ok_or_else(|| "frame free node count overflow".to_string())?;
+    if free_count > 8000 || element_count > 200_000 {
+        return Ok(frame_response(3, dof, &[], 0.0));
+    }
+    let rhs = reader.read_f64_vec(dof)?;
+
+    let system = if has_system {
+        let parsed = parse_frame_system(&mut reader, free_count, element_count)?;
+        let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
+        let mut cache = FRAME_CACHE.lock().unwrap();
+        cache.tick += 1;
+        let tick = cache.tick;
+        cache.systems.insert(
+            key.clone(),
+            CachedFrameSystem {
+                system: system.clone(),
+                tick,
+            },
+        );
+        if cache.systems.len() > MAX_CACHED_FRAME_SYSTEMS {
+            if let Some(oldest_key) = cache
+                .systems
+                .iter()
+                .min_by_key(|(_, entry)| entry.tick)
+                .map(|(k, _)| k.clone())
+            {
+                if oldest_key != key {
+                    cache.systems.remove(&oldest_key);
+                }
+            }
         }
-        let bytes = serde_json::to_vec(&response)
-            .map_err(|e| format!("auto_support_escape_joint_raw encode: {e}"))?;
-        Ok::<Response, String>(Response::new(bytes))
-    })
-    .await
-    .map_err(|e| format!("Auto-support escape search panicked: {e}"))?
+        system
+    } else {
+        let mut cache = FRAME_CACHE.lock().unwrap();
+        cache.tick += 1;
+        let tick = cache.tick;
+        let Some(entry) = cache.systems.get_mut(&key) else {
+            return Ok(frame_response(2, dof, &[], 0.0));
+        };
+        entry.tick = tick;
+        entry.system.clone()
+    };
+
+    if system.system.free_count != free_count || system.system.element_count != element_count {
+        return Ok(frame_response(3, dof, &[], 0.0));
+    }
+    let started = std::time::Instant::now();
+    let (converged, u) = system.solve(&rhs, max_iter);
+    let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
+    log::info!(
+        "[auto-support-frame] free={} elements={} iter_cap={} converged={} {:.1}ms",
+        free_count,
+        element_count,
+        max_iter,
+        converged,
+        solve_ms,
+    );
+    let status = if converged { 0 } else { 1 };
+    Ok(frame_response(status, dof, &u, solve_ms))
+}
+
+/// Dispatch a raw binary request from the worker's `df-rpc` custom protocol.
+pub fn handle_rpc_protocol_request(command: &str, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+    match command {
+        "auto_support_coverage_raw" => Some(Ok(
+            dragonfruit_auto_support::coverage::handle_request_bytes(bytes),
+        )),
+        "auto_support_branch_cone_raw" => Some(Ok(
+            dragonfruit_auto_support::cone_search::handle_request_bytes(bytes),
+        )),
+        "auto_support_placement_session_raw" => Some(Ok(
+            dragonfruit_auto_support::placement_session::handle_bytes(bytes),
+        )),
+        "auto_support_contact_tip_cap_raw" => Some(Ok(
+            dragonfruit_auto_support::contact_tip_cap::handle_request_bytes(bytes),
+        )),
+        "auto_support_escape_joint_raw" => Some(escape_joint_bytes(bytes)),
+        "auto_support_frame_solve_raw" => Some(frame_solve_bytes(bytes)),
+        _ => None,
+    }
 }
 
 /// Matrix-free frame PCG over raw binary IPC from the auto-support worker.
@@ -345,82 +443,7 @@ pub async fn auto_support_frame_solve_raw(request: Request<'_>) -> Result<Respon
             return Err("auto_support_frame_solve_raw expects a raw binary body".into())
         }
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut reader = ByteReader::new(&bytes);
-        let magic = reader.read_u32()?;
-        if magic != FRAME_SOLVE_MAGIC {
-            return Ok(Response::new(frame_response(3, 0, &[], 0.0)));
-        }
-        let has_system = reader.read_u32()? != 0;
-        let free_count = reader.read_u32()? as usize;
-        let element_count = reader.read_u32()? as usize;
-        let max_iter = reader.read_u32()? as usize;
-        let key_len = reader.read_u32()? as usize;
-        let key_bytes = reader.read_bytes(key_len)?;
-        let key = String::from_utf8_lossy(key_bytes).into_owned();
-        reader.align8()?;
-        let dof = free_count
-            .checked_mul(6)
-            .ok_or_else(|| "frame free node count overflow".to_string())?;
-        if free_count > 8000 || element_count > 200_000 {
-            return Ok(Response::new(frame_response(3, dof, &[], 0.0)));
-        }
-        let rhs = reader.read_f64_vec(dof)?;
-
-        let system = if has_system {
-            let parsed = parse_frame_system(&mut reader, free_count, element_count)?;
-            let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
-            let mut cache = FRAME_CACHE.lock().unwrap();
-            cache.tick += 1;
-            let tick = cache.tick;
-            cache.systems.insert(
-                key.clone(),
-                CachedFrameSystem {
-                    system: system.clone(),
-                    tick,
-                },
-            );
-            if cache.systems.len() > MAX_CACHED_FRAME_SYSTEMS {
-                if let Some(oldest_key) = cache
-                    .systems
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.tick)
-                    .map(|(k, _)| k.clone())
-                {
-                    if oldest_key != key {
-                        cache.systems.remove(&oldest_key);
-                    }
-                }
-            }
-            system
-        } else {
-            let mut cache = FRAME_CACHE.lock().unwrap();
-            cache.tick += 1;
-            let tick = cache.tick;
-            let Some(entry) = cache.systems.get_mut(&key) else {
-                return Ok(Response::new(frame_response(2, dof, &[], 0.0)));
-            };
-            entry.tick = tick;
-            entry.system.clone()
-        };
-
-        if system.system.free_count != free_count || system.system.element_count != element_count {
-            return Ok(Response::new(frame_response(3, dof, &[], 0.0)));
-        }
-        let started = std::time::Instant::now();
-        let (converged, u) = system.solve(&rhs, max_iter);
-        let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
-        log::info!(
-            "[auto-support-frame] free={} elements={} iter_cap={} converged={} {:.1}ms",
-            free_count,
-            element_count,
-            max_iter,
-            converged,
-            solve_ms,
-        );
-        let status = if converged { 0 } else { 1 };
-        Ok(Response::new(frame_response(status, dof, &u, solve_ms)))
-    })
-    .await
-    .map_err(|e| format!("Auto-support frame solve panicked: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || Ok::<Response, String>(Response::new(frame_solve_bytes(&bytes)?)))
+        .await
+        .map_err(|e| format!("Auto-support frame solve panicked: {e}"))?
 }

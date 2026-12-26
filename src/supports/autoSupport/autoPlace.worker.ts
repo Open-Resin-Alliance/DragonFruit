@@ -15,51 +15,86 @@ import {
 import type { AutoPlaceProgress } from './autoPlaceProgress';
 import { setNativeRpcTransport } from './nativeRpcClient';
 
+const hasSab = typeof SharedArrayBuffer !== 'undefined'
+    && typeof Atomics !== 'undefined'
+    && typeof Atomics.wait === 'function';
+const hasXhr = typeof XMLHttpRequest !== 'undefined';
+const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+const DF_RPC_BASE = isWindows ? 'http://df-rpc.localhost/' : 'df-rpc://localhost/';
+
 let nativeRpcSeq = 0;
+let xhrDisabled = !hasXhr;
+let sharedResponseBuffer: SharedArrayBuffer | null = null;
+
+const callViaXhr = (command: string, request: Uint8Array, responseBytes: number): Uint8Array | null => {
+    if (xhrDisabled) return null;
+    try {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${DF_RPC_BASE}${command}`, false);
+        xhr.responseType = 'arraybuffer';
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.send(request as unknown as BodyInit);
+        if (xhr.status !== 200 || !(xhr.response instanceof ArrayBuffer)) {
+            xhrDisabled = true;
+            return null;
+        }
+        if (xhr.response.byteLength <= 0 || xhr.response.byteLength > responseBytes) return null;
+        return new Uint8Array(xhr.response);
+    } catch {
+        xhrDisabled = true;
+        return null;
+    }
+};
+
+const callViaSab = (command: string, request: Uint8Array, responseBytes: number): Uint8Array | null => {
+    if (!hasSab) return null;
+    try {
+        const requiredBytes = 8 + Math.max(0, responseBytes);
+        let responseBuffer = sharedResponseBuffer;
+        if (!responseBuffer || responseBuffer.byteLength < requiredBytes) {
+            responseBuffer = new SharedArrayBuffer(requiredBytes);
+            sharedResponseBuffer = responseBuffer;
+        }
+        const header = new Int32Array(responseBuffer, 0, 2);
+        Atomics.store(header, 0, 0);
+        Atomics.store(header, 1, 0);
+        self.postMessage({
+            type: 'native-rpc',
+            id: ++nativeRpcSeq,
+            command,
+            request,
+            responseBuffer,
+        });
+        const waited = Atomics.wait(header, 0, 0, 15_000);
+        if (waited === 'timed-out') {
+            sharedResponseBuffer = null;
+            return null;
+        }
+        if (Atomics.load(header, 0) !== 1) return null;
+        const length = Atomics.load(header, 1);
+        if (length <= 0 || length > responseBytes) return null;
+        return new Uint8Array(responseBuffer, 8, length).slice();
+    } catch {
+        sharedResponseBuffer = null;
+        return null;
+    }
+};
+
 try {
-    if (typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined' && typeof Atomics.wait === 'function') {
-        // One response SAB reused across calls. Sync calls are strictly
-        // sequential, so the main thread has finished writing before the next
-        // post; a timed-out call drops the buffer instead of letting a late
-        // reply corrupt the next request. Desktop workers disable single-item
-        // native RPCs: each sync call crosses WebView2/Tauri IPC, while
-        // whole-phase/batch ops amortize it.
-        let sharedResponseBuffer: SharedArrayBuffer | null = null;
+    if (hasXhr || hasSab) {
+        // Prefer direct Worker -> Rust sync XHR via the `df-rpc` custom
+        // protocol (no COOP/COEP headers or main-thread bounce required), and
+        // fall back to SharedArrayBuffer + Atomics if XHR is unavailable.
+        // Single-item native RPCs stay disabled so per-candidate checks run in
+        // JS while whole-phase/batch ops cross the bridge once.
         setNativeRpcTransport((command, request, responseBytes) => {
-            try {
-                const requiredBytes = 8 + Math.max(0, responseBytes);
-                let responseBuffer = sharedResponseBuffer;
-                if (!responseBuffer || responseBuffer.byteLength < requiredBytes) {
-                    responseBuffer = new SharedArrayBuffer(requiredBytes);
-                    sharedResponseBuffer = responseBuffer;
-                }
-                const header = new Int32Array(responseBuffer, 0, 2);
-                Atomics.store(header, 0, 0);
-                Atomics.store(header, 1, 0);
-                self.postMessage({
-                    type: 'native-rpc',
-                    id: ++nativeRpcSeq,
-                    command,
-                    request,
-                    responseBuffer,
-                });
-                const waited = Atomics.wait(header, 0, 0, 15_000);
-                if (waited === 'timed-out') {
-                    sharedResponseBuffer = null;
-                    return null;
-                }
-                if (Atomics.load(header, 0) !== 1) return null;
-                const length = Atomics.load(header, 1);
-                if (length <= 0 || length > responseBytes) return null;
-                return new Uint8Array(responseBuffer, 8, length).slice();
-            } catch {
-                sharedResponseBuffer = null;
-                return null;
-            }
+            const xhrResult = callViaXhr(command, request, responseBytes);
+            if (xhrResult !== null) return xhrResult;
+            return callViaSab(command, request, responseBytes);
         }, { singleItemOps: false });
     }
 } catch {
-    // No SharedArrayBuffer/Atomics in this realm; the JS solver stays active.
+    // Neither transport is available in this realm; the JS solver stays active.
 }
 
 self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {

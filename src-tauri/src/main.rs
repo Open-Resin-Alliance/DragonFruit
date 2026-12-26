@@ -4268,6 +4268,37 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_process::init());
 
     builder
+        .register_asynchronous_uri_scheme_protocol("df-rpc", |_ctx, request, responder| {
+            let build_response = |status: u16, content_type: &str, body: Vec<u8>| {
+                tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", content_type)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "Content-Type")
+                    .header("Cache-Control", "no-store")
+                    .body(body)
+                    .unwrap()
+            };
+            if request.method() == tauri::http::Method::OPTIONS {
+                responder.respond(build_response(204, "text/plain", Vec::new()));
+                return;
+            }
+            if request.method() != tauri::http::Method::POST {
+                responder.respond(build_response(405, "text/plain", b"method not allowed".to_vec()));
+                return;
+            }
+            let command = request.uri().path().trim_start_matches('/').to_string();
+            let body = request.into_body();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = match auto_support_native::handle_rpc_protocol_request(&command, &body) {
+                    Some(Ok(bytes)) => build_response(200, "application/octet-stream", bytes),
+                    Some(Err(err)) => build_response(400, "text/plain", err.into_bytes()),
+                    None => build_response(404, "text/plain", b"unknown rpc command".to_vec()),
+                };
+                responder.respond(response);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             webview_watchdog::webview_heartbeat,
             undo_spill::undo_spill_append,
