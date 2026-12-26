@@ -53,6 +53,7 @@ export interface NativeFrameCgResult {
 
 const FRAME_MAGIC = 0x31465341; // "ASF1"
 const FRAME_BATCH_MAGIC = 0x32465341; // "ASF2"
+const FRAME_DIAG_BATCH_MAGIC = 0x33465341; // "ASF3"
 const FRAME_RESPONSE_HEADER_BYTES = 16;
 const FRAME_BATCH_RESPONSE_HEADER_BYTES = 24;
 const FRAME_REQUEST_HEADER_BYTES = 24;
@@ -234,21 +235,23 @@ function encodeFrameBatchRequest(
     rhsCols: Float64Array,
     rhsCount: number,
     maxIter: number,
+    diagAdd?: Float64Array,
 ): Uint8Array {
     const keyBytes = TEXT_ENCODER.encode(key);
     const keyEnd = FRAME_BATCH_REQUEST_HEADER_BYTES + keyBytes.byteLength;
     let offset = align8(keyEnd);
     const skipInvDiag = system.invDiag.length === 0;
+    const diagBytes = diagAdd ? diagAdd.byteLength : 0;
     const rhsByteLength = rhsCols.byteLength;
     const invDiagBytes = skipInvDiag ? 0 : system.invDiag.byteLength;
     const systemByteLength = includeSystem
         ? invDiagBytes + system.freeA.byteLength + system.freeB.byteLength
             + system.rot.byteLength + system.stiff.byteLength
         : 0;
-    const bytes = new Uint8Array(offset + rhsByteLength + systemByteLength);
+    const bytes = new Uint8Array(offset + diagBytes + rhsByteLength + systemByteLength);
     const view = new DataView(bytes.buffer);
     const flags = (includeSystem ? 1 : 0) | (skipInvDiag ? 2 : 0);
-    view.setUint32(0, FRAME_BATCH_MAGIC, true);
+    view.setUint32(0, diagAdd ? FRAME_DIAG_BATCH_MAGIC : FRAME_BATCH_MAGIC, true);
     view.setUint32(4, flags, true);
     view.setUint32(8, system.freeCount, true);
     view.setUint32(12, system.elementCount, true);
@@ -257,6 +260,10 @@ function encodeFrameBatchRequest(
     view.setUint32(24, rhsCount, true);
     bytes.set(keyBytes, FRAME_BATCH_REQUEST_HEADER_BYTES);
     offset = align8(keyEnd);
+    if (diagAdd) {
+        writeTypedArrayLE(bytes, offset, diagAdd);
+        offset += diagBytes;
+    }
     writeTypedArrayLE(bytes, offset, rhsCols);
     offset += rhsByteLength;
     if (includeSystem) {
@@ -275,25 +282,23 @@ function encodeFrameBatchRequest(
     return bytes;
 }
 
-/**
- * Solve multiple column-major frame RHS vectors in one sync native RPC call.
- * Returns null when native is unavailable so callers fall back to per-layer solves.
- */
-export function solveFrameBatchCgNative(
+function sendFrameBatchRequest(
     key: string,
     system: NativeFrameSystemInput,
     rhsCols: Float64Array,
     rhsCount: number,
     maxIter: number,
+    diagAdd?: Float64Array,
 ): NativeFrameBatchResult | null {
     if (!nativeSolverEnabled || !transport) return null;
     const dof = system.freeCount * 6;
     if (system.freeCount <= 0 || rhsCount <= 0 || rhsCols.length !== dof * rhsCount) return null;
+    if (diagAdd && diagAdd.length !== dof) return null;
     if (system.invDiag.length !== 0 && system.invDiag.length !== system.freeCount * 36) return null;
     const maskPadded = align8(rhsCount);
     let includeSystem = !uploadedFrameSystemKeys.has(key);
     for (let attempt = 0; attempt < 2; attempt++) {
-        const request = encodeFrameBatchRequest(key, includeSystem, system, rhsCols, rhsCount, maxIter);
+        const request = encodeFrameBatchRequest(key, includeSystem, system, rhsCols, rhsCount, maxIter, diagAdd);
         const responseBytes = FRAME_BATCH_RESPONSE_HEADER_BYTES + maskPadded + dof * rhsCount * 8;
         const response = callNativeSyncRpc('auto_support_frame_solve_raw', request, responseBytes);
         if (!response || response.byteLength < FRAME_BATCH_RESPONSE_HEADER_BYTES) return null;
@@ -325,4 +330,33 @@ export function solveFrameBatchCgNative(
         };
     }
     return null;
+}
+
+/**
+ * Solve multiple column-major frame RHS vectors in one sync native RPC call.
+ * Returns null when native is unavailable so callers fall back to per-layer solves.
+ */
+export function solveFrameBatchCgNative(
+    key: string,
+    system: NativeFrameSystemInput,
+    rhsCols: Float64Array,
+    rhsCount: number,
+    maxIter: number,
+): NativeFrameBatchResult | null {
+    return sendFrameBatchRequest(key, system, rhsCols, rhsCount, maxIter);
+}
+
+/**
+ * Solve `(K + diag(diagAdd)) u = rhs` for multiple column-major RHS vectors in
+ * one sync native RPC call. Returns null when native is unavailable.
+ */
+export function solveFrameDiagBatchNative(
+    key: string,
+    system: NativeFrameSystemInput,
+    diagAdd: Float64Array,
+    rhsCols: Float64Array,
+    rhsCount: number,
+    maxIter: number,
+): NativeFrameBatchResult | null {
+    return sendFrameBatchRequest(key, system, rhsCols, rhsCount, maxIter, diagAdd);
 }

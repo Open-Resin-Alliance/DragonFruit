@@ -1290,3 +1290,150 @@ test('distributeRigidBodyPeelLoads closes first moment on a heavily skewed activ
     assert.ok(Math.abs(residual.residualForceN) < 1e-6, `force residual ${residual.residualForceN}`);
     assert.ok(residual.momentResidualNmm < 1e-3, `moment residual ${residual.momentResidualNmm} N·mm`);
 });
+
+test('coupledRigidBody shifts load onto stiffer pillars instead of splitting equal tips equally', () => {
+    const graph = {
+        nodes: [
+            { id: 'r-left', pos: { x: -5, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-left', pos: { x: -5, y: 0, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 'thin-l', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+            { id: 'r-mid', pos: { x: 0, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-mid', pos: { x: 0, y: 0, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 'thick', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+            { id: 'r-right', pos: { x: 5, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-right', pos: { x: 5, y: 0, z: 20 }, kind: 'tip' as const, fixed: false, entityId: 'thin-r', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+        ],
+        members: [
+            { id: 'm-left', entityId: 'thin-l', entityKind: 'trunk' as const, nodeA: 0, nodeB: 1, lengthMm: 20, diameterMm: 0.6, angleFromVerticalDeg: 0 },
+            { id: 'm-mid', entityId: 'thick', entityKind: 'trunk' as const, nodeA: 2, nodeB: 3, lengthMm: 20, diameterMm: 2.0, angleFromVerticalDeg: 0 },
+            { id: 'm-right', entityId: 'thin-r', entityKind: 'trunk' as const, nodeA: 4, nodeB: 5, lengthMm: 20, diameterMm: 0.6, angleFromVerticalDeg: 0 },
+        ],
+        rootCount: 3,
+        tipCount: 3,
+        braceCount: 0,
+    };
+    const profile: RepresentativeLayerProfile = {
+        layers: [{
+            zMm: 20,
+            areaMm2: 30,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: {
+                minX: -6,
+                minY: -1,
+                cellMm: 1,
+                nx: 12,
+                ny: 2,
+                pressure: new Float32Array(24).fill(1),
+                peakPressureMm2: 1,
+                meanPressureMm2: 1,
+                integratedForceMm4: 30,
+                maskAreaMm2: 30,
+            },
+        }],
+        peakAreaMm2: 30,
+        sampledPlaneCount: 1,
+    };
+
+    const uncoupled = solveSupportFrameStress(graph, profile, { coupledRigidBody: false });
+    const coupled = solveSupportFrameStress(graph, profile);
+
+    const leftUncoupled = uncoupled.tipPoints.find((t) => t.entityId === 'thin-l')!;
+    const midUncoupled = uncoupled.tipPoints.find((t) => t.entityId === 'thick')!;
+    const rightUncoupled = uncoupled.tipPoints.find((t) => t.entityId === 'thin-r')!;
+    const leftCoupled = coupled.tipPoints.find((t) => t.entityId === 'thin-l')!;
+    const midCoupled = coupled.tipPoints.find((t) => t.entityId === 'thick')!;
+    const rightCoupled = coupled.tipPoints.find((t) => t.entityId === 'thin-r')!;
+
+    assert.equal(uncoupled.memberEvaluation, 'evaluated');
+    assert.equal(coupled.memberEvaluation, 'evaluated');
+    assert.ok(
+        Math.abs(leftUncoupled.loadN - midUncoupled.loadN) < 1e-6,
+        `uncoupled splits equal tips 1/3 each (${leftUncoupled.loadN.toFixed(4)} vs ${midUncoupled.loadN.toFixed(4)})`,
+    );
+    assert.ok(
+        midCoupled.loadN > leftCoupled.loadN * 2,
+        `coupled shifts load onto thicker pillar (${midCoupled.loadN.toFixed(4)} N vs ${leftCoupled.loadN.toFixed(4)} N)`,
+    );
+    assert.ok(
+        Math.abs((leftCoupled.loadN + midCoupled.loadN + rightCoupled.loadN)
+            - (leftUncoupled.loadN + midUncoupled.loadN + rightUncoupled.loadN)) < 1e-4,
+        'coupled preserves total vertical peel force',
+    );
+    assert.ok(
+        coupled.maxTipDeflectionMm < uncoupled.maxTipDeflectionMm * 0.1,
+        `coupled diaphragm sheds lateral drag onto stiff pillar (${coupled.maxTipDeflectionMm.toFixed(4)} mm vs ${uncoupled.maxTipDeflectionMm.toFixed(4)} mm)`,
+    );
+    assert.ok(
+        coupled.maxMemberUtilizationPct < uncoupled.maxMemberUtilizationPct * 0.2,
+        `coupled member utilization drops dramatically (${coupled.maxMemberUtilizationPct.toFixed(1)}% vs ${uncoupled.maxMemberUtilizationPct.toFixed(1)}%)`,
+    );
+});
+
+test('coupledRigidBody shifts vertical peel load away from a compliant leaf onto a stiff trunk', () => {
+    const graph = {
+        nodes: [
+            { id: 'r-t0', pos: { x: -4, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-t0', pos: { x: -4, y: 0, z: 15 }, kind: 'tip' as const, fixed: false, entityId: 'trunk-a', entityKind: 'trunk' as const, tipContactDiameterMm: 0.28 },
+            { id: 'k-mid', pos: { x: -4, y: 0, z: 10 }, kind: 'knot' as const, fixed: false },
+            { id: 't-leaf', pos: { x: 0, y: 0, z: 15 }, kind: 'tip' as const, fixed: false, entityId: 'leaf', entityKind: 'leaf' as const, tipContactDiameterMm: 0.28 },
+            { id: 'r-t1', pos: { x: 4, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-t1', pos: { x: 4, y: 0, z: 15 }, kind: 'tip' as const, fixed: false, entityId: 'trunk-b', entityKind: 'trunk' as const, tipContactDiameterMm: 0.28 },
+        ],
+        members: [
+            { id: 'm-t0a', entityId: 'trunk-a', entityKind: 'trunk' as const, nodeA: 0, nodeB: 2, lengthMm: 10, diameterMm: 1.4, angleFromVerticalDeg: 0 },
+            { id: 'm-t0b', entityId: 'trunk-a', entityKind: 'trunk' as const, nodeA: 2, nodeB: 1, lengthMm: 5, diameterMm: 1.4, angleFromVerticalDeg: 0 },
+            { id: 'm-leaf', entityId: 'leaf', entityKind: 'leaf' as const, nodeA: 2, nodeB: 3, lengthMm: Math.hypot(4, 5), diameterMm: 0.6, angleFromVerticalDeg: 38.7 },
+            { id: 'm-t1', entityId: 'trunk-b', entityKind: 'trunk' as const, nodeA: 4, nodeB: 5, lengthMm: 15, diameterMm: 1.4, angleFromVerticalDeg: 0 },
+        ],
+        rootCount: 2,
+        tipCount: 3,
+        braceCount: 0,
+    };
+    const profile: RepresentativeLayerProfile = {
+        layers: [{
+            zMm: 15,
+            areaMm2: 30,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: {
+                minX: -5,
+                minY: -1,
+                cellMm: 1,
+                nx: 10,
+                ny: 2,
+                pressure: new Float32Array(20).fill(1),
+                peakPressureMm2: 1,
+                meanPressureMm2: 1,
+                integratedForceMm4: 30,
+                maskAreaMm2: 30,
+            },
+        }],
+        peakAreaMm2: 30,
+        sampledPlaneCount: 1,
+    };
+
+    const uncoupled = solveSupportFrameStress(graph, profile, { coupledRigidBody: false });
+    const coupled = solveSupportFrameStress(graph, profile);
+
+    const leafUncoupled = uncoupled.tipPoints.find((t) => t.entityId === 'leaf')!;
+    const leafCoupled = coupled.tipPoints.find((t) => t.entityId === 'leaf')!;
+    const trunkAUncoupled = uncoupled.tipPoints.find((t) => t.entityId === 'trunk-a')!;
+    const trunkACoupled = coupled.tipPoints.find((t) => t.entityId === 'trunk-a')!;
+
+    assert.equal(coupled.memberEvaluation, 'evaluated');
+    assert.ok(
+        Math.abs(leafUncoupled.loadN - trunkAUncoupled.loadN) < 1e-6,
+        'uncoupled splits equal-diameter leaf and trunk equally',
+    );
+    assert.ok(
+        leafCoupled.loadN < leafUncoupled.loadN * 0.2,
+        `coupled unloads the compliant leaf (${leafCoupled.loadN.toFixed(4)} N vs ${leafUncoupled.loadN.toFixed(4)} N)`,
+    );
+    assert.ok(
+        trunkACoupled.loadN > trunkAUncoupled.loadN,
+        `coupled routes load to the stiffer trunk (${trunkACoupled.loadN.toFixed(4)} N vs ${trunkAUncoupled.loadN.toFixed(4)} N)`,
+    );
+    assert.ok(
+        coupled.maxTipDeflectionMm < uncoupled.maxTipDeflectionMm * 0.2,
+        `coupled eliminates spurious compliant-leaf deflection (${coupled.maxTipDeflectionMm.toFixed(4)} mm vs ${uncoupled.maxTipDeflectionMm.toFixed(4)} mm)`,
+    );
+});

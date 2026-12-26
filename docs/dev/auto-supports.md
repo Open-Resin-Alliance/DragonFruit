@@ -619,20 +619,36 @@ whole-frame structural stress on the assembled forest via
     `NOMINAL_TIP_PEEL_LOAD_N`), while recording `layerProfile` across all
     sampled representative layers plus per-beam `memberSegments` and per-tip
     `tipPoints`.
+  - **Coupled rigid-body–frame load sharing (default in `frame3d` mode).**
+    `solveSupportFrameStress` couples the cured layer's 3-DOF rigid-body
+    equilibrium directly to the assembled 3D Euler-Bernoulli stiffness matrix
+    `K` (opt out with `coupledRigidBody: false`). Each active tip connects to
+    the rigid layer through a contact-neck spring
+    (`k_axial = E·A_tip / 0.5 mm`, `k_shear = G·A_tip / 0.5 mm`); each
+    active-set pass solves `(K + D) u^{(m)} = D R_{:,m}` for the three rigid
+    modes (via `solveFrameDiagBatchNative` / `ASF3` when native is available,
+    falling back to JS PCG), condenses into the exact 3×3 rigid-body stiffness
+    matrix `S = Rᵀ D (R − U)`, and keeps the tension-only active-set clamp.
+    Because `u = u_vert + u_lat` is reused directly for member stress recovery,
+    `K·u = f` holds identically and stiff trunks / braced towers absorb their
+    true share of both peel and lateral drag instead of splitting equal-diameter
+    tips identically.
   - `distributeRigidBodyPeelLoads` solves 3-DOF rigid-body vertical + moment
     equilibrium weighted by tip stiffness `d²` with an active-set non-negativity
-    clamp so compressive tips shed load onto pulling tips.
+    clamp so compressive tips shed load onto pulling tips. It remains the load
+    model for `rigidBodyOnly` mode (above the node cap), unconverged fallback,
+    `coupledRigidBody: false`, and non-critical intermediate `layerProfile`
+    samples.
   - **Lateral drag is a diaphragm problem, not a per-tip share.**
     `distributeRigidBodyDragLoads` applies the layer's lateral total
     (`peelForceN × LATERAL_PEEL_DRAG_RATIO`) through the same 3-DOF rigid-body
-    equilibrium weighted by `d²`, so a thin leaf tip does not absorb the drag
-    share of the stiff trunk beside it. Tips are grouped by the connected solid
-    component of the representative layer's Stefan mask
-    (`maskComponentLabels`): a tip in a disconnected island cannot transfer
-    shear through material that is not there, so each component carries its own
-    vertical share; an unassigned tip stands alone. The rocking metric projects
-    displacement along the coherent drag axis, then fits the part's rigid-body
-    rotation.
+    equilibrium weighted by `d²` for the uncoupled / fallback paths. Tips are
+    grouped by the connected solid component of the representative layer's
+    Stefan mask (`maskComponentLabels`): a tip in a disconnected island cannot
+    transfer shear through material that is not there, so each component carries
+    its own vertical share; an unassigned tip stands alone. The rocking metric
+    projects displacement along the coherent drag axis, then fits the part's
+    rigid-body rotation.
   - **The report now carries the data a corrective action needs, and a planner
     turns it into one.** At the worst-rocking layer, `rockingPair` names the two
     tips at the extremes of the part's fitted rigid-body rotation (the rotation

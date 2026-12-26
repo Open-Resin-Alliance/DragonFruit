@@ -107,6 +107,7 @@ pub async fn auto_support_precompute_read(
 
 const FRAME_SOLVE_MAGIC: u32 = 0x3146_5341; // "ASF1"
 const FRAME_SOLVE_BATCH_MAGIC: u32 = 0x3246_5341; // "ASF2"
+const FRAME_SOLVE_DIAG_BATCH_MAGIC: u32 = 0x3346_5341; // "ASF3"
 const FRAME_RESPONSE_HEADER_BYTES: usize = 16;
 const FRAME_BATCH_RESPONSE_HEADER_BYTES: usize = 24;
 const MAX_CACHED_FRAME_SYSTEMS: usize = 16;
@@ -368,7 +369,8 @@ pub async fn auto_support_escape_joint_raw(request: Request<'_>) -> Result<Respo
 fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut reader = ByteReader::new(bytes);
     let magic = reader.read_u32()?;
-    if magic == FRAME_SOLVE_BATCH_MAGIC {
+    if magic == FRAME_SOLVE_BATCH_MAGIC || magic == FRAME_SOLVE_DIAG_BATCH_MAGIC {
+        let is_diag = magic == FRAME_SOLVE_DIAG_BATCH_MAGIC;
         let flags = reader.read_u32()?;
         let has_system = (flags & 1) != 0;
         let skip_inv_diag = (flags & 2) != 0;
@@ -386,6 +388,11 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         if free_count > 8000 || element_count > 200_000 || rhs_count > 128 {
             return Ok(frame_batch_response(3, dof, rhs_count, &[], &[], 0.0));
         }
+        let diag_add = if is_diag {
+            reader.read_f64_vec(dof)?
+        } else {
+            Vec::new()
+        };
         let total_rhs = dof
             .checked_mul(rhs_count)
             .ok_or_else(|| "frame batch rhs overflow".to_string())?;
@@ -453,7 +460,11 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
             return Ok(frame_batch_response(3, dof, rhs_count, &[], &[], 0.0));
         }
         let started = std::time::Instant::now();
-        let (converged, u) = system.solve_batch(&rhs_all, rhs_count, max_iter);
+        let (converged, u) = if is_diag {
+            system.solve_diag_batch(&diag_add, &rhs_all, rhs_count, max_iter)
+        } else {
+            system.solve_batch(&rhs_all, rhs_count, max_iter)
+        };
         let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
         let conv_count = converged.iter().filter(|&&c| c).count();
         log::info!(

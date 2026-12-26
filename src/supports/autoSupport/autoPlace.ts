@@ -17021,13 +17021,21 @@ export function computeAutoSupportPlan(
                     if (!entity?.contactCone?.profile) continue;
                     if (entity.origin && entity.origin !== 'overhang' && entity.origin !== 'standalone') continue;
                     const profile = entity.contactCone.profile;
+                    const shaftDia = 'segments' in entity && entity.segments.length > 0
+                        ? entity.segments[entity.segments.length - 1]?.diameter
+                        : undefined;
                     const curDia = profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
-                    const localCap = Math.min(profile.maxContactDiameterMm ?? maxForceBudgetTipDiaMm, maxForceBudgetTipDiaMm);
+                    const localCap = Math.min(
+                        profile.maxContactDiameterMm ?? maxForceBudgetTipDiaMm,
+                        maxForceBudgetTipDiaMm,
+                        ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                    );
                     if (curDia >= localCap - 0.005) continue;
                     const newDia = Math.min(localCap, Math.max(curDia, Number((curDia * scale).toFixed(2))));
                     if (newDia <= curDia + 0.005) continue;
                     profile.contactDiameterMm = newDia;
-                    const targetBody = Math.min(1.35, Math.max(profile.bodyDiameterMm, Number((newDia * 1.8).toFixed(2))));
+                    const bodyCap = typeof shaftDia === 'number' && shaftDia > 0 ? Math.min(1.35, shaftDia) : 1.35;
+                    const targetBody = Math.min(bodyCap, Math.max(profile.bodyDiameterMm, Number((newDia * 1.8).toFixed(2))));
                     if (targetBody > profile.bodyDiameterMm) {
                         profile.bodyDiameterMm = targetBody;
                     }
@@ -21169,10 +21177,17 @@ export function computeAutoSupportPlan(
                         const tipU = tipUtilByEntity.get(eid) ?? 0;
                         const coneU = coneUtilByEntity.get(eid) ?? 0;
                         const peakU = Math.max(tipU, coneU);
+                        const shaftDia = 'segments' in entity && entity.segments.length > 0
+                            ? entity.segments[entity.segments.length - 1]?.diameter
+                            : undefined;
                         const isDiscrete = entity.origin === 'island' || entity.origin === 'reinforcement';
                         const maxTipCapMm = isDiscrete ? 0.45 : 0.50;
                         const freeWidthCapMm = cone.profile.maxContactDiameterMm ?? maxTipCapMm;
-                        const targetCapMm = Math.min(freeWidthCapMm, maxTipCapMm);
+                        const targetCapMm = Math.min(
+                            freeWidthCapMm,
+                            maxTipCapMm,
+                            ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                        );
                         const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
                         const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
 
@@ -21183,7 +21198,11 @@ export function computeAutoSupportPlan(
                                 Math.max(curTipDia, Number((curTipDia * Math.sqrt(peakU / 78)).toFixed(2))),
                             )
                             : curTipDia;
-                        const maxBodyCapMm = Math.min(cone.profile.maxBodyDiameterMm ?? 1.35, 1.35);
+                        const maxBodyCapMm = Math.min(
+                            cone.profile.maxBodyDiameterMm ?? 1.35,
+                            1.35,
+                            ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                        );
                         const desiredBodyDia = scaleAllowed
                             ? Math.min(
                                 maxBodyCapMm,
@@ -21253,8 +21272,19 @@ export function computeAutoSupportPlan(
 
                         for (const target of flankSpawnTargets) {
                             if (spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
-                            const spawnTipDia = Math.min(target.targetCapMm, Math.max(activeBand.tipContactDiameterMm, 0.42));
-                            const spawnBodyDia = Math.min(1.35, Math.max(activeBand.shaftDiameterMm, Number((spawnTipDia * 2.0).toFixed(2))));
+                            const targetEntity = draft.trunks[target.entityId]
+                                ?? draft.branches[target.entityId]
+                                ?? draft.leaves[target.entityId]
+                                ?? draft.stumps?.[target.entityId];
+                            const targetShaftDia = targetEntity && 'segments' in targetEntity && targetEntity.segments.length > 0
+                                ? targetEntity.segments[targetEntity.segments.length - 1]?.diameter
+                                : undefined;
+                            const spawnShaftDia = Math.max(
+                                activeBand.shaftDiameterMm,
+                                typeof targetShaftDia === 'number' && targetShaftDia > 0 ? targetShaftDia : 0,
+                            );
+                            const spawnTipDia = Math.min(target.targetCapMm, spawnShaftDia, Math.max(activeBand.tipContactDiameterMm, 0.42));
+                            const spawnBodyDia = Math.min(1.35, spawnShaftDia, Math.max(activeBand.shaftDiameterMm, Number((spawnTipDia * 2.0).toFixed(2))));
                             const minSpacing = Math.max(0.85, 1.35 * spawnTipDia);
                             const minSpacingSq = minSpacing * minSpacing;
 
@@ -21326,7 +21356,7 @@ export function computeAutoSupportPlan(
                                         overrides: {
                                             tipContactDiameterMm: spawnTipDia,
                                             tipBodyDiameterMm: spawnBodyDia,
-                                            shaftDiameterMm: activeBand.shaftDiameterMm,
+                                            shaftDiameterMm: spawnShaftDia,
                                             rootsDiameterMm: activeBand.rootDiameterMm,
                                         },
                                         isPreview: false,

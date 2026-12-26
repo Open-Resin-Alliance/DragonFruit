@@ -13,6 +13,7 @@ import {
     createNativeFrameSystemKey,
     solveFrameBatchCgNative,
     solveFrameCgNative,
+    solveFrameDiagBatchNative,
     type NativeFrameSystemInput,
 } from './nativeRpcClient';
 import { noteNativeFrameSolve } from './nativeDiagnostics';
@@ -1721,6 +1722,11 @@ export function solveSupportFrameStress(
          *  keeps the effective cone member; no support action can change the
          *  printed cone section, so the tapered value is diagnostic. */
         taperedConeStress?: boolean;
+        /** Couple the rigid cured-layer constraint directly to the 3D frame
+         *  stiffness `K` (3-DOF condensed solve with contact-neck springs) so
+         *  load sharing and displacements come from the same stiffness matrix
+         *  instead of pre-splitting loads by `contactDiameterMm²`. */
+        coupledRigidBody?: boolean;
         /** Explicit conjugate-gradient iteration cap (diagnostics/tests). */
         maxCgIterations?: number;
     },
@@ -1730,6 +1736,7 @@ export function solveSupportFrameStress(
     const supportStrengthMpa = Math.max(0.01, options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA);
     const memberStrengthMpa = Math.max(0.01, options?.memberStrengthMpa ?? supportStrengthMpa);
     const taperedConeStress = options?.taperedConeStress === true;
+    const coupledRigidBody = options?.coupledRigidBody !== false;
     const plateContacts = (options?.plateContacts ?? []).filter((contact) => contact.areaMm2 > 0);
     const plateAreaMm2 = plateContacts.reduce((sum, contact) => sum + contact.areaMm2, 0);
 
@@ -1775,12 +1782,13 @@ export function solveSupportFrameStress(
     // Jacobi preconditioner lazily unless running JS CG directly, because the
     // native solver factors sparse LDLt clusters without `invDiagBlocks`.
     let elements: ElementBasisAndLocalK[] = [];
+    let diagBlocks = new Float64Array(0);
     let invDiagBlocks = new Float64Array(0);
     let invDiagReady = false;
     const ensureInvDiagBlocks = () => {
         if (invDiagReady || solverMode !== 'frame3d') return;
         invDiagReady = true;
-        const diagBlocks = new Float64Array(freeNodeCount * 36);
+        diagBlocks = new Float64Array(freeNodeCount * 36);
         const uGlob12 = new Float64Array(12);
         const uLoc12 = new Float64Array(12);
         const fLoc12 = new Float64Array(12);
@@ -2031,6 +2039,534 @@ export function solveSupportFrameStress(
         return false;
     };
 
+    const CONTACT_NECK_LENGTH_MM = 0.5;
+    const shearModulusMpa = GREEN_RESIN_MODULUS_MPA / (2 * (1 + GREEN_RESIN_POISSON));
+    const solve3x3Sym = (
+        a00: number, a01: number, a02: number,
+        a11: number, a12: number, a22: number,
+        b0: number, b1: number, b2: number,
+    ): [number, number, number] | null => {
+        const reg = 1e-10 * Math.max(1e-6, (Math.abs(a00) + Math.abs(a11) + Math.abs(a22)) / 3);
+        const M = [
+            [a00 + reg, a01, a02, b0],
+            [a01, a11 + reg, a12, b1],
+            [a02, a12, a22 + reg, b2],
+        ];
+        for (let col = 0; col < 3; col++) {
+            let piv = col;
+            for (let row = col + 1; row < 3; row++) {
+                if (Math.abs(M[row][col]) > Math.abs(M[piv][col])) piv = row;
+            }
+            if (piv !== col) {
+                const tmp = M[col];
+                M[col] = M[piv];
+                M[piv] = tmp;
+            }
+            const diag = M[col][col];
+            if (Math.abs(diag) < 1e-18) return null;
+            for (let row = col + 1; row < 3; row++) {
+                const f = M[row][col] / diag;
+                for (let c = col; c < 4; c++) M[row][c] -= f * M[col][c];
+            }
+        }
+        const x2 = M[2][3] / M[2][2];
+        const x1 = (M[1][3] - M[1][2] * x2) / M[1][1];
+        const x0 = (M[0][3] - M[0][1] * x1 - M[0][2] * x2) / M[0][0];
+        if (!Number.isFinite(x0) || !Number.isFinite(x1) || !Number.isFinite(x2)) return null;
+        return [x0, x1, x2];
+    };
+
+    const solveWithDiagAdd = (
+        diagAdd: Float64Array,
+        rhsIn: Float64Array,
+        uOut: Float64Array,
+    ): boolean => {
+        ensureInvDiagBlocks();
+        const modInvDiag = new Float64Array(invDiagBlocks);
+        const tmpBlock = new Float64Array(36);
+        for (let fIdx = 0; fIdx < freeNodeCount; fIdx++) {
+            const base = fIdx * 6;
+            let touched = false;
+            for (let k = 0; k < 6; k++) {
+                if (diagAdd[base + k] !== 0) {
+                    touched = true;
+                    break;
+                }
+            }
+            if (!touched) continue;
+            const dOff = fIdx * 36;
+            for (let i = 0; i < 36; i++) tmpBlock[i] = diagBlocks[dOff + i];
+            for (let k = 0; k < 6; k++) tmpBlock[k * 6 + k] += diagAdd[base + k];
+            invert6x6(tmpBlock, 0, modInvDiag, dOff);
+        }
+
+        uOut.fill(0);
+        r.set(rhsIn);
+        let rhsNormSq = 0;
+        for (let i = 0; i < dofCount; i++) rhsNormSq += rhsIn[i] * rhsIn[i];
+        if (rhsNormSq <= 1e-20) return true;
+
+        const applyModPrecond = (src: Float64Array, dst: Float64Array) => {
+            for (let fIdx = 0; fIdx < freeNodeCount; fIdx++) {
+                const mOff = fIdx * 36;
+                const vOff = fIdx * 6;
+                for (let row = 0; row < 6; row++) {
+                    let s = 0;
+                    const rOff = mOff + row * 6;
+                    for (let col = 0; col < 6; col++) s += modInvDiag[rOff + col] * src[vOff + col];
+                    dst[vOff + row] = s;
+                }
+            }
+        };
+
+        applyModPrecond(r, zVec);
+        pVec.set(zVec);
+        let rzOld = 0;
+        for (let i = 0; i < dofCount; i++) rzOld += r[i] * zVec[i];
+        const tolSq = 1e-10 * rhsNormSq;
+
+        for (let iter = 0; iter < maxCgIter; iter++) {
+            applyK(pVec, apVec);
+            for (let i = 0; i < dofCount; i++) apVec[i] += diagAdd[i] * pVec[i];
+            let pAp = 0;
+            for (let i = 0; i < dofCount; i++) pAp += pVec[i] * apVec[i];
+            if (pAp <= 1e-24) break;
+            const alpha = rzOld / pAp;
+            let rNormSq = 0;
+            for (let i = 0; i < dofCount; i++) {
+                uOut[i] += alpha * pVec[i];
+                r[i] -= alpha * apVec[i];
+                rNormSq += r[i] * r[i];
+            }
+            if (rNormSq <= tolSq) return true;
+
+            applyModPrecond(r, zVec);
+            let rzNew = 0;
+            for (let i = 0; i < dofCount; i++) rzNew += r[i] * zVec[i];
+            const beta = rzNew / Math.max(1e-24, rzOld);
+            for (let i = 0; i < dofCount; i++) pVec[i] = zVec[i] + beta * pVec[i];
+            rzOld = rzNew;
+        }
+        return false;
+    };
+
+    const solveDiagModes3 = (
+        diagAdd: Float64Array,
+        rhsCols: Float64Array,
+        uModes: [Float64Array, Float64Array, Float64Array],
+    ): boolean => {
+        if (nativeFrameKey && nativeFrameSystem) {
+            const native = solveFrameDiagBatchNative(
+                nativeFrameKey,
+                nativeFrameSystem,
+                diagAdd,
+                rhsCols,
+                3,
+                maxCgIter,
+            );
+            if (native) {
+                noteNativeFrameSolve(true, native.solveMs);
+                for (let m = 0; m < 3; m++) {
+                    if (!native.converged[m]) return false;
+                    uModes[m].set(native.uCols.subarray(m * dofCount, (m + 1) * dofCount));
+                }
+                return true;
+            }
+        }
+        noteNativeFrameSolve(false);
+        for (let m = 0; m < 3; m++) {
+            const rhsSlice = rhsCols.subarray(m * dofCount, (m + 1) * dofCount);
+            if (!solveWithDiagAdd(diagAdd, rhsSlice, uModes[m])) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const solveCoupledRigidPeel = (
+        activeTips: number[],
+        plates: ReadonlyArray<{ x: number; y: number; areaMm2: number }>,
+        totalForceN: number,
+        copX: number,
+        copY: number,
+    ): { tipForces: Float64Array; plateForces: Float64Array; uVert: Float64Array; converged: boolean } | null => {
+        const nTips = activeTips.length;
+        const nPlates = plates.length;
+        const tipForces = new Float64Array(nTips);
+        const plateForces = new Float64Array(nPlates);
+        const uVert = new Float64Array(dofCount);
+        if (nTips === 0 || totalForceN <= 0) {
+            return { tipForces, plateForces, uVert, converged: true };
+        }
+
+        const kTip = new Float64Array(nTips);
+        const tipFree = new Int32Array(nTips);
+        const tipDx = new Float64Array(nTips);
+        const tipDy = new Float64Array(nTips);
+        for (let i = 0; i < nTips; i++) {
+            const node = graph.nodes[activeTips[i]];
+            const dia = Math.max(0.1, node.tipContactDiameterMm ?? 0.28);
+            const area = Math.PI * 0.25 * dia * dia;
+            kTip[i] = (GREEN_RESIN_MODULUS_MPA * area) / CONTACT_NECK_LENGTH_MM;
+            tipFree[i] = freeMap[activeTips[i]];
+            tipDx[i] = node.pos.x - copX;
+            tipDy[i] = node.pos.y - copY;
+        }
+        const kPlate = new Float64Array(nPlates);
+        const plateDx = new Float64Array(nPlates);
+        const plateDy = new Float64Array(nPlates);
+        for (let p = 0; p < nPlates; p++) {
+            kPlate[p] = (GREEN_RESIN_MODULUS_MPA * plates[p].areaMm2) / CONTACT_NECK_LENGTH_MM;
+            plateDx[p] = plates[p].x - copX;
+            plateDy[p] = plates[p].y - copY;
+        }
+
+        const activeTip = new Uint8Array(nTips).fill(1);
+        const activePlate = new Uint8Array(nPlates).fill(1);
+        let activeCount = nTips + nPlates;
+        const diagAdd = new Float64Array(dofCount);
+        const modeRhsCols = new Float64Array(dofCount * 3);
+        const uModes: [Float64Array, Float64Array, Float64Array] = [
+            new Float64Array(dofCount),
+            new Float64Array(dofCount),
+            new Float64Array(dofCount),
+        ];
+        const maxPasses = Math.max(16, Math.min((nTips + nPlates) * 2, 64));
+
+        for (let pass = 0; pass < maxPasses; pass++) {
+            diagAdd.fill(0);
+            modeRhsCols.fill(0);
+            for (let i = 0; i < nTips; i++) {
+                if (!activeTip[i] || tipFree[i] < 0) continue;
+                const k = kTip[i];
+                const kLat = k * (shearModulusMpa / GREEN_RESIN_MODULUS_MPA);
+                const base = tipFree[i] * 6;
+                const zDof = base + 2;
+                // Restrain active tips laterally via the contact shear spring so
+                // tilted cones cannot artificially sway sideways under vertical peel.
+                diagAdd[base] = kLat;
+                diagAdd[base + 1] = kLat;
+                diagAdd[zDof] = k;
+                modeRhsCols[zDof] = k;
+                modeRhsCols[dofCount + zDof] = k * tipDx[i];
+                modeRhsCols[dofCount * 2 + zDof] = k * tipDy[i];
+            }
+            if (!solveDiagModes3(diagAdd, modeRhsCols, uModes)) {
+                return null;
+            }
+
+            let s00 = 0, s01 = 0, s02 = 0, s11 = 0, s12 = 0, s22 = 0;
+            for (let i = 0; i < nTips; i++) {
+                if (!activeTip[i]) continue;
+                const k = kTip[i];
+                const b0 = 1, b1 = tipDx[i], b2 = tipDy[i];
+                const fIdx = tipFree[i];
+                const uz0 = fIdx >= 0 ? uModes[0][fIdx * 6 + 2] : 0;
+                const uz1 = fIdx >= 0 ? uModes[1][fIdx * 6 + 2] : 0;
+                const uz2 = fIdx >= 0 ? uModes[2][fIdx * 6 + 2] : 0;
+                s00 += k * b0 * (b0 - uz0);
+                s01 += k * b0 * (b1 - uz1);
+                s02 += k * b0 * (b2 - uz2);
+                s11 += k * b1 * (b1 - uz1);
+                s12 += k * b1 * (b2 - uz2);
+                s22 += k * b2 * (b2 - uz2);
+            }
+            for (let p = 0; p < nPlates; p++) {
+                if (!activePlate[p]) continue;
+                const k = kPlate[p];
+                const b1 = plateDx[p], b2 = plateDy[p];
+                s00 += k;
+                s01 += k * b1;
+                s02 += k * b2;
+                s11 += k * b1 * b1;
+                s12 += k * b1 * b2;
+                s22 += k * b2 * b2;
+            }
+
+            const q = solve3x3Sym(s00, s01, s02, s11, s12, s22, totalForceN, 0, 0);
+            if (!q) return null;
+            const [q0, q1, q2] = q;
+
+            let maxAbsLoad = 1e-12;
+            let bestLoad = -Infinity;
+            let bestIsPlate = false;
+            let bestIdx = -1;
+            const negTips: number[] = [];
+            const negPlates: number[] = [];
+            for (let i = 0; i < nTips; i++) {
+                if (!activeTip[i]) {
+                    tipForces[i] = 0;
+                    continue;
+                }
+                const fIdx = tipFree[i];
+                const rigW = q0 + q1 * tipDx[i] + q2 * tipDy[i];
+                const uz = fIdx >= 0
+                    ? q0 * uModes[0][fIdx * 6 + 2] + q1 * uModes[1][fIdx * 6 + 2] + q2 * uModes[2][fIdx * 6 + 2]
+                    : 0;
+                const fi = kTip[i] * (rigW - uz);
+                tipForces[i] = fi;
+                const af = Math.abs(fi);
+                if (af > maxAbsLoad) maxAbsLoad = af;
+                if (fi > bestLoad) {
+                    bestLoad = fi;
+                    bestIsPlate = false;
+                    bestIdx = i;
+                }
+            }
+            for (let p = 0; p < nPlates; p++) {
+                if (!activePlate[p]) {
+                    plateForces[p] = 0;
+                    continue;
+                }
+                const fp = kPlate[p] * (q0 + q1 * plateDx[p] + q2 * plateDy[p]);
+                plateForces[p] = fp;
+                const af = Math.abs(fp);
+                if (af > maxAbsLoad) maxAbsLoad = af;
+                if (fp > bestLoad) {
+                    bestLoad = fp;
+                    bestIsPlate = true;
+                    bestIdx = p;
+                }
+            }
+
+            const negTol = -1e-7 * maxAbsLoad;
+            for (let i = 0; i < nTips; i++) {
+                if (activeTip[i] && tipForces[i] < negTol) negTips.push(i);
+            }
+            for (let p = 0; p < nPlates; p++) {
+                if (activePlate[p] && plateForces[p] < negTol) negPlates.push(p);
+            }
+            const totalNeg = negTips.length + negPlates.length;
+            if (totalNeg > 0 && activeCount > 1) {
+                for (const i of negTips) {
+                    if (activeCount <= 1 || (!bestIsPlate && i === bestIdx)) continue;
+                    activeTip[i] = 0;
+                    activeCount--;
+                }
+                for (const p of negPlates) {
+                    if (activeCount <= 1 || (bestIsPlate && p === bestIdx)) continue;
+                    activePlate[p] = 0;
+                    activeCount--;
+                }
+                continue;
+            }
+
+            for (let d = 0; d < dofCount; d++) {
+                uVert[d] = q0 * uModes[0][d] + q1 * uModes[1][d] + q2 * uModes[2][d];
+            }
+            break;
+        }
+
+        let sumPos = 0;
+        for (let i = 0; i < nTips; i++) {
+            if (tipForces[i] > 0) sumPos += tipForces[i];
+            else tipForces[i] = 0;
+        }
+        for (let p = 0; p < nPlates; p++) {
+            if (plateForces[p] > 0) sumPos += plateForces[p];
+            else plateForces[p] = 0;
+        }
+        if (sumPos > 1e-12) {
+            const scale = totalForceN / sumPos;
+            for (let i = 0; i < nTips; i++) tipForces[i] *= scale;
+            for (let p = 0; p < nPlates; p++) plateForces[p] *= scale;
+            for (let d = 0; d < dofCount; d++) uVert[d] *= scale;
+        }
+        return { tipForces, plateForces, uVert, converged: true };
+    };
+
+    const solveCoupledRigidDrag = (
+        activeTips: number[],
+        plates: ReadonlyArray<{ x: number; y: number; areaMm2: number }>,
+        tipVerticalN: ArrayLike<number>,
+        plateVerticalN: ArrayLike<number>,
+        componentLabels: ArrayLike<number> | null,
+        dragRatio: number,
+        dirX: number,
+        dirY: number,
+    ): { fx: Float64Array; fy: Float64Array; uLat: Float64Array } | null => {
+        const nTips = activeTips.length;
+        const fx = new Float64Array(nTips);
+        const fy = new Float64Array(nTips);
+        const uLat = new Float64Array(dofCount);
+        if (nTips === 0 || dragRatio <= 0) return { fx, fy, uLat };
+
+        const groups = new Map<number, number[]>();
+        for (let i = 0; i < nTips; i++) {
+            const rawLabel = componentLabels ? componentLabels[i] : 0;
+            const key = rawLabel >= 0 ? rawLabel : -2 - i;
+            const group = groups.get(key);
+            if (group) group.push(i);
+            else groups.set(key, [i]);
+        }
+
+        const includePlatesInGroup = plates.length > 0;
+        const diagAdd = new Float64Array(dofCount);
+        const modeRhsCols = new Float64Array(dofCount * 3);
+        const uModes: [Float64Array, Float64Array, Float64Array] = [
+            new Float64Array(dofCount),
+            new Float64Array(dofCount),
+            new Float64Array(dofCount),
+        ];
+        const singleTipRhs = new Float64Array(dofCount);
+        let hasSingleTipDrag = false;
+
+        for (const group of groups.values()) {
+            let totalVerticalN = 0;
+            let sumX = 0;
+            let sumY = 0;
+            for (const i of group) {
+                const fz = Math.max(0, tipVerticalN[i]);
+                const pos = graph.nodes[activeTips[i]].pos;
+                totalVerticalN += fz;
+                sumX += fz * pos.x;
+                sumY += fz * pos.y;
+            }
+            if (includePlatesInGroup) {
+                for (let p = 0; p < plates.length; p++) {
+                    const fz = Math.max(0, plateVerticalN[p]);
+                    totalVerticalN += fz;
+                    sumX += fz * plates[p].x;
+                    sumY += fz * plates[p].y;
+                }
+            }
+            if (totalVerticalN <= 1e-12) continue;
+            const totalDragN = totalVerticalN * dragRatio;
+            if (group.length === 1 && !includePlatesInGroup) {
+                const i = group[0];
+                const gFx = totalDragN * dirX;
+                const gFy = totalDragN * dirY;
+                fx[i] = gFx;
+                fy[i] = gFy;
+                const fIdx = freeMap[activeTips[i]];
+                if (fIdx >= 0) {
+                    singleTipRhs[fIdx * 6] += gFx;
+                    singleTipRhs[fIdx * 6 + 1] += gFy;
+                    hasSingleTipDrag = true;
+                }
+                continue;
+            }
+            const copX = sumX / totalVerticalN;
+            const copY = sumY / totalVerticalN;
+
+            diagAdd.fill(0);
+            const kGroup = new Float64Array(group.length);
+            const freeGroup = new Int32Array(group.length);
+            const dxGroup = new Float64Array(group.length);
+            const dyGroup = new Float64Array(group.length);
+            for (let g = 0; g < group.length; g++) {
+                const node = graph.nodes[activeTips[group[g]]];
+                const dia = Math.max(0.1, node.tipContactDiameterMm ?? 0.28);
+                const area = Math.PI * 0.25 * dia * dia;
+                const k = (shearModulusMpa * area) / CONTACT_NECK_LENGTH_MM;
+                kGroup[g] = k;
+                const fIdx = freeMap[activeTips[group[g]]];
+                freeGroup[g] = fIdx;
+                dxGroup[g] = node.pos.x - copX;
+                dyGroup[g] = node.pos.y - copY;
+                if (fIdx >= 0) {
+                    diagAdd[fIdx * 6] = k;
+                    diagAdd[fIdx * 6 + 1] = k;
+                }
+            }
+
+            modeRhsCols.fill(0);
+            for (let g = 0; g < group.length; g++) {
+                const fIdx = freeGroup[g];
+                if (fIdx < 0) continue;
+                const k = kGroup[g];
+                const xDof = fIdx * 6;
+                const yDof = fIdx * 6 + 1;
+                modeRhsCols[xDof] = k;
+                modeRhsCols[dofCount + yDof] = k;
+                modeRhsCols[dofCount * 2 + xDof] = -k * dyGroup[g];
+                modeRhsCols[dofCount * 2 + yDof] = k * dxGroup[g];
+            }
+            if (!solveDiagModes3(diagAdd, modeRhsCols, uModes)) {
+                return null;
+            }
+
+            let s00 = 0, s01 = 0, s02 = 0, s11 = 0, s12 = 0, s22 = 0;
+            for (let g = 0; g < group.length; g++) {
+                const k = kGroup[g];
+                const dx = dxGroup[g], dy = dyGroup[g];
+                const fIdx = freeGroup[g];
+                const base = fIdx >= 0 ? fIdx * 6 : -1;
+                const u0x = base >= 0 ? uModes[0][base] : 0;
+                const u0y = base >= 0 ? uModes[0][base + 1] : 0;
+                const u1x = base >= 0 ? uModes[1][base] : 0;
+                const u1y = base >= 0 ? uModes[1][base + 1] : 0;
+                const u2x = base >= 0 ? uModes[2][base] : 0;
+                const u2y = base >= 0 ? uModes[2][base + 1] : 0;
+                s00 += k * (1 - u0x);
+                s01 += k * (-u1x);
+                s02 += k * (-dy - u2x);
+                s11 += k * (1 - u1y);
+                s12 += k * (dx - u2y);
+                s22 += k * ((-dy) * (-dy - u2x) + dx * (dx - u2y));
+            }
+            if (includePlatesInGroup) {
+                for (let p = 0; p < plates.length; p++) {
+                    const k = (shearModulusMpa * plates[p].areaMm2) / CONTACT_NECK_LENGTH_MM;
+                    const dx = plates[p].x - copX;
+                    const dy = plates[p].y - copY;
+                    s00 += k;
+                    s02 += -k * dy;
+                    s11 += k;
+                    s12 += k * dx;
+                    s22 += k * (dx * dx + dy * dy);
+                }
+            }
+
+            const q = solve3x3Sym(s00, s01, s02, s11, s12, s22, totalDragN * dirX, totalDragN * dirY, 0);
+            if (!q) return null;
+            const [q0, q1, q2] = q;
+
+            for (let g = 0; g < group.length; g++) {
+                const i = group[g];
+                const k = kGroup[g];
+                const fIdx = freeGroup[g];
+                const base = fIdx >= 0 ? fIdx * 6 : -1;
+                const rx = q0 - q2 * dyGroup[g];
+                const ry = q1 + q2 * dxGroup[g];
+                const ux = base >= 0 ? q0 * uModes[0][base] + q1 * uModes[1][base] + q2 * uModes[2][base] : 0;
+                const uy = base >= 0 ? q0 * uModes[0][base + 1] + q1 * uModes[1][base + 1] + q2 * uModes[2][base + 1] : 0;
+                fx[i] = k * (rx - ux);
+                fy[i] = k * (ry - uy);
+            }
+            for (let d = 0; d < dofCount; d++) {
+                uLat[d] += q0 * uModes[0][d] + q1 * uModes[1][d] + q2 * uModes[2][d];
+            }
+        }
+
+        if (hasSingleTipDrag) {
+            if (nativeFrameKey && nativeFrameSystem) {
+                const native = solveFrameBatchCgNative(
+                    nativeFrameKey,
+                    nativeFrameSystem,
+                    singleTipRhs,
+                    1,
+                    maxCgIter,
+                );
+                if (native) {
+                    noteNativeFrameSolve(true, native.solveMs);
+                    if (!native.converged[0]) return null;
+                    for (let d = 0; d < dofCount; d++) {
+                        uLat[d] += native.uCols[d];
+                    }
+                    return { fx, fy, uLat };
+                }
+            }
+            rhs.set(singleTipRhs);
+            if (!solveCG()) return null;
+            for (let d = 0; d < dofCount; d++) {
+                uLat[d] += u[d];
+            }
+        }
+
+        return { fx, fy, uLat };
+    };
+
     const tipNodes: number[] = [];
     for (let ni = 0; ni < graph.nodes.length; ni++) {
         if (graph.nodes[ni].kind === 'tip') tipNodes.push(ni);
@@ -2075,6 +2611,7 @@ export function solveSupportFrameStress(
 
     const useBatchSolve = solverMode === 'frame3d'
         && !explicitLoads
+        && !coupledRigidBody
         && Boolean(nativeFrameKey && nativeFrameSystem)
         && criticalLayers.length >= 2;
     const queuedLayers: Array<{
@@ -2083,6 +2620,7 @@ export function solveSupportFrameStress(
         layerLateralForceByNode: Map<number, number>;
         layerMaxTipUtilPct: number;
         rhsCopy: Float64Array;
+        uPreset?: Float64Array;
     }> = [];
 
     for (let layerIdx = 0; layerIdx < criticalLayers.length; layerIdx++) {
@@ -2095,6 +2633,7 @@ export function solveSupportFrameStress(
         let layerMaxTipUtilPct = 0;
 
         let layerActiveTips: number[] = tipNodes;
+        let layerPresetU: Float64Array | undefined;
         const layerLateralForceByNode = new Map<number, number>();
         if (explicitLoads) {
             for (const [nodeIdx, f6] of explicitLoads.entries()) {
@@ -2113,19 +2652,23 @@ export function solveSupportFrameStress(
                 y: graph.nodes[ni].pos.y,
                 contactDiameterMm: graph.nodes[ni].tipContactDiameterMm ?? 0.28,
             }));
-            // The model sitting on the plate is another contact in the same
-            // rigid-body peel equilibrium. Its area is the Stefan adhesion
-            // area; distributing by contact stiffness keeps the plate's share
-            // out of the support frame. This is not a free rigid anchor: the
-            // same stiffness solve decides how much each contact takes.
             const allContacts = plateInput.length > 0 ? [...rigidInput, ...plateInput] : rigidInput;
-            const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
-            const tipForces = allForces.slice(0, rigidInput.length);
-            const plateForces = allForces.slice(rigidInput.length);
-            // Plate adhesion is the same Stefan film: its capacity is the mean
-            // layer pressure over the plate footprint. When clamped, re-solve
-            // the support tips against the remaining force and first moment so
-            // capping the plate does not invent a spurious moment residual.
+            let tipForces: Float64Array;
+            let plateForces: Float64Array;
+            let coupledVertU: Float64Array | undefined;
+            const coupledVert = coupledRigidBody && solverMode === 'frame3d'
+                ? solveCoupledRigidPeel(activeTips, plateContacts, layer.peelForceN, layer.copX, layer.copY)
+                : null;
+            if (coupledVert) {
+                tipForces = coupledVert.tipForces;
+                plateForces = coupledVert.plateForces;
+                coupledVertU = coupledVert.uVert;
+            } else {
+                if (coupledRigidBody && solverMode === 'frame3d') solverConverged = false;
+                const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
+                tipForces = allForces.slice(0, rigidInput.length);
+                plateForces = allForces.slice(rigidInput.length);
+            }
             if (plateAreaMm2 > 0) {
                 const plateLoadN = plateForces.reduce((sum, force) => sum + Math.max(0, force), 0);
                 const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
@@ -2148,9 +2691,19 @@ export function solveSupportFrameStress(
                     if (remForceN > 1e-12 && rigidInput.length > 0) {
                         const remCopX = (layer.peelForceN * layer.copX - clampedPlateMy) / remForceN;
                         const remCopY = (layer.peelForceN * layer.copY - clampedPlateMx) / remForceN;
-                        tipForces.set(distributeRigidBodyPeelLoads(rigidInput, remForceN, remCopX, remCopY));
+                        const remCoupled = coupledRigidBody && solverMode === 'frame3d'
+                            ? solveCoupledRigidPeel(activeTips, [], remForceN, remCopX, remCopY)
+                            : null;
+                        if (remCoupled) {
+                            tipForces.set(remCoupled.tipForces);
+                            coupledVertU = remCoupled.uVert;
+                        } else {
+                            tipForces.set(distributeRigidBodyPeelLoads(rigidInput, remForceN, remCopX, remCopY));
+                            coupledVertU = undefined;
+                        }
                     } else if (remForceN <= 1e-12) {
                         tipForces.fill(0);
+                        if (coupledVertU) coupledVertU.fill(0);
                     }
                 }
             }
@@ -2201,14 +2754,36 @@ export function solveSupportFrameStress(
             const dragTips = plateInput.length > 0 ? allContacts : rigidInput;
             const dragVertical: ArrayLike<number> = plateInput.length > 0 ? balanceForces : tipForces;
             const componentLabels = layerField && plateInput.length === 0 ? maskComponentLabels(layerField, rigidInput) : null;
-            const dragLoads = distributeRigidBodyDragLoads(
-                dragTips,
-                dragVertical,
-                componentLabels,
-                LATERAL_PEEL_DRAG_RATIO,
-                Math.SQRT1_2,
-                Math.SQRT1_2,
-            );
+            const coupledDrag = coupledVertU && solverMode === 'frame3d'
+                ? solveCoupledRigidDrag(
+                    activeTips,
+                    plateContacts,
+                    tipForces,
+                    plateForces,
+                    componentLabels,
+                    LATERAL_PEEL_DRAG_RATIO,
+                    Math.SQRT1_2,
+                    Math.SQRT1_2,
+                )
+                : null;
+            let dragLoads: { fx: Float64Array; fy: Float64Array };
+            if (coupledDrag && coupledVertU) {
+                dragLoads = coupledDrag;
+                layerPresetU = new Float64Array(dofCount);
+                for (let d = 0; d < dofCount; d++) {
+                    layerPresetU[d] = coupledVertU[d] + coupledDrag.uLat[d];
+                }
+            } else {
+                if (coupledRigidBody && coupledVertU && solverMode === 'frame3d') solverConverged = false;
+                dragLoads = distributeRigidBodyDragLoads(
+                    dragTips,
+                    dragVertical,
+                    componentLabels,
+                    LATERAL_PEEL_DRAG_RATIO,
+                    Math.SQRT1_2,
+                    Math.SQRT1_2,
+                );
+            }
 
             for (let ti = 0; ti < activeTips.length; ti++) {
                 const ni = activeTips[ti];
@@ -2260,6 +2835,7 @@ export function solveSupportFrameStress(
             layerLateralForceByNode,
             layerMaxTipUtilPct,
             rhsCopy: solverMode === 'frame3d' ? rhs.slice() : new Float64Array(0),
+            ...(layerPresetU ? { uPreset: layerPresetU } : {}),
         });
     }
 
@@ -2282,11 +2858,14 @@ export function solveSupportFrameStress(
         : null;
 
     for (let col = 0; col < queuedLayers.length; col++) {
-        const { layer, layerActiveTips, layerLateralForceByNode, layerMaxTipUtilPct, rhsCopy } = queuedLayers[col];
+        const { layer, layerActiveTips, layerLateralForceByNode, layerMaxTipUtilPct, rhsCopy, uPreset } = queuedLayers[col];
         let layerMaxMemberUtilPct = 0;
         if (solverMode === 'frame3d') {
             let layerConverged: boolean;
-            if (batchSolve) {
+            if (uPreset) {
+                u.set(uPreset);
+                layerConverged = true;
+            } else if (batchSolve) {
                 u.set(batchSolve.uCols.subarray(col * dofCount, (col + 1) * dofCount));
                 layerConverged = batchSolve.converged[col];
             } else {

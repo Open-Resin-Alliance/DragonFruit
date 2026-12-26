@@ -712,6 +712,13 @@ fn topology_hash(free_a: &[i32], free_b: &[i32]) -> u64 {
 }
 
 fn build_faer_llt(system: &FrameSystem) -> (Option<Llt<usize, f64>>, FaerBuildStats) {
+    build_faer_llt_with_diag(system, &[])
+}
+
+fn build_faer_llt_with_diag(
+    system: &FrameSystem,
+    diag_add: &[f64],
+) -> (Option<Llt<usize, f64>>, FaerBuildStats) {
     let mut stats = FaerBuildStats::default();
     let Some(dof) = system.free_count.checked_mul(6) else {
         return (None, stats);
@@ -721,7 +728,7 @@ fn build_faer_llt(system: &FrameSystem) -> (Option<Llt<usize, f64>>, FaerBuildSt
     }
     let t0 = std::time::Instant::now();
     let mut triplets: Vec<Triplet<usize, usize, f64>> =
-        Vec::with_capacity(system.element_count * 78);
+        Vec::with_capacity(system.element_count * 78 + diag_add.len());
     let mut push_sym = |a: usize, b: usize, v: f64| {
         if v == 0.0 {
             return;
@@ -756,6 +763,13 @@ fn build_faer_llt(system: &FrameSystem) -> (Option<Llt<usize, f64>>, FaerBuildSt
                 for c in 0..6 {
                     push_sym(ba + r, bb + c, k12[r * 12 + (6 + c)]);
                 }
+            }
+        }
+    }
+    if diag_add.len() == dof {
+        for (i, &v) in diag_add.iter().enumerate() {
+            if v != 0.0 {
+                triplets.push(Triplet::new(i, i, v));
             }
         }
     }
@@ -1024,6 +1038,70 @@ impl PreparedFrameSystem {
         }
         (conv, out)
     }
+
+    /// Solve `(K + diag(diag_add)) u = rhs` for `rhs_count` column-major RHS
+    /// vectors. Reuses the cached symbolic Cholesky ordering when available.
+    pub fn solve_diag_batch(
+        &self,
+        diag_add: &[f64],
+        rhs_all: &[f64],
+        rhs_count: usize,
+        max_iter: usize,
+    ) -> (Vec<bool>, Vec<f64>) {
+        let dof = self.system.free_count * 6;
+        if rhs_count == 0 || dof == 0 {
+            return (vec![true; rhs_count], vec![0.0; dof * rhs_count]);
+        }
+        if diag_add.len() != dof || diag_add.iter().all(|&v| v == 0.0) {
+            return self.solve_batch(rhs_all, rhs_count, max_iter);
+        }
+        let (llt_opt, _) = build_faer_llt_with_diag(&self.system, diag_add);
+        if let Some(llt) = llt_opt {
+            let mut u = rhs_all.to_vec();
+            let rhs_mat = MatMut::from_column_major_slice_mut(&mut u, dof, rhs_count);
+            llt.solve_in_place_with_conj(Conj::No, rhs_mat);
+            let mut conv = Vec::with_capacity(rhs_count);
+            let mut ku = vec![0.0; dof];
+            for col in 0..rhs_count {
+                let b = &rhs_all[col * dof..(col + 1) * dof];
+                let x = &mut u[col * dof..(col + 1) * dof];
+                let mut rhs_norm_sq = 0.0;
+                for &v in b {
+                    rhs_norm_sq += v * v;
+                }
+                if rhs_norm_sq <= 1e-20 {
+                    x.fill(0.0);
+                    conv.push(true);
+                    continue;
+                }
+                apply_k(&self.system, x, &mut ku);
+                let mut res_norm_sq = 0.0;
+                for i in 0..dof {
+                    let ri = b[i] - (ku[i] + diag_add[i] * x[i]);
+                    res_norm_sq += ri * ri;
+                }
+                if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
+                    conv.push(true);
+                } else {
+                    let (c, polished) =
+                        solve_frame_cg_diag_from(&self.system, diag_add, b, max_iter, Some(x.to_vec()));
+                    x.copy_from_slice(&polished);
+                    conv.push(c);
+                }
+            }
+            return (conv, u);
+        }
+
+        let mut conv = Vec::with_capacity(rhs_count);
+        let mut out = vec![0.0; dof * rhs_count];
+        for col in 0..rhs_count {
+            let src = &rhs_all[col * dof..(col + 1) * dof];
+            let (c, u) = solve_frame_cg_diag_from(&self.system, diag_add, src, max_iter, None);
+            conv.push(c);
+            out[col * dof..(col + 1) * dof].copy_from_slice(&u);
+        }
+        (conv, out)
+    }
 }
 
 fn find_root(parent: &mut [usize], mut x: usize) -> usize {
@@ -1195,6 +1273,172 @@ fn solve_frame_cg_from(
         rz_old = rz_new;
     }
     (false, u)
+}
+
+fn solve_frame_cg_diag_from(
+    system: &FrameSystem,
+    diag_add: &[f64],
+    rhs: &[f64],
+    max_iter: usize,
+    initial_u: Option<Vec<f64>>,
+) -> (bool, Vec<f64>) {
+    let dof = system.free_count * 6;
+    let mut u = initial_u.unwrap_or_else(|| vec![0.0; dof]);
+    let mut r = vec![0.0; dof];
+    let mut z = vec![0.0; dof];
+    let mut p = vec![0.0; dof];
+    let mut ap = vec![0.0; dof];
+
+    let mut rhs_norm_sq = 0.0;
+    for i in 0..dof {
+        rhs_norm_sq += rhs[i] * rhs[i];
+    }
+    if rhs_norm_sq <= 1e-20 {
+        u.fill(0.0);
+        return (true, u);
+    }
+
+    if u.iter().any(|&v| v != 0.0) {
+        apply_k(system, &u, &mut ap);
+        let mut r_norm_sq = 0.0;
+        for i in 0..dof {
+            r[i] = rhs[i] - (ap[i] + diag_add[i] * u[i]);
+            r_norm_sq += r[i] * r[i];
+        }
+        if r_norm_sq <= 1e-10 * rhs_norm_sq {
+            return (true, u);
+        }
+    } else {
+        r.copy_from_slice(rhs);
+    }
+
+    let inv_diag = build_inv_diag_with_shift(system, diag_add);
+    apply_precond_blocks(&inv_diag, system.free_count, &r, &mut z);
+    p.copy_from_slice(&z);
+    let mut rz_old = 0.0;
+    for i in 0..dof {
+        rz_old += r[i] * z[i];
+    }
+    let tol_sq = 1e-10 * rhs_norm_sq;
+
+    for _ in 0..max_iter {
+        apply_k(system, &p, &mut ap);
+        for i in 0..dof {
+            ap[i] += diag_add[i] * p[i];
+        }
+        let mut p_ap = 0.0;
+        for i in 0..dof {
+            p_ap += p[i] * ap[i];
+        }
+        if p_ap <= 1e-24 {
+            break;
+        }
+        let alpha = rz_old / p_ap;
+        let mut r_norm_sq = 0.0;
+        for i in 0..dof {
+            u[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+            r_norm_sq += r[i] * r[i];
+        }
+        if r_norm_sq <= tol_sq {
+            return (true, u);
+        }
+        apply_precond_blocks(&inv_diag, system.free_count, &r, &mut z);
+        let mut rz_new = 0.0;
+        for i in 0..dof {
+            rz_new += r[i] * z[i];
+        }
+        let beta = rz_new / rz_old.max(1e-24);
+        for i in 0..dof {
+            p[i] = z[i] + beta * p[i];
+        }
+        rz_old = rz_new;
+    }
+    (false, u)
+}
+
+fn build_inv_diag_with_shift(system: &FrameSystem, diag_add: &[f64]) -> Vec<f64> {
+    let mut diag_blocks = vec![0.0; system.free_count * 36];
+    let mut u_glob = [0.0; 12];
+    let mut u_loc = [0.0; 12];
+    let mut f_loc = [0.0; 12];
+    for e in 0..system.element_count {
+        let f_a = system.free_a[e];
+        let f_b = system.free_b[e];
+        let ro = e * 9;
+        let so = e * 6;
+        for (is_a, f_idx) in [(true, f_a), (false, f_b)] {
+            if f_idx < 0 {
+                continue;
+            }
+            let d_off = f_idx as usize * 36;
+            let local_off = if is_a { 0 } else { 6 };
+            for col in 0..6 {
+                u_glob.fill(0.0);
+                u_glob[local_off + col] = 1.0;
+                for blk in 0..4 {
+                    let o = blk * 3;
+                    let gx = u_glob[o];
+                    let gy = u_glob[o + 1];
+                    let gz = u_glob[o + 2];
+                    u_loc[o] = system.rot[ro] * gx + system.rot[ro + 1] * gy + system.rot[ro + 2] * gz;
+                    u_loc[o + 1] = system.rot[ro + 3] * gx + system.rot[ro + 4] * gy + system.rot[ro + 5] * gz;
+                    u_loc[o + 2] = system.rot[ro + 6] * gx + system.rot[ro + 7] * gy + system.rot[ro + 8] * gz;
+                }
+                let k_ax = system.stiff[so];
+                let k_tor = system.stiff[so + 1];
+                let ei12 = system.stiff[so + 2];
+                let ei6 = system.stiff[so + 3];
+                let ei4 = system.stiff[so + 4];
+                let ei2 = system.stiff[so + 5];
+                let f0 = k_ax * (u_loc[0] - u_loc[6]);
+                f_loc[0] = f0;
+                f_loc[6] = -f0;
+                let f3 = k_tor * (u_loc[3] - u_loc[9]);
+                f_loc[3] = f3;
+                f_loc[9] = -f3;
+                let duy = u_loc[1] - u_loc[7];
+                let srz = u_loc[5] + u_loc[11];
+                let f1 = ei12 * duy + ei6 * srz;
+                f_loc[1] = f1;
+                f_loc[7] = -f1;
+                f_loc[5] = ei6 * duy + ei4 * u_loc[5] + ei2 * u_loc[11];
+                f_loc[11] = ei6 * duy + ei2 * u_loc[5] + ei4 * u_loc[11];
+                let duz = u_loc[2] - u_loc[8];
+                let sry = u_loc[4] + u_loc[10];
+                let f2 = ei12 * duz - ei6 * sry;
+                f_loc[2] = f2;
+                f_loc[8] = -f2;
+                f_loc[4] = -ei6 * duz + ei4 * u_loc[4] + ei2 * u_loc[10];
+                f_loc[10] = -ei6 * duz + ei2 * u_loc[4] + ei4 * u_loc[10];
+                for blk in 0..2 {
+                    let o = local_off + blk * 3;
+                    let lx = f_loc[o];
+                    let ly = f_loc[o + 1];
+                    let lz = f_loc[o + 2];
+                    let gx = system.rot[ro] * lx + system.rot[ro + 3] * ly + system.rot[ro + 6] * lz;
+                    let gy = system.rot[ro + 1] * lx + system.rot[ro + 4] * ly + system.rot[ro + 7] * lz;
+                    let gz = system.rot[ro + 2] * lx + system.rot[ro + 5] * ly + system.rot[ro + 8] * lz;
+                    diag_blocks[d_off + (blk * 3) * 6 + col] += gx;
+                    diag_blocks[d_off + (blk * 3 + 1) * 6 + col] += gy;
+                    diag_blocks[d_off + (blk * 3 + 2) * 6 + col] += gz;
+                }
+            }
+        }
+    }
+    for f_idx in 0..system.free_count {
+        let d_off = f_idx * 36;
+        let base = f_idx * 6;
+        for k in 0..6 {
+            diag_blocks[d_off + k * 6 + k] += diag_add[base + k];
+        }
+    }
+    let mut inv_diag = vec![0.0; system.free_count * 36];
+    for f_idx in 0..system.free_count {
+        let d_off = f_idx * 36;
+        invert_6x6_block(&diag_blocks[d_off..d_off + 36], &mut inv_diag[d_off..d_off + 36]);
+    }
+    inv_diag
 }
 
 #[cfg(test)]
