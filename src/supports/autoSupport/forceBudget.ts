@@ -52,6 +52,7 @@ import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { maxSelfSupportingLedgeMm } from './settings';
 import {
     labelStefanComponents,
+    tipActivationToleranceMm,
     type RepresentativeLayer,
     type RepresentativeLayerProfile,
     type StefanPressureField,
@@ -434,12 +435,13 @@ function pointBelongsToAncestry(
     return pointMatchesActiveComponents(field, comps, pos.x, pos.y, marginMm);
 }
 
-/** Check if a candidate surface belongs to the traced component ancestry (at `z <= layerZMm + 0.5`). */
+/** Check if a candidate surface belongs to the traced component ancestry (at `z <= layerZMm + tipTolMm`). */
 function surfaceBelongsToAncestry(
     layers: readonly RepresentativeLayer[],
     ancestry: ReadonlyMap<number, Set<number>>,
     surface: IslandSurface,
     layerZMm: number,
+    tipTolMm: number,
 ): boolean {
     const island = surface.island;
     if (island.baseZ > layerZMm + ISLAND_WINDOW_ABOVE_MM) return false;
@@ -449,7 +451,7 @@ function surfaceBelongsToAncestry(
         const step = Math.max(1, Math.floor(fp.count / 32));
         for (let idx = 0; idx < fp.count; idx += step) {
             const vz = footprintZ(fp, idx) ?? island.baseZ;
-            if (vz > layerZMm + 0.5) continue;
+            if (vz > layerZMm + tipTolMm) continue;
             if (pointBelongsToAncestry(layers, ancestry, {
                 x: footprintX(fp, idx),
                 y: footprintY(fp, idx),
@@ -460,7 +462,7 @@ function surfaceBelongsToAncestry(
         }
         return false;
     }
-    if (island.contact.z > layerZMm + 0.5) return false;
+    if (island.contact.z > layerZMm + tipTolMm) return false;
     return pointBelongsToAncestry(layers, ancestry, island.contact);
 }
 
@@ -472,13 +474,14 @@ function nearestCausalSurfacePoint(
     targetX: number,
     targetY: number,
     layerZMm: number,
+    tipTolMm: number,
 ): { island: DetectedIsland; pos: Vec3; snapMm: number } | null {
     let bestD2 = Infinity;
     let best: { island: DetectedIsland; pos: Vec3 } | null = null;
     for (const surface of surfaces) {
         const island = surface.island;
         if (island.baseZ > layerZMm + ISLAND_WINDOW_ABOVE_MM) continue;
-        if (ancestry && !surfaceBelongsToAncestry(layers, ancestry, surface, layerZMm)) continue;
+        if (ancestry && !surfaceBelongsToAncestry(layers, ancestry, surface, layerZMm, tipTolMm)) continue;
         if (planDistanceToBox(targetX, targetY, surface) > Math.sqrt(bestD2)) continue;
         const footprint = island.contactVoxels;
         if (footprint && footprint.count > 0) {
@@ -488,11 +491,11 @@ function nearestCausalSurfacePoint(
                 const d2 = (vx - targetX) ** 2 + (vy - targetY) ** 2;
                 if (d2 >= bestD2) continue;
                 const vz = footprintZ(footprint, index) ?? island.baseZ;
-                if (vz > layerZMm + 0.5) continue;
+                if (vz > layerZMm + tipTolMm) continue;
                 bestD2 = d2;
                 best = { island, pos: { x: vx, y: vy, z: vz } };
             }
-        } else if (island.contact.z <= layerZMm + 0.5) {
+        } else if (island.contact.z <= layerZMm + tipTolMm) {
             const d2 = (island.contact.x - targetX) ** 2 + (island.contact.y - targetY) ** 2;
             if (d2 < bestD2) {
                 bestD2 = d2;
@@ -524,6 +527,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
     const strengthMpa = Math.max(0.01, input.strengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA);
     const maxLayers = Math.max(1, input.maxLayers ?? FORCE_BUDGET_MAX_LAYERS);
     const layers = input.profile?.layers ?? [];
+    const tipTolMm = tipActivationToleranceMm(input.profile);
 
     const peakDemandN = new Float64Array(tips.length);
     const tipPeakLayerZMm = new Float64Array(tips.length);
@@ -553,7 +557,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
         if (!field) continue;
         const active: number[] = [];
         for (let index = 0; index < tips.length; index++) {
-            if (tips[index].pos.z <= layer.zMm + 0.5) active.push(index);
+            if (tips[index].pos.z <= layer.zMm + tipTolMm) active.push(index);
         }
         if (active.length === 0) {
             unattributedN = Math.max(unattributedN, forceN);
@@ -742,6 +746,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
                 peakCellX[index],
                 peakCellY[index],
                 tipPeakLayerZMm[index],
+                tipTolMm,
             );
             if (surface) {
                 addPoint = {
@@ -879,6 +884,7 @@ export function computeCausalComponentDeficits(
     const layers = profile?.layers ?? [];
     if (layers.length === 0) return [];
     const safeStrength = Math.max(0.01, strengthMpa);
+    const tipTolMm = tipActivationToleranceMm(profile);
 
     const narrowestByEntity = new Map<string, number>();
     for (const member of graph.members) {
@@ -956,7 +962,7 @@ export function computeCausalComponentDeficits(
             let capacityN = 0;
             const filterByAncestry = layers.length > 1 || count > 1;
             for (const tip of tips) {
-                if (tip.pos.z > layer.zMm + 0.5) continue;
+                if (tip.pos.z > layer.zMm + tipTolMm) continue;
                 if (filterByAncestry && !pointBelongsToAncestry(layers, ancestry, tip.pos)) continue;
                 if (tip.entityId) tipEntityIds.push(tip.entityId);
                 capacityN += tipCapacityN(tip, safeStrength) / VON_MISES_SHEAR_FACTOR;
@@ -969,7 +975,7 @@ export function computeCausalComponentDeficits(
             const ancestorSurfaces: DetectedIsland[] = [];
             const filterSurfaces = layers.length > 1 || count > 1;
             for (const surface of surfaces) {
-                if (!filterSurfaces || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm)) {
+                if (!filterSurfaces || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm, tipTolMm)) {
                     ancestorSurfaces.push(surface.island);
                 }
             }

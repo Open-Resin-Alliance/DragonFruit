@@ -3,7 +3,13 @@ import { contactEndpointsFor, type SupportTypeId } from '../supportTypeRegistry'
 import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { resolveSegmentEndpoints } from '../SupportPrimitives/Knot/segmentEndpoints';
 import type { Knot, Roots, Segment, SupportState, Vec3 } from '../types';
-import { referenceStefanMeanPressureMm2, type RepresentativeLayer, type RepresentativeLayerProfile, type StefanPressureField } from './tractionOptimization';
+import {
+    referenceStefanMeanPressureMm2,
+    tipActivationToleranceMm,
+    type RepresentativeLayer,
+    type RepresentativeLayerProfile,
+    type StefanPressureField,
+} from './tractionOptimization';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
 import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
@@ -2576,6 +2582,7 @@ export function solveSupportFrameStress(
     const criticalLayers = explicitLoads
         ? [{ zMm: 0, areaMm2: 0, peelForceN: 0, copX: 0, copY: 0, repIndex: -1 }]
         : selectCriticalLayers(graph, profile, areaPerSupportMm2, maxCriticalLayers);
+    const tipTolMm = tipActivationToleranceMm(profile);
 
     let peakLayerZMm = 0;
     let peakLayerPeelForceN = 0;
@@ -2643,7 +2650,7 @@ export function solveSupportFrameStress(
                 for (let k = 0; k < 6; k++) rhs[base + k] = f6[k];
             }
         } else {
-            const activeTips = tipNodes.filter((ni) => graph.nodes[ni].pos.z <= layer.zMm + 0.5);
+            const activeTips = tipNodes.filter((ni) => graph.nodes[ni].pos.z <= layer.zMm + tipTolMm);
             if (activeTips.length === 0) continue;
             layerActiveTips = activeTips;
 
@@ -3089,7 +3096,7 @@ export function solveSupportFrameStress(
             const sample = sampled[sampleIndex];
             const representative = representativeByZ.get(Math.round(sample.zMm * 1000));
             const crit = representative ? criticalStatsByRepIndex.get(representative.index) : undefined;
-            while (tipCursor < tipsByZ.length && tipsByZ[tipCursor].z <= sample.zMm + 0.5) {
+            while (tipCursor < tipsByZ.length && tipsByZ[tipCursor].z <= sample.zMm + tipTolMm) {
                 const tip = tipsByZ[tipCursor++];
                 activeRigidTips.push({
                     x: tip.x,

@@ -251,6 +251,8 @@ import {
     optimizeContactsByTraction,
     type RepresentativeLayerProfile,
     type TractionOptimizationStats,
+    DEFAULT_TIP_ACTIVATION_TOL_MM,
+    tipActivationToleranceMm,
 } from './tractionOptimization';
 import {
     buildSupportGraph,
@@ -10306,6 +10308,7 @@ export function selectMomentRepairTarget(
     residualXNmm: number,
     residualYNmm: number,
     layerZMm: number,
+    tipTolMm: number = DEFAULT_TIP_ACTIVATION_TOL_MM,
 ): MomentRepairTarget | null {
     const norm = Math.hypot(residualXNmm, residualYNmm);
     if (!(norm > 1e-6)) return null;
@@ -10316,7 +10319,7 @@ export function selectMomentRepairTarget(
     const dirY = residualXNmm / norm;
     let best: { entityId: string; pos: Vec3; dot: number } | null = null;
     for (const tip of tips) {
-        if (tip.pos.z > layerZMm + 0.5) continue;
+        if (tip.pos.z > layerZMm + tipTolMm) continue;
         const dot = tip.pos.x * dirX + tip.pos.y * dirY;
         if (!best || dot > best.dot) best = { entityId: tip.entityId, pos: tip.pos, dot };
     }
@@ -21244,6 +21247,7 @@ export function computeAutoSupportPlan(
                             frameStress.worstPeelMomentResidualXNmm ?? 0,
                             frameStress.worstPeelMomentResidualYNmm ?? 0,
                             frameStress.worstPeelMomentResidualZMm,
+                            tipActivationToleranceMm(tractionProfile),
                         );
                         if (momentTarget) {
                             const entity = draft.trunks[momentTarget.entityId]
@@ -21291,7 +21295,9 @@ export function computeAutoSupportPlan(
                             const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
                             const probeRadii = target.momentDirection ? [1.2, 1.8, 2.3, 3.0] : [1.2, 1.8, 2.3];
                             const maxDzMm = target.momentDirection ? 3.5 : 2.5;
-                            const maxLayerZMm = target.momentLayerZMm !== undefined ? target.momentLayerZMm + 0.5 : Infinity;
+                            const maxLayerZMm = target.momentLayerZMm !== undefined
+                                ? target.momentLayerZMm + tipActivationToleranceMm(tractionProfile)
+                                : Infinity;
                             for (const radius of probeRadii) {
                                 for (let k = 0; k < 12; k++) {
                                     const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);

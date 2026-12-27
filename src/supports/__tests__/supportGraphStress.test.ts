@@ -1437,3 +1437,54 @@ test('coupledRigidBody shifts vertical peel load away from a compliant leaf onto
         `coupled eliminates spurious compliant-leaf deflection (${coupled.maxTipDeflectionMm.toFixed(4)} mm vs ${uncoupled.maxTipDeflectionMm.toFixed(4)} mm)`,
     );
 });
+
+test('tip activation uses slice step instead of allowing unconnected tips 0.5 mm ahead to carry load', () => {
+    const graph = {
+        nodes: [
+            { id: 'r-conn', pos: { x: -2, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-conn', pos: { x: -2, y: 0, z: 10.0 }, kind: 'tip' as const, fixed: false, entityId: 'connected', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+            { id: 'r-high', pos: { x: 2, y: 0, z: 0 }, kind: 'root' as const, fixed: true },
+            { id: 't-high', pos: { x: 2, y: 0, z: 10.73 }, kind: 'tip' as const, fixed: false, entityId: 'unconnected', entityKind: 'trunk' as const, tipContactDiameterMm: 0.3 },
+        ],
+        members: [
+            { id: 'm-conn', entityId: 'connected', entityKind: 'trunk' as const, nodeA: 0, nodeB: 1, lengthMm: 10.0, diameterMm: 1.0, angleFromVerticalDeg: 0 },
+            { id: 'm-high', entityId: 'unconnected', entityKind: 'trunk' as const, nodeA: 2, nodeB: 3, lengthMm: 10.73, diameterMm: 1.0, angleFromVerticalDeg: 0 },
+        ],
+        rootCount: 2,
+        tipCount: 2,
+        braceCount: 0,
+    };
+    const profile: RepresentativeLayerProfile = {
+        layers: [{
+            zMm: 10.25,
+            areaMm2: 10,
+            areaJumpRatio: 1,
+            clusterSpanCount: 1,
+            stefanField: {
+                minX: -3,
+                minY: -1,
+                cellMm: 1,
+                nx: 6,
+                ny: 2,
+                pressure: new Float32Array(12).fill(1),
+                peakPressureMm2: 1,
+                meanPressureMm2: 1,
+                integratedForceMm4: 10,
+                maskAreaMm2: 10,
+            },
+        }],
+        samples: [
+            { zMm: 10.20, areaMm2: 10 },
+            { zMm: 10.25, areaMm2: 10 },
+        ],
+        peakAreaMm2: 10,
+        sampledPlaneCount: 2,
+    };
+
+    const report = solveSupportFrameStress(graph, profile);
+    const connected = report.tipPoints.find((t) => t.entityId === 'connected')!;
+    const unconnected = report.tipPoints.find((t) => t.entityId === 'unconnected')!;
+
+    assert.ok(connected.loadN > 0.1, `connected tip carries the layer load (${connected.loadN.toFixed(4)} N)`);
+    assert.equal(unconnected.loadN, 0, 'tip at 10.73 mm must not carry load at layer 10.25 mm');
+});

@@ -1360,6 +1360,19 @@ export function tractionMultiplierAtZ(
  * from below (`z_c <= z_k + 0.5`), mark those lower contacts as load-protected
  * so Passes B/C never prune anchors carrying a heavy upper cross-section.
  */
+export const DEFAULT_TIP_ACTIVATION_TOL_MM = 0.05;
+
+/** Active-tip Z tolerance derived from the profile's slice step (1 layer). */
+export function tipActivationToleranceMm(
+    profile?: { samples?: ReadonlyArray<{ zMm: number }> },
+): number {
+    const samples = profile?.samples;
+    if (!samples || samples.length < 2) return DEFAULT_TIP_ACTIVATION_TOL_MM;
+    const step = samples[1].zMm - samples[0].zMm;
+    if (!Number.isFinite(step) || step <= 0) return DEFAULT_TIP_ACTIVATION_TOL_MM;
+    return Math.max(1e-3, Math.min(0.15, step));
+}
+
 export function computeDownwardLoadProtected(
     profile: RepresentativeLayerProfile,
     candidates: readonly CandidatePoint[],
@@ -1369,6 +1382,7 @@ export function computeDownwardLoadProtected(
     if (profile.layers.length === 0 || candidates.length === 0) return protectedSet;
 
     const refMeanP = referenceStefanMeanPressureMm2(areaPerSupportMm2);
+    const tipTolMm = tipActivationToleranceMm(profile);
     const maxAssocMm = 4.0;
     const maxAssocSq = maxAssocMm * maxAssocMm;
 
@@ -1420,7 +1434,7 @@ export function computeDownwardLoadProtected(
 
         for (const c of candidates) {
             const p = c.tipPos;
-            if (p.z > layer.zMm + 0.5) continue;
+            if (p.z > layer.zMm + tipTolMm) continue;
             const fi = (p.x - minX) / cellMm - 0.5;
             const fj = (p.y - minY) / cellMm - 0.5;
             if (
