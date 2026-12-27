@@ -170,7 +170,7 @@ checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
 name = "dragonfruit-auto-support"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "dragonfruit-mesh-core",

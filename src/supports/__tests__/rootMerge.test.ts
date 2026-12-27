@@ -314,6 +314,26 @@ test('multi-contact partial-merge refusal inside owned draft rolls back all crea
     assert.ok((result.refusals.noHost ?? 0) >= 1, `refusal tallied (${JSON.stringify(result.refusals)})`);
 });
 
+test('overlapping grid pillars merge while separated grid columns stay independent', () => {
+    const overlapping = snapshot(0.7);
+    const merged = mergeNearbyTrunkRoots(overlapping, 'm', {
+        ...OPTIONS,
+        preserveGridColumns: true,
+        gridHostIds: new Set(['A', 'B']),
+    });
+    assert.equal(merged.merged, 1, 'physically overlapping grid pillars collapse to one');
+    assert.deepEqual(Object.keys(merged.draft.trunks), ['A']);
+
+    const separated = snapshot(2.0);
+    const preserved = mergeNearbyTrunkRoots(separated, 'm', {
+        ...OPTIONS,
+        preserveGridColumns: true,
+        gridHostIds: new Set(['A', 'B']),
+    });
+    assert.equal(preserved.merged, 0, 'grid columns farther apart than their shafts remain independent');
+    assert.deepEqual(Object.keys(preserved.draft.trunks).sort(), ['A', 'B']);
+});
+
 test('4R-7: mergeNearbyTrunkRoots preserves distinct 2.0 mm world-lattice columns and merges off-lattice fallback into lattice survivor', () => {
     const base = snapshot(2.0);
     const twoMmOptions = {

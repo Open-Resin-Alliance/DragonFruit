@@ -77,12 +77,14 @@ export type SizingPreset = 'detail' | 'structure' | 'anchor';
  * this; the run floors the resolved band, the angle-scaled contact and every
  * per-point override here. Manual placement keeps the profile the user set.
  */
-export const MIN_CONTACT_TIP_DIAMETER_MM = 0.22;
+export const MIN_CONTACT_TIP_DIAMETER_MM = 0.26;
+/** Automatic tip caps (angle, free width, stress) stay inside printable bounds. */
+export const MAX_AUTO_CONTACT_TIP_DIAMETER_MM = 0.75;
 
 export const SIZING_BANDS: Record<SizingPreset, SizingBand> = {
     detail: {
         shaftDiameterMm: 0.8,
-        tipContactDiameterMm: 0.22,
+        tipContactDiameterMm: 0.26,
         tipLengthMm: 2.5,
         tipPenetrationMm: 0,
         rootDiameterMm: 2.0,
@@ -173,7 +175,7 @@ export interface AutoSupportSettings {
     /** Fraction of the local free width a contact tip may occupy so the
      *  rendered disc fits the feature it lands on. **Calibration, not a
      *  preference**: 0.9 is measured — at 0.6 the cap shrank a 0.28 mm band tip
-     *  to 0.22 mm inside a 0.30–0.45 mm feature (the "tips read a little thin"
+     *  to the old 0.22 mm minimum inside a 0.30–0.45 mm feature (the "tips read a little thin"
      *  report) for no fit benefit, so the value here is the published middle.
      *  Read by `applyContactTipCap`. */
     tipContactMarginScale: number;

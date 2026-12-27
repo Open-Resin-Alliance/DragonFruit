@@ -124,7 +124,7 @@ use crate::placement_session::STATUS_OK;
 /// `MAX_LEAF_SPAN_BEFORE_BRANCH_MM` (`constants.ts:72`).
 const MAX_LEAF_SPAN_BEFORE_BRANCH_MM: f64 = 4.5;
 /// `MIN_CONTACT_TIP_DIAMETER_MM` (`settings.ts:80`).
-const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.22;
+const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.26;
 /// `LEAF_CAP_DOWNWARD_NZ_LIMIT = sin(5°)` (`autoPlace.ts:664`).
 const LEAF_CAP_DOWNWARD_NZ_LIMIT: f64 = 0.08715574274765817;
 /// `DEFAULT_CAP_LIMIT_RAD` (`PlacementNormalSynthesis.ts:67`).

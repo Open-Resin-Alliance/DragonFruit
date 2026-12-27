@@ -27,7 +27,7 @@
  * That choice of unit is deliberate: it makes the model comparable to the density
  * we ship today, so the first reading of it is a measurement of our own model
  * rather than of PrusaSlicer's arbitrary constants. A calibrated capacity (a
- * printed matrix: what a 0.22 mm tip and a 1 mm shaft actually hold) replaces the
+ * printed matrix: what a 0.26 mm tip and a 1 mm shaft actually hold) replaces the
  * knob later, and only then does the budget become a count we can defend rather
  * than a redistribution of the supports we already place.
  *

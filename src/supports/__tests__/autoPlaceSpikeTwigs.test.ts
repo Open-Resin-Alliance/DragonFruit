@@ -217,7 +217,7 @@ test('4D-3: Snake-Skin shallow 0.12 mm micro-scales produce 0 Pass 2b twigs and 
     }
 });
 
-test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 0.22 Twigs with non-aliased Pen-A1 across proxy/STL/slicer, C1 index, and open-plate Leaf/Trunk fallthrough', () => {
+test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 0.26 Twigs with non-aliased Pen-A1 across proxy/STL/slicer, C1 index, and open-plate Leaf/Trunk fallthrough', () => {
     const prevSettings = getSettings();
     const prevSnapshot = getSnapshot();
     const prevPrinter = getActivePrinterProfile();
@@ -356,8 +356,8 @@ test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 
                 'Auto-Twig must stay uniform across both ends',
             );
             assert.ok(
-                twig.contactDiskA.contactDiameterMm >= 0.22 * 0.9 - 1e-6,
-                `Q8(a): physical contactDiameter >= 0.198 mm (0.22 * 0.9), got ${twig.contactDiskA.contactDiameterMm}`,
+                twig.contactDiskA.contactDiameterMm >= 0.26 * 0.9 - 1e-6,
+                `Q8(a): physical contactDiameter >= 0.234 mm (0.26 * 0.9), got ${twig.contactDiskA.contactDiameterMm}`,
             );
             // Both disks strictly on model surface (0 Trunk-shaft twigs)
             assert.ok(closestMeshDistance(mesh, twig.contactDiskA.pos) <= 0.15, 'diskA on model surface');
@@ -452,7 +452,7 @@ test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 
                 leaf.contactCone.profile.bodyDiameterMm <= 0.5 + 1e-6,
                 `open-plate fallback slim Leaf body <= 0.5 mm, got ${leaf.contactCone.profile.bodyDiameterMm}`,
             );
-            assert.ok(leaf.contactCone.profile.contactDiameterMm >= 0.22 - 1e-6);
+            assert.ok(leaf.contactCone.profile.contactDiameterMm >= 0.26 - 1e-6);
         }
 
         // edgeSafeguards: false must strip maxSafePenetrationMm from all Twig disks

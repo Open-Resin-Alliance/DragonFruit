@@ -583,8 +583,8 @@ test('O8: a perturbation retry onto a narrower face re-caps the contact cone dia
         );
         for (const cone of onTooth) {
             assert.ok(
-                cone.contactDiameterMm !== undefined && cone.contactDiameterMm <= 0.226,
-                `retry cone must be capped to 0.9 x the 0.25 mm face (~0.225), got ${cone.contactDiameterMm}`,
+                cone.contactDiameterMm !== undefined && cone.contactDiameterMm <= 0.2601,
+                `retry cone floors at the 0.26 mm contact minimum, got ${cone.contactDiameterMm}`,
             );
             assert.ok(
                 cone.contactDiameterMm < 0.279,

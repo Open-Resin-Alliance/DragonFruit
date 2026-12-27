@@ -127,9 +127,9 @@ test('a custom band sizes the run (the band is the block, not a tier lookup)', (
     assert.equal(thin.shaftDiameterMm, 0.45, "the shaft is the block's own number");
     assert.equal(thin.rootsDiameterMm, 1.2, 'the pad too');
     // A 0.45 mm shaft's 30% floor would be 0.135, and the band's own contact
-    // 0.12 — both below the 0.22 mm minimum a run may print, which binds here.
-    assert.ok(Math.abs(thin.tipContactDiameterMm! - 0.22) < 1e-9,
-        `tip floors at the 0.22 mm minimum on a thin custom shaft (${thin.tipContactDiameterMm})`);
+    // 0.12 — both below the 0.26 mm minimum a run may print, which binds here.
+    assert.ok(Math.abs(thin.tipContactDiameterMm! - 0.26) < 1e-9,
+        `tip floors at the 0.26 mm minimum on a thin custom shaft (${thin.tipContactDiameterMm})`);
 
     assert.ok(thin.shaftDiameterMm! < defaulted.shaftDiameterMm!, 'a smaller band sizes thinner');
     assert.ok(thin.tipContactDiameterMm! < defaulted.tipContactDiameterMm!, 'and with a smaller tip');
@@ -158,7 +158,7 @@ test('sizing ignores the global shaft/tip bands (trunk presets are manual-only)'
 
 test('shafts never go below the active band', () => {
     const s = sizeParameters(makeCandidate({ islandAreaMm2: 0.001, zHeight: 10 }));
-    assert.equal(s.shaftDiameterMm, 1.0, 'floor = the active (default) band');
+    assert.equal(s.shaftDiameterMm, activeSizingBand().shaftDiameterMm, 'floor = the active (default) band');
 });
 
 test('big islands extend beyond the band on the log tail', () => {
@@ -255,12 +255,14 @@ test('sizing is deterministic', () => {
     assert.deepEqual(a, b);
 });
 
-test('per-point tip override bypasses band and floor', () => {
-    // Explicit 0.22 tip on a structure shaft: kept as-is even though the
-    // band contact (0.28) exceeds it.
-    const s = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.22 }));
-    assert.equal(s.tipContactDiameterMm, 0.22, 'explicit tip wins over band and floor');
-    assert.equal(s.tipBodyDiameterMm, s.shaftDiameterMm, 'shaft untouched by the tip override');
+test('per-point tip override stays inside the auto-scale bounds', () => {
+    const low = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.1 }));
+    assert.equal(low.tipContactDiameterMm, 0.26, 'explicit tip cannot drop under the floor');
+    const high = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 2.0 }));
+    assert.equal(high.tipContactDiameterMm, 0.75, 'explicit tip cannot exceed the auto ceiling');
+    const mid = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.4 }));
+    assert.equal(mid.tipContactDiameterMm, 0.4, 'explicit tip between bounds wins over the band');
+    assert.equal(mid.tipBodyDiameterMm, mid.shaftDiameterMm, 'shaft untouched by the tip override');
 });
 
 test('absent override keeps band × angle with floor', () => {
@@ -286,7 +288,7 @@ test('modelSizeFactorCap bounds the size factor', () => {
     // The factor is 1.45 but the structure shaft curve stops at band+0.4;
     // the cap is still visible on the factor and on a larger band.
     assert.equal(defaulted.shaftDiameterMm, band + STRUCTURE_SHAFT_HEADROOM_MM,
-        'structure curve caps at 1.4 mm');
+        'structure curve caps at band + headroom');
 
     const capped = withAutoSupport({ modelSizeFactorCap: 1.0 }, () => sizeParameters(candidate, 1, ctx)!);
     assert.equal(capped.shaftDiameterMm, band, 'cap 1.0 removes the size factor entirely');
@@ -301,7 +303,7 @@ test('modelLoadFactorCap bounds the load factor', () => {
     const band = activeSizingBand().shaftDiameterMm;
 
     const defaulted = sizeParameters(candidate, 1, ctx)!;
-    assert.equal(defaulted.shaftDiameterMm, band * AUTO_SUPPORT_CONSTRAINTS.modelLoadFactorCap.defaultValue,
+    assert.ok(Math.abs(defaulted.shaftDiameterMm! - band * AUTO_SUPPORT_CONSTRAINTS.modelLoadFactorCap.defaultValue) < 1e-9,
         'default cap 1.3 is the sized load factor');
 
     const capped = withAutoSupport({ modelLoadFactorCap: 1.0 }, () => sizeParameters(candidate, 1, ctx)!);
@@ -315,8 +317,8 @@ test('heightFactorCap bounds the height factor', () => {
     const band = activeSizingBand().shaftDiameterMm;
 
     const defaulted = sizeParameters(candidate)!;
-    assert.equal(defaulted.shaftDiameterMm, band * AUTO_SUPPORT_CONSTRAINTS.heightFactorCap.defaultValue,
-        'default cap 1.35 is the saturated height factor');
+    assert.equal(defaulted.shaftDiameterMm, band + STRUCTURE_SHAFT_HEADROOM_MM,
+        'the structure headroom caps the saturated height factor');
 
     const capped = withAutoSupport({ heightFactorCap: 1.0 }, () => sizeParameters(candidate)!);
     assert.equal(capped.shaftDiameterMm, band, 'cap 1.0 removes the height factor entirely');
@@ -357,8 +359,8 @@ test('a run naming a custom Support Studio preset sizes with its numbers, not th
         const sized = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }))!;
         assert.equal(sized.shaftDiameterMm, 0.45, 'the run sizes with the self-contained band');
         assert.equal(sized.rootsDiameterMm, 1.2, 'and its roots');
-        assert.ok(Math.abs(sized.tipContactDiameterMm! - 0.22) < 1e-9,
-            `and its tip, floored at the 0.22 mm minimum (${sized.tipContactDiameterMm})`);
+        assert.ok(Math.abs(sized.tipContactDiameterMm! - 0.26) < 1e-9,
+            `and its tip, floored at the 0.26 mm minimum (${sized.tipContactDiameterMm})`);
     });
 });
 
@@ -366,7 +368,7 @@ test('the run factors stay individually capped and the shaft curve stops at the 
     const band = activeSizingBand().shaftDiameterMm;
     const candidate = makeCandidate({ islandAreaMm2: 8, zHeight: 100 });
     // Large part (size cap 1.45), heavy share (load cap 1.3) and a tall
-    // support (height cap 1.35): 2.54 if multiplied freely.
+    // support (height cap 1.35): 2.54 if multiplied freely; band + headroom caps it.
     const ctx: ModelSizingContext = { modelVolumeMm3: 400000, totalCandidates: 20, modelSizeMm: 400 };
     // Each run-level factor keeps its own cap; the shaft curve then stops at
     // band + headroom, so the product can never club a structure pole.
@@ -376,7 +378,7 @@ test('the run factors stay individually capped and the shaft curve stops at the 
     const sized = sizeParameters(candidate, 1, ctx)!;
     assert.ok(sized.shaftDiameterMm! <= band + STRUCTURE_SHAFT_HEADROOM_MM + 1e-9,
         `structure shaft cap (got ${sized.shaftDiameterMm})`);
-    assert.ok(sized.shaftDiameterMm! > band * 1.3, 'and the scaled end still grows');
+    assert.ok(sized.shaftDiameterMm! > band * 1.2, 'and the scaled end still grows');
 });
 
 test('the structure headroom caps tall/large trunks, and sizeScale is the explicit escape', () => {
@@ -386,7 +388,7 @@ test('the structure headroom caps tall/large trunks, and sizeScale is the explic
 
     const sized = sizeParameters(candidate, 1, ctx)!;
     assert.equal(sized.shaftDiameterMm, band + STRUCTURE_SHAFT_HEADROOM_MM,
-        'the height/load curve cannot club a structure trunk past 1.4');
+        'the height/load curve cannot club a structure trunk past band + headroom');
 
     const explicit = sizeParameters(candidate, 1.2, ctx)!;
     assert.ok(explicit.shaftDiameterMm! > sized.shaftDiameterMm!, 'sizeScale is an instruction, not a curve');

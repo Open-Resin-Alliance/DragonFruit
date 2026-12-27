@@ -5,13 +5,10 @@ import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import { isStartIsland } from './startIslands';
 import {
     INITIAL_ISLAND_DEDUP_RADIUS_MM,
-    INITIAL_ISLAND_INNER_RING_COUNT,
-    INITIAL_ISLAND_INNER_RING_RADIUS_MM,
     INITIAL_ISLAND_LOWEST_BAND_MM,
     INITIAL_ISLAND_RING_COUNT,
     INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM,
     INITIAL_ISLAND_RING_RADIUS_MM,
-    ISLAND_ROOT_ZONE_MM,
     MINIMA_RING_COUNT,
     MINIMA_RING_MIN_RISE_MM,
     MINIMA_RING_RADIUS_MM,
@@ -35,6 +32,19 @@ export interface MinimaReinforcementOptions {
 
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
+/**
+ * A start island earns a support crown only when its footprint actually widens
+ * above the contact that spawned it. Tiny flat starts are served by the recipe
+ * contacts alone; an expanding root is the peel risk the crown exists for.
+ */
+export function shouldReinforceStartRoot(island: DetectedIsland): boolean {
+    if (!isStartIsland(island)) return false;
+    const peakArea = island.peakAreaMm2;
+    if (peakArea === undefined || !Number.isFinite(peakArea)) return false;
+    const birthArea = island.areaMm2 ?? 0;
+    return peakArea >= 6 && peakArea - birthArea >= 2 && peakArea >= birthArea * 1.5;
+}
 
 export function computeMinimaReinforcementPoints(
     islands: DetectedIsland[],
@@ -103,20 +113,25 @@ export function computeMinimaReinforcementPoints(
                 ) {
                     continue;
                 }
+                if (
+                    island.lateralWallDistMm !== undefined
+                    && Number.isFinite(island.lateralWallDistMm)
+                    && island.lateralWallDistMm < INITIAL_ISLAND_RING_RADIUS_MM
+                ) {
+                    continue;
+                }
+            } else if (!shouldReinforceStartRoot(island)) {
+                continue;
             }
 
             const isPrimaryInitial = isStart
                 && Number.isFinite(lowestStartZ)
                 && (island.contact.z - lowestStartZ <= INITIAL_ISLAND_LOWEST_BAND_MM);
-            const ringCount = isPrimaryInitial
-                ? INITIAL_ISLAND_INNER_RING_COUNT
-                : isStart
-                    ? INITIAL_ISLAND_RING_COUNT
-                    : MINIMA_RING_COUNT;
+            const ringCount = isStart ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT;
             const radii = isPrimaryInitial
-                ? [INITIAL_ISLAND_INNER_RING_RADIUS_MM, INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
+                ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
                 : isStart
-                    ? [INITIAL_ISLAND_INNER_RING_RADIUS_MM, INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
+                    ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
                     : [INITIAL_ISLAND_RING_RADIUS_MM, MINIMA_RING_RADIUS_MM];
             const islandDedupSq = isStart
                 ? INITIAL_ISLAND_DEDUP_RADIUS_MM * INITIAL_ISLAND_DEDUP_RADIUS_MM
@@ -133,9 +148,7 @@ export function computeMinimaReinforcementPoints(
                 const cosA = Math.cos(angle);
                 const sinA = Math.sin(angle);
                 for (const radius of radii) {
-                    const maxRiseMm = isStart && radius <= INITIAL_ISLAND_INNER_RING_RADIUS_MM
-                        ? Math.min(ISLAND_ROOT_ZONE_MM, Math.max(0.5, radius * selfSupportTan))
-                        : Math.max(isStart ? 0.5 : 0, radius * selfSupportTan);
+                    const maxRiseMm = Math.max(isStart ? 0.5 : 0, radius * selfSupportTan);
                     raycaster.far = maxRiseMm + 0.12;
                     const x = cx + cosA * radius;
                     const y = cy + sinA * radius;

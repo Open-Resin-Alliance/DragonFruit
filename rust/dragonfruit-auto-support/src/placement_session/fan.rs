@@ -29,7 +29,7 @@ use super::Session;
 // Constants mirroring `constants.ts` / `leafConsolidation.ts` / `autoPlace.ts`
 // ---------------------------------------------------------------------------
 
-const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.22;
+const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.26;
 const MAX_LEAF_SPAN_BEFORE_BRANCH_MM: f64 = 4.5;
 const MAX_LEAF_FALLBACK_SPAN_MM: f64 = 5.9;
 const FAN_LINK_TIP_INSET_MM: f64 = 0.5;

@@ -114,7 +114,7 @@ const DEFAULT_CONTACT_RADIUS_MM: f64 = 0.14;
 const DISCRETE_ANCHOR_XY_MM: f64 = 0.22;
 const DISCRETE_ANCHOR_Z_MM: f64 = 0.10;
 const MOVED_CONTACT_EPS_MM: f64 = 0.01;
-const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.22;
+const MIN_CONTACT_TIP_DIAMETER_MM: f64 = 0.26;
 const REJECT_REASON_COLLISION: &str = "grid_reject_collision";
 
 /// Candidate fields read by the preflight slice of `placeOneCandidate`.
@@ -745,9 +745,9 @@ mod tests {
             "synthesis": { "mode": "bisector", "contactRadiusMm": 0.14 },
             "cap": {
                 "bandTipContactDiameterMm": 0.28,
-                "smallIslandTipDiameterMm": 0.22,
+                "smallIslandTipDiameterMm": 0.26,
                 "tipContactMarginScale": 0.9,
-                "minContactTipDiameterMm": 0.22
+                "minContactTipDiameterMm": 0.26
             },
             "settings": {
                 "normalSampleRadiusScale": 1.0,
@@ -1019,9 +1019,9 @@ mod tests {
             "synthesis": { "mode": "bisector", "contactRadiusMm": 0.14 },
             "cap": {
                 "bandTipContactDiameterMm": 0.28,
-                "smallIslandTipDiameterMm": 0.22,
+                "smallIslandTipDiameterMm": 0.26,
                 "tipContactMarginScale": 0.9,
-                "minContactTipDiameterMm": 0.22
+                "minContactTipDiameterMm": 0.26
             },
             "settings": {
                 "normalSampleRadiusScale": 1.0,

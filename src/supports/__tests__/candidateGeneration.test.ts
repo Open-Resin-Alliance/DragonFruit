@@ -230,6 +230,26 @@ test('deduplicateCandidates removes candidates within tipInfluenceRadiusMm', () 
     assert.ok(!ids.includes('b'), 'lower-priority candidate at same position removed');
 });
 
+test('deduplicateCandidates collapses overlapping grid pillars to one trunk contact', () => {
+    const gridCandidate = (id: string, x: number, priority: number): CandidatePoint => ({
+        id,
+        tipPos: { x, y: 0, z: 10 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: '',
+        source: 'overhang',
+        islandAreaMm2: 10,
+        zHeight: 10,
+        priority,
+        gridPoint: true,
+    });
+    const settings = createDefaultAutoSupportSettings();
+    const deduped = deduplicateCandidates(
+        [gridCandidate('fill', 0, 0.9), gridCandidate('perim', 0.6, 0.8), gridCandidate('far', 2.2, 0.7)],
+        settings,
+    );
+    assert.deepEqual(deduped.map((c) => c.id), ['fill', 'far'], 'the overlapping pair leaves one pillar');
+});
+
 test('deduplicateCandidates keeps vertically stacked overhangs (3D distance)', () => {
     // Two candidates at the same XY but different Z are distinct overhangs
     // (staircase/shelf geometry) and must NOT be deduped into one support.
@@ -301,7 +321,7 @@ test('candidateFromIsland maps all fields correctly', () => {
 
 test('candidateFromIsland shrinks tips for small islands', () => {
     const small = candidateFromIsland(makeIsland({ id: 's', areaMm2: 0.05 }));
-    assert.equal(small.tipDiameterMm, 0.22, 'sub-0.15mm² island gets the detail tip');
+    assert.equal(small.tipDiameterMm, 0.26, 'sub-0.15mm² island gets the detail tip');
     const big = candidateFromIsland(makeIsland({ id: 'b', areaMm2: 5 }));
     assert.equal(big.tipDiameterMm, undefined, 'larger island takes the band default');
 });

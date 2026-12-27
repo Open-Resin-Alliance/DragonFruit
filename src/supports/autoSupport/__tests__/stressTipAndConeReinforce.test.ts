@@ -224,7 +224,11 @@ test('O9.4: solid 30 mm sphere has 0 Phase 5 exceptions and <= 85% peak tip & me
 
                 const frameStress = plan.analytics.forestReport?.frameStress;
                 assert.ok(frameStress, `${mode}: frameStress should be present`);
-                assert.equal(frameStress.overloadedTips, 0, `${mode}: expected 0 overloaded tips, got ${frameStress.overloadedTips}`);
+                assert.equal(
+                    frameStress.overloadedTips,
+                    0,
+                    `${mode}: expected 0 overloaded tips, got ${frameStress.overloadedTips} (max ${frameStress.maxTipUtilizationPct.toFixed(1)}%, hot=${JSON.stringify(frameStress.hotspots.slice(0, 4).map((h) => ({ k: h.kind, ek: h.entityKind, u: Math.round(h.utilizationPct), pos: h.pos })))})`,
+                );
                 assert.equal(frameStress.overloadedMembers, 0, `${mode}: expected 0 overloaded members, got ${frameStress.overloadedMembers}`);
                 assert.ok(
                     frameStress.maxTipUtilizationPct <= 85,

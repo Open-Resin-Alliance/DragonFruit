@@ -1046,7 +1046,7 @@ pub(crate) fn run_resolve_cross_orphans(
             } else {
                 (tip_pos, tip_normal)
             };
-            let capped = tip_dia.map(|d| 0.22_f64.max(d));
+            let capped = tip_dia.map(|d| 0.26_f64.max(d));
             let tc = Some(capped.unwrap_or(band.tip_contact_diameter_mm));
             specs.push(geometry::BranchConePrewarmSpec {
                 tip_pos: eff_pos,
@@ -1344,7 +1344,7 @@ pub(crate) fn run_consolidate_trunks(
             let Some(res) = session.normal_cache.get(&key) else {
                 continue;
             };
-            let capped = tip_dia.map(|d| 0.22_f64.max(d));
+            let capped = tip_dia.map(|d| 0.26_f64.max(d));
             let tc = Some(capped.unwrap_or(band.tip_contact_diameter_mm));
             specs.push(geometry::BranchConePrewarmSpec {
                 tip_pos: res.point,

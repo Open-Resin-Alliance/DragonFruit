@@ -288,7 +288,7 @@ test('O9.2: 20° tilted rounded & sharp 36x14 mm soles densify early birth-zone 
     }
 });
 
-test('O9.2: small < 6 mm² miniature overhang island receives 0 extra birth-zone supports (only start inner-ring reinforcement)', () => {
+test('O9.2: small < 6 mm² miniature overhang island receives 0 crown contacts (recipe contacts only)', () => {
     resetStore();
     resetKickstandsInState();
     const modelId = 'o9-2-mini-overhang';
@@ -306,11 +306,11 @@ test('O9.2: small < 6 mm² miniature overhang island receives 0 extra birth-zone
         assert.ok(plan, 'mini overhang plan should be created');
         const tips = collectAllTips(plan.support);
         const reinfCount = plan.analytics?.forestReport?.diagnostics?.candidatesBySource?.reinforcement ?? 0;
-        assert.equal(reinfCount, 2, 'tilted start corner picks up 2 inner-ring flank reinforcement points');
+        assert.equal(reinfCount, 0, 'non-expanding miniature start gets no crown reinforcement');
         assert.equal(
             tips.length,
-            8,
-            `small < 6 mm² miniature overhang gets only its 2 start-island reinforcement contacts beyond baseline (got ${tips.length})`,
+            5,
+            `small < 6 mm² miniature overhang gets only its recipe contacts (got ${tips.length})`,
         );
     } finally {
         clearSDFCacheForMesh(mesh.uuid);

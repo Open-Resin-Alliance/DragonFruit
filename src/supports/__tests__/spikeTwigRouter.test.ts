@@ -127,7 +127,7 @@ function makeCandidate(over: Partial<CandidatePoint> = {}): CandidatePoint {
     };
 }
 
-test('4D-2 spikeTwigRouter enforces full G1-G4 truth table and floors Q8(a) >= 0.22 mm', () => {
+test('4D-2 spikeTwigRouter enforces full G1-G4 truth table and floors Q8(a) >= 0.26 mm', () => {
     // 1. Valid 70 deg acute cone at (0, 0, 12.0) over sloped lower body (z ~ 9.0)
     const body = new THREE.BoxGeometry(6, 6, 3).translate(2.0, 0, 7.5);
     const acuteMesh = makeMesh([makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12), body]);
@@ -146,7 +146,7 @@ test('4D-2 spikeTwigRouter enforces full G1-G4 truth table and floors Q8(a) >= 0
         stickVsTwigCutoffMm: 5.0,
     });
     assert.equal(res.kind, 'twig', `expected twig, got ${JSON.stringify(res)}`);
-    assert.ok(res.tipDiameterMm >= MIN_CONTACT_TIP_DIAMETER_MM, `Q8(a) floor >= 0.22, got ${res.tipDiameterMm}`);
+    assert.ok(res.tipDiameterMm >= MIN_CONTACT_TIP_DIAMETER_MM, `Q8(a) floor >= 0.26, got ${res.tipDiameterMm}`);
     assert.ok(res.bridge.spanMm >= 0.8 && res.bridge.spanMm <= 5.0);
 
     // 2. Open plate (no lower body beneath spike) passes G1-G3 and returns spike_open_fallback at G4

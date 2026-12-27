@@ -4675,7 +4675,7 @@ pub(crate) fn build_taper_path_index(draft: &NativeDraft) -> TaperPathIndex {
                         .as_ref()
                         .map(|c| c.profile.contact_diameter_mm)
                         .filter(|v| *v != 0.0)
-                        .unwrap_or(0.22)
+                        .unwrap_or(0.26)
                 };
                 let radius = 0.08f64.max(eff_diameter * 0.5);
                 let mut bounds = BoundsBuilder::new();

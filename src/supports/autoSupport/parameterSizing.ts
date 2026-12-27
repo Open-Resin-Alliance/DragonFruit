@@ -3,6 +3,7 @@ import type { CandidatePoint } from './types';
 import { getSettings } from '../Settings/state';
 import {
     AUTO_SUPPORT_CONSTRAINTS,
+    MAX_AUTO_CONTACT_TIP_DIAMETER_MM,
     MIN_CONTACT_TIP_DIAMETER_MM,
     SIZING_BANDS,
     normalizeSizingBand,
@@ -133,11 +134,11 @@ const MAX_SHAFT_DIAMETER_MM = 2.0;
 /**
  * Headroom a band's shaft may gain from the height/load curves before bracing
  * takes over. The structure band is 1.0 mm, so its poles stay at or below
- * 1.4 mm; the anchor band (1.4 mm) keeps the full 2.0 mm ceiling because its
+ * 1.3 mm; the anchor band (1.4 mm) keeps the full 2.0 mm ceiling because its
  * job is anchoring, not load-carrying. The explicit `sizeScale` multiplier is
  * still allowed past this — it is an instruction, not a curve.
  */
-export const STRUCTURE_SHAFT_HEADROOM_MM = 0.4;
+export const STRUCTURE_SHAFT_HEADROOM_MM = 0.3;
 
 function curveShaftCapMm(bandDiameterMm: number): number {
     return bandDiameterMm >= 1.4
@@ -410,10 +411,15 @@ export function sizeParameters(
     const angleFactor = keepFullTipContact ? 1.0 : clamp(0.6 + 0.4 * nz, 0.6, 1.0);
     // Per-point override (small-island shrunk tip) bypasses the band and
     // its 25%-of-shaft floor — explicit means explicit.
+    const tipCeilingMm = Math.max(MAX_AUTO_CONTACT_TIP_DIAMETER_MM, band.tipContactDiameterMm);
     const tipContactDiameterMm = round(
-        Math.max(
+        clamp(
+            Math.max(
+                MIN_CONTACT_TIP_DIAMETER_MM,
+                candidate.tipDiameterMm ?? Math.max(band.tipContactDiameterMm * angleFactor, shaftDiameterMm * TIP_CONTACT_MIN_SHAFT_RATIO),
+            ),
             MIN_CONTACT_TIP_DIAMETER_MM,
-            candidate.tipDiameterMm ?? Math.max(band.tipContactDiameterMm * angleFactor, shaftDiameterMm * TIP_CONTACT_MIN_SHAFT_RATIO),
+            tipCeilingMm,
         ),
     3);
 

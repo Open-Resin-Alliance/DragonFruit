@@ -94,7 +94,7 @@ test('prefetched trunk route spec matches placement key from preflight-resolved 
                         preResolved: false,
                         keepDiscreteAnchor: false,
                         capApplied: true,
-                        tipDiameterMm: 0.22,
+                        tipDiameterMm: 0.26,
                         blockedContact: false,
                         unresolvedInsideMesh: false,
                     },
@@ -132,11 +132,11 @@ test('prefetched trunk route spec matches placement key from preflight-resolved 
         assert.ok(resolvedCapped);
         assert.deepEqual(resolvedCapped.tipPos, movedPos);
         assert.deepEqual(resolvedCapped.tipNormal, resolvedNormal);
-        assert.equal(resolvedCapped.tipDiameterMm, 0.22);
+        assert.equal(resolvedCapped.tipDiameterMm, 0.26);
         assert.notEqual(resolvedCapped.sizingCandidate, capped);
         assert.deepEqual(resolvedCapped.sizingCandidate.tipPos, movedPos);
         assert.deepEqual(resolvedCapped.sizingCandidate.tipNormal, resolvedNormal);
-        assert.equal(resolvedCapped.sizingCandidate.tipDiameterMm, 0.22);
+        assert.equal(resolvedCapped.sizingCandidate.tipDiameterMm, 0.26);
         // Prefetch must not mutate the candidate placement still owns.
         assert.deepEqual(capped.tipPos, rawPos);
         assert.deepEqual(capped.tipNormal, rawNormal);
@@ -184,7 +184,7 @@ test('prefetched trunk route spec matches placement key from preflight-resolved 
         assert.equal(spec.key, expectedSpec(resolvedCapped));
         assert.deepEqual(spec.request.tipPos, movedPos);
         assert.deepEqual(spec.request.tipNormal, resolvedNormal);
-        assert.equal(spec.request.tipProfile.contactDiameterMm, 0.22);
+        assert.equal(spec.request.tipProfile.contactDiameterMm, 0.26);
         assert.equal(spec.request.ignoreGrid, false);
 
         // The old raw-candidate key differs, so the resolved seed is what lands.

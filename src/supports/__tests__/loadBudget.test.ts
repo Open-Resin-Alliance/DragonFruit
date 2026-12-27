@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { maxCavityBridgeMm } from '../autoSupport/constants';
 
 import { computeLoadBudget } from '../autoSupport/loadBudget';
+import { SIZING_BANDS } from '../autoSupport/settings';
 import { footprintFromPoints, type VoxelFootprint } from '../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 
@@ -70,8 +71,9 @@ test('a support is credited the area the density knob assigns its band', () => {
         toppleCoverageNeeded: false,
     });
 
-    const anchor = (1.4 / 1.0) ** 2 * AREA_PER_SUPPORT_MM2;
-    assert.equal(budget.totalCapacityMm2, AREA_PER_SUPPORT_MM2 + anchor);
+    const baseline = SIZING_BANDS.structure.shaftDiameterMm;
+    const anchor = (1.4 / baseline) ** 2 * AREA_PER_SUPPORT_MM2;
+    assert.ok(Math.abs(budget.totalCapacityMm2 - (AREA_PER_SUPPORT_MM2 + anchor)) < 1e-9);
 
     // The structure support landed on the platform and the anchor on the patch
     // above it, so the rows read: 116 - 10 short, and 16 - 19.6 slack.
@@ -216,9 +218,11 @@ test('BUG-LB-01: PlacedContact honours actual shaftDiameterMm and poseTotalDragM
         toppleCoverageNeeded: true,
     });
 
+    const baseline = SIZING_BANDS.structure.shaftDiameterMm;
+    const expectedCapacity = AREA_PER_SUPPORT_MM2 * ((0.8 / baseline) ** 2 + (1.0 / baseline) ** 2);
     assert.ok(
-        Math.abs(budget.totalCapacityMm2 - 16.4) < 1e-9,
-        `expected 6.4 + 10.0 = 16.4 mm² capacity, got ${budget.totalCapacityMm2}`,
+        Math.abs(budget.totalCapacityMm2 - expectedCapacity) < 1e-9,
+        `expected ${expectedCapacity.toFixed(4)} mm² capacity, got ${budget.totalCapacityMm2}`,
     );
     assert.equal(
         budget.rows[0].demandMm2,

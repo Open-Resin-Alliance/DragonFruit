@@ -6,8 +6,6 @@ import { computeMinimaReinforcementPoints } from '../autoSupport/minimaReinforce
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import {
     INITIAL_ISLAND_DEDUP_RADIUS_MM,
-    INITIAL_ISLAND_INNER_RING_COUNT,
-    INITIAL_ISLAND_INNER_RING_RADIUS_MM,
     INITIAL_ISLAND_RING_COUNT,
     INITIAL_ISLAND_RING_RADIUS_MM,
     MINIMA_RING_COUNT,
@@ -93,7 +91,7 @@ test('a flat around the minima is not a flank, and a needle is too steep to grip
     );
 });
 
-test('non-detached voxel islands are skipped while initial start islands get tight dots', () => {
+test('non-detached voxel islands and non-expanding starts are skipped while expanding roots get a crown', () => {
     const mesh = makeDownConeMesh(60, 20);
     assert.deepEqual(
         computeMinimaReinforcementPoints(
@@ -116,32 +114,43 @@ test('non-detached voxel islands are skipped while initial start islands get tig
         class: 'intersection',
         isDetached: true,
         startIsland: true,
+        areaMm2: 0.5,
     };
-    const primaryPts = computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 });
-    assert.equal(primaryPts.length, INITIAL_ISLAND_INNER_RING_COUNT, 'primary initial start gets 6 tight inner dots on flat underside');
+    assert.deepEqual(
+        computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 }),
+        [],
+        'a tiny flat start is served by its recipe contacts, not a crown',
+    );
+
+    const expandingStart: DetectedIsland = { ...primaryStart, peakAreaMm2: 12 };
+    const primaryPts = computeMinimaReinforcementPoints([expandingStart], box, settings, { lowestZMm: 20 });
+    assert.equal(primaryPts.length, INITIAL_ISLAND_RING_COUNT, 'an expanding root gets one crown ring');
     for (const p of primaryPts) {
         const dist = Math.hypot(p.x, p.y);
         assert.ok(
-            Math.abs(dist - INITIAL_ISLAND_INNER_RING_RADIUS_MM) < 1e-6,
-            `primary start dot sits on inner ring (r=${dist.toFixed(3)})`,
+            Math.abs(dist - INITIAL_ISLAND_RING_RADIUS_MM) < 1e-6,
+            `root crown dot sits on the tight ring (r=${dist.toFixed(3)})`,
         );
     }
 
-    const secondaryStart: DetectedIsland = {
-        ...primaryStart,
-        id: 's1',
-    };
-    const secondaryPts = computeMinimaReinforcementPoints([secondaryStart], box, settings, { lowestZMm: 10 });
-    assert.equal(secondaryPts.length, INITIAL_ISLAND_RING_COUNT, 'secondary start above lowest band gets 4 tight dots');
-
-    const blockedPts = computeMinimaReinforcementPoints([primaryStart], box, settings, {
+    const blockedPts = computeMinimaReinforcementPoints([expandingStart], box, settings, {
         lowestZMm: 20,
-        existingContacts: [{ x: INITIAL_ISLAND_INNER_RING_RADIUS_MM, y: 0, z: 20 }],
+        existingContacts: [{ x: INITIAL_ISLAND_RING_RADIUS_MM, y: 0, z: 20 }],
     });
     assert.equal(
         blockedPts.length,
-        INITIAL_ISLAND_INNER_RING_COUNT - 1,
+        INITIAL_ISLAND_RING_COUNT - 1,
         `existing contact within ${INITIAL_ISLAND_DEDUP_RADIUS_MM} mm suppresses only that direction`,
+    );
+
+    const walledMinima: DetectedIsland = {
+        ...minimaIsland('m-wall', 0, 0, 20),
+        lateralWallDistMm: 0.4,
+    };
+    assert.deepEqual(
+        computeMinimaReinforcementPoints([walledMinima], mesh, settings),
+        [],
+        'a minima whose ring would cross a nearby wall is left to its recipe',
     );
 });
 

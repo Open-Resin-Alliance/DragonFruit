@@ -254,7 +254,7 @@ fn prefetch_root_merge_normals_and_cones(
         let Some(res) = session.normal_cache.get(key) else {
             continue;
         };
-        let capped_tip = tip_dia.map(|d| 0.22_f64.max(d));
+        let capped_tip = tip_dia.map(|d| 0.26_f64.max(d));
         let tip_contact = Some(capped_tip.unwrap_or(band.tip_contact_diameter_mm));
         cone_specs.push(geometry::BranchConePrewarmSpec {
             tip_pos: res.point,
@@ -1564,12 +1564,6 @@ fn discover_pairs(
             if b.origin.as_deref() == Some(NEAR_PLATE_ORIGIN) {
                 continue;
             }
-            if options.preserve_grid_columns
-                && grid_host_ids.contains(&a.id)
-                && grid_host_ids.contains(&b.id)
-            {
-                continue;
-            }
             if options.preserve_manual
                 && (is_blank_origin_tag(&a.generated_by) || is_blank_origin_tag(&b.generated_by))
             {
@@ -1607,6 +1601,25 @@ fn discover_pairs(
             };
 
             let root_dist = (ra.x - rb.x).hypot(ra.y - rb.y);
+            if options.preserve_grid_columns
+                && grid_host_ids.contains(&a.id)
+                && grid_host_ids.contains(&b.id)
+            {
+                let overlap_limit_mm = max_shaft_diameter_by_id
+                    .get(&a.id)
+                    .copied()
+                    .unwrap_or(0.0)
+                    / 2.0
+                    + max_shaft_diameter_by_id
+                        .get(&b.id)
+                        .copied()
+                        .unwrap_or(0.0)
+                        / 2.0
+                    + MID_SHAFT_MERGE_CLEARANCE_MM;
+                if root_dist > overlap_limit_mm {
+                    continue;
+                }
+            }
             let mut min_dist = root_dist;
             if root_dist > max_root_distance_mm || distinct_world_lattice_pair {
                 let radius_a = max_shaft_diameter_by_id.get(&a.id).copied().unwrap_or(0.0) / 2.0;
@@ -2511,6 +2524,19 @@ mod tests {
             opts.preserve_grid_columns = true;
             let pairs = discover_pairs(&draft, "m", &opts, &grid_hosts, &mut refusals);
             assert!(pairs.is_empty());
+        }
+
+        #[test]
+        fn preserve_grid_columns_still_merges_overlapping_grid_hosts() {
+            let draft = two_trunk_draft(0.7, 0.0);
+            let grid_hosts: HashSet<String> = ["A", "B"].into_iter().map(String::from).collect();
+            let mut refusals = BTreeMap::new();
+            let mut opts = options();
+            opts.preserve_grid_columns = true;
+            let pairs = discover_pairs(&draft, "m", &opts, &grid_hosts, &mut refusals);
+            assert_eq!(pairs.len(), 1);
+            assert_eq!(pairs[0].survivor_id, "A");
+            assert_eq!(pairs[0].victim_id, "B");
         }
 
         #[test]

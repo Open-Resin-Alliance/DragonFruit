@@ -145,11 +145,9 @@ export const MINIMA_RING_COUNT = 3;
 /** Tighter reinforcement ring radius around initial islands and minima (mm). */
 export const INITIAL_ISLAND_RING_RADIUS_MM = 1.25;
 export const INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM = 2.0;
-export const INITIAL_ISLAND_RING_COUNT = 4;
+export const INITIAL_ISLAND_RING_COUNT = 3;
 export const INITIAL_ISLAND_LOWEST_BAND_MM = 1.5;
-export const INITIAL_ISLAND_INNER_RING_RADIUS_MM = 0.85;
-export const INITIAL_ISLAND_INNER_RING_COUNT = 6;
-export const INITIAL_ISLAND_DEDUP_RADIUS_MM = 0.70;
+export const INITIAL_ISLAND_DEDUP_RADIUS_MM = 1.0;
 export const REINFORCEMENT_DEDUP_RADIUS_MM = 0.9;
 
 /** Contact disc multiplier for rapidly expanding island-root supports. */

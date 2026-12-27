@@ -114,7 +114,7 @@ test('sizingBand is normalized and clamped with the tip floor enforced', () => {
         latticeSpacingMm: 6.5,
     });
     assert.equal(custom.sizingBand.shaftDiameterMm, 1.5);
-    assert.equal(custom.sizingBand.tipContactDiameterMm, 0.22);
+    assert.equal(custom.sizingBand.tipContactDiameterMm, 0.26);
     assert.equal(custom.structureStyle, 'hybrid');
     assert.equal(custom.latticeSpacingMm, 6.5);
 
@@ -288,7 +288,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
             const tipDia = trunk.contactCone?.profile?.contactDiameterMm ?? 0;
             // Note: syncContactConeDiameters raises contact to 30% of shaft (0.8 * 0.3 = 0.24mm), whereas uncapped anchor/structure would be >= 0.30-0.42mm.
             // Wait: let's also check candidate tip cap before sync on a 0.50mm rib with structure preset (0.50 * 0.5 = 0.25mm < 0.30mm) or check sizingDebug!
-            assert.ok(tipDia <= 0.25, `tip contact reflects detail band + 0.5 margin cap (got ${tipDia})`);
+            assert.ok(tipDia <= 0.26, `tip contact reflects detail band + 0.5 margin cap (got ${tipDia})`);
         }
 
         // Direct check that tipContactMarginScale: 0.5 caps candidate tips below 0.95 margin scale on a 0.56mm rib under structure band:

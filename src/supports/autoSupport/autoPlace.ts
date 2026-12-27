@@ -41,6 +41,7 @@ import {
     toAutoBracingSettings,
     selectIslandsForPlacement,
     AUTO_SUPPORT_CONSTRAINTS,
+    MAX_AUTO_CONTACT_TIP_DIAMETER_MM,
     MIN_CONTACT_TIP_DIAMETER_MM,
     type ResolvedIslandPlacementPolicy,
 } from './settings';
@@ -62,7 +63,7 @@ import { describeMemberEvaluation } from './supportStressReport';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
 import { meshGeometryPoseKey } from './meshAnalysisKey';
-import { computeMinimaReinforcementPoints } from './minimaReinforcement';
+import { computeMinimaReinforcementPoints, shouldReinforceStartRoot } from './minimaReinforcement';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import {
     getCachedPoseStability,
@@ -10531,9 +10532,6 @@ export function mergeNearbyTrunkRoots(
         for (let j = i + 1; j < current.length; j++) {
             const b = current[j];
             if (b.origin === NEAR_PLATE_ORIGIN) continue;
-            // Two grid pillars are independent columns; merging them is the
-            // same fan-collapse the gridPoint contract forbids during placement.
-            if (options.preserveGridColumns && options.gridHostIds.has(a.id) && options.gridHostIds.has(b.id)) continue;
             if (options.preserveManual && (!a.generatedBy || !b.generatedBy)) {
                 refusals.manualOwned = (refusals.manualOwned ?? 0) + 1;
                 continue;
@@ -10544,13 +10542,22 @@ export function mergeNearbyTrunkRoots(
             const rb = rootPos(b);
             if (!ra || !rb) continue;
 
+            const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
+            // Grid pillars stay independent columns unless their shafts
+            // physically overlap, where keeping both makes an intersecting pair.
+            if (options.preserveGridColumns && options.gridHostIds.has(a.id) && options.gridHostIds.has(b.id)) {
+                const overlapLimitMm = (maxShaftDiameterById.get(a.id) ?? 0) / 2
+                    + (maxShaftDiameterById.get(b.id) ?? 0) / 2
+                    + MID_SHAFT_MERGE_CLEARANCE_MM;
+                if (rootDist > overlapLimitMm) continue;
+            }
+
             const aOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(ra, options.worldGridSpacingMm));
             const bOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(rb, options.worldGridSpacingMm));
             const distinctWorldLatticePair = aOnLattice
                 && bOnLattice
                 && gridNodeKeyFromXY(ra.x, ra.y, options.worldGridSpacingMm!) !== gridNodeKeyFromXY(rb.x, rb.y, options.worldGridSpacingMm!);
 
-            const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
             let minDist = rootDist;
             if (rootDist > maxRootDistanceMm || distinctWorldLatticePair) {
                 // The centerline floor assumed thin placement shafts; two
@@ -13174,11 +13181,21 @@ export function computeAutoSupportPlan(
                 activeSizingBand(autoSettings).tipContactDiameterMm * ISLAND_ROOT_TIP_SCALE,
                 3,
             );
+            const islandById = new Map(islandsToCover.map((island) => [island.id, island]));
+            const rootCrownIslandIds = new Set(points
+                .filter((p) => {
+                    const island = islandById.get(p.islandId);
+                    return island !== undefined && shouldReinforceStartRoot(island);
+                })
+                .map((p) => p.islandId));
             const reinforcedIslandIds = new Set(points.map((p) => p.islandId));
             for (const c of candidates) {
                 if (!c.isStart) continue;
                 const matchId = c.islandId ?? c.id;
-                if (reinforcedIslandIds.has(matchId) || reinforcedIslandIds.has(c.id)) {
+                if (
+                    rootCrownIslandIds.has(matchId)
+                    || (rootCrownIslandIds.has(c.id) && (reinforcedIslandIds.has(matchId) || reinforcedIslandIds.has(c.id)))
+                ) {
                     c.tipDiameterMm = Math.max(c.tipDiameterMm ?? 0, rootTipDiameterMm);
                 }
             }
@@ -13189,7 +13206,7 @@ export function computeAutoSupportPlan(
                 modelId,
                 source: 'reinforcement',
                 islandAreaMm2: 0.05,
-                tipDiameterMm: rootTipDiameterMm,
+                ...(rootCrownIslandIds.has(p.islandId) ? { tipDiameterMm: rootTipDiameterMm } : {}),
                 zHeight: p.z,
                 priority: 0,
             }));
@@ -21219,9 +21236,11 @@ export function computeAutoSupportPlan(
                             freeWidthCapMm = storedTipCapMm ?? 0.5;
                         }
                         const bodyCapMm = cone.profile.maxBodyDiameterMm ?? 1.35;
+                        const autoTipCeilingMm = Math.max(MAX_AUTO_CONTACT_TIP_DIAMETER_MM, bandTipMm);
                         const targetCapMm = Math.min(
                             freeWidthCapMm,
                             bodyCapMm,
+                            autoTipCeilingMm,
                             ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
                         );
                         const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;

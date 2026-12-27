@@ -122,12 +122,12 @@ test('a tip is capped to fit the narrow rib it lands on', () => {
     const mesh = ribMesh(0.26);
     const candidate = makeCandidate();
     applyContactTipCap(candidate, sdfFor(mesh));
-    assert.equal(candidate.tipDiameterMm, 0.234, '0.9 x the 0.26 mm rib, above the 0.22 floor');
+    assert.equal(candidate.tipDiameterMm, 0.26, '0.9 x the 0.26 mm rib floors at the 0.26 mm minimum');
 
     // The cap is what the builders read: the contact that renders comes out of
     // sizeParameters, so assert the effective tip, not just the field.
     const size = sizeParameters(candidate);
-    assert.equal(size.tipContactDiameterMm, 0.234);
+    assert.equal(size.tipContactDiameterMm, 0.26);
     const uncapped = sizeParameters({ ...candidate, tipDiameterMm: undefined });
     assert.ok(uncapped.tipContactDiameterMm! > size.tipContactDiameterMm!,
         `the band contact was wider than the capped one (${uncapped.tipContactDiameterMm})`);
@@ -179,7 +179,7 @@ test('a 0.3 mm tooth caps the anchor band to fit', () => {
     withTier('anchor', () => {
         const candidate = makeCandidate();
         applyContactTipCap(candidate, sdfFor(ribMesh(0.3)));
-        assert.equal(candidate.tipDiameterMm, 0.27, '0.9 x 0.3 mm, above the 0.22 floor');
+        assert.equal(candidate.tipDiameterMm, 0.27, '0.9 x 0.3 mm, above the 0.26 floor');
         assert.equal(sizeParameters(candidate).tipContactDiameterMm, 0.27,
             'the anchor band contact renders at the capped width');
     });
@@ -209,20 +209,24 @@ test('tipContactMarginScale sets the fraction of free width the contact keeps', 
     }
 });
 
-test('auto-support never produces a contact tip below 0.22 mm', () => {
+test('auto-support never produces a contact tip below 0.26 mm or above the auto ceiling', () => {
     const tinyBand: SizingBand = { ...SIZING_BANDS.detail, tipContactDiameterMm: 0.1 };
     withBand(tinyBand, () => {
-        assert.equal(activeSizingBand().tipContactDiameterMm, 0.22,
+        assert.equal(activeSizingBand().tipContactDiameterMm, 0.26,
             'a preset tip below the floor is raised to it');
-        assert.equal(smallIslandTipDiameterMm(), 0.22, 'and so is the small-island tip');
+        assert.equal(smallIslandTipDiameterMm(), 0.26, 'and so is the small-island tip');
 
         const bandSized = sizeParameters(makeCandidate());
-        assert.ok(bandSized.tipContactDiameterMm! >= 0.22,
-            `band-sized contact floors at 0.22 (got ${bandSized.tipContactDiameterMm})`);
+        assert.ok(bandSized.tipContactDiameterMm! >= 0.26,
+            `band-sized contact floors at 0.26 (got ${bandSized.tipContactDiameterMm})`);
 
         const explicit = sizeParameters(makeCandidate({ tipDiameterMm: 0.1 }));
-        assert.ok(explicit.tipContactDiameterMm! >= 0.22,
-            `an explicit per-point tip cannot go below 0.22 (got ${explicit.tipContactDiameterMm})`);
+        assert.ok(explicit.tipContactDiameterMm! >= 0.26,
+            `an explicit per-point tip cannot go below 0.26 (got ${explicit.tipContactDiameterMm})`);
+
+        const oversized = sizeParameters(makeCandidate({ tipDiameterMm: 2.0 }));
+        assert.equal(oversized.tipContactDiameterMm, 0.75,
+            'an oversized explicit tip is capped by the auto ceiling');
     });
 });
 

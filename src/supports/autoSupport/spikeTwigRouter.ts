@@ -218,7 +218,7 @@ export type SpikeTwigRouteResult =
 /**
  * 4-gate classifier (`G1`–`G4`) separating discrete downward spikes from flat
  * overhangs, box edges/corners, and concave valleys, and routing valid spikes
- * with a clean lower-body landing to uniform Auto-Twigs (`Q8(a)` >= 0.22 mm).
+ * with a clean lower-body landing to uniform Auto-Twigs (`Q8(a)` >= 0.26 mm).
  */
 export function classifyAndRouteSpikeTwig(
     candidate: CandidatePoint,
@@ -245,7 +245,7 @@ export function classifyAndRouteSpikeTwig(
     const { mesh, sdf, draft, tipIndex, defaultTipDiameterMm, stickVsTwigCutoffMm = 5.0 } = ctx;
     const { tipPos } = candidate;
 
-    // Q8(a): Floor at 0.22 mm so Twig's 0.9x taper yields >= 0.198 mm physical contact.
+    // Q8(a): Floor at 0.26 mm so Twig's 0.9x taper yields >= 0.234 mm physical contact.
     const tipDiameterMm = Math.max(
         MIN_CONTACT_TIP_DIAMETER_MM,
         Math.min(candidate.tipDiameterMm ?? defaultTipDiameterMm, SPIKE_TWIG_MAX_TIP_DIAMETER_MM),

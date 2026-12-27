@@ -10,7 +10,7 @@ import {
 } from './settings';
 import { SMALL_ISLAND_TIP_AREA_MM2, SUPPORT_RESTSTACK_DELTA_MM, influenceRadiusMm, ISLAND_SUB_HEAD_MM, ISLAND_TWO_POINT_MIN_MM, ISLAND_TWO_POINT_MAX_MM, ISLAND_TWO_POINT_MAX_WIDTH_MM } from './constants';
 import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
-import { smallIslandTipDiameterMm } from './parameterSizing';
+import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
 import { TIP_COVERAGE_RADIUS_MM, coverageRadiusForRegion, hasSolidSurfaceBridge } from './coverage';
 import { baseOverhangWindowMm, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { getSupportBlockedTriangles, isSupportBlockedContact } from './supportBlockers';
@@ -1113,6 +1113,7 @@ export function deduplicateCandidates(
 
     const baseRadius = settings.tipInfluenceRadiusMm;
     if (baseRadius <= 0) return [...candidates].sort((a, b) => b.priority - a.priority);
+    const gridPillarSpacingSq = Math.max(1.2, activeSizingBand(settings).shaftDiameterMm + 0.6) ** 2;
     // The suppression disc widens with vertical separation (support influence
     // curve) — but never across the restack allowance, so staircase shelves
     // keep their own supports. Neighbor search spans the max grown radius.
@@ -1191,6 +1192,10 @@ export function deduplicateCandidates(
                         }
                         if (r.isStart) continue;
                         const xySq = ddx * ddx + ddy * ddy;
+                        if (c.gridPoint && r.gridPoint && dz <= 1.0 && xySq < gridPillarSpacingSq) {
+                            duplicate = true;
+                            break;
+                        }
                         const rDiscreteCOverhang = r.source !== 'overhang' && !r.gridPoint && c.source === 'overhang';
                         const cDiscreteROverhang = c.source !== 'overhang' && !c.gridPoint && r.source === 'overhang';
                         if (rDiscreteCOverhang || cDiscreteROverhang) {

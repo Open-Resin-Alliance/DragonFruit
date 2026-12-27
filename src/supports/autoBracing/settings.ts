@@ -41,7 +41,7 @@ export const AUTO_BRACING_PATTERN_OPTIONS: readonly AutoBracingPattern[] = [
 ];
 
 export const AUTO_BRACING_CONSTRAINTS = {
-    braceDiameterMm: { min: 0.5, max: 2.0, step: 0.05, defaultValue: 1.0 },
+    braceDiameterMm: { min: 0.5, max: 2.0, step: 0.05, defaultValue: 0.65 },
     initialDistanceMm: { min: 0.1, max: 25, step: 0.1, defaultValue: 2.0 },
     patternIntervalMm: { min: 1.0, max: 50, step: 0.1, defaultValue: 8.0 },
     seedSpacingMm: { min: 2.0, max: 60, step: 0.5, defaultValue: 10.0 },
