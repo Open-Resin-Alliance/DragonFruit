@@ -719,8 +719,10 @@ whole-frame structural stress on the assembled forest via
     trusting a stored `maxContactDiameterMm` at or below the band tip: that
     field also holds the small-island detail floor (0.26 mm), and treating it
     as a narrow-feature fit cap left floor contacts unable to thicken on wide
-    features (a reported model's 105–115 % hotspots were all 0.26–0.28 mm
-    contacts with 0.6–1.0 mm free width; re-measuring cleared them). A flank
+    features. A reported model's three 105–115 % hotspots were 0.26–0.28 mm
+    contacts; re-measuring the actual free width lets them grow when the
+    feature allows it. On the StoneShaper corpus the same change dropped the
+    final solve from 3 overloaded tips (196 % peak) to 0 (82 % peak). A flank
     support spawned for a still-hot contact is sized from its own free width
     too, starting from a 0.42 mm target rather than inheriting the hot
     contact's narrow cap, so a newly spawned flank does not immediately repeat
