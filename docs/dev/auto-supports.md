@@ -698,10 +698,13 @@ whole-frame structural stress on the assembled forest via
     thicken" residual: a 301 % trunk at 0.71 mm goes to the 1.4 mm cap in the
     same round and verifies at 114 %. A second round runs only when the
     verification still reports overload, so converged models stay at two solves
-    and stubborn ones stop at three with the residual in the report. A member
+    and stubborn ones stop at four with the residual in the report. A member
     already at its diameter cap with no legal brace stays over and is reported;
-    no fourth solve is spent on it. The frame is never pushed through the old
-    brace→re-solve→thicken→re-solve churn.
+    no fifth solve is spent on it. The frame is never pushed through the old
+    brace→re-solve→thicken→re-solve churn. A stress-upsized contact is allowed
+    up to the feature's measured free width and its own body/shaft diameter;
+    a stored `maxContactDiameterMm` at or below the band tip is a narrow-feature
+    fit cap and stays honored.
   - **A trunk whose brace request did not land gets a plate buttress.**
     `addTargetedStressBraces` returns `bracedEntityIds`; `autoPlace` maps the
     remaining request endpoints back to their owning trunks and calls

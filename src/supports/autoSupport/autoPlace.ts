@@ -56,7 +56,7 @@ import {
     measureCandidateCantileverStandoffMm,
 } from './candidateGeneration';
 import { generateDiskCoveringPerturbations } from './contactPerturbation';
-import { applyContactTipCap, applyContactTipCaps } from './contactTipCap';
+import { applyContactTipCap, applyContactTipCaps, localFreeWidthMm } from './contactTipCap';
 import { getSupportBlockedCount, getSupportBlockedTriangles, isSupportBlockedContactPoint } from './supportBlockers';
 import { describeMemberEvaluation } from './supportStressReport';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
@@ -340,12 +340,12 @@ import {
 
 const LOG_PREFIX = '[AutoSupport]';
 
-/** Up to three batched action passes, each followed by a verification solve.
+/** Up to four batched action passes, each followed by a verification solve.
  *  The first pass applies every action it can from one solve; later passes only
  *  run when the verification still reports overload. Converged models stay at
- *  two solves, a residual member gets one more thickening/brace round instead
- *  of being left over the limit. */
-const MAX_STRESS_REINFORCE_PASSES = 3;
+ *  two solves; a residual contact or member gets one more round instead of
+ *  being left over the limit. */
+const MAX_STRESS_REINFORCE_PASSES = 4;
 /** Stress-driven braces a single feedback pass may add. The action list is
  *  severity-ordered; a cap keeps a rocking model from being wrapped at once. */
 const MAX_STRESS_BRACES_PER_PASS = 4;
@@ -21183,12 +21183,45 @@ export function computeAutoSupportPlan(
                         const shaftDia = 'segments' in entity && entity.segments.length > 0
                             ? entity.segments[entity.segments.length - 1]?.diameter
                             : undefined;
-                        const isDiscrete = entity.origin === 'island' || entity.origin === 'reinforcement';
-                        const maxTipCapMm = isDiscrete ? 0.45 : 0.50;
-                        const freeWidthCapMm = cone.profile.maxContactDiameterMm ?? maxTipCapMm;
+                        // `maxContactDiameterMm` may be only an initial sizing
+                        // override (root/reinforcement/force-budget tips), not
+                        // a fit limit. A cap at or below the band tip is the
+                        // narrow-feature cap; anything above it is re-measured
+                        // against the mesh so stress reinforcement can grow the
+                        // contact without spilling off its feature.
+                        const storedTipCapMm = cone.profile.maxContactDiameterMm;
+                        const bandTipMm = activeBand.tipContactDiameterMm;
+                        let freeWidthCapMm: number;
+                        let measuredTipCapMm: number | undefined;
+                        if (storedTipCapMm !== undefined && storedTipCapMm <= bandTipMm + 1e-6) {
+                            freeWidthCapMm = storedTipCapMm;
+                        } else if (resolvedMesh) {
+                            const sdf = getOrCreateSDFCache(resolvedMesh);
+                            sdf.refreshMatrix();
+                            const contactNormal = cone.capAnchor?.baseNormal ?? cone.surfaceNormal ?? cone.normal;
+                            const widthMm = localFreeWidthMm(
+                                sdf,
+                                cone.pos.x,
+                                cone.pos.y,
+                                cone.pos.z,
+                                contactNormal,
+                            );
+                            if (widthMm > 0) {
+                                const marginScale = autoSettings.tipContactMarginScale
+                                    ?? getSettings().autoSupport?.tipContactMarginScale
+                                    ?? 0.9;
+                                measuredTipCapMm = Math.round(widthMm * marginScale * 1000) / 1000;
+                            }
+                            // A zero reading is inconclusive, not narrow (see contactTipCap);
+                            // fall through to the body/shaft ceiling instead of a stale cap.
+                            freeWidthCapMm = measuredTipCapMm ?? Number.POSITIVE_INFINITY;
+                        } else {
+                            freeWidthCapMm = storedTipCapMm ?? 0.5;
+                        }
+                        const bodyCapMm = cone.profile.maxBodyDiameterMm ?? 1.35;
                         const targetCapMm = Math.min(
                             freeWidthCapMm,
-                            maxTipCapMm,
+                            bodyCapMm,
                             ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
                         );
                         const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
@@ -21221,6 +21254,11 @@ export function computeAutoSupportPlan(
                             && (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005)) {
                             cone.profile.contactDiameterMm = desiredTipDia;
                             cone.profile.bodyDiameterMm = desiredBodyDia;
+                            if (desiredTipDia > curTipDia + 0.005
+                                && measuredTipCapMm !== undefined
+                                && (storedTipCapMm === undefined || storedTipCapMm > bandTipMm + 1e-6)) {
+                                cone.profile.maxContactDiameterMm = Math.max(desiredTipDia, measuredTipCapMm);
+                            }
                             stressTipUpsizes++;
                             changedThisPass = true;
                         }
