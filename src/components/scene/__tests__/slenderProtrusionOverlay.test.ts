@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { buildSlenderProtrusionOverlayGeometry } from '../SlenderProtrusionOverlay';
+import { triangleCorners } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 
 test('O7.3: buildSlenderProtrusionOverlayGeometry extracts indexed and non-indexed triangles safely', () => {
   const indexed = new THREE.BoxGeometry(2, 2, 2);
@@ -12,7 +13,10 @@ test('O7.3: buildSlenderProtrusionOverlayGeometry extracts indexed and non-index
   indexedOut.dispose();
   indexed.dispose();
 
-  const nonIndexed = new THREE.BoxGeometry(2, 2, 2).toNonIndexed();
+  const nonIndexedSource = new THREE.BoxGeometry(2, 2, 2);
+  const nonIndexed = new THREE.BufferGeometry();
+  nonIndexed.setAttribute('position', new THREE.BufferAttribute(triangleCorners(nonIndexedSource), 3));
+  nonIndexedSource.dispose();
   const nonIndexedOut = buildSlenderProtrusionOverlayGeometry(nonIndexed, [1, 3, 5]);
   assert.ok(nonIndexedOut, 'should build geometry for valid non-indexed triangle IDs');
   assert.equal(nonIndexedOut.getAttribute('position').count, 9, '3 valid triangles = 9 vertices');

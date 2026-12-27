@@ -313,7 +313,7 @@ import {
 } from '../PlacementLogic/contactConeInvariant';
 import { addTargetedStressBraces, buildAutoBracedSnapshot, BRACE_CANOPY_KEEP_OUT_MM, type BuildSnapshotResult, type StressBraceRequest, type StressBraceResult } from '../autoBracing/autoBrace';
 import { buildKickstandData } from '../SupportTypes/Kickstand/kickstandBuilder';
-import { pushSupportHistory } from '../history/supportHistory';
+import { pushSupportDelta } from '../history/supportDelta';
 import { SUPPORT_AUTO_PLACE } from '../history/actionTypes';
 import { getModelSourceMesh } from './meshStore';
 import {
@@ -22678,21 +22678,11 @@ export function commitAutoPlacePlan(plan: AutoSupportPlan | null, beforeOverride
     if (plan.result.changed) {
         const sealedAfter = sealOwnedDraft(plan.support);
         const beforeRaw = beforeOverride ?? plan.before;
-        const sealedBefore = beforeRaw === sealedAfter ? cloneSupportState(beforeRaw) : sealOwnedDraft(beforeRaw);
 
         // plan.support carries the kickstands now, so one write restores everything.
         setSnapshot(sealedAfter);
         try {
-            pushSupportHistory(
-                {
-                    type: SUPPORT_AUTO_PLACE,
-                    payload: {
-                        before: sealedBefore,
-                        after: sealedAfter,
-                    },
-                },
-                { payloadOwned: true },
-            );
+            pushSupportDelta(SUPPORT_AUTO_PLACE, beforeRaw, sealedAfter);
             console.log(LOG_PREFIX, 'History entry pushed — undo available.');
         } catch (e) {
             console.warn(LOG_PREFIX,

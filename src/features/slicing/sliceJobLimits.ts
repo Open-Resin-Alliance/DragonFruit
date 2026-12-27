@@ -15,7 +15,7 @@ type SliceJobLimit = {
   min: number;
   max?: number;
   /** How a fractional input is snapped, applied before the bounds. */
-  snap?: 'round' | 'floor';
+  snap?: 'round';
   /** Substituted when the input is null, undefined, or not a finite number. */
   fallback: number;
 };
@@ -30,7 +30,6 @@ export const SLICE_JOB_LIMITS = {
   zBlendMinimumAlphaPercent: { min: 0, max: 100, fallback: 0 },
   zBlendMaxAlphaPercent: { min: 0, max: 100, fallback: 90 },
   minimumAaAlphaPercent: { min: 0, max: 100, fallback: 0 },
-  modelTriangleCount: { min: 0, snap: 'floor', fallback: 0 },
   containerCompressionLevel: { min: 0, max: 9, snap: 'round', fallback: 2 },
 } as const satisfies Record<string, SliceJobLimit>;
 
@@ -53,7 +52,6 @@ export function clampSliceJobNumber(field: SliceJobNumericField, value: unknown)
   let result = Number.isFinite(numeric) ? numeric : limit.fallback;
 
   if (limit.snap === 'round') result = Math.round(result);
-  else if (limit.snap === 'floor') result = Math.floor(result);
 
   if (limit.max !== undefined) result = Math.min(limit.max, result);
   return Math.max(limit.min, result);

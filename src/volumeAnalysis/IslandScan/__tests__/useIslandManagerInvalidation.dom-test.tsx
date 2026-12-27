@@ -9,6 +9,7 @@ import { HotkeyProvider } from '@/hotkeys/HotkeyContext';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { settle } from '@/utils/__tests__/helpers/renderDom';
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 import type { ScanResults } from '@/volumeAnalysis/IslandScan/ScanOrchestrator';
 import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 
@@ -35,18 +36,35 @@ function createIndexedOutwardTetrahedron(): GeometryWithBounds {
   return { geometry, bbox, center, size, flatteningPlanes: [] };
 }
 
-function signedVolume(positions: Float32Array): number {
+function signedVolume(mesh: IndexedMeshArrays): number {
+  const { positions, index } = mesh;
   let sum = 0;
-  for (let i = 0; i + 8 < positions.length; i += 9) {
-    const ax = positions[i], ay = positions[i + 1], az = positions[i + 2];
-    const bx = positions[i + 3], by = positions[i + 4], bz = positions[i + 5];
-    const cx = positions[i + 6], cy = positions[i + 7], cz = positions[i + 8];
+  for (let i = 0; i + 2 < index.length; i += 3) {
+    const a = index[i] * 3;
+    const b = index[i + 1] * 3;
+    const c = index[i + 2] * 3;
+    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
+    const bx = positions[b], by = positions[b + 1], bz = positions[b + 2];
+    const cx = positions[c], cy = positions[c + 1], cz = positions[c + 2];
     const cxProdX = by * cz - bz * cy;
     const cxProdY = bz * cx - bx * cz;
     const cxProdZ = bx * cy - by * cx;
     sum += ax * cxProdX + ay * cxProdY + az * cxProdZ;
   }
   return sum / 6;
+}
+
+function meshBounds(mesh: IndexedMeshArrays): { min: [number, number, number]; max: [number, number, number] } {
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      const value = mesh.positions[i + axis];
+      if (value < min[axis]) min[axis] = value;
+      if (value > max[axis]) max[axis] = value;
+    }
+  }
+  return { min, max };
 }
 
 function makeTransform(pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1]) {
@@ -63,7 +81,7 @@ interface FakeWorkerControl {
   emitErrorOnFirstWorkerOnly: boolean;
   emitMessageErrorOnLayer: boolean;
   terminatedCount: number;
-  capturedPositions: Float32Array[];
+  capturedMeshes: IndexedMeshArrays[];
   activeListenerCount: () => number;
   flushDeferred: () => void;
   uninstall: () => void;
@@ -80,7 +98,7 @@ function installFakeScanWorkers(): FakeWorkerControl {
     emitErrorOnFirstWorkerOnly: false,
     emitMessageErrorOnLayer: false,
     terminatedCount: 0,
-    capturedPositions: [],
+    capturedMeshes: [],
     activeListenerCount: () => createdWorkers.reduce((sum, w) => sum + w.listenerCount(), 0),
     flushDeferred: () => {},
     uninstall: () => {
@@ -125,10 +143,13 @@ function installFakeScanWorkers(): FakeWorkerControl {
       this.listeners.get(type)?.delete(cb);
     }
 
-    postMessage(data: { type: string; positions?: Float32Array; gridRef?: { width: number; height: number } }) {
-      if (data.type === 'init' && data.positions) {
+    postMessage(data: { type: string; mesh?: IndexedMeshArrays; gridRef?: { width: number; height: number } }) {
+      if (data.type === 'init' && data.mesh) {
         firstLayerDispatchedInScan = false;
-        control.capturedPositions.push(data.positions.slice());
+        control.capturedMeshes.push({
+          positions: data.mesh.positions.slice(),
+          index: data.mesh.index.slice(),
+        });
         return;
       }
       if (data.type !== 'layer') return;
@@ -230,7 +251,7 @@ function ManagerHarness({
   return null;
 }
 
-test('MIR-02 & MIR-06a: useIslandManager converts indexed geom to outward soup, clears on transform/geom change, ignores wrapper re-renders, and aborts mid-flight scans', async () => {
+test('MIR-02 & MIR-06a: useIslandManager sends the transformed indexed mesh, clears on transform/geom change, ignores wrapper re-renders, and aborts mid-flight scans', async () => {
   const workers = installFakeScanWorkers();
   const geom1 = createIndexedOutwardTetrahedron();
   const geom2 = createIndexedOutwardTetrahedron();
@@ -270,12 +291,18 @@ test('MIR-02 & MIR-06a: useIslandManager converts indexed geom to outward soup, 
       await latest!.onRunScanlineScan();
     });
     assert.ok(latest!.scanData !== null, 'scanData should populate after scan');
-    assert.ok(workers.capturedPositions.length >= 1);
-    const sent = workers.capturedPositions[0];
-    assert.equal(sent.length, 4 * 9, 'indexed geometry must be converted via toNonIndexed() to 36 floats');
+    assert.ok(workers.capturedMeshes.length >= 1);
+    const sent = workers.capturedMeshes[0];
+    assert.equal(sent.positions.length, 4 * 3, 'tetrahedron positions stay 4 vertices');
+    assert.equal(sent.index.length, 4 * 3, 'tetrahedron index keeps 4 triangles');
+    assert.deepEqual(
+      meshBounds(sent),
+      { min: [-2, -2, -2], max: [2, 2, 2] },
+      'captured indexed mesh carries the placement transform (centered and mirrored in X)',
+    );
     assert.ok(
-      signedVolume(sent) > 0,
-      `expected positive signed volume (outward normals) under det < 0, got ${signedVolume(sent)}`,
+      signedVolume(sent) < 0,
+      `mirror placement leaves index winding unflipped (det < 0), got ${signedVolume(sent)}`,
     );
 
     // 2. Re-render with fresh wrapper objects carrying identical scalars -> scanData must survive!

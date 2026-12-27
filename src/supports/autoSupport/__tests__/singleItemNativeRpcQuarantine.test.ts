@@ -48,7 +48,7 @@ const NORMAL = { x: 0.0, y: 0.0, z: -1.0 };
 const meshes: THREE.Mesh[] = [];
 
 function warmMesh(cacheKey: string): THREE.Mesh {
-    const geometry = new THREE.BoxGeometry(2, 2, 2).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(2, 2, 2);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
     getOrCreateSDFCache(mesh).installNativeQueryContext(cacheKey);

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import { initializeBVH } from '../../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCachePool';
@@ -22,7 +23,7 @@ function makeBoxNoUv(
     minZ: number,
     maxZ: number,
 ): THREE.BufferGeometry {
-    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ).toNonIndexed();
+    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
     geom.deleteAttribute('uv');
     geom.translate((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
     geom.computeVertexNormals();
@@ -129,7 +130,7 @@ function buildHumanoidBustFixture(): { mesh: THREE.Mesh; islands: DetectedIsland
     });
 
     const capeHem = makeBoxNoUv(12.0, 12.8, -6.0, 6.0, 8.0, 18.0);
-    const merged = mergeGeometries([bust, capeHem], false);
+    const merged = mergeGeometries([indexedPositionOnly(bust), indexedPositionOnly(capeHem)], false);
     assert.ok(merged, 'bust + cape merged geometry');
     (merged as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
     const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());

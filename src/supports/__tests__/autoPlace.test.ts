@@ -17,7 +17,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { clearHistory, getUndoCount, undo, registerHistoryHandler } from '../../history/historyStore';
+import { clearHistory, getUndoCount, redo, undo, registerHistoryHandler } from '../../history/historyStore';
 import { SUPPORT_AUTO_PLACE } from '../history/actionTypes';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { computeAutoSupportPlan, commitAutoPlacePlan, runAutoPlace, syncContactConeDiameters } from '../autoSupport/autoPlace';
@@ -30,6 +30,7 @@ import { modelMeshKey, runAutoPlaceRequest, serializeIsland, serializeModelMesh 
 import { setModelMesh } from '../autoSupport/meshStore';
 import { resetStore, getSnapshot, setSnapshot, resetKickstandsInState, getSupportTypeOf } from '../state';
 import { initializeBVH, accelerateGeometry } from '@/utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { getSettings, setSettings } from '../Settings/state';
@@ -99,8 +100,8 @@ test('runAutoPlace places standalone trunks and pushes an undoable history entry
     undo();
     assert.equal(captured.length, 1, 'SUPPORT_AUTO_PLACE handler ran on undo');
     assert.equal(captured[0].type, SUPPORT_AUTO_PLACE);
-    const payload = captured[0].payload as { before?: unknown; after?: unknown };
-    assert.ok(payload.before && payload.after, 'payload carries before/after snapshots');
+    const payload = captured[0].payload as { changes: { key: string; before: unknown }[] };
+    assert.equal(payload.changes.filter((c) => c.key === 'trunks' && c.before === undefined).length, 2, 'payload carries the two added trunks');
     assert.equal(Object.keys(getSnapshot().trunks).length, 0, 'undo restores the empty pre-run snapshot');
     assert.equal(Object.keys(getSnapshot().kickstands).length, 0, 'undo removes auto-generated kickstands');
     assert.equal(Object.keys(getSnapshot().roots).length, 0, 'undo removes all committed roots');
@@ -1736,22 +1737,27 @@ test('BUG-PERF-WIRE[b] commitAutoPlacePlan seals drafts, prevents undoStack muta
         assert.equal(isOwnedDraft(plan.support), false, 'plan.support must be sealed');
         assert.notEqual(plan.before, plan.support);
 
-        // Subsequent mutations to getSnapshot() (or draftAddEntity / direct mutation on committedSnap)
-        // must NOT mutate undoStack entries in place
+        // A later draft edit must not mutate the sealed commit or the history entry.
         const postMutationTrunk = {
             id: 't-mutated',
             modelId: 'model-x',
             typeId: 'trunk',
             contactCone: { pos: { x: 2, y: 2, z: 10 } },
         } as any;
-        (committedSnap.trunks as any)['t-mutated'] = postMutationTrunk;
+        const mutatedDraft = draftAddEntity(plan.support, 'trunk', postMutationTrunk);
+        assert.notEqual(mutatedDraft, plan.support, 'a sealed draft edit must fork');
+        assert.ok(!(committedSnap.trunks as any)['t-mutated'], 'sealed commit must not be mutated in place');
+        assert.ok(!(getSnapshot().trunks as any)['t-mutated'], 'live state must not carry the fork');
 
-        // Undo should restore plan.before exactly
+        // Undo restores plan.before, and redo returns the placed trunk.
         undo();
         const restoredSnap = getSnapshot();
         assert.ok(restoredSnap.trunks['t-pre'], 'pre-run trunk must be restored');
         assert.ok(!restoredSnap.trunks['t-new'], 'placed trunk must be undone');
-        assert.ok(!restoredSnap.trunks['t-mutated'], 'subsequent mutation must not have polluted history/undo');
+        assert.ok(!restoredSnap.trunks['t-mutated'], 'later draft edit must not pollute history');
+        redo();
+        assert.ok(getSnapshot().trunks['t-new'], 'redo restores the placed trunk');
+        assert.ok(getSnapshot().trunks['t-pre'], 'redo keeps the unchanged pre-run trunk');
 
         // 2. Test beforeOverride
         clearHistory();
@@ -2197,7 +2203,7 @@ test('4I3-1(b): top-skin downHit (raw.z > 0.10) is rejected unconditionally when
     resetStore();
     resetKickstandsInState();
     clearHistory();
-    const finGeom1 = new THREE.BoxGeometry(1.0, 2.0, 2.0).translate(0, 0, 11.0).toNonIndexed();
+    const finGeom1 = new THREE.BoxGeometry(1.0, 2.0, 2.0).translate(0, 0, 11.0);
     finGeom1.computeVertexNormals();
     accelerateGeometry(finGeom1);
     const finMesh1 = new THREE.Mesh(finGeom1, new THREE.MeshBasicMaterial());
@@ -2236,7 +2242,7 @@ test('4I3-1(b): top-skin downHit (raw.z > 0.10) is rejected unconditionally when
         resetStore();
         resetKickstandsInState();
         clearHistory();
-        const finGeom2 = new THREE.BoxGeometry(0.4, 2.0, 4.0).translate(0, 0, 10.0).toNonIndexed();
+        const finGeom2 = new THREE.BoxGeometry(0.4, 2.0, 4.0).translate(0, 0, 10.0);
         finGeom2.computeVertexNormals();
         accelerateGeometry(finGeom2);
         const finMesh2 = new THREE.Mesh(finGeom2, new THREE.MeshBasicMaterial());
@@ -2373,16 +2379,12 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
     const tiltSlope = Math.tan(tiltRad);
     const tiltedBox = makeSlopedBoxGeometry4I3(35.0, 39.0, -1.5, 1.5, 14.35 - 2.0 * tiltSlope, tiltSlope, 2.0);
     const geoms = [
-        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(15.0, 0, 15.0).toNonIndexed(),
-        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(25.0, 0, 15.0).toNonIndexed(),
-        new THREE.BoxGeometry(16.0, 16.0, 1.2).translate(15.0, 0, 0.65).toNonIndexed(),
+        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(15.0, 0, 15.0),
+        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(25.0, 0, 15.0),
+        new THREE.BoxGeometry(16.0, 16.0, 1.2).translate(15.0, 0, 0.65),
         tiltedBox,
-        new THREE.BoxGeometry(4.0, 3.0, 2.0).translate(53.0, 0, 15.0).toNonIndexed(), // x in [51, 55], bottom z = 14.0
-    ].map((g) => {
-        const p = new THREE.BufferGeometry();
-        p.setAttribute('position', g.getAttribute('position'));
-        return p;
-    });
+        new THREE.BoxGeometry(4.0, 3.0, 2.0).translate(53.0, 0, 15.0), // x in [51, 55], bottom z = 14.0
+    ].map(indexedPositionOnly);
     const merged = mergeGeometries(geoms)!;
     merged.computeVertexNormals();
     accelerateGeometry(merged);

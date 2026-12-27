@@ -315,7 +315,7 @@ test('a trunk with no brace host gets a plate kickstand at a buttress angle', ()
 });
 
 test('a stress buttress refuses an azimuth whose root-top span crosses a shelf', () => {
-    const shelf = new THREE.BoxGeometry(30, 30, 0.5).toNonIndexed();
+    const shelf = new THREE.BoxGeometry(30, 30, 0.5);
     shelf.translate(0, 0, 2.75);
     const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);

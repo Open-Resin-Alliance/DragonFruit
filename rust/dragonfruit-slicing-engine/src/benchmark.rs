@@ -56,7 +56,18 @@ pub struct BenchmarkResultV3 {
     pub archive_s: f64,
 }
 
-fn push_box_triangles(out: &mut Vec<f32>, cx: f32, cy: f32, z0: f32, z1: f32, sx: f32, sy: f32) {
+#[allow(clippy::too_many_arguments)]
+fn push_box(
+    vertices: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+    cx: f32,
+    cy: f32,
+    z0: f32,
+    z1: f32,
+    sx: f32,
+    sy: f32,
+) {
+    let base = (vertices.len() / 3) as u32;
     let x0 = cx - sx * 0.5;
     let x1 = cx + sx * 0.5;
     let y0 = cy - sy * 0.5;
@@ -74,29 +85,28 @@ fn push_box_triangles(out: &mut Vec<f32>, cx: f32, cy: f32, z0: f32, z1: f32, sx
     ];
 
     let faces = [
-        (0, 1, 2),
-        (0, 2, 3),
-        (4, 6, 5),
-        (4, 7, 6),
-        (0, 4, 5),
-        (0, 5, 1),
-        (1, 5, 6),
-        (1, 6, 2),
-        (2, 6, 7),
-        (2, 7, 3),
-        (3, 7, 4),
-        (3, 4, 0),
+        [0u32, 1, 2],
+        [0, 2, 3],
+        [4, 6, 5],
+        [4, 7, 6],
+        [0, 4, 5],
+        [0, 5, 1],
+        [1, 5, 6],
+        [1, 6, 2],
+        [2, 6, 7],
+        [2, 7, 3],
+        [3, 7, 4],
+        [3, 4, 0],
     ];
 
-    for (a, b, c) in faces {
-        out.extend_from_slice(&verts[a]);
-        out.extend_from_slice(&verts[b]);
-        out.extend_from_slice(&verts[c]);
+    vertices.extend(verts.iter().flatten());
+    for face in faces {
+        indices.extend(face.map(|index| base + index));
     }
 }
 
-fn build_synthetic_triangles(cfg: &BenchmarkConfigV3) -> Vec<f32> {
-    let mut tris = Vec::<f32>::new();
+fn build_synthetic_mesh(cfg: &BenchmarkConfigV3) -> (Vec<f32>, Vec<u32>) {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let n = (cfg.cube_count as f32).sqrt().ceil() as u32;
     let dx = cfg.build_width_mm / n as f32;
     let dy = cfg.build_depth_mm / n as f32;
@@ -105,12 +115,13 @@ fn build_synthetic_triangles(cfg: &BenchmarkConfigV3) -> Vec<f32> {
     for iy in 0..n {
         for ix in 0..n {
             if produced >= cfg.cube_count {
-                return tris;
+                return (vertices, indices);
             }
             let cx = -cfg.build_width_mm * 0.5 + dx * (ix as f32 + 0.5);
             let cy = -cfg.build_depth_mm * 0.5 + dy * (iy as f32 + 0.5);
-            push_box_triangles(
-                &mut tris,
+            push_box(
+                &mut vertices,
+                &mut indices,
                 cx,
                 cy,
                 0.0,
@@ -122,11 +133,11 @@ fn build_synthetic_triangles(cfg: &BenchmarkConfigV3) -> Vec<f32> {
         }
     }
 
-    tris
+    (vertices, indices)
 }
 
 pub fn run_benchmark_v3(cfg: BenchmarkConfigV3) -> Result<BenchmarkResultV3, SlicerV3Error> {
-    let triangles = build_synthetic_triangles(&cfg);
+    let (vertices, indices) = build_synthetic_mesh(&cfg);
     let output_format = supported_output_formats()
         .iter()
         .copied()
@@ -158,7 +169,7 @@ pub fn run_benchmark_v3(cfg: BenchmarkConfigV3) -> Result<BenchmarkResultV3, Sli
         z_blur_kernel: "gaussian".to_string(),
         z_blur_sigma: 0.5,
         aa_on_supports: false,
-        model_triangle_count: (triangles.len() / 9) as u32,
+        model_triangle_count: (indices.len() / 3) as u32,
         minimum_aa_alpha_percent: cfg.minimum_aa_alpha_percent,
         mirror_x: false,
         mirror_y: false,
@@ -172,7 +183,8 @@ pub fn run_benchmark_v3(cfg: BenchmarkConfigV3) -> Result<BenchmarkResultV3, Sli
         dither_enabled: cfg.dither_enabled,
         dither_bit_depth: Some(3),
         dither_device_gamma: 3.0,
-        triangles_xyz: triangles,
+        vertices_xyz: vertices,
+        triangle_indices: indices,
         metadata_json: "{}".to_string(),
         x_packing_mode: "none".to_string(),
         ..Default::default()

@@ -66,7 +66,7 @@ pub fn analyze_path<P: AsRef<Path>>(path: P) -> Result<MeshAnalysis, MeshRepairE
 
 /// High-level entry point: load a mesh from disk, run the repair pipeline,
 /// and return the repaired mesh + report. The repaired mesh is *not* written
-/// back to `path`; use [`io::write_positions_file`] to stage output for IPC.
+/// back to `path`; use [`io::write_dfim_file`] to stage output for IPC.
 pub fn repair_path<P: AsRef<Path>>(
     path: P,
     options: &RepairOptions,

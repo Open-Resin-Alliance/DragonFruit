@@ -1,6 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSupportAndRaftWorldTriangles } from '../rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder } from '../rasterLayerZipExport';
+
+interface TestTriangle {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  cx: number; cy: number; cz: number;
+  zMin: number; zMax: number;
+}
+
+function supportTriangles(visible: Set<string>): TestTriangle[] {
+  const builder = new IndexedSliceMeshBuilder();
+  buildSupportAndRaftWorldTriangles(visible, builder);
+  const { positions, index } = builder.finish().toArrays();
+  const out: TestTriangle[] = [];
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3;
+    const b = index[i + 1] * 3;
+    const c = index[i + 2] * 3;
+    const az = positions[a + 2];
+    const bz = positions[b + 2];
+    const cz = positions[c + 2];
+    out.push({
+      ax: positions[a], ay: positions[a + 1], az,
+      bx: positions[b], by: positions[b + 1], bz,
+      cx: positions[c], cy: positions[c + 1], cz,
+      zMin: Math.min(az, bz, cz), zMax: Math.max(az, bz, cz),
+    });
+  }
+  return out;
+}
 import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
 import { DEFAULT_RAFT_SETTINGS } from '@/supports/Rafts/Crenelated/RaftDefaults';
@@ -81,18 +110,18 @@ test('slicer buildSupportAndRaftWorldTriangles emits solid and line rafts for st
       global: { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off' },
       perModel: {},
     });
-    const trisOff = buildSupportAndRaftWorldTriangles(visible);
+    const trisOff = supportTriangles(visible);
     assert.ok(trisOff.length > 0, 'stumps themselves emit support triangles');
 
     setRaftSettings({ ...DEFAULT_RAFT_SETTINGS, bottomMode: 'solid', wallEnabled: true });
-    const trisSolid = buildSupportAndRaftWorldTriangles(visible);
+    const trisSolid = supportTriangles(visible);
     assert.ok(
       trisSolid.length > trisOff.length + 20,
       `expected solid raft triangles for stump-only model (${trisSolid.length} vs off ${trisOff.length})`,
     );
 
     setRaftSettings({ ...DEFAULT_RAFT_SETTINGS, bottomMode: 'line' });
-    const trisLine = buildSupportAndRaftWorldTriangles(visible);
+    const trisLine = supportTriangles(visible);
     assert.ok(
       trisLine.length > trisOff.length + 10,
       `expected line raft triangles for stump-only model (${trisLine.length} vs off ${trisOff.length})`,
@@ -104,7 +133,7 @@ test('slicer buildSupportAndRaftWorldTriangles emits solid and line rafts for st
       perModel: {},
     });
     setRaftSettingsForModel('m-stump', { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'solid', wallEnabled: true });
-    const trisModelSolid = buildSupportAndRaftWorldTriangles(visible);
+    const trisModelSolid = supportTriangles(visible);
     assert.equal(trisModelSolid.length, trisSolid.length);
 
     // Per-model override: global = 'solid', 'm-stump' = 'off'
@@ -113,7 +142,7 @@ test('slicer buildSupportAndRaftWorldTriangles emits solid and line rafts for st
       perModel: {},
     });
     setRaftSettingsForModel('m-stump', { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off' });
-    const trisModelOff = buildSupportAndRaftWorldTriangles(visible);
+    const trisModelOff = supportTriangles(visible);
     assert.equal(trisModelOff.length, trisOff.length);
   } finally {
     setSnapshot(savedSupport);
@@ -158,7 +187,7 @@ test('slicer clamps brace diameter to brace.profile.diameter rather than uncappe
       }),
     );
 
-    const tris = buildSupportAndRaftWorldTriangles(new Set(['m-brace']));
+    const tris = supportTriangles(new Set(['m-brace']));
     assert.ok(tris.length > 0, 'expected sliced brace triangles');
 
     let maxRadius = 0;
@@ -224,7 +253,7 @@ test('slicer tapers straight and bezier braces across unequal host knots matchin
       }),
     );
 
-    const straightTris = buildSupportAndRaftWorldTriangles(new Set(['m-taper']));
+    const straightTris = supportTriangles(new Set(['m-taper']));
     assert.ok(straightTris.length > 0);
 
     const maxRadiusNearX = (tris: typeof straightTris, targetX: number, tol = 1e-3): number => {
@@ -277,7 +306,7 @@ test('slicer tapers straight and bezier braces across unequal host knots matchin
       }),
     );
 
-    const bezierTris = buildSupportAndRaftWorldTriangles(new Set(['m-taper']));
+    const bezierTris = supportTriangles(new Set(['m-taper']));
     assert.ok(bezierTris.length > straightTris.length);
 
     const rStartBezier = maxRadiusNearX(bezierTris, 0);

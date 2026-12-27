@@ -23,8 +23,8 @@ import type { CandidatePoint } from '../autoSupport/types';
 function makeSteppedTBlockMesh(): THREE.Mesh {
     // Narrow lower stem (4 × 4 × 10 mm, area 16 mm²) at Z = 0..10
     // + wide upper cap (16 × 16 × 10 mm, area 256 mm²) at Z = 10..20.
-    const stem = new THREE.BoxGeometry(4, 4, 10).translate(0, 0, 5).toNonIndexed();
-    const cap = new THREE.BoxGeometry(16, 16, 10).translate(0, 0, 15).toNonIndexed();
+    const stem = new THREE.BoxGeometry(4, 4, 10).translate(0, 0, 5);
+    const cap = new THREE.BoxGeometry(16, 16, 10).translate(0, 0, 15);
     const merged = mergeGeometries([stem, cap]);
     merged.computeVertexNormals();
     const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
@@ -464,8 +464,8 @@ test('4R-4: 5.44 mm² stepping sole keeps perimeter in Pass C, Heavy/gridConfig 
 
 test('4I2-2: Pass C does not coalesce two parallel-fin candidates at zDiff === 0 across a 0.45 mm air gap', () => {
     initializeBVH();
-    const finA = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, -0.375, 10.5).toNonIndexed();
-    const finB = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, 0.375, 10.5).toNonIndexed();
+    const finA = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, -0.375, 10.5);
+    const finB = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, 0.375, 10.5);
     const merged = mergeGeometries([finA, finB])!;
     merged.computeVertexNormals();
     const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());

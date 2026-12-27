@@ -40,9 +40,7 @@ test('processGeometry repair with identity transformSupportsForModel preserves n
   resetStore();
   resetKickstandsInState();
 
-  const box = new THREE.BoxGeometry(10, 10, 10);
-  const invertedGeometry = box.toNonIndexed();
-  box.dispose();
+  const invertedGeometry = new THREE.BoxGeometry(10, 10, 10);
 
   try {
     const normalAttr = invertedGeometry.getAttribute('normal') as THREE.BufferAttribute;

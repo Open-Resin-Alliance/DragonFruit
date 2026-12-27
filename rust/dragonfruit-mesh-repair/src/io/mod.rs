@@ -1,5 +1,5 @@
-//! Mesh IO: parsers for STL (binary + ASCII), OBJ, 3MF, STEP, and the raw
-//! little-endian `positions.bin` staging format produced by `src-tauri`.
+//! Mesh IO: parsers for STL (binary + ASCII), OBJ, 3MF, STEP, and DFIM indexed
+//! meshes.
 
 use std::path::Path;
 
@@ -7,19 +7,18 @@ use crate::core::mesh::IndexedMesh;
 use crate::MeshRepairError;
 
 pub mod obj;
-pub mod staged;
 pub mod step;
 pub mod stl;
 pub mod three_mf;
 
 /// Dispatch by extension, and read the file exactly as written. Caller is responsible
-/// for pointing at a real mesh file; for in-memory staged buffers, use
-/// [`staged::load_positions_le`].
+/// for pointing at a real mesh file; for in-memory DFIM buffers, use
+/// [`dragonfruit_mesh_core::dfim::decode`].
 ///
 /// Nothing is refined on the way in. The mesh a file holds is the model: it is what
 /// gets saved, exported, sliced and operated on, and what triangle ids index. A
 /// renderer that wants more vertices for its per-vertex shading refines a copy for
-/// drawing ([`refine_coarse_faces`], through the app's `refine_mesh_soup`), and the
+/// drawing ([`refine_coarse_faces`], through the app's `refine_display_mesh`), and the
 /// model never grows because it was drawn.
 pub fn load_mesh_from_path(path: &Path) -> Result<IndexedMesh, MeshRepairError> {
     let ext = path
@@ -32,14 +31,15 @@ pub fn load_mesh_from_path(path: &Path) -> Result<IndexedMesh, MeshRepairError> 
         "obj" => obj::load(path),
         "3mf" => three_mf::load(path),
         "step" | "stp" => step::load(path),
-        "bin" | "positions" => staged::load_positions_file(path),
+        "dfim" => dragonfruit_mesh_core::dfim::decode(&std::fs::read(path)?)
+            .map_err(|e| MeshRepairError::Parse(e.to_string())),
         other => Err(MeshRepairError::UnsupportedFormat(other.to_string())),
     }
 }
 
 /// Load every body a file declares, each as written.
 ///
-/// STL, OBJ and the staged formats describe a single mesh, so this returns one
+/// STL, OBJ and DFIM describe a single mesh, so this returns one
 /// body for them. A 3MF describes one body per `<build><item>` expanded through
 /// its components, each with its composed transform baked into the vertices —
 /// see [`three_mf::load_bodies`]. A STEP describes one body per placed solid —
@@ -68,7 +68,7 @@ pub fn load_mesh_bodies_from_path(path: &Path) -> Result<Vec<IndexedMesh>, MeshR
 /// 10261, and the bake cost 5ms more.
 ///
 /// It makes a *display* mesh: the copy the app draws and bakes its occlusion on
-/// (`refine_mesh_soup` in `src-tauri`). It never runs on the mesh a model is, because
+/// (`refine_display_mesh` in `src-tauri`). It never runs on the mesh a model is, because
 /// triangle ids are what several features index — the overhang scan, the support
 /// placement that consumes its regions, the masks and caches keyed off them — and
 /// because a model that grows on every load is not the file the user opened. The
@@ -81,10 +81,10 @@ pub fn refine_coarse_faces(mesh: IndexedMesh) -> IndexedMesh {
 
 /// Default merge epsilon used when reading an unindexed soup. Relative to the bbox diagonal.
 ///
-/// **This constant decides whether a repaired mesh survives being written and read back**, because every
-/// export path here produces a soup: an STL carries no vertex indices, and the staged `positions.bin` is
-/// nine floats per triangle. So the weld applied here is applied again to the repair's own output the
-/// moment a caller saves it, and a weld coarser than the repair's work undoes that work.
+/// **This constant decides whether a repaired mesh survives being written and read back**, because an STL
+/// export is a soup: it carries no vertex indices. So the weld applied here is applied again to the
+/// repair's own output the moment a caller saves it as STL, and a weld coarser than the repair's work
+/// undoes that work.
 ///
 /// It was `1e-5`, and that was coarser than a dense mesh can take. On the reported 1.02M-triangle model
 /// the repair's output is `0/0/0/0` in memory and comes back from an STL with **177 winding edges** at
@@ -103,12 +103,13 @@ pub const DEFAULT_MERGE_EPSILON: f32 = 1e-6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::mesh::Vec3;
     use dragonfruit_mesh_core::refine::{
         longest_edge, refinement_budget, MAX_EDGE_DIAGONAL_FRACTION,
     };
 
-    fn box_soup(min: [f32; 3], max: [f32; 3]) -> Vec<f32> {
-        let c = [
+    fn box_mesh(min: [f32; 3], max: [f32; 3]) -> IndexedMesh {
+        let corners = [
             [min[0], min[1], min[2]],
             [max[0], min[1], min[2]],
             [max[0], max[1], min[2]],
@@ -118,7 +119,7 @@ mod tests {
             [max[0], max[1], max[2]],
             [min[0], max[1], max[2]],
         ];
-        let faces: [[usize; 4]; 6] = [
+        let faces: [[u32; 4]; 6] = [
             [0, 1, 2, 3],
             [4, 5, 6, 7],
             [0, 1, 5, 4],
@@ -126,15 +127,13 @@ mod tests {
             [2, 3, 7, 6],
             [3, 0, 4, 7],
         ];
-        let mut out = Vec::new();
-        for f in faces {
-            for tri in [[f[0], f[1], f[2]], [f[0], f[2], f[3]]] {
-                for i in tri {
-                    out.extend_from_slice(&c[i]);
-                }
-            }
+        IndexedMesh {
+            positions: corners.map(|[x, y, z]| Vec3::new(x, y, z)).to_vec(),
+            triangles: faces
+                .iter()
+                .flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]])
+                .collect(),
         }
-        out
     }
 
     /// The loader reads a coarse model as written. Refining it here grew every model on
@@ -142,19 +141,10 @@ mod tests {
     /// from 11 to 19 MB); the app refines only the copy it draws.
     #[test]
     fn a_coarse_file_is_read_as_written() {
-        let soup = box_soup([0.0; 3], [120.0, 120.0, 40.0]);
-        let triangles = soup.len() / 9;
-        let mut stl = vec![0u8; 80];
-        stl.extend_from_slice(&(triangles as u32).to_le_bytes());
-        for triangle in soup.chunks_exact(9) {
-            stl.extend_from_slice(&[0u8; 12]);
-            for value in triangle {
-                stl.extend_from_slice(&value.to_le_bytes());
-            }
-            stl.extend_from_slice(&[0u8; 2]);
-        }
+        let mesh = box_mesh([0.0; 3], [120.0, 120.0, 40.0]);
+        let triangles = mesh.triangles.len();
         let path = std::env::temp_dir().join(format!("df-coarse-as-written-{}.stl", std::process::id()));
-        std::fs::write(&path, &stl).unwrap();
+        stl::write_binary(&mesh, &path).unwrap();
 
         let single = load_mesh_from_path(&path).unwrap();
         let bodies = load_mesh_bodies_from_path(&path).unwrap();
@@ -178,7 +168,7 @@ mod tests {
     /// one straight ramp. The faces are planar, so nothing about the shape changes.
     #[test]
     fn a_coarse_block_is_refined_to_the_target() {
-        let mesh = IndexedMesh::from_triangle_soup(&box_soup([0.0; 3], [120.0, 120.0, 40.0]), 1e-5);
+        let mesh = box_mesh([0.0; 3], [120.0, 120.0, 40.0]);
         let triangles_before = mesh.triangles.len();
         let volume_before = mesh.signed_volume();
         let diagonal = mesh.bbox().diag();
@@ -205,14 +195,8 @@ mod tests {
     }
 }
 
-/// Write a mesh's triangle soup to `path` as raw little-endian f32 positions,
-/// matching the staging format used by `src-tauri`.
-pub fn write_positions_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
-    use std::io::Write;
-    let soup = mesh.to_triangle_soup();
-    let bytes: &[u8] = bytemuck::cast_slice(&soup);
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.flush()?;
+/// Write `mesh` to `path` as DFIM.
+pub fn write_dfim_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
+    std::fs::write(path, dragonfruit_mesh_core::dfim::encode(mesh))?;
     Ok(())
 }

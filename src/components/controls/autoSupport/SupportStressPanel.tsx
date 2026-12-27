@@ -70,7 +70,6 @@ import type { SupportState } from '@/supports/types';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import {
   captureSupportEditSnapshot,
-  flushSupportEditHistory,
   pushSupportEditHistory,
 } from '@/supports/history/supportEditHistory';
 import type { SupportTypeId } from '@/supports/supportTypeRegistry';
@@ -924,7 +923,6 @@ function SupportStressPanelImpl({
     lastSolvedRefsRef.current = captureStructuralRefs(reinforced.snapshot);
     setSnapshot(reinforced.snapshot);
     pushSupportEditHistory(REINFORCE_HISTORY_LABEL, before, captureSupportEditSnapshot());
-    flushSupportEditHistory();
     setReinforceFeedback({ kind: 'reinforced', count: reinforced.totalReinforced });
     void runAnalysis(reinforced.totalReinforced);
   }, [activeModelId, report, runAnalysis]);

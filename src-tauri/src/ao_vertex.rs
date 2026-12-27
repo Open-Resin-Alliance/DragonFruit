@@ -4,66 +4,35 @@
 //! the one that reads correctly on a finely detailed part, where a volumetric
 //! grid cannot resolve sub-voxel relief (measured, see `docs/dev/backlog.md`).
 //!
-//! The mesh arrives **in the request body**, not through the shared staging
-//! buffer, for the same reason the island scanner stopped reading a sideloaded
-//! mesh: staging is process-wide mutable state shared with repair, punching and
-//! hollowing, so a bake that reads it can compute occlusion for a different mesh
-//! than the one the values get attached to.
+//! The mesh is named by a native mesh store id, usually the model's resident mesh, and is
+//! left in the store. The values come back one per vertex of that mesh, in its vertex
+//! order, so they attach to the geometry the mesh was read from.
 //!
 //! The bake itself lives in `dragonfruit-mesh-core::vertex_occlusion` so it is
-//! testable without Tauri; this module is only the IPC boundary, and the place a
-//! loader keeps a model's mesh for its bake (`keep_mesh_for_bake`).
+//! testable without Tauri; this module is only the IPC boundary.
 
 use std::sync::Arc;
 
 use dragonfruit_mesh_core::mesh::IndexedMesh;
 use dragonfruit_mesh_core::vertex_occlusion::{
-    bake_smoothed_occlusion_for_soup, REACH_RATIO, SMOOTHING_PASSES, SOUP_MERGE_EPSILON,
+    bake_smoothed_vertex_occlusion, REACH_RATIO, SMOOTHING_PASSES,
 };
-use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::ipc::Response;
 
-use crate::mesh_store::{self, Entry, MeshStore, Owner};
+use crate::mesh_store::{self, MeshStore};
 
-/// Keep a mesh a load (or a display-mesh refine) just built for the AO bake that needs
-/// it, and return the store id that names it. The caller writes the id into the `DFMX`
-/// payload it encodes from the same mesh.
-///
-/// A model's mesh crosses the IPC once (as `DFMX`); without this it would cross a second
-/// time *back* as a soup for the bake — 36 bytes a triangle, 430 MB across a scene's
-/// models. The bake cannot avoid that by re-reading a range: measured, re-deriving a mesh
-/// costs 230-480 ms of native CPU a model against an upload that is already overlapped.
-/// It can avoid it by *keeping* the mesh: the loader has it in hand, a welded mesh is
-/// small (13 MB for a 726k-triangle model), and the bake needs exactly that mesh —
-/// re-welding the same soup at the bake's own epsilon was measured to produce the
-/// identical vertex set and a bit-identical field (rms 0.00000 over 2.18M values on a
-/// real model), so the weld is redundant too.
-///
-/// The entry is an indexed mesh in the native mesh store, owned by the frontend client
-/// that asked: a loader keeps a mesh only when its caller says a bake will follow, the
-/// bake takes the entry whether or not it can use it, a page reload drops whatever a
-/// bake never took, and the store's budget is the net under the rest.
-pub(crate) fn keep_mesh_for_bake(client_id: &str, mesh: Arc<IndexedMesh>) -> String {
-    mesh_store::global().put(Owner::Frontend(client_id.to_string()), Entry::Indexed(mesh))
-}
-
-/// Take the kept mesh `mesh_id` names, checked against the corner count the caller has.
-///
-/// The check is the guard that makes the id safe: a caller's geometry is the mesh it
-/// loaded, and a count that disagrees means the geometry was replaced or rewritten
-/// since — a repair, a swap, a smoothing pass — so the field computed here would be
-/// attached to a mesh it was never computed for. Refusing sends the caller back to
-/// sending the soup, which is the path that cannot go stale. The entry is taken either
-/// way: a mesh the guard refused is not one a later bake can use.
-fn take_mesh_for_bake(
+/// The mesh `mesh_id` names, refused when its vertex count differs from the caller's (0 skips
+/// the check). The entry stays in the store.
+fn mesh_for_bake(
     store: &MeshStore,
     mesh_id: &str,
-    expected_corners: usize,
+    expected_vertices: usize,
 ) -> Result<Arc<IndexedMesh>, String> {
-    let mesh = store.take_indexed(mesh_id)?;
-    if expected_corners != 0 && mesh.triangles.len() * 3 != expected_corners {
+    let mesh = store.get_indexed(mesh_id)?;
+    if expected_vertices != 0 && mesh.positions.len() != expected_vertices {
         return Err(format!(
-            "kept mesh '{mesh_id}' has {} corners, the caller has {expected_corners}",
-            mesh.triangles.len() * 3
+            "mesh has {} vertices, caller expected {expected_vertices}",
+            mesh.positions.len()
         ));
     }
     Ok(mesh)
@@ -80,76 +49,17 @@ fn take_mesh_for_bake(
 /// rays measure 0.14s there.
 const BAKED_RAYS: usize = 32;
 
-/// The bake on the GPU, when this machine has an adapter.
-///
-/// The compute kernel takes the welded mesh, so this welds the soup with the same
-/// tolerance the CPU soup entry points use and expands the per-vertex values back
-/// through the corner map — the values have to land on the corners the frontend
-/// attaches them to. Any failure returns `Err` and the caller falls back to the
-/// CPU recipe: the GPU is only ever a faster way to the same field.
-/// The bake on a mesh that is already welded — the loader's own, when the caller
-/// names a kept one.
-///
-/// Identical to `bake_on_gpu` past the weld, which is the point: the field is the same
-/// (measured on a real model: the same vertex set, a bit-identical field), the 208 ms
-/// the weld costs is not paid, and the soup it would have been sent — 36 bytes a
-/// triangle, 430 MB across a scene — never crosses the IPC.
-fn bake_mesh_on_gpu(mesh: &IndexedMesh, rays: usize) -> Result<(Vec<f32>, usize), String> {
-    let baked_at = std::time::Instant::now();
-    let values = dragonfruit_ao_gpu::bake_smoothed(mesh, rays)?;
-    let bake_ms = baked_at.elapsed().as_millis();
-
-    // The caller's geometry is a corner soup in this mesh's triangle order, so the
-    // expansion is the mesh's own indices — the corner map exists only because a soup
-    // has to be welded before it can be indexed.
-    let expand_at = std::time::Instant::now();
-    let mut out = Vec::with_capacity(mesh.triangles.len() * 3);
-    for triangle in &mesh.triangles {
-        for index in triangle {
-            out.push(values.get(*index as usize).copied().unwrap_or(1.0));
+/// GPU bake when available, CPU recipe otherwise or on GPU failure; returns the adapter used.
+fn bake_mesh(mesh: &IndexedMesh, rays: usize) -> (Vec<f32>, &'static str) {
+    if dragonfruit_ao_gpu::available() {
+        match dragonfruit_ao_gpu::bake_smoothed(mesh, rays) {
+            Ok(values) => {
+                return (values, dragonfruit_ao_gpu::adapter_name().unwrap_or("gpu"));
+            }
+            Err(error) => log::warn!("[ao] GPU bake failed ({error}); using the CPU recipe"),
         }
     }
-    log::info!(
-        "[ao] phases: kept mesh (no weld), tree+kernel {}ms, expand {}ms ({} welded vertices)",
-        bake_ms,
-        expand_at.elapsed().as_millis(),
-        mesh.positions.len(),
-    );
-    Ok((out, mesh.positions.len()))
-}
-
-fn bake_on_gpu(soup: &[f32], rays: usize) -> Result<(Vec<f32>, usize), String> {
-    // Split the bake's phases: the weld and the accelerator's own tree build are CPU
-    // work a caller *re-pays* for a mesh that was welded and indexed moments earlier
-    // (the loader refines and classifies the same triangles), so the sizes are worth
-    // having next to the total. `bake_smoothed` covers the tree, the normals and the
-    // kernel; the two lines of log per model are the whole cost either way.
-    let welded_at = std::time::Instant::now();
-    let (mesh, corner_map) =
-        IndexedMesh::from_triangle_soup_with_corner_map(soup, SOUP_MERGE_EPSILON);
-    if mesh.positions.is_empty() {
-        return Err("mesh has no usable vertices".into());
-    }
-    let weld_ms = welded_at.elapsed().as_millis();
-
-    let baked_at = std::time::Instant::now();
-    let values = dragonfruit_ao_gpu::bake_smoothed(&mesh, rays)?;
-    let bake_ms = baked_at.elapsed().as_millis();
-
-    let expand_at = std::time::Instant::now();
-    let out: Vec<f32> = corner_map
-        .iter()
-        .map(|id| values.get(*id as usize).copied().unwrap_or(1.0))
-        .collect();
-    log::info!(
-        "[ao] phases: weld {}ms of {} triangles, tree+kernel {}ms, expand {}ms ({} welded vertices)",
-        weld_ms,
-        mesh.triangles.len(),
-        bake_ms,
-        expand_at.elapsed().as_millis(),
-        mesh.positions.len(),
-    );
-    Ok((out, mesh.positions.len()))
+    (bake_smoothed_vertex_occlusion(mesh, rays, None), "cpu")
 }
 
 /// Whether AO should be baked on this machine.
@@ -161,112 +71,35 @@ pub fn ao_available() -> bool {
     dragonfruit_ao_gpu::has_discrete_adapter()
 }
 
-/// Bake per-vertex ambient occlusion for a mesh supplied in the request body.
-///
-/// **The mesh arrives in the request, not through the old shared staging buffer.**
-/// That is deliberate and it mirrors the overhang scanner: staging was
-/// process-wide mutable state that repair, hole punching and hollowing all
-/// wrote, so a bake that read it could find a *different* mesh than the one the
-/// result would be attached to — the occlusion was then computed for another
-/// shape and indexed into this one, which renders as misaligned triangles. The
-/// island scanner hit exactly this and moved to passing the geometry it will
-/// map onto; this does the same. Raw bytes rather than a JSON `Vec<f32>`: a
-/// print-sized soup is millions of floats, and the body is already a byte
-/// buffer on the JS side.
-///
+/// Bakes the stored mesh `mesh_id` names, leaving it in the store, and returns one LE `f32`
+/// occlusion value per vertex.
 #[tauri::command]
-pub async fn bake_vertex_occlusion(request: Request<'_>) -> Result<Response, String> {
+pub async fn bake_vertex_occlusion(
+    mesh_id: String,
+    expected_vertices: u32,
+    rays: Option<usize>,
+) -> Result<Response, String> {
     if !dragonfruit_ao_gpu::has_discrete_adapter() {
         return Err(
             "bake_vertex_occlusion: AO is disabled without a discrete GPU".to_string(),
         );
     }
-
-    // Two ways in. A JSON body names a mesh the loader kept for this bake (`meshId`) —
-    // a VOXL model's own mesh, or a display mesh — so the caller sends forty bytes instead
-    // of 36 bytes a triangle, and the field is identical: measured, the loader's weld
-    // and the bake's re-weld of the same soup produce the same vertex set and a
-    // bit-identical field (rms 0.00000 over 2.18M values on a real model). A raw body
-    // is the soup, as before — the path for a geometry whose mesh the loader never
-    // had: a repaired one, a swap, a file out of a zip.
-    if let InvokeBody::Json(payload) = request.body() {
-        let mesh_id = payload
-            .get("meshId")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| "bake_vertex_occlusion: a JSON body needs a meshId".to_string())?;
-        let expected_corners = payload
-            .get("expectedCorners")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0) as usize;
-        let rays = payload
-            .get("rays")
-            .and_then(|value| value.as_u64())
-            .map_or(BAKED_RAYS, |value| value as usize);
-        let mesh = take_mesh_for_bake(mesh_store::global(), mesh_id, expected_corners)
-            .map_err(|error| format!("bake_vertex_occlusion: {error}"))?;
-        let (occlusion, welded) = bake_mesh_on_gpu(&mesh, rays)?;
-        let mut out = Vec::with_capacity(occlusion.len() * 4);
-        for value in &occlusion {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        log::info!(
-            "[ao] baked {} corners from the loader's mesh ({mesh_id}, {welded} welded vertices, {rays} rays)",
-            occlusion.len(),
-        );
-        return Ok(Response::new(out));
-    }
-
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => unreachable!("JSON answered above"),
-    };
+    let rays = rays.unwrap_or(BAKED_RAYS);
     tauri::async_runtime::spawn_blocking(move || {
-        let soup: &[f32] = bytemuck::try_cast_slice(&bytes)
-            .map_err(|e| format!("positions cast: {e}"))?;
-        if soup.len() % 9 != 0 {
-            return Err(format!(
-                "positions are not a multiple of 9 floats: {}",
-                soup.len()
-            ));
+        let mesh = mesh_for_bake(mesh_store::global(), &mesh_id, expected_vertices as usize)
+            .map_err(|error| format!("bake_vertex_occlusion: {error}"))?;
+        if mesh.positions.is_empty() {
+            return Err("bake_vertex_occlusion: mesh has no vertices".to_string());
         }
         let started = std::time::Instant::now();
-        // The GPU when this machine has one, the CPU recipe otherwise, and the
-        // CPU recipe again if the GPU fails mid-flight. The two produce the same
-        // field — the turn is a different hash on each side, nothing else — so
-        // which one ran is a performance fact, not a look.
-        let mut adapter = "";
-        let (occlusion, welded) = if dragonfruit_ao_gpu::available() {
-            match bake_on_gpu(soup, BAKED_RAYS) {
-                Ok(values) => {
-                    adapter = dragonfruit_ao_gpu::adapter_name().unwrap_or("gpu");
-                    values
-                }
-                Err(error) => {
-                    log::warn!("[ao] GPU bake failed ({error}); using the CPU recipe");
-                    bake_smoothed_occlusion_for_soup(soup, BAKED_RAYS, None)
-                }
-            }
-        } else {
-            bake_smoothed_occlusion_for_soup(soup, BAKED_RAYS, None)
-        };
-        if occlusion.is_empty() {
-            return Err("AO bake: mesh has no usable vertices".to_string());
-        }
-        // The weld ratio is the diagnostic for this feature's whole bug class:
-        // one value per soup corner, and welded vertices only where corners are
-        // genuinely shared. A ratio of 3.0 means nothing merged (an unwelded
-        // mesh, where occlusion is per triangle and reads as a mosaic), and a
-        // count that does not divide the corners means the model's topology is
-        // not what the caller assumed.
+        let (occlusion, adapter) = bake_mesh(&mesh, rays);
         log::info!(
-            "[ao] baked {} soup corners -> {} welded vertices ({} triangles) in {}ms \
-             (reach ratio {REACH_RATIO}, {BAKED_RAYS} rays, fan turned per vertex, \
-             {SMOOTHING_PASSES} graph pass, {})",
+            "[ao] baked {} vertices ({} triangles, {mesh_id}) in {}ms \
+             (reach ratio {REACH_RATIO}, {rays} rays, fan turned per vertex, \
+             {SMOOTHING_PASSES} graph pass, {adapter})",
             occlusion.len(),
-            welded,
-            soup.len() / 9,
+            mesh.triangles.len(),
             started.elapsed().as_millis(),
-            if adapter.is_empty() { "cpu" } else { adapter },
         );
         let mut out = Vec::with_capacity(occlusion.len() * 4);
         for value in &occlusion {
@@ -281,6 +114,7 @@ pub async fn bake_vertex_occlusion(request: Request<'_>) -> Result<Response, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_store::{Entry, Owner};
     use dragonfruit_mesh_core::mesh::Vec3;
 
     fn one_triangle() -> Arc<IndexedMesh> {
@@ -294,44 +128,26 @@ mod tests {
         })
     }
 
-    fn kept(store: &MeshStore) -> String {
+    fn stored(store: &MeshStore) -> String {
         store.put(Owner::Frontend("c".into()), Entry::Indexed(one_triangle()))
     }
 
     #[test]
-    fn a_kept_mesh_is_baked_once_and_then_gone() {
+    fn a_baked_mesh_stays_in_the_store() {
         let store = MeshStore::new(1 << 20);
-        let id = kept(&store);
-        assert_eq!(
-            take_mesh_for_bake(&store, &id, 3).unwrap().triangles.len(),
-            1
-        );
-        let again = take_mesh_for_bake(&store, &id, 3).unwrap_err();
-        assert!(again.starts_with("mesh-store/unknown:"), "{again}");
+        let id = stored(&store);
+        for _ in 0..2 {
+            assert_eq!(mesh_for_bake(&store, &id, 3).unwrap().triangles.len(), 1);
+        }
+        assert!(store.get_indexed(&id).is_ok());
     }
 
     #[test]
-    fn a_corner_count_that_disagrees_is_refused_and_still_takes_the_mesh() {
+    fn a_vertex_count_that_disagrees_is_refused() {
         let store = MeshStore::new(1 << 20);
-        let id = kept(&store);
-        let refused = take_mesh_for_bake(&store, &id, 9).unwrap_err();
-        assert!(
-            refused.contains("has 3 corners, the caller has 9"),
-            "{refused}"
-        );
-        assert_eq!(
-            store.stats().entries,
-            0,
-            "a refused mesh is no use to a later bake"
-        );
-    }
-
-    #[test]
-    fn a_soup_id_is_not_a_kept_mesh() {
-        let store = MeshStore::new(1 << 20);
-        let id = store.put(Owner::Frontend("c".into()), Entry::Soup(vec![0; 36]));
-        let err = take_mesh_for_bake(&store, &id, 3).unwrap_err();
-        assert!(err.starts_with("mesh-store/wrong_kind:"), "{err}");
-        assert_eq!(store.stats().entries, 1);
+        let id = stored(&store);
+        let refused = mesh_for_bake(&store, &id, 4).unwrap_err();
+        assert_eq!(refused, "mesh has 3 vertices, caller expected 4");
+        assert!(store.get_indexed(&id).is_ok());
     }
 }

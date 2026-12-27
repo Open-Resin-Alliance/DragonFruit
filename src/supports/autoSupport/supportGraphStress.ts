@@ -2499,7 +2499,6 @@ export function solveSupportFrameStress(
                 const fIdx = freeGroup[g];
                 const base = fIdx >= 0 ? fIdx * 6 : -1;
                 const u0x = base >= 0 ? uModes[0][base] : 0;
-                const u0y = base >= 0 ? uModes[0][base + 1] : 0;
                 const u1x = base >= 0 ? uModes[1][base] : 0;
                 const u1y = base >= 0 ? uModes[1][base + 1] : 0;
                 const u2x = base >= 0 ? uModes[2][base] : 0;

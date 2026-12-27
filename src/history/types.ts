@@ -47,6 +47,11 @@ export interface HistoryAction<Type extends string = string, Payload = unknown> 
    */
   payloadOwned?: boolean;
   /**
+   * Bytes the entry keeps alive, payload and side registries together. Summed
+   * against the history budget; the oldest entries are discarded past it.
+   */
+  bytes?: number;
+  /**
    * Tool the entry was made in. Stamped by `pushHistory` from the app-installed
    * provider, so every domain gets it without opting in — the same reason the
    * cut tool snapshots its whole state instead of wiring each edit by hand.
@@ -75,7 +80,9 @@ export type HistoryDebugEventKind =
   | 'undo-handler-missing'
   | 'redo-handler-missing'
   | 'undo-declined'
-  | 'redo-declined';
+  | 'redo-declined'
+  | 'discard'
+  | 'push-suppressed';
 
 export interface HistoryDebugEvent {
   id: number;

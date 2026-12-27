@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 
 import { initializeBVH, accelerateGeometry } from '@/utils/bvh';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
@@ -628,25 +629,14 @@ function makeStackedPlatesMesh(): THREE.Mesh {
     // Two non-overlapping horizontal boxes merged manually into one geometry:
     // Plate 1: [-6,6] x [-6,6] x [10,12]
     // Plate 2: [-6,6] x [-6,6] x [14,16]
-    const b1 = new THREE.BoxGeometry(12, 12, 2).toNonIndexed();
+    const b1 = new THREE.BoxGeometry(12, 12, 2);
     b1.translate(0, 0, 11);
-    const b2 = new THREE.BoxGeometry(12, 12, 2).toNonIndexed();
+    const b2 = new THREE.BoxGeometry(12, 12, 2);
     b2.translate(0, 0, 15);
-    const p1 = b1.attributes.position.array as Float32Array;
-    const p2 = b2.attributes.position.array as Float32Array;
-    const mergedPos = new Float32Array(p1.length + p2.length);
-    mergedPos.set(p1, 0);
-    mergedPos.set(p2, p1.length);
-    const n1 = b1.attributes.normal.array as Float32Array;
-    const n2 = b2.attributes.normal.array as Float32Array;
-    const mergedNorm = new Float32Array(n1.length + n2.length);
-    mergedNorm.set(n1, 0);
-    mergedNorm.set(n2, n1.length);
+    const geom = mergeIndexedPositionOnly([b1, b2]);
     b1.dispose();
     b2.dispose();
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
-    geom.setAttribute('normal', new THREE.BufferAttribute(mergedNorm, 3));
+    geom.computeVertexNormals();
     accelerateGeometry(geom);
     const mesh = new THREE.Mesh(geom);
     mesh.updateMatrixWorld(true);
@@ -1045,25 +1035,14 @@ test('E2-11: surface-coverage skips overhang-covered islands and places multi-po
 
 test('E2-12: computeMinimaReinforcementPoints inspects first hit only and does not tunnel to upper overhang', () => {
     initializeBVH();
-    const bLow = new THREE.BoxGeometry(10, 10, 0.5).toNonIndexed();
+    const bLow = new THREE.BoxGeometry(10, 10, 0.5);
     bLow.translate(0, 0, 10.25); // Z ∈ [10.0, 10.5]
-    const bHigh = new THREE.BoxGeometry(10, 10, 1).toNonIndexed();
+    const bHigh = new THREE.BoxGeometry(10, 10, 1);
     bHigh.translate(0, 0, 12.0); // Z ∈ [11.5, 12.5]
-    const p1 = bLow.attributes.position.array as Float32Array;
-    const p2 = bHigh.attributes.position.array as Float32Array;
-    const mergedPos = new Float32Array(p1.length + p2.length);
-    mergedPos.set(p1, 0);
-    mergedPos.set(p2, p1.length);
-    const n1 = bLow.attributes.normal.array as Float32Array;
-    const n2 = bHigh.attributes.normal.array as Float32Array;
-    const mergedNorm = new Float32Array(n1.length + n2.length);
-    mergedNorm.set(n1, 0);
-    mergedNorm.set(n2, n1.length);
+    const geom = mergeIndexedPositionOnly([bLow, bHigh]);
     bLow.dispose();
     bHigh.dispose();
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
-    geom.setAttribute('normal', new THREE.BufferAttribute(mergedNorm, 3));
+    geom.computeVertexNormals();
     accelerateGeometry(geom);
     const mesh = new THREE.Mesh(geom);
     mesh.updateMatrixWorld(true);

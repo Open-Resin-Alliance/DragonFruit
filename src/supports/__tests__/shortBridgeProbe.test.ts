@@ -5,16 +5,12 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 
 import { probeAngledShortBridge } from '../PlacementLogic/shortBridgeProbe';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { Vec3 } from '../types';
 
 function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const normalized = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = geoms.map(indexedPositionOnly);
     const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
     soup.computeVertexNormals();
     accelerateGeometry(soup);

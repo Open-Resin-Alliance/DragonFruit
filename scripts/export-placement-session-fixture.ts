@@ -9,6 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { getSettings, setSettings } from '@/supports/Settings/state';
@@ -115,7 +116,7 @@ function makeBoxMesh(
     translate: [number, number, number],
 ): THREE.Mesh {
     initializeBVH();
-    const geometry = new THREE.BoxGeometry(sizeX, sizeY, sizeZ).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(sizeX, sizeY, sizeZ);
     geometry.translate(translate[0], translate[1], translate[2]);
     geometry.computeVertexNormals();
     accelerateGeometry(geometry);
@@ -129,21 +130,13 @@ function makeCombinedBoxMesh(
 ): THREE.Mesh {
     initializeBVH();
     const parts = boxes.map(({ size, translate }) => {
-        const geo = new THREE.BoxGeometry(size[0], size[1], size[2]).toNonIndexed();
+        const geo = new THREE.BoxGeometry(size[0], size[1], size[2]);
         geo.translate(translate[0], translate[1], translate[2]);
         return geo;
     });
-    let total = 0;
-    for (const part of parts) total += part.getAttribute('position').count * 3;
-    const positions = new Float32Array(total);
-    let offset = 0;
-    for (const part of parts) {
-        const arr = part.getAttribute('position').array as Float32Array;
-        positions.set(arr, offset);
-        offset += arr.length;
-    }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const geometry = mergeGeometries(parts);
+    if (!geometry) throw new Error('failed to merge fixture boxes');
+    for (const part of parts) part.dispose();
     geometry.computeVertexNormals();
     accelerateGeometry(geometry);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());

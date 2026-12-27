@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { accelerateGeometry, initializeBVH } from '../../../utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { getSnapshot, resetStore } from '../../state';
 import { getSettings, setSettings } from '../../Settings/state';
 import { createDefaultSettings } from '../../Settings/types';
@@ -15,18 +16,14 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function makeShallowGapMesh(): THREE.Mesh {
-    const lower = new THREE.BoxGeometry(6, 6, 2).toNonIndexed();
+    const lower = new THREE.BoxGeometry(6, 6, 2);
     lower.translate(0, 0, 9);
-    const upper = new THREE.BoxGeometry(6, 6, 2).toNonIndexed();
+    const upper = new THREE.BoxGeometry(6, 6, 2);
     upper.translate(0, 0, 11.35);
 
-    const pLower = lower.getAttribute('position') as THREE.BufferAttribute;
-    const pUpper = upper.getAttribute('position') as THREE.BufferAttribute;
-    const combined = new Float32Array((pLower.count + pUpper.count) * 3);
-    combined.set(pLower.array as Float32Array, 0);
-    combined.set(pUpper.array as Float32Array, pLower.count * 3);
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(combined, 3));
+    const geom = mergeIndexedPositionOnly([lower, upper]);
+    lower.dispose();
+    upper.dispose();
     geom.computeVertexNormals();
     accelerateGeometry(geom);
     const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));

@@ -474,7 +474,7 @@ test('HIGH-05: computeAutoSupportPlan computes world-scaled volume minus hollowe
     initializeBVH();
     // Raw 10×10×10 box (1000 mm³) scaled 2× uniformly -> world outer volume = 8000 mm³.
     // Bottom is at z = 10 in world space: local box z ∈ [-5, 5], translate(0, 0, 10) -> [5, 15], scale 2× -> [10, 30].
-    const outerGeo = new THREE.BoxGeometry(10, 10, 10).translate(0, 0, 10).toNonIndexed();
+    const outerGeo = new THREE.BoxGeometry(10, 10, 10).translate(0, 0, 10);
     outerGeo.computeVertexNormals();
     accelerateGeometry(outerGeo);
     const outerMesh = new THREE.Mesh(outerGeo, new THREE.MeshBasicMaterial());
@@ -483,7 +483,7 @@ test('HIGH-05: computeAutoSupportPlan computes world-scaled volume minus hollowe
 
     // Cavity 6×6×6 box in local space (216 mm³) scaled 2× uniformly -> world cavity volume = 1728 mm³.
     // Net world volume = 8000 - 1728 = 6272 mm³.
-    const cavityGeo = new THREE.BoxGeometry(6, 6, 6).translate(0, 0, 10).toNonIndexed();
+    const cavityGeo = new THREE.BoxGeometry(6, 6, 6).translate(0, 0, 10);
     cavityGeo.computeVertexNormals();
     accelerateGeometry(cavityGeo);
     const cavityMesh = new THREE.Mesh(cavityGeo, new THREE.MeshBasicMaterial());

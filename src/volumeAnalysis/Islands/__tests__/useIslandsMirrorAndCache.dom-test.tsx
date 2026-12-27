@@ -11,6 +11,7 @@ import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
 import { useIslands, type UseIslandsInput, type UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import { updateAutoSupportSettings } from '@/supports/Settings/state';
 import { dispatchScanlineWorkerMessage } from '@/volumeAnalysis/IslandScan/scanlineScan.worker';
+import { decodeDfim, type IndexedMeshArrays } from '@/utils/dfim';
 
 after(() => disposeEventLoopChannel());
 
@@ -28,6 +29,7 @@ function createOutwardTetrahedronGeometry(): GeometryWithBounds {
   ]);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox!.clone();
   const center = bbox.getCenter(new THREE.Vector3());
@@ -35,12 +37,14 @@ function createOutwardTetrahedronGeometry(): GeometryWithBounds {
   return { geometry, bbox, center, size, flatteningPlanes: [] };
 }
 
-function signedVolume(positions: Float32Array): number {
+function signedVolume(mesh: IndexedMeshArrays): number {
+  const { positions, index } = mesh;
   let sum = 0;
-  for (let i = 0; i + 8 < positions.length; i += 9) {
-    const ax = positions[i], ay = positions[i + 1], az = positions[i + 2];
-    const bx = positions[i + 3], by = positions[i + 4], bz = positions[i + 5];
-    const cx = positions[i + 6], cy = positions[i + 7], cz = positions[i + 8];
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    const a = index[t] * 3, b = index[t + 1] * 3, c = index[t + 2] * 3;
+    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
+    const bx = positions[b], by = positions[b + 1], bz = positions[b + 2];
+    const cx = positions[c], cy = positions[c + 1], cz = positions[c + 2];
     const cxProdX = by * cz - bz * cy;
     const cxProdY = bz * cx - bx * cz;
     const cxProdZ = bx * cy - by * cx;
@@ -59,10 +63,15 @@ function makeTransform(scaleX = 1) {
 
 interface TauriCapture {
   commands: string[];
-  stagedPositions: Float32Array[];
+  stagedMeshes: IndexedMeshArrays[];
   scanStagedArgs: Array<{
-    matrix?: number[];
-    center?: [number, number, number];
+    meshId?: string;
+    world?: { center: number[]; matrix: number[]; mode: string };
+    [key: string]: unknown;
+  }>;
+  overhangStagedArgs: Array<{
+    meshId?: string;
+    world?: { center: number[]; matrix: number[]; mode: string };
     [key: string]: unknown;
   }>;
   uninstall: () => void;
@@ -100,8 +109,9 @@ function installTauriMock(options?: {
   onScanOverhangsStaged?: () => unknown;
 }): TauriCapture {
   const commands: string[] = [];
-  const stagedPositions: Float32Array[] = [];
+  const stagedMeshes: IndexedMeshArrays[] = [];
   const scanStagedArgs: TauriCapture['scanStagedArgs'] = [];
+  const overhangStagedArgs: TauriCapture['overhangStagedArgs'] = [];
   let nextCallbackId = 1;
   const win = window as unknown as Record<string, unknown>;
   const prevInternals = win.__TAURI_INTERNALS__;
@@ -115,22 +125,21 @@ function installTauriMock(options?: {
       if (cmd === 'mesh_store_open_client') return 0;
       if (cmd === 'mesh_store_drop') return 0;
       if (cmd === 'mesh_store_put') {
-        const bytes = args as Uint8Array;
-        const copy = bytes.slice();
-        stagedPositions.push(new Float32Array(copy.buffer, copy.byteOffset, copy.byteLength / 4));
-        return `mesh-${stagedPositions.length}`;
+        const mesh = decodeDfim(args as Uint8Array);
+        stagedMeshes.push(mesh);
+        return `mesh-${stagedMeshes.length}`;
       }
       if (cmd === 'scan_overhangs_staged') {
+        overhangStagedArgs.push((args ?? {}) as Record<string, unknown>);
         if (options?.onScanOverhangsStaged) {
           return options.onScanOverhangsStaged();
         }
         return { regions: [], stability: null };
       }
-      if (cmd === 'scan_islands_cached' || cmd === 'scan_islands_from_path') {
+      if (cmd === 'scan_mesh_minima') return [];
+      if (cmd === 'scan_islands_staged') {
         const argObj = (args ?? {}) as Record<string, unknown>;
-        if (cmd === 'scan_islands_cached') {
-          scanStagedArgs.push(argObj as TauriCapture['scanStagedArgs'][number]);
-        }
+        scanStagedArgs.push(argObj as TauriCapture['scanStagedArgs'][number]);
         if (options?.onScanStaged) {
           return options.onScanStaged(argObj);
         }
@@ -165,8 +174,9 @@ function installTauriMock(options?: {
 
   return {
     commands,
-    stagedPositions,
+    stagedMeshes,
     scanStagedArgs,
+    overhangStagedArgs,
     uninstall: () => {
       if (prevInternals === undefined) delete win.__TAURI_INTERNALS__;
       else win.__TAURI_INTERNALS__ = prevInternals;
@@ -188,7 +198,8 @@ function IslandsHarness({
   return null;
 }
 
-function soupBounds(positions: Float32Array): { min: [number, number, number]; max: [number, number, number] } {
+function meshBounds(mesh: IndexedMeshArrays): { min: [number, number, number]; max: [number, number, number] } {
+  const positions = mesh.positions;
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i + 2 < positions.length; i += 3) {
@@ -203,7 +214,7 @@ function soupBounds(positions: Float32Array): { min: [number, number, number]; m
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
 }
 
-test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/center and invokes scan_islands_cached', async () => {
+test('MIR-01 & MIR-01b: sourcePath + geom uploads the resident indexed mesh and invokes scan_islands_staged with its world placement', async () => {
   const tauri = installTauriMock();
   const geom = createOutwardTetrahedronGeometry();
   let latest: UseIslandsReturn | null = null;
@@ -234,26 +245,23 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
     await settle(20);
 
     assert.ok(
-      tauri.commands.includes('scan_islands_cached'),
-      `expected scan_islands_cached to be invoked, got: ${tauri.commands.join(', ')}`,
+      tauri.commands.includes('scan_islands_staged'),
+      `expected scan_islands_staged to be invoked, got: ${tauri.commands.join(', ')}`,
     );
-    assert.ok(
-      !tauri.commands.includes('scan_islands_from_path'),
-      `did not expect scan_islands_from_path when geom is present, got: ${tauri.commands.join(', ')}`,
-    );
-    assert.equal(tauri.stagedPositions.length, 1);
-    const staged = tauri.stagedPositions[0];
-    assert.equal(staged.length, 4 * 9);
-    // Pre-TRS local soup stays in local [0, 4]^3 space with original outward CCW winding
-    assert.deepEqual(soupBounds(staged), { min: [0, 0, 0], max: [4, 4, 4] });
+    assert.equal(tauri.stagedMeshes.length, 1);
+    const staged = tauri.stagedMeshes[0];
+    // The uploaded resident mesh is the untouched local geometry: [0, 4]^3, outward CCW winding.
+    assert.equal(staged.positions.length, 4 * 9);
+    assert.deepEqual(meshBounds(staged), { min: [0, 0, 0], max: [4, 4, 4] });
     assert.ok(
       signedVolume(staged) > 0,
       `expected positive local signed volume before Rust TRS flip, got ${signedVolume(staged)}`,
     );
     assert.equal(tauri.scanStagedArgs.length, 1);
-    assert.deepEqual(tauri.scanStagedArgs[0].center, [2, 2, 2]);
+    assert.equal(tauri.scanStagedArgs[0].meshId, 'mesh-1');
+    assert.deepEqual(tauri.scanStagedArgs[0].world?.center, [2, 2, 2]);
     assert.deepEqual(
-      tauri.scanStagedArgs[0].matrix?.map((v) => v + 0),
+      tauri.scanStagedArgs[0].world?.matrix.map((v) => v + 0),
       [
         -1, 0, 0, 0,
         0, 1, 0, 0,
@@ -261,6 +269,7 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
         0, 0, 0, 1,
       ],
     );
+    assert.equal(tauri.scanStagedArgs[0].world?.mode, 'oneRounding');
     assert.equal(latest!.scanning, false);
     assert.equal(latest!.voxelIslands.length, 1);
     assert.equal(latest!.toppleCoverage, false);
@@ -272,7 +281,7 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
   }
 });
 
-test('MIR-01b fallback: when scan_islands_cached rejects, stores the world winding-flipped soup before scan_overhangs_staged', async () => {
+test('MIR-01b fallback: when scan_islands_staged rejects, the overhang pass reuses the same resident mesh and world placement', async () => {
   const origWorker = (globalThis as { Worker?: unknown }).Worker;
   const OrigURL = globalThis.URL;
   class InlineScanlineWorker {
@@ -333,19 +342,22 @@ test('MIR-01b fallback: when scan_islands_cached rejects, stores the world windi
     await settle(40);
 
     const firstStageIdx = tauri.commands.indexOf('mesh_store_put');
-    const scanIslandsIdx = tauri.commands.indexOf('scan_islands_cached');
-    const secondStageIdx = tauri.commands.indexOf('mesh_store_put', firstStageIdx + 1);
+    const scanIslandsIdx = tauri.commands.indexOf('scan_islands_staged');
     const scanOverhangsIdx = tauri.commands.indexOf('scan_overhangs_staged');
 
     assert.ok(firstStageIdx >= 0 && scanIslandsIdx > firstStageIdx);
-    assert.ok(secondStageIdx > scanIslandsIdx, 'must store the world soup after scan_islands_cached rejects');
-    assert.ok(scanOverhangsIdx > secondStageIdx, 'must store the world soup BEFORE scan_overhangs_staged');
-    assert.equal(tauri.stagedPositions.length, 2);
+    assert.ok(scanOverhangsIdx > scanIslandsIdx, 'fallback overhang scan runs after the failed native scan');
+    assert.equal(tauri.stagedMeshes.length, 1, 'the fallback reuses the resident mesh instead of staging a world copy');
 
-    // First stage: local pre-TRS soup [0..4]^3; second stage: centered/scaled/flipped world soup [-2..2]^3
-    assert.deepEqual(soupBounds(tauri.stagedPositions[0]), { min: [0, 0, 0], max: [4, 4, 4] });
-    assert.deepEqual(soupBounds(tauri.stagedPositions[1]), { min: [-2, -2, -2], max: [2, 2, 2] });
-    assert.ok(signedVolume(tauri.stagedPositions[1]) > 0, 're-staged world soup preserves outward winding under det < 0'); /* i18n-ignore */
+    // The uploaded resident mesh is the local geometry [0..4]^3; the placement travels as `world`.
+    assert.deepEqual(meshBounds(tauri.stagedMeshes[0]), { min: [0, 0, 0], max: [4, 4, 4] });
+    assert.ok(signedVolume(tauri.stagedMeshes[0]) > 0, 'resident mesh keeps its local outward winding');
+    assert.equal(tauri.scanStagedArgs.length, 1);
+    assert.equal(tauri.overhangStagedArgs.length, 1);
+    assert.equal(tauri.overhangStagedArgs[0].meshId, tauri.scanStagedArgs[0].meshId);
+    assert.deepEqual(tauri.overhangStagedArgs[0].world, tauri.scanStagedArgs[0].world);
+    assert.equal(tauri.overhangStagedArgs[0].selfSupportAngleDeg, 45);
+    assert.equal(tauri.overhangStagedArgs[0].label, 'C:\\models\\tet.stl');
   } finally {
     await tree?.unmount();
     geom.geometry.dispose();
@@ -663,14 +675,14 @@ test('overlapping onRunScan() on the same cacheKey keeps scanning=true until lat
       firstEarlyPromise = latest!.onRunScan();
     });
     await settle(20);
-    assert.equal(resolvers.length, 1, 'first scan reached scan_islands_cached');
+    assert.equal(resolvers.length, 1, 'first scan reached scan_islands_staged');
     assert.equal(latest!.scanning, true);
 
     act(() => {
       secondLatePromise = latest!.onRunScan();
     });
     await settle(20);
-    assert.equal(resolvers.length, 2, 'second scan reached scan_islands_cached');
+    assert.equal(resolvers.length, 2, 'second scan reached scan_islands_staged');
     assert.equal(latest!.scanning, true);
 
     // Resolve superseded first scan while second is still pending.
@@ -779,7 +791,7 @@ test('hasTauriRuntime treats window.__TAURI_INTERNALS__ = undefined as non-Tauri
       await latest!.onRunScan();
     });
     assert.equal(
-      warnings.some((args) => String(args[0]).includes('Sideloaded Rust scan failed')),
+      warnings.some((args) => String(args[0]).includes('staged native scan failed')),
       false,
       'must not invoke Tauri APIs when window.__TAURI_INTERNALS__ is undefined',
     );
@@ -793,8 +805,10 @@ test('hasTauriRuntime treats window.__TAURI_INTERNALS__ = undefined as non-Tauri
 });
 
 test('a superseded fallback scan does not overwrite the newer scan and filter prefers peakAreaMm2', async () => {
-  let stageCall = 0;
-  let resolveFallbackStage!: () => void;
+  let putCount = 0;
+  let scanIslandsCount = 0;
+  let overhangCount = 0;
+  let resolveFallbackOverhang!: () => void;
   const win = window as unknown as Record<string, unknown>;
   const prevInternals = win.__TAURI_INTERNALS__;
   const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
@@ -807,19 +821,21 @@ test('a superseded fallback scan does not overwrite the newer scan and filter pr
       if (cmd === 'mesh_store_open_client') return 0;
       if (cmd === 'mesh_store_drop') return 0;
       if (cmd === 'mesh_store_put') {
-        stageCall += 1;
-        if (stageCall === 2) {
-          return new Promise<string>((resolve) => {
-            resolveFallbackStage = () => resolve(`mesh-${stageCall}`);
-          });
-        }
-        return `mesh-${stageCall}`;
+        putCount += 1;
+        return `mesh-${putCount}`;
       }
       if (cmd === 'scan_overhangs_staged') {
+        overhangCount += 1;
+        if (overhangCount === 1) {
+          return new Promise((resolve) => {
+            resolveFallbackOverhang = () => resolve({ regions: [], stability: null });
+          });
+        }
         return { regions: [], stability: null };
       }
-      if (cmd === 'scan_islands_cached') {
-        if (stageCall === 1) {
+      if (cmd === 'scan_islands_staged') {
+        scanIslandsCount += 1;
+        if (scanIslandsCount === 1) {
           throw new Error('force fallback on first scan');
         }
         return {
@@ -885,7 +901,8 @@ test('a superseded fallback scan does not overwrite the newer scan and filter pr
       firstScan = latest!.onRunScan();
     });
     await settle(25);
-    assert.equal(stageCall, 2, 'first scan suspended inside the fallback soup store');
+    assert.equal(overhangCount, 1, 'first scan suspended inside the fallback overhang scan');
+    assert.equal(putCount, 1, 'the fallback overhang pass reuses the resident mesh');
 
     await act(async () => {
       await latest!.onRunScan();
@@ -897,7 +914,7 @@ test('a superseded fallback scan does not overwrite the newer scan and filter pr
     );
 
     await act(async () => {
-      resolveFallbackStage();
+      resolveFallbackOverhang();
       await firstScan;
     });
     assert.deepEqual(
@@ -947,13 +964,12 @@ test('a fresh pose scans itself once it settles, as a background pass', async ()
       await settle(50);
     }
 
-    // The model still renders the mesh it was loaded from, so the pass reads the
-    // file in Rust instead of uploading a soup the main thread had to build.
+    // The background pass scans the resident mesh, uploaded once for it.
     assert.ok(
-      tauri.commands.includes('scan_islands_from_path'),
-      `the background pass scans the file in Rust, got: ${tauri.commands.join(', ')}`,
+      tauri.commands.includes('scan_islands_staged'),
+      `the background pass scans the resident mesh, got: ${tauri.commands.join(', ')}`,
     );
-    assert.equal(tauri.stagedPositions.length, 0, 'and uploads no soup for it');
+    assert.equal(tauri.stagedMeshes.length, 1, 'the resident mesh is uploaded once');
     assert.equal(hook().scanKind, 'auto', 'and reports itself as the background kind, so no dialog claims it');
     assert.equal(hook().voxelIslands.length, 1, 'and commits the islands it found');
   } finally {

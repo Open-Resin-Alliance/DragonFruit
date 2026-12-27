@@ -3,7 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as THREE from 'three';
-import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { type MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { buildMeshBVH } from '../../utils/bvh';
 
 import { clearHistory } from '../../history/historyStore';
 import { clearSDFCacheForMesh, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
@@ -40,12 +41,12 @@ import type { Knot, Leaf, Vec3 } from '../types';
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
 function makeCubeMesh(size = 10, modelId = 'cube-model', centerZ = 0): THREE.Mesh {
-    const geom = new THREE.BoxGeometry(size, size, size).toNonIndexed();
+    const geom = new THREE.BoxGeometry(size, size, size);
     if (centerZ !== 0) {
         geom.translate(0, 0, centerZ);
     }
     geom.computeVertexNormals();
-    (geom as BvhGeometry).boundsTree = new MeshBVH(geom);
+    (geom as BvhGeometry).boundsTree = buildMeshBVH(geom);
     const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
     mesh.raycast = acceleratedRaycast;
     mesh.userData = { modelId };

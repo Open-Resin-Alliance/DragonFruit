@@ -16,6 +16,7 @@ import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { resetKickstandsInState, resetStore } from '../state';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { initializeBVH } from '../../utils/bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
@@ -588,14 +589,9 @@ function makeDownwardConeGeom(
     return g;
 }
 
-function makeNonIndexedMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
+function makeIndexedMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const parts = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const parts = geoms.map(indexedPositionOnly);
     const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts)!;
     merged.computeVertexNormals();
     const mesh = new THREE.Mesh(merged);
@@ -617,7 +613,7 @@ test('4I2-2: Snake-Skin 0.12 mm shallow minima stays untouched in input islands 
     const slab = new THREE.BoxGeometry(8, 6, 2).translate(0, 0, 13.0);
     const shallowBump = makeDownwardConeGeom(-1.5, 0, 11.88, 12.10, 0.40, 12);
     const steepTooth = makeDownwardConeGeom(1.5, 0, 11.86, 12.25, 0.18, 12);
-    const mesh = makeNonIndexedMesh([slab, shallowBump, steepTooth]);
+    const mesh = makeIndexedMesh([slab, shallowBump, steepTooth]);
     setModelMesh('cg-snake-model', mesh);
 
     try {
@@ -704,7 +700,7 @@ test('4I2-2: twin subApexes 0.45 mm apart across air slot both emit candidates, 
     // Two parallel prongs separated by 0.35 mm open air slot (x in [-0.775, -0.175] and [0.175, 0.775])
     const prongL = new THREE.BoxGeometry(0.60, 0.60, 1.0).translate(-0.475, 0, 10.5);
     const prongR = new THREE.BoxGeometry(0.60, 0.60, 1.0).translate(0.475, 0, 10.5);
-    const twinMesh = makeNonIndexedMesh([prongL, prongR]);
+    const twinMesh = makeIndexedMesh([prongL, prongR]);
 
     try {
         const twinIsland: DetectedIsland = {
@@ -800,7 +796,7 @@ test('4I3-3: smooth R=0.30 mm 40-60 deg boss stays independent_apex, outside-foo
     const pocketWing = new THREE.BoxGeometry(1.6, 1.8, 2).translate(6.8, 0, 13.0);
     const pocketScale1 = makeDownwardConeGeom(6.8, -0.3, 11.96, 12.20, 0.50, 12);
     const pocketScale2 = makeDownwardConeGeom(6.8, 0.3, 11.96, 12.20, 0.50, 12);
-    const mesh = makeNonIndexedMesh([mainSlab, bossGeom, scaleA, scaleB, pocketWing, pocketScale1, pocketScale2]);
+    const mesh = makeIndexedMesh([mainSlab, bossGeom, scaleA, scaleB, pocketWing, pocketScale1, pocketScale2]);
     setModelMesh('cg-4i3-3-snake', mesh);
 
     try {

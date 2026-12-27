@@ -5,6 +5,7 @@ import { acceleratedRaycast } from 'three-mesh-bvh';
 
 import { clearHistory } from '../../history/historyStore';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
@@ -42,19 +43,18 @@ function makeBoxMesh(
     extraTriangles: number[][] = [],
 ): THREE.Mesh {
     const buildGeo = (): THREE.BufferGeometry => {
-        const baseGeo = new THREE.BoxGeometry(sizeX, sizeY, sizeZ).toNonIndexed();
+        const baseGeo = new THREE.BoxGeometry(sizeX, sizeY, sizeZ);
         baseGeo.translate(translate[0], translate[1], translate[2]);
-        const basePos = baseGeo.getAttribute('position') as THREE.BufferAttribute;
-        const totalFloats = basePos.count * 3 + extraTriangles.length * 9;
-        const positions = new Float32Array(totalFloats);
-        positions.set(basePos.array as Float32Array, 0);
-        let offset = basePos.count * 3;
-        for (const tri of extraTriangles) {
-            positions.set(tri, offset);
-            offset += 9;
+        const parts: THREE.BufferGeometry[] = [baseGeo];
+        if (extraTriangles.length > 0) {
+            const positions = new Float32Array(extraTriangles.length * 9);
+            extraTriangles.forEach((tri, i) => positions.set(tri, i * 9));
+            const extraGeo = new THREE.BufferGeometry();
+            extraGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            parts.push(extraGeo);
         }
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const geometry = parts.length === 1 ? baseGeo : mergeIndexedPositionOnly(parts);
+        for (const part of parts) part.dispose();
         geometry.computeVertexNormals();
         accelerateGeometry(geometry);
         return geometry;
@@ -674,12 +674,12 @@ test('5. { normalSynthesisMode: "raw", leafCapOrbit: false } omits capSplit', ()
     try {
         // #797 dual-geometry mesh: PlacementNormalSynthesis queries raycastGeometry via modelGeometryOf(mesh),
         // while SDFCache/Raycaster use renderGeometry.
-        const renderGeo = new THREE.BoxGeometry(12, 12, 6).toNonIndexed();
+        const renderGeo = new THREE.BoxGeometry(12, 12, 6);
         renderGeo.translate(0, 0, 15);
         renderGeo.computeVertexNormals();
         accelerateGeometry(renderGeo);
 
-        const raycastGeo = new THREE.BoxGeometry(12, 12, 6).toNonIndexed();
+        const raycastGeo = new THREE.BoxGeometry(12, 12, 6);
         raycastGeo.translate(0, 0, 15);
         raycastGeo.computeVertexNormals();
         accelerateGeometry(raycastGeo);

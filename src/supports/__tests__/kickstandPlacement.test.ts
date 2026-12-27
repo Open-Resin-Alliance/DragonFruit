@@ -405,6 +405,7 @@ test('Kickstand click-commit tests', async (t) => {
 
 import * as THREE from 'three';
 import { computeBoundsTree } from 'three-mesh-bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { generateRequiredKickstands } from '../SupportTypes/Kickstand/kickstandStabiliser';
 import { buildAutoBracedSnapshot } from '../autoBracing/autoBrace';
 import { createDefaultAutoBracingSettings } from '../autoBracing/settings';
@@ -470,18 +471,8 @@ function buildCourtyardWallGeometry(innerHalfExtentLocal: number, outerHalfExten
   const south = new THREE.BoxGeometry(wallSpan, wallThickness, zHeight);
   south.translate(0, -centerOffset, zCenter);
 
-  const nonIndexed = [east, west, north, south].map((g) => g.toNonIndexed());
-  const arrays = nonIndexed.map((g) => g.getAttribute('position').array as Float32Array);
-  const total = arrays.reduce((sum, arr) => sum + arr.length, 0);
-  const merged = new Float32Array(total);
-  let offset = 0;
-  for (const arr of arrays) {
-    merged.set(arr, offset);
-    offset += arr.length;
-  }
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(merged, 3));
+  const out = mergeIndexedPositionOnly([east, west, north, south]);
+  for (const box of [east, west, north, south]) box.dispose();
   out.computeVertexNormals();
   computeBoundsTree.call(out);
   return out;
@@ -632,14 +623,9 @@ test('checkSlantedCollision detects world-space collision under anisotropic scal
   // Local X spans [1.0, 3.0] -> world X spans [1.0, 3.0] (1.0mm < 1.5mm clearance from x=0, while local distance = 1.0 > 0.5)
   collidingBox.translate(2.0, 0, 7.0);
 
-  const nonIndexed = [decoyBox, collidingBox].map((g) => g.toNonIndexed());
-  const arrays = nonIndexed.map((g) => g.getAttribute('position').array as Float32Array);
-  const merged = new Float32Array(arrays[0].length + arrays[1].length);
-  merged.set(arrays[0], 0);
-  merged.set(arrays[1], arrays[0].length);
-
-  const anisotropicGeom = new THREE.BufferGeometry();
-  anisotropicGeom.setAttribute('position', new THREE.BufferAttribute(merged, 3));
+  const anisotropicGeom = mergeIndexedPositionOnly([decoyBox, collidingBox]);
+  decoyBox.dispose();
+  collidingBox.dispose();
   anisotropicGeom.computeVertexNormals();
   computeBoundsTree.call(anisotropicGeom);
 

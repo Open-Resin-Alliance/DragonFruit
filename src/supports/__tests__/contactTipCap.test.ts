@@ -3,6 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { generateGridCandidates } from '../autoSupport/gridPlacement';
 import { applyContactTipCap, applyContactTipCaps, localFreeWidthMm } from '../autoSupport/contactTipCap';
@@ -32,8 +34,7 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 /** A rib `widthMm` across, `lengthMm` long, 1.2 mm tall, underside at z = 18. */
 function ribMesh(widthMm: number, lengthMm = 24): THREE.Mesh {
     initializeBVH();
-    const geometry = new THREE.BoxGeometry(lengthMm, widthMm, 1.2).translate(0, 0, 18.6).toNonIndexed();
-    geometry.computeVertexNormals();
+    const geometry = weldExactGeometry(new THREE.BoxGeometry(lengthMm, widthMm, 1.2).translate(0, 0, 18.6));
     accelerateGeometry(geometry);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
@@ -225,19 +226,8 @@ test('auto-support never produces a contact tip below 0.22 mm', () => {
     });
 });
 
-function concatNonIndexedGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
-    const nonIndexed = geoms.map((g) => (g.index ? g.toNonIndexed() : g));
-    let totalVerts = 0;
-    for (const g of nonIndexed) totalVerts += g.getAttribute('position').count;
-    const positions = new Float32Array(totalVerts * 3);
-    let offset = 0;
-    for (const g of nonIndexed) {
-        const arr = g.getAttribute('position').array as Float32Array;
-        positions.set(arr, offset);
-        offset += arr.length;
-    }
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+function concatIndexedGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
+    const merged = mergeIndexedPositionOnly(geoms);
     merged.computeVertexNormals();
     accelerateGeometry(merged);
     return merged;
@@ -253,7 +243,7 @@ test('computeAutoSupportPlan caps standalone trunks and hosted members on a slop
         .rotateY(-Math.PI / 6)
         .translate(0, 0, 18);
     const wideFlat = new THREE.BoxGeometry(10, 10, 2.0).translate(25, 0, 19);
-    const mesh = new THREE.Mesh(concatNonIndexedGeometries([slopedRib, wideFlat]), new THREE.MeshBasicMaterial());
+    const mesh = new THREE.Mesh(concatIndexedGeometries([slopedRib, wideFlat]), new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
 
     const pointOnSlopedRib = (s: number) => new THREE.Vector3(

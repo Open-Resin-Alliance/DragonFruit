@@ -6,6 +6,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import '../state';
 import { clearHistory } from '@/history/historyStore';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { clearAllSDFCaches, getOrCreateSDFCache, hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { probeAngledShortBridge } from '../PlacementLogic/shortBridgeProbe';
 import { setSettings } from '../Settings/state';
@@ -24,12 +25,7 @@ const MODEL_ID = 'wave-j-test-model';
 
 function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const normalized = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = geoms.map(indexedPositionOnly);
     const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
     assert.ok(soup, 'merged geometry');
     soup.computeVertexNormals();

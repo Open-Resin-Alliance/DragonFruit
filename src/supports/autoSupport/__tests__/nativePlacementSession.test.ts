@@ -592,7 +592,7 @@ test('draft sync skips stump mutations and no-op pairs without reset_draft', () 
 test('single-item session ops return null while batch and coarse ops stay native', () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
-    const geometry = new THREE.BoxGeometry(2, 2, 2).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(2, 2, 2);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
     getOrCreateSDFCache(mesh).installNativeQueryContext('single-item-quarantine-key');

@@ -160,7 +160,6 @@ import {
 } from '@/utils/modelBounds';
 import { computeProjectedFootprintHull, computeProjectedFootprintSize } from '@/utils/modelFootprint';
 import { bytesToBase64, base64ToBytes } from '@/utils/base64';
-import { snapshotGeometryPositions, geometryFromSnapshot } from '@/utils/geometrySnapshot';
 import {
   getDirectionScaleFactor,
   getRadialScaleFactor,
@@ -189,7 +188,6 @@ import {
   serializeSingleHolePunchPlacement,
 } from '@/features/hole-punching/holePunchPersistence';
 import {
-  createGeometryFromPreviewPositions,
   disposeHollowPreviewCacheEntry,
   disposeHollowPreviewGeometryIfUncached,
 } from '@/features/hollowing/hollowingPreviewCache';
@@ -261,7 +259,7 @@ import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, p
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
-import { useSceneCollectionManager, getSceneSnapshotRegistryBytes, type LoadedModel } from '@/features/scene/useSceneCollectionManager';
+import { useSceneCollectionManager, getSceneHistoryBytes, type LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
 import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
 import { OVERHANG_SELF_SUPPORT_ANGLE_DEG } from '@/volumeAnalysis/Islands/types';
@@ -419,7 +417,7 @@ import { resolveCompositeMaterialLabel, resolveMaterialFamilyNameLabel } from '@
 
 import type { ModelTransform, TransformMode } from '@/hooks/useModelTransform';
 import type { Segment, SupportMode } from '@/supports/types';
-import { VoxlSizeLimitError } from '@/features/scene/voxl';
+import { VoxlSizeLimitError, VoxlSourceChangedError } from '@/features/scene/voxl';
 import {
   useSceneAutosave,
   suppressSceneAutosave,
@@ -4356,7 +4354,7 @@ export default function Home() {
           detail: '',
           progress: null,
         });
-        const restored = await importSceneFile(file, { suppressRecentTracking: true, suppressPlacementPrompt: true, suppressRepair: true });
+        const restored = await importSceneFile(file, { suppressRecentTracking: true, suppressPlacementPrompt: true, suppressRepair: true, suppressHistory: true });
         if (restored) {
           await clearAutosave();
         } else {
@@ -4450,11 +4448,17 @@ export default function Home() {
                     .map((row) => formatCompressedModelSize(_, row.name, (row.compressedBytes / (1024 * 1024)).toFixed(0)))
                     .join('\n'),
                 }
-              : {
-                  title: _(msg`Could not save the scene`),
-                  message: error instanceof Error ? error.message : String(error),
-                  detail: null,
-                },
+              : error instanceof VoxlSourceChangedError
+                ? {
+                    title: _(msg`Could not save the scene`),
+                    message: _(msg`The scene file was changed on disk after it was opened, so the original meshes or hollowing and hole snapshots of these models can no longer be saved.`),
+                    detail: error.modelNames.join('\n'),
+                  }
+                : {
+                    title: _(msg`Could not save the scene`),
+                    message: error instanceof Error ? error.message : String(error),
+                    detail: null,
+                  },
           );
         })
         .finally(() => {
@@ -6153,7 +6157,7 @@ export default function Home() {
       setHistoryDebugEvents(getHistoryDebugEvents());
       setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
       setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
+      setSceneSnapshotBytes(getSceneHistoryBytes());
     };
 
     if (isHistoryDebugOpenRef.current) refreshHistoryDebug();
@@ -6175,7 +6179,7 @@ export default function Home() {
       setHistoryDebugEvents(getHistoryDebugEvents());
       setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
       setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
+      setSceneSnapshotBytes(getSceneHistoryBytes());
     }
   }, [isHistoryDebugOpen]);
 
@@ -6755,8 +6759,8 @@ export default function Home() {
       void prefetchIslandScanForImport({
         modelId: model.id,
         sourcePath,
+        geometry: model.geometry.geometry,
         geometryUuid: model.geometry.geometry.uuid,
-        center: model.geometry.center,
         transform: model.transform,
         settings: {
           layerHeightMm: slicing.layerHeightMm,
@@ -10156,12 +10160,9 @@ export default function Home() {
     // on manifold failure, the entire stabilization retry cascade — for a
     // result the preview never renders, while also splitting the cache keys
     // so warmup-primed entries could never serve the live preview.
-    const {
-      sourceGeometry,
-      sourceGeometryKey,
-      options,
-      previewKey,
-    } = buildHollowPreviewRequest(activeModel);
+    const previewRequest = buildHollowPreviewRequest(activeModel);
+    if (!previewRequest) return;
+    const { sourceGeometry, sourceGeometryKey, options, previewKey } = previewRequest;
 
     if (hollowPreview && hollowPreview.modelId === activeModel.id && hollowPreview.previewKey === previewKey) {
       return;

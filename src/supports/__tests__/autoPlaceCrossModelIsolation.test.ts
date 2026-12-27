@@ -279,7 +279,7 @@ test('a second model rebuilding the same island ids does not steal the first mod
 
 test('overlapping sibling model supports are never suppressed, culled, resized, braced, or counted', () => {
     initializeBVH();
-    const geomB = new THREE.BoxGeometry(12, 12, 10).translate(0, 0, 15).toNonIndexed();
+    const geomB = new THREE.BoxGeometry(12, 12, 10).translate(0, 0, 15);
     geomB.computeVertexNormals();
     accelerateGeometry(geomB);
     const meshB = new THREE.Mesh(geomB, new THREE.MeshBasicMaterial());

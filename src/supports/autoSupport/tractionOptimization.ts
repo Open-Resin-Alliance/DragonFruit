@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { accelerateGeometry } from '@/utils/bvh';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { hasSolidSurfaceBridge } from './coverage';
@@ -930,10 +931,9 @@ export function isCavityBakedInMesh(
                 target: { point: THREE.Vector3; distance: number; faceIndex: number },
             ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
         };
-        computeBoundsTree?: () => void;
     };
-    if (!geomWithBvh.boundsTree && geomWithBvh.computeBoundsTree) {
-        geomWithBvh.computeBoundsTree();
+    if (!geomWithBvh.boundsTree) {
+        accelerateGeometry(mesh.geometry);
     }
     const bvh = geomWithBvh.boundsTree;
     if (!bvh) return false;

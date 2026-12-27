@@ -5,15 +5,14 @@ import * as THREE from 'three';
 
 import { ExportManager } from '../ExportManager';
 import { MeshChunkStore } from '@/features/scene/voxl/meshChunkStore';
-import { applyRepairedPositions } from '@/utils/meshRepair';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 
 /**
  * The chunk store keys each model's mesh bytes on `computeModelGeometrySignature`,
  * and the VOXL writer stamps the model's classification beside those bytes. The two
  * have to describe the same triangle order, and the signature is the only thing that
- * can notice when they do not: a classify pass replaces the position attribute with a
- * reordered soup of exactly the same length, on the same `BufferGeometry`.
+ * can notice when they do not: a classify pass replaces the position attribute and index
+ * with a reordered mesh of exactly the same size, on the same `BufferGeometry`.
  */
 
 function modelWith(geometry: THREE.BufferGeometry): LoadedModel {
@@ -22,23 +21,19 @@ function modelWith(geometry: THREE.BufferGeometry): LoadedModel {
   return { geometry: { geometry } } as unknown as LoadedModel;
 }
 
-const quadSoup = (): Float32Array => new Float32Array([
-  0, 0, 0, 1, 0, 0, 0, 1, 0,
-  0, 0, 1, 1, 0, 1, 0, 1, 1,
+const quadPositions = (): Float32Array => new Float32Array([
+  0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
 ]);
 
-test('a replaced position array is a different signature, at the same corner count', () => {
+test('a replaced index array is a different signature, at the same counts', () => {
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(quadSoup(), 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(quadPositions(), 3));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2, 0, 2, 3]), 1));
   const before = ExportManager.computeModelGeometrySignature(modelWith(geometry));
   assert.equal(ExportManager.computeModelGeometrySignature(modelWith(geometry)), before);
 
-  // What `applyRepairedPositions` does when the classifier reorders the soup: a new
-  // attribute, the same number of corners, version 0.
-  const reordered = quadSoup();
-  reordered.set(reordered.subarray(0, 9), 9);
-  reordered.set(reordered.subarray(9, 18), 0);
-  geometry.setAttribute('position', new THREE.BufferAttribute(reordered, 3));
+  // The classifier reordering the triangles: a new index, the same counts, version 0.
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 2, 3, 0, 1, 2]), 1));
 
   assert.notEqual(
     ExportManager.computeModelGeometrySignature(modelWith(geometry)),
@@ -49,7 +44,7 @@ test('a replaced position array is a different signature, at the same corner cou
 
 test('an in-place edit keeps its own signature change', () => {
   const geometry = new THREE.BufferGeometry();
-  const position = new THREE.BufferAttribute(quadSoup(), 3);
+  const position = new THREE.BufferAttribute(quadPositions(), 3);
   geometry.setAttribute('position', position);
   const before = ExportManager.computeModelGeometrySignature(modelWith(geometry));
 
@@ -59,17 +54,19 @@ test('an in-place edit keeps its own signature change', () => {
 
 test('the chunk store refuses the bytes it baked before a reorder', async () => {
   // The save-time sequence behind a mis-sliced VOXL: a chunk is baked, the
-  // classifier then installs its reordered soup, and the writer asks the store for
+  // classifier then installs its reordered mesh, and the writer asks the store for
   // the model's chunk again. A signature that cannot see the reorder serves the
   // pre-classification bytes, which the writer then stamps with the
   // post-classification boundary — a file whose boundary cuts the model in half.
   const store = new MeshChunkStore();
-  const soup = new Float32Array(54);
+  const positions = new Float32Array(54);
   for (let triangle = 0; triangle < 6; triangle += 1) {
-    soup.set([0, 0, triangle + 1, 1, 0, triangle + 1, 0, 1, triangle + 1], triangle * 9);
+    positions.set([0, 0, triangle + 1, 1, 0, triangle + 1, 0, 1, triangle + 1], triangle * 9);
   }
+  const index = Uint32Array.from({ length: 18 }, (_, i) => i);
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(soup, 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
   geometry.computeBoundingBox();
   const model = {
     id: 'm1',
@@ -87,11 +84,12 @@ test('the chunk store refuses the bytes it baked before a reorder', async () => 
   await store.bake({ modelId: 'm1', signature: before, encode: () => chunk });
   assert.notEqual(store.lookup('m1', before), null, 'the bake is served while nothing moved');
 
-  // What a classify pass does: same corners, model-first order, same counts.
-  const reordered = new Float32Array(soup);
-  reordered.set(soup.subarray(9), 0);
-  reordered.set(soup.subarray(0, 9), 9);
-  applyRepairedPositions(geometry, reordered);
+  // What a classify pass does: same vertices, model-first triangle order, same counts.
+  const reordered = new Uint32Array(index);
+  reordered.set(index.subarray(3), 0);
+  reordered.set(index.subarray(0, 3), 15);
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
 
   const after = ExportManager.computeModelGeometrySignature(model);
   assert.equal(store.lookup('m1', after), null, 'the reorder must force a fresh bake');

@@ -202,7 +202,7 @@ pub fn combine_tank_boundary_aa_rle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{parse_triangles, Triangle};
+    use crate::geometry::{build_triangles, Triangle};
 
     fn job(tank_count: u32, model_triangle_count: u32, tanks: &[u32]) -> SliceJobV3 {
         SliceJobV3 {
@@ -215,16 +215,14 @@ mod tests {
 
     /// Six triangles: two per tank, all flat at z = 0.
     fn triangles() -> Vec<Triangle> {
-        let mut flat = Vec::new();
-        for index in 0..6 {
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for index in 0..6u32 {
             let x = index as f32;
-            flat.extend_from_slice(&[
-                x, 0.0, 0.0,
-                x + 1.0, 0.0, 0.0,
-                x, 1.0, 0.0,
-            ]);
+            positions.extend_from_slice(&[[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]]);
+            indices.push([index * 3, index * 3 + 1, index * 3 + 2]);
         }
-        parse_triangles(&flat)
+        build_triangles(&positions, &indices)
     }
 
     #[test]

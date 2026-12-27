@@ -61,7 +61,7 @@ fn transform_vertex(vertex: &[f32; 3], m: &[f64; 16]) -> [f32; 3] {
 }
 
 fn push_triangle(out: &mut Vec<Triangle>, pa: [f32; 3], pb: [f32; 3], pc: [f32; 3]) {
-    // Mirrors `dragonfruit_slicing_engine::geometry::parse_triangles` exactly so
+    // Mirrors the slicing engine's flat-triangle construction exactly so
     // the resulting Triangle records are identical to the soup path.
     let a = Vec3 {
         x: pa[0],
@@ -1338,14 +1338,14 @@ mod tests {
 
     #[test]
     fn primitive_triangles_rasterize_identically_to_parsed_soup() {
-        use crate::geometry::parse_triangles;
+        use crate::geometry::triangles_from_flat;
         use crate::model::{Connectivity, GridRef, IslandScanJob};
         use crate::stream::rasterize_island_scan_masks;
 
         let bytes = decode_hex(FIXTURE_HEX);
         let primitive_triangles = expand_support_primitives(&bytes).expect("fixture expands");
         let soup = flat_soup(&primitive_triangles);
-        let soup_triangles = parse_triangles(&soup);
+        let soup_triangles = triangles_from_flat(&soup);
 
         let px_mm = 0.1_f64;
         let layer_height_mm = 0.05_f64;

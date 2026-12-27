@@ -54,7 +54,7 @@ detection *and* placement, which is the honest end-to-end number, while an
 `authored` run holds the input fixed and so isolates a placement change; the
 baseline exists in the authored mode for that reason, and `--check` refuses to
 compare across modes. Second, detection here is the **voxel family only**:
-`scan_overhangs` and `scan_mesh_minima` are Tauri commands over the Rust
+`scan_overhangs_staged` and `scan_mesh_minima` are Tauri commands over the Rust
 scanners, so a Node host cannot run them, and an island set that in the app
 would have been intersected with those arrives as voxel islands instead.
 

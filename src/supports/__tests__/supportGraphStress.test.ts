@@ -621,7 +621,7 @@ test('computeAutoSupportPlan attaches deterministic frameStress report and forma
         s.grid.enabled = false;
         setSettings(s);
 
-        const geo = new THREE.BoxGeometry(16, 16, 12).translate(0, 0, 22).toNonIndexed();
+        const geo = new THREE.BoxGeometry(16, 16, 12).translate(0, 0, 22);
         geo.computeVertexNormals();
         accelerateGeometry(geo);
         const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
@@ -793,7 +793,7 @@ test('reinforceOverloadedFrameMembers falls back to smaller clearance-safe step 
     initializeBVH();
     // Place an obstacle box just close enough to block 1.35x scaled leaf radius (~1.22mm -> 0.427mm)
     // while clearing the 1.08x fallback step (~0.97mm -> 0.340mm) with nearest box face at x=0.36mm.
-    const boxGeo = new THREE.BoxGeometry(1.0, 2.0, 2.0).translate(0.86, 0, 12.0).toNonIndexed();
+    const boxGeo = new THREE.BoxGeometry(1.0, 2.0, 2.0).translate(0.86, 0, 12.0);
     boxGeo.computeVertexNormals();
     accelerateGeometry(boxGeo);
     const fitMesh = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial());

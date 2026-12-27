@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
 import { accelerateGeometry, initializeBVH } from '../../../utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { clearHistory } from '../../../history/historyStore';
 import { resetKickstandsInState, resetStore } from '../../state';
 import { getSettings, setSettings } from '../../Settings/state';
@@ -566,7 +567,7 @@ test('bisector synthesizes normals across multi-triangle features (upHit, downHi
 
     try {
         // 1) Underside upHit near 90° box crease: x=4.95 is 0.05 mm from +X wall at x=5.
-        const boxGeo = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+        const boxGeo = new THREE.BoxGeometry(10, 10, 10);
         boxGeo.translate(0, 0, 17);
         boxGeo.computeVertexNormals();
         accelerateGeometry(boxGeo);
@@ -752,7 +753,7 @@ test('gridPlacement.generateGridCandidates synthesizes grid tipNormals when bise
     initializeBVH();
 
     try {
-        const geometry = new THREE.BoxGeometry(10, 10, 6).toNonIndexed();
+        const geometry = new THREE.BoxGeometry(10, 10, 6);
         geometry.translate(0, 0, 15);
         geometry.computeVertexNormals();
         accelerateGeometry(geometry);
@@ -849,7 +850,7 @@ test('autoPlace L5225 self-support wall filter stays invariant between raw and m
         // meeting original -Y face (40° inclination) at a 90° crease.
         // Contact 0.15 mm onto the 50° flank sits well inside macro-smooth radius (0.75-2.5 mm), so synthesizing
         // inside L5225 would average 50° and 40° to ~5° and falsely keep the island.
-        const geo = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+        const geo = new THREE.BoxGeometry(10, 10, 10);
         geo.rotateX(THREE.MathUtils.degToRad(50));
         geo.translate(0, 0, 15);
         geo.computeVertexNormals();
@@ -914,18 +915,16 @@ test('autoPlace resolves downward overhang above upward-facing shell 0.04 mm bel
     try {
         // Upper box [x:-3..3, y:-3..3, z:12..18] plus a narrow upward-facing patch at z=11.96 directly beneath (0,0,12),
         // paired with an unobstructed anchor on the same overhang face at (2.2, 0, 12).
-        const box = new THREE.BoxGeometry(6, 6, 6).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 6);
         box.translate(0, 0, 15);
-        const boxPos = box.getAttribute('position') as THREE.BufferAttribute;
-        const patchVerts = new Float32Array([
+        const patchGeo = new THREE.BufferGeometry();
+        patchGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
             -0.35, -0.35, 11.96,  0.35, -0.35, 11.96,  0.35, 0.35, 11.96,
             -0.35, -0.35, 11.96,  0.35,  0.35, 11.96, -0.35, 0.35, 11.96,
-        ]);
-        const merged = new Float32Array(boxPos.array.length + patchVerts.length);
-        merged.set(boxPos.array as Float32Array, 0);
-        merged.set(patchVerts, boxPos.array.length);
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(merged, 3));
+        ]), 3));
+        const geo = mergeIndexedPositionOnly([box, patchGeo]);
+        box.dispose();
+        patchGeo.dispose();
         geo.computeVertexNormals();
         accelerateGeometry(geo);
         const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
@@ -999,17 +998,13 @@ test('autoPlace leaf fanning does not push analytics.areaCoverage above 1.0', ()
     try {
         // Two islands on a slab: overhang at (4.5,0,12) sits above a lower box blocking its vertical trunk,
         // and voxel island at (1.5,0,12.1) places a host later that leaf-fans to (4.5,0,12).
-        const upper = new THREE.BoxGeometry(12, 6, 4).toNonIndexed();
+        const upper = new THREE.BoxGeometry(12, 6, 4);
         upper.translate(2, 0, 14);
-        const blocker = new THREE.BoxGeometry(3, 3, 2).toNonIndexed();
+        const blocker = new THREE.BoxGeometry(3, 3, 2);
         blocker.translate(4.5, 0, 7);
-        const uArr = upper.getAttribute('position').array as Float32Array;
-        const bArr = blocker.getAttribute('position').array as Float32Array;
-        const combined = new Float32Array(uArr.length + bArr.length);
-        combined.set(uArr, 0);
-        combined.set(bArr, uArr.length);
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(combined, 3));
+        const geo = mergeIndexedPositionOnly([upper, blocker]);
+        upper.dispose();
+        blocker.dispose();
         geo.computeVertexNormals();
         accelerateGeometry(geo);
         const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));

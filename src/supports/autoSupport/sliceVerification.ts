@@ -4,12 +4,11 @@ import { buildScopedSupportGeometryGroup, extractScopedSupportPayload } from '@/
 import { buildSupportExportGroup } from '@/supports/exportGeometry/seam';
 import { getModelIdForSupportEntityId } from '@/supports/state';
 import { SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
-import { putNativeSoup, dropNativeMeshes } from '@/utils/nativeMeshStore';
+import { putNativeBuffer, dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
-import { ensureCachedWorldMesh, recordNativeMeshUsage, runWithCachedNativeMesh } from '@/utils/nativeMeshCache';
+import { ensureCachedWorldMesh, recordNativeMeshUsage, runWithCachedWorldMesh } from '@/utils/nativeMeshCache';
 import {
     appendGeometryWorldTriangles,
-    buildWorldMeshTriangleSoup,
     geometryTriangleCount,
     triangleSoupBounds,
     worldMeshKey,
@@ -685,7 +684,10 @@ async function scanSliceResiduals(
             const uploadStartedAt = performance.now();
             if (uploadState && uploadState.baseMeshId && delta !== null) {
                 if (delta.length >= 9) {
-                    patchMeshId = await putNativeSoup(core, delta);
+                    patchMeshId = await putNativeBuffer(
+                        core,
+                        new Uint8Array(delta.buffer, delta.byteOffset, delta.byteLength),
+                    );
                     supportMeshId = uploadState.baseMeshId;
                     uploadedThisPass = true;
                     if (breakdown) {
@@ -698,7 +700,10 @@ async function scanSliceResiduals(
                 }
             } else {
                 const uploadedSoup = supportSoup ?? fullSoup();
-                supportMeshId = await putNativeSoup(core, uploadedSoup);
+                supportMeshId = await putNativeBuffer(
+                    core,
+                    new Uint8Array(uploadedSoup.buffer, uploadedSoup.byteOffset, uploadedSoup.byteLength),
+                );
                 uploadedThisPass = true;
                 if (breakdown) {
                     breakdown.uploadBytes = (breakdown.uploadBytes ?? 0) + uploadedSoup.byteLength;
@@ -802,7 +807,6 @@ export async function verifyAndCloseSliceIslands(
     // Uploading and measuring the model soup now yields bounds shared across
     // every pass; the native store keeps it for cached scans and precompute.
     const cachedModel = await ensureCachedWorldMesh(core, modelId, mesh, 'verification');
-    const modelKey = worldMeshKey(modelId, mesh);
     const verificationGrid = resolveSliceVerificationGrid(cachedModel.bounds, options?.pxMm, options?.rasterGrid);
     const supportSoupCache: SupportSoupSessionCache = new Map();
     const supportUploadState: SupportSoupUploadState = {
@@ -839,10 +843,10 @@ export async function verifyAndCloseSliceIslands(
     }
     const scanResidualsOnCachedModel = (
         support: SupportState,
-    ) => runWithCachedNativeMesh(
+    ) => runWithCachedWorldMesh(
         core,
-        modelKey,
-        () => buildWorldMeshTriangleSoup(mesh),
+        modelId,
+        mesh,
         (modelMeshId) => scanSliceResiduals(
             core,
             modelMeshId,

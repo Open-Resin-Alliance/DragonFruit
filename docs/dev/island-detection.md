@@ -32,7 +32,7 @@ rust/dragonfruit-islands/
 ### Dependencies
 
 ```
-dragonfruit-slicing-engine  ← geometry types (Vec3, Triangle, parse_triangles)
+dragonfruit-slicing-engine  ← geometry types (Vec3, Triangle, build_triangles)
        ↑
 dragonfruit-islands    ← this crate (island detection library + tooling)
        ↑
@@ -203,42 +203,41 @@ Run from `rust/dragonfruit-islands/`:
 ## Tauri IPC Integration
 
 The island scan is exposed to the frontend through Tauri commands. All of them
-take geometry as raw `f32` bytes put into the native mesh store
-(`mesh_store_put`, see `native-mesh-store.md`) and named by id; no mesh crosses the
-boundary as a JSON number array.
+name the model's resident mesh in the native mesh store (`withResidentMesh`, see
+`native-mesh-store.md`), which is uploaded as DFIM only when the store has no
+current copy, plus `world: { center, matrix, mode }`, the transform that places
+it on the plate; no mesh crosses the boundary as a JSON number array.
 
-| Command | Used for | Mesh source |
+| Command | Used for | Placement (`world.mode`) |
 |---|---|---|
-| `run_island_scan_native` | Volume Analysis (RLE volume + per-layer labels) | stored transformed geometry (`meshId`) |
-| `scan_islands_from_path` | Islands panel, model with a source file | file, loaded once in Rust |
-| `scan_islands_staged` | Islands panel, **pathless model (VOXL)** | stored rendered world soup (`meshId`) |
-| `scan_overhangs_staged` | last-resort client detector's overhang pass | stored rendered world soup (`meshId`) |
+| `run_island_scan_native` | Volume Analysis (RLE volume + per-layer labels) | `translateThenMatrix` (`prepareTransformedGeom`) |
+| `scan_islands_staged` | Islands panel | `oneRounding` (`useIslands` `worldPlacement`) |
+| `scan_overhangs_staged` | last-resort client detector's overhang pass | `oneRounding` |
+| `scan_mesh_minima` | last-resort client detector's minima pass | `oneRounding` |
 
-`scan_islands_from_path` and `scan_islands_staged` share one body: voxel
-islands, mesh minima and overhang classification run **concurrently on one
-welded mesh**, and the topple report comes from the same overhang pass. The path
-variant classifies overhang on the file mesh unless the frontend stores its
-soup and passes its id as `overhangMeshId`. The staged variant always uses the
-stored soup, so its `triangleIds` index the rendered geometry.
+`scan_islands_staged` runs voxel islands, mesh minima and overhang
+classification **concurrently on one welded mesh**, and the topple report comes
+from the same overhang pass. Its `triangleIds` index the rendered geometry.
 
 ### IPC Flow
 
 ```text
 Frontend                         Tauri IPC                  Rust Backend
 ────────                         ─────────                  ────────────
-mesh_store_put()         ────►  raw binary body  ──────►  native mesh store
+mesh_store_put()         ────►  DFIM body        ──────►  native mesh store
   ◄─ meshId ─────────────────────────────────────────
 
-run_island_scan_native() ────►  { paramsJson,    ──────►  take the soup by id
-                                  meshId }                spawn_blocking {
-                                                           parse triangles
+run_island_scan_native() ────►  { paramsJson,    ──────►  read the mesh by id
+                                  meshId, world }         spawn_blocking {
+                                                           place it (world)
+                                                           build triangles
   ◄─ islandscan://progress ──  window.emit()   ◄──────    rasterize (rayon, chunked)
   ◄─ islandscan://progress ──  window.emit()   ◄──────    run_island_scan_streaming()
   ◄─ NativeIslandScanResult ─  return JSON     ◄──────    serialize
 }
 
-scan_islands_staged(...)  ───►  meshId, params    ──────►  spawn_blocking {
-                                                           IndexedMesh::from_triangle_soup
+scan_islands_staged(...)  ───►  meshId, world,    ──────►  spawn_blocking {
+                                  params                   read the mesh by id, place it
                                                            thread A: rasterize + scan (voxel)
                                                            thread B: minima
                                                            thread C: overhang classification
@@ -250,27 +249,27 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
        overhangIslands, stability }             ◄──────
 ```
 
-### The stored-soup contract
+### The stored-mesh contract
 
-- **Store the rendered triangles.** `prepareWorldGeom()` produces non-indexed
-  world-space positions in the rendered triangle order. `from_triangle_soup`
-  preserves that order, so an overhang `triangleId` is the rendered triangle
-  id and the overlay can copy the exact triangles it is shading.
-- **No matrix or center arguments.** The pose is baked into the stored
-  positions.
+- **Place the rendered triangles.** `world.center` is the geometry's bounding-box
+  centre and `world.matrix` the model's `Matrix4.elements`; Rust builds the
+  world-space mesh exactly as `transformedIndexedMesh` (`oneRounding`) or
+  `BufferGeometry.translate` + `applyMatrix4` (`translateThenMatrix`) would. The
+  placed mesh keeps the geometry's triangle order, so an overhang `triangleId` is
+  the rendered triangle id and the overlay can copy the exact triangles it is
+  shading.
+- **The mesh stays resident.** A scan reads the model's resident copy and leaves it
+  in the store; a second scan of an unchanged model uploads nothing.
+- **The client-side fallback** (`detectVoxelIslands`) still builds the world-space
+  mesh in TypeScript, with `transformedIndexedMesh`.
 - **Overhang triangle ids are remapped by centroid on ingestion.** A loader
   (LYS in particular) can re-index or reorder the same triangles, leaving the
   raw ids pointing at unrelated faces. `OverhangRegion.triangleCentroids` is
-  returned by the scan, and `remapOverhangTriangles` maps each centroid through
+  returned by the scan, and `remapOverhangTriangleIds` maps each centroid through
   the model's centre and pose onto the rendered index/non-index order before
-  any region reaches the overlay or placement. If no centroid resolves, the
-  region's ids are cleared and a dev `[IslandsPerf]` warning names the geometry,
+  any region reaches the overlay or placement. If any centroid fails to resolve,
+  the region's ids are cleared and a dev `[IslandsPerf]` warning names the geometry,
   so the overlay is hidden rather than drawn on wrong faces.
-- **The soup is consumed.** A command takes it out of the store, so its id is
-  gone once the scan has it; `withNativeSoup` puts it for one scan and drops it
-  only if the scan never took it. Two scans store twice.
-- **A missing soup is not fatal for `scan_islands_from_path`.** It logs and
-  classifies overhang on the file mesh instead of failing the scan.
 
 ### Noise Filtering in Minima & Overhangs
 
@@ -295,36 +294,43 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
   wall whenever their horizontal run stays below the angle-ramped self-support
   band (`0.30 mm` at `<= 15°` up to `1.20 mm` at `45°`).
 - **Voxel & minima unreachable air-gap pruning (`mesh_minima.rs`)**:
-  `scan_minima_internal`, `scan_voxel_islands_from_path`, and
-  `scan_islands_from_mesh` apply the same `contact_is_reachable` check
-  (downward signed winding + `is_unreachable_thin_air_gap`), pruning buried
-  overlapping-shell artifacts and thin air-gap slits before islands enter the
-  UI or auto-support pipeline.
+  `scan_minima_internal` and `scan_islands_from_mesh` apply the same
+  reachability checks (downward signed winding + `is_unreachable_thin_air_gap`),
+  pruning buried overlapping-shell artifacts and thin air-gap slits before
+  islands enter the UI or auto-support pipeline.
 
 ### Closed-Loop Combined Slice Verification (`verify_supports_slice_islands`)
 
 `verify_supports_slice_islands` (`verify_combined_slice_islands` in
 `src-tauri/src/mesh_minima.rs`, registered in `src-tauri/src/main.rs`) accepts
-two stored triangle-soup IDs (`modelMeshId` and optional `supportMeshId`, staged
-via `withNativeSoup` / `putNativeSoup`), concatenates the support mesh onto the
-model mesh, and runs `run_island_scan_streaming` from
-`max(0, bbox.min.z - 2 * layerHeight)` through `bbox.max.z` with
+the model's stored world-space indexed mesh id (`modelMeshId`) and an optional
+support mesh id, concatenates the support geometry onto the model's `IndexedMesh`
+(a copy is built only for the combined scan), and runs `run_island_scan_streaming`
+from `max(0, bbox.min.z - 2 * layerHeight)` through `bbox.max.z` with
 `min_island_area_mm2 = 0.0001`. Each still-detached island is checked against
 the model BVH (`Bvh::nearest_triangle`) to ignore support-only geometry and
 passed through `contact_is_reachable`, returning only real reachable model
 starts that remain unsupported in the combined slice stack (`VoxelIsland[]`
 with `rv*` ids).
 
+`verify_supports_slice_islands_reusable` is the cached variant the auto-support
+planner calls: the model's per-layer masks, detached starts and verification
+layers stay cached per scan key, and supports arrive as compact primitive
+buffers (`supportPrimitivesId`, `supportPrimitivesPatchId`) instead of a
+tessellated support mesh. A patch pass rasterizes only the primitive delta and
+rescans only the layers the patch touches, narrowing the surviving detached
+starts monotonically.
+
 ### Files
 
 | File | Purpose |
 |---|---|
 | `src-tauri/src/main.rs` | `run_island_scan_native` IPC command (uses `dragonfruit_islands::*` directly) |
-| `src-tauri/src/mesh_minima.rs` | `scan_islands_from_path` and `scan_islands_staged` (voxel + minima + overhang) |
+| `src-tauri/src/mesh_minima.rs` | `scan_islands_staged` (voxel + minima + overhang), `scan_mesh_minima`, and the `verify_supports_slice_islands` checks |
 | `src-tauri/src/overhang.rs` | `scan_overhangs_staged` for the client-detector fallback |
 | `src/volumeAnalysis/IslandScan/nativeIslandScan.ts` | TS bridge (`runIslandScanNative()`) |
 | `src/volumeAnalysis/IslandScan/useIslandManager.ts` | React hook with `useNativeScan` toggle |
-| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; stages the world soup and maps the combined result |
+| `src/volumeAnalysis/Islands/useIslands.ts` | Islands panel scan; sends the model's resident id and placement and maps the combined result |
 
 ## Design Notes
 
@@ -334,7 +340,7 @@ with `rv*` ids).
 
 The pass carries `scanKind: 'auto'`; only `scanKind: 'manual'` — the panel's own Scan button — raises the blocking dialog, so an import or a rotate is reported through the panels and never covers the viewport. A background pass also reports no progress at all: the state update per tick would re-render the page for a bar nothing is showing.
 
-It runs on idle (`requestIdleCallback`, 320 ms settle first) and, while the rendered mesh is still the one the model was loaded with, it does **not** build a triangle soup in the browser — it asks Rust to read the file (`scan_islands_from_path`), which is the same triangles without a copy or a main-thread pause. Once an edit replaces the mesh (repair, hollow, mirror bake), the file no longer describes it and the pass falls back to the staged-soup path. Results are cached per `modelId|geometry.uuid|transform`, so returning to a pose costs nothing.
+It runs on idle (`requestIdleCallback`, 320 ms settle first) and sends the model through `withResidentMesh` to `scan_islands_staged`, never building a triangle soup in the browser; an unchanged resident mesh is reused rather than uploaded again, and the client-side fallback (`transformedIndexedMesh` plus `scan_overhangs_staged`) is reached only when the native scan fails. Results are cached per pose (`scanCache`, keyed by the model, geometry and pose/settings), so returning to a pose costs nothing.
 
 
 ### GPU acceleration — evaluated and rejected
@@ -354,7 +360,7 @@ Per-layer mask rasterization delegates to `rasterize_triangles_at_z_nonzero_span
 
 | Crate | Purpose |
 |-------|---------|
-| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `parse_triangles`) and `rasterize_triangles_at_z_nonzero_spans` |
+| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `build_triangles`) and `rasterize_triangles_at_z_nonzero_spans` |
 | `serde` | Serialization for island types |
 | `rayon` | Parallel rasterization |
 | `clap` | CLI argument parsing for tooling binaries |

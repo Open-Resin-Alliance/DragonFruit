@@ -14,6 +14,33 @@ interface TransformState {
   scale: THREE.Vector3;
 }
 
+/** Where the scans place `geometry`: translated by minus its bbox centre, then `transform`. */
+function scanPlacement(geometry: THREE.BufferGeometry, transform: TransformState) {
+  const bbox = geometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(
+    geometry.getAttribute('position') as THREE.BufferAttribute
+  );
+  const matrix = new THREE.Matrix4().compose(
+    new THREE.Vector3(transform.position.x, transform.position.y, transform.position.z),
+    quaternionFromGlobalEuler(transform.rotation),
+    new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z)
+  );
+  return { center: bbox.getCenter(new THREE.Vector3()), matrix };
+}
+
+/** The bounds `prepareTransformedGeom` computes, without building the placed copy. */
+function placedBounds(geometry: THREE.BufferGeometry, center: THREE.Vector3, matrix: THREE.Matrix4): THREE.Box3 {
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const shift = new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z);
+  const v = new THREE.Vector3();
+  const bounds = new THREE.Box3();
+  for (let i = 0; i < position.count; i += 1) {
+    v.fromBufferAttribute(position, i).applyMatrix4(shift);
+    v.set(Math.fround(v.x), Math.fround(v.y), Math.fround(v.z)).applyMatrix4(matrix);
+    bounds.expandByPoint(v.set(Math.fround(v.x), Math.fround(v.y), Math.fround(v.z)));
+  }
+  return bounds;
+}
+
 interface IslandManagerProps {
   geom: GeometryWithBounds | null;
   transform: TransformState;
@@ -86,42 +113,14 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     // const centerOffset = bbox.getCenter(...)
     // transformedGeom.translate(-centerOffset.x...)
 
-    const bbox = geom.geometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(
-      geom.geometry.getAttribute('position') as THREE.BufferAttribute
-    );
-    const centerOffset = bbox.getCenter(new THREE.Vector3());
+    const { center: centerOffset, matrix } = scanPlacement(geom.geometry, transform);
 
     transformedGeom.translate(-centerOffset.x, -centerOffset.y, -centerOffset.z);
 
-    const quaternion = quaternionFromGlobalEuler(transform.rotation);
-    const matrix = new THREE.Matrix4().compose(
-      new THREE.Vector3(transform.position.x, transform.position.y, transform.position.z),
-      quaternion,
-      new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z)
-    );
     transformedGeom.applyMatrix4(matrix);
+    transformedGeom.computeBoundingBox();
 
-    const soup = transformedGeom.index ? transformedGeom.toNonIndexed() : transformedGeom;
-    if (soup !== transformedGeom) {
-      transformedGeom.dispose();
-    }
-
-    if (matrix.determinant() < 0) {
-      const posAttr = soup.getAttribute('position') as THREE.BufferAttribute;
-      const positions = posAttr.array as Float32Array;
-      for (let i = 0; i + 8 < positions.length; i += 9) {
-        for (let k = 0; k < 3; k++) {
-          const tmp = positions[i + 3 + k];
-          positions[i + 3 + k] = positions[i + 6 + k];
-          positions[i + 6 + k] = tmp;
-        }
-      }
-      posAttr.needsUpdate = true;
-    }
-
-    soup.computeBoundingBox();
-
-    return soup;
+    return transformedGeom;
   }, [geom, transform]);
 
   const onRunIslandScan = useCallback(async () => {
@@ -233,52 +232,51 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
 
   const onRunNativeIslandScan = useCallback(async () => {
     if (!geom) return;
-    const transformedGeom = prepareTransformedGeom();
-    if (!transformedGeom) return;
+    const { center, matrix } = scanPlacement(geom.geometry, transform);
 
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     const epoch = ++scanEpochRef.current;
 
     setScanning(true);
-    const transformedBBox = transformedGeom.boundingBox!.clone();
+    const transformedBBox = placedBounds(geom.geometry, center, matrix);
     setScanBBox(transformedBBox);
 
     const numLayers = Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm));
     setScanProgress({ done: 0, total: numLayers });
 
     const startTime = performance.now();
-    await withCleanupAsync(
-      async () => {
-        const res = await runIslandScanNative(
-          { geometry: transformedGeom, bbox: transformedBBox },
-          layerHeightMm,
-          {
-            px_mm: pxMm,
-            support_buffer_mm: supportBufMm,
-            connectivity,
-            min_island_area_mm2: minIslandAreaMm2,
-            min_overlap_px: minOverlapPx,
-            overlap_neighborhood_px: overlapNeighborhoodPx,
-          },
-          (done: number, total: number) => {
-            if (scanEpochRef.current !== epoch) return;
-            setScanProgress({ done, total, phase: 'Slicing' });
-          }
-        );
-        if (scanEpochRef.current !== epoch) return;
-        const endTime = performance.now();
-        console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
-        setScanData(res);
-      },
-      () => {
-        transformedGeom.dispose();
-        if (scanEpochRef.current === epoch) {
-          setScanning(false);
+    await withCleanupAsync(async () => {
+      const res = await runIslandScanNative(
+        {
+          geometry: geom.geometry,
+          world: { center: [center.x, center.y, center.z], matrix: matrix.elements, mode: 'translateThenMatrix' },
+          bbox: transformedBBox,
+        },
+        layerHeightMm,
+        {
+          px_mm: pxMm,
+          support_buffer_mm: supportBufMm,
+          connectivity,
+          min_island_area_mm2: minIslandAreaMm2,
+          min_overlap_px: minOverlapPx,
+          overlap_neighborhood_px: overlapNeighborhoodPx,
+        },
+        (done: number, total: number) => {
+          if (scanEpochRef.current !== epoch) return;
+          setScanProgress({ done, total, phase: 'Slicing' });
         }
-      },
-    );
-  }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx]);
+      );
+      if (scanEpochRef.current !== epoch) return;
+      const endTime = performance.now();
+      console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
+      setScanData(res);
+    }, () => {
+      if (scanEpochRef.current === epoch) {
+        setScanning(false);
+      }
+    });
+  }, [geom, transform, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx]);
 
   // Compute markers
   const islandMarkers = useMemo<IslandMarker[]>(() => {

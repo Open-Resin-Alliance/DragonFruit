@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { buildMeshBVH } from '../../utils/bvh';
 import { SYNTHETIC_CORPUS, corpusEntry } from '../../../scripts/bench-auto-support-corpus';
 import { clearHistory } from '../../history/historyStore';
 import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint';
@@ -52,7 +53,7 @@ type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 function makeMesh(geom: THREE.BufferGeometry, modelId?: string): THREE.Mesh {
     const g = geom as BvhGeometry;
     if (!g.boundsTree) {
-        g.boundsTree = new MeshBVH(g);
+        g.boundsTree = buildMeshBVH(g);
     }
     const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
@@ -564,7 +565,7 @@ test('K-B5 assessStartSupport blindness: detached start island near origin="stab
 
 test('Opt C Euler-Bernoulli slenderness gate and core section-modulus consistency', () => {
     resetTestEnv();
-    const geo = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+    const geo = new THREE.BoxGeometry(10, 10, 10);
     geo.rotateX(THREE.MathUtils.degToRad(50));
     geo.translate(0, 0, 15);
     geo.computeVertexNormals();
@@ -879,10 +880,10 @@ test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downwa
     resetTestEnv();
 
     // 1. Vertical slender blade: 2.0 x 0.7 x 18.0 mm standing from z=0 to z=18
-    const bladeGeom = new THREE.BoxGeometry(2.0, 0.7, 18.0, 2, 2, 16).toNonIndexed();
+    const bladeGeom = new THREE.BoxGeometry(2.0, 0.7, 18.0, 2, 2, 16);
     bladeGeom.translate(0, 0, 9.0);
     bladeGeom.computeVertexNormals();
-    (bladeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(bladeGeom);
+    (bladeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = buildMeshBVH(bladeGeom);
     const bladeMesh = new THREE.Mesh(bladeGeom, new THREE.MeshBasicMaterial());
     bladeMesh.updateMatrixWorld(true);
     const bladeBranches = detectSlenderSubVolumes(bladeMesh);
@@ -891,6 +892,7 @@ test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downwa
 
     // Verify every painted triangle has normal.z in [-1.0, 0.0] (0-90deg downward band, zero top wrap)
     const posAttr = bladeGeom.getAttribute('position') as THREE.BufferAttribute;
+    const bladeIndex = bladeGeom.getIndex();
     const va = new THREE.Vector3();
     const vb = new THREE.Vector3();
     const vc = new THREE.Vector3();
@@ -900,9 +902,12 @@ test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downwa
     let sawPureBottom = false;
     for (let i = 0; i < bladeTriIds.length; i++) {
         const fi = bladeTriIds[i]!;
-        va.fromBufferAttribute(posAttr, fi * 3);
-        vb.fromBufferAttribute(posAttr, fi * 3 + 1);
-        vc.fromBufferAttribute(posAttr, fi * 3 + 2);
+        const a = bladeIndex ? bladeIndex.getX(fi * 3) : fi * 3;
+        const b = bladeIndex ? bladeIndex.getX(fi * 3 + 1) : fi * 3 + 1;
+        const c = bladeIndex ? bladeIndex.getX(fi * 3 + 2) : fi * 3 + 2;
+        va.fromBufferAttribute(posAttr, a);
+        vb.fromBufferAttribute(posAttr, b);
+        vc.fromBufferAttribute(posAttr, c);
         ab.subVectors(vb, va);
         ac.subVectors(vc, va);
         nrm.crossVectors(ab, ac).normalize();
@@ -915,22 +920,26 @@ test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downwa
     assert.equal(sawPureBottom, true, 'pure -Z bottom cap faces on eligible protrusion must paint cleanly');
 
     // 2. Tilted 15° slender sheath: 2.2 x 0.75 x 14.0 mm floating above z=4
-    const sheathGeom = new THREE.BoxGeometry(2.2, 0.75, 14.0, 2, 2, 14).toNonIndexed();
+    const sheathGeom = new THREE.BoxGeometry(2.2, 0.75, 14.0, 2, 2, 14);
     sheathGeom.rotateX((15 * Math.PI) / 180);
     sheathGeom.translate(0, 0, 11.0);
     sheathGeom.computeVertexNormals();
-    (sheathGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(sheathGeom);
+    (sheathGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = buildMeshBVH(sheathGeom);
     const sheathMesh = new THREE.Mesh(sheathGeom, new THREE.MeshBasicMaterial());
     sheathMesh.updateMatrixWorld(true);
     const sheathBranches = detectSlenderSubVolumes(sheathMesh);
     const sheathTriIds = extractSlenderProtrusionPaintTriangles(sheathMesh, sheathBranches);
     assert.ok(sheathTriIds.length > 0, `tilted sheath should emit 0-90deg paint triangles (got ${sheathTriIds.length})`);
     const sheathPos = sheathGeom.getAttribute('position') as THREE.BufferAttribute;
+    const sheathIndex = sheathGeom.getIndex();
     for (let i = 0; i < sheathTriIds.length; i++) {
         const fi = sheathTriIds[i]!;
-        va.fromBufferAttribute(sheathPos, fi * 3);
-        vb.fromBufferAttribute(sheathPos, fi * 3 + 1);
-        vc.fromBufferAttribute(sheathPos, fi * 3 + 2);
+        const a = sheathIndex ? sheathIndex.getX(fi * 3) : fi * 3;
+        const b = sheathIndex ? sheathIndex.getX(fi * 3 + 1) : fi * 3 + 1;
+        const c = sheathIndex ? sheathIndex.getX(fi * 3 + 2) : fi * 3 + 2;
+        va.fromBufferAttribute(sheathPos, a);
+        vb.fromBufferAttribute(sheathPos, b);
+        vc.fromBufferAttribute(sheathPos, c);
         ab.subVectors(vb, va);
         ac.subVectors(vc, va);
         nrm.crossVectors(ab, ac).normalize();
@@ -941,20 +950,20 @@ test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downwa
     }
 
     // 3. Non-eligible wide thick cylinder & wide thin cape emit 0 paint triangles
-    const cylGeom = new THREE.CylinderGeometry(4.0, 4.0, 14.0, 20).toNonIndexed();
+    const cylGeom = new THREE.CylinderGeometry(4.0, 4.0, 14.0, 20);
     cylGeom.rotateX(Math.PI / 2);
     cylGeom.translate(0, 0, 7.0);
     cylGeom.computeVertexNormals();
-    (cylGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(cylGeom);
+    (cylGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = buildMeshBVH(cylGeom);
     const cylMesh = new THREE.Mesh(cylGeom, new THREE.MeshBasicMaterial());
     cylMesh.updateMatrixWorld(true);
     const cylBranches = detectSlenderSubVolumes(cylMesh);
     assert.equal(extractSlenderProtrusionPaintTriangles(cylMesh, cylBranches).length, 0, 'non-eligible wide cylinder -> 0 paint triangles');
 
-    const capeGeom = new THREE.BoxGeometry(12.0, 0.6, 16.0, 4, 1, 8).toNonIndexed();
+    const capeGeom = new THREE.BoxGeometry(12.0, 0.6, 16.0, 4, 1, 8);
     capeGeom.translate(0, 0, 8.0);
     capeGeom.computeVertexNormals();
-    (capeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(capeGeom);
+    (capeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = buildMeshBVH(capeGeom);
     const capeMesh = new THREE.Mesh(capeGeom, new THREE.MeshBasicMaterial());
     capeMesh.updateMatrixWorld(true);
     const capeBranches = detectSlenderSubVolumes(capeMesh);

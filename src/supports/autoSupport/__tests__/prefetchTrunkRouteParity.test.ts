@@ -46,7 +46,7 @@ function candidate(
 
 function makeMesh(): { mesh: THREE.Mesh; dispose: () => void } {
     initializeBVH();
-    const geometry = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(4, 4, 0.4);
     geometry.translate(0, 0, 10.2);
     (geometry as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());

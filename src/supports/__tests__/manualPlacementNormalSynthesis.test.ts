@@ -3,7 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as THREE from 'three';
-import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { type MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { buildMeshBVH } from '../../utils/bvh';
 
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { clearHistory } from '../../history/historyStore';
@@ -28,9 +29,9 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
 function makeCubeMesh(size = 10, modelId = 'cube-model'): THREE.Mesh {
-    const geom = new THREE.BoxGeometry(size, size, size).toNonIndexed();
+    const geom = new THREE.BoxGeometry(size, size, size);
     geom.computeVertexNormals();
-    (geom as BvhGeometry).boundsTree = new MeshBVH(geom);
+    (geom as BvhGeometry).boundsTree = buildMeshBVH(geom);
     const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
     mesh.raycast = acceleratedRaycast;
     mesh.userData = { modelId };
@@ -520,10 +521,10 @@ test('4. autoPlace synthesizes a 3D bisector and honors the raw override', () =>
 
     try {
         // 10x10x10 box translated so bottom face sits at z = 20 (normal (0,0,-1)) and right wall at x = 5 (normal (1,0,0))
-        const geom = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+        const geom = new THREE.BoxGeometry(10, 10, 10);
         geom.translate(0, 0, 25);
         geom.computeVertexNormals();
-        (geom as BvhGeometry).boundsTree = new MeshBVH(geom);
+        (geom as BvhGeometry).boundsTree = buildMeshBVH(geom);
         const mesh = new THREE.Mesh(geom);
         mesh.updateMatrixWorld(true);
 

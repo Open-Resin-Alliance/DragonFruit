@@ -10,6 +10,7 @@ import {
 import * as THREE from 'three';
 import { type DetectedIsland } from './types';
 import { VoxelFootprintBuilder } from './voxelFootprint';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 // PORTABILITY: analysis-domain dependencies are confined to this file — the
 // scanline island worker (the fast RLE engine the Analysis-tab voxel rescan
 // uses). If that infra is removed, this is the one Islands/ module to re-home;
@@ -31,9 +32,9 @@ export interface VoxelDetectParams {
 }
 
 export interface VoxelDetectInput {
-  /** World-space (build-plate Z-up) non-indexed positions, 9 floats per triangle. */
-  positions: Float32Array;
-  /** World-space bbox of the same positions. */
+  /** World-space (build-plate Z-up) mesh. */
+  mesh: IndexedMeshArrays;
+  /** World-space bbox of the mesh. */
   bbox: THREE.Box3;
 }
 
@@ -142,7 +143,7 @@ export async function detectVoxelIslands(
   await logToFile(`[Islands] phase=slice-start grid=${width}x${height} layers=${numLayers}`);
   console.time('[Islands] slice + candidate extraction');
   const candidateLayers = await sliceCandidateLayers(
-    input.positions,
+    input.mesh,
     gridRef,
     minZ,
     numLayers,
@@ -623,7 +624,7 @@ function packLegacyCandidatePairs(
  * per-component detached flags.
  */
 async function sliceCandidateLayers(
-  positions: Float32Array,
+  mesh: IndexedMeshArrays,
   gridRef: GridRef,
   minZ: number,
   numLayers: number,
@@ -641,8 +642,8 @@ async function sliceCandidateLayers(
     { length: concurrency },
     () => new Worker(new URL('@/volumeAnalysis/IslandScan/scanlineScan.worker.ts', import.meta.url), { type: 'module' }),
   );
-  // Each worker builds its own BucketedSlicer from the positions.
-  workers.forEach((w) => w.postMessage({ type: 'init', positions }));
+  // Each worker builds its own BucketedSlicer from the mesh.
+  workers.forEach((w) => w.postMessage({ type: 'init', mesh }));
 
   let nextIndex = 0;
   let done = 0;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { withResidentMesh, type ResidentWorldTransform } from '@/utils/residentMesh';
 
 import {
   cancelIslandScanPending,
@@ -25,8 +26,8 @@ import type { CombinedNativeScanResult } from './useIslands';
 export async function prefetchIslandScanForImport(args: {
   modelId: string;
   sourcePath: string;
+  geometry: THREE.BufferGeometry;
   geometryUuid: string;
-  center: { x: number; y: number; z: number };
   transform: {
     position: { x: number; y: number; z: number };
     rotation: { x: number; y: number; z: number };
@@ -55,19 +56,29 @@ export async function prefetchIslandScanForImport(args: {
       quaternionFromGlobalEuler(args.transform.rotation),
       new THREE.Vector3(args.transform.scale.x, args.transform.scale.y, args.transform.scale.z),
     );
-    const combined = await tauri.invoke<CombinedNativeScanResult>('scan_islands_from_path', {
-      filePath: args.sourcePath,
+    const geometry = args.geometry;
+    const bb = geometry.boundingBox
+      ?? new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute);
+    const center = bb.getCenter(new THREE.Vector3());
+    const world: ResidentWorldTransform = {
+      center: [center.x, center.y, center.z],
       matrix: Array.from(matrix.elements),
-      center: [args.center.x, args.center.y, args.center.z],
-      layerHeightMm: args.settings.layerHeightMm,
-      pxMm: args.settings.pxMm,
-      supportBufferMm: args.settings.supportBufMm,
-      connectivity: args.settings.connectivity,
-      k: args.settings.minimaK,
-      overhangSelfSupportAngleDeg: args.settings.overhangSelfSupportAngleDeg,
-      overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
-      hasRaft: args.settings.hasRaft,
-    });
+      mode: 'oneRounding',
+    };
+    const combined = await withResidentMesh(tauri, geometry, (meshId) => (
+      tauri.invoke<CombinedNativeScanResult>('scan_islands_staged', {
+        meshId,
+        world,
+        layerHeightMm: args.settings.layerHeightMm,
+        pxMm: args.settings.pxMm,
+        supportBufferMm: args.settings.supportBufMm,
+        connectivity: args.settings.connectivity,
+        k: args.settings.minimaK,
+        overhangSelfSupportAngleDeg: args.settings.overhangSelfSupportAngleDeg,
+        overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
+        hasRaft: args.settings.hasRaft,
+      })
+    ));
     writeCachedIslandScan(key, { kind: 'native', combined });
   } catch {
     cancelIslandScanPending(key);

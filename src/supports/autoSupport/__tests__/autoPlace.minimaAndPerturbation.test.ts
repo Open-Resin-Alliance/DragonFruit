@@ -27,7 +27,7 @@ function makeBoxNoUv(
     minZ: number,
     maxZ: number,
 ): THREE.BufferGeometry {
-    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ).toNonIndexed();
+    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
     geom.deleteAttribute('uv');
     geom.translate((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
     geom.computeVertexNormals();
@@ -391,7 +391,7 @@ test('O7.2b: steep 55-60deg downward tooth minima shifts up unobstructed flank v
 
     // Downward-pointing cone: radius=2.5mm, height=3.6mm -> slope atan(3.6/2.5) = 55.2 deg
     // Apex at (0, 0, 12.0), base at z = 15.6.
-    const cone = new THREE.ConeGeometry(2.5, 3.6, 24).toNonIndexed();
+    const cone = new THREE.ConeGeometry(2.5, 3.6, 24);
     cone.deleteAttribute('uv');
     cone.rotateX(-Math.PI / 2);
     cone.translate(0, 0, 12.0 + 1.8);

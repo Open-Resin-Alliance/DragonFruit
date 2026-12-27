@@ -24,6 +24,7 @@ function createTetGeom(): GeometryWithBounds {
   ]);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox!.clone();
   return {
@@ -107,7 +108,7 @@ function installScanMock(payload: MockNativeScanPayload) {
       if (cmd === 'mesh_store_open_client') return 0;
       if (cmd === 'mesh_store_put') return 'mesh-scan';
       if (cmd === 'mesh_store_drop') return 0;
-      if (cmd === 'scan_islands_cached') return payload;
+      if (cmd === 'scan_islands_staged') return payload;
       throw new Error(`Unexpected Tauri command: ${cmd}`);
     },
     transformCallback: () => nextCallbackId++,

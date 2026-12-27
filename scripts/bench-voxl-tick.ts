@@ -23,7 +23,7 @@ import {
   voxlCodecStats,
 } from '@/features/scene/voxl/codec-v2';
 import { MeshChunkStore } from '@/features/scene/voxl/meshChunkStore';
-import type { BuildVoxlDocumentInput, VoxlModelRuntimeLike } from '@/features/scene/voxl/types';
+import type { BuildVoxlDocumentInput, PrecompressedChunk, VoxlModelRuntimeLike } from '@/features/scene/voxl/types';
 import type { DragonfruitImportFormat } from '@/supports/types';
 
 const EMPTY_SUPPORTS = { version: 1, meta: { source: 'bench', objectCenter: { x: 0, y: 0, z: 0 } }, roots: [] } as unknown as DragonfruitImportFormat;
@@ -64,7 +64,7 @@ async function main() {
 
   const store = new MeshChunkStore();
   const sha = new Map<number, string>();
-  const precompressed = new Map<number, { data: Uint8Array; compression: number; uncompressedSize: number }>();
+  const precompressed = new Map<number, PrecompressedChunk>();
 
   const bakeStart = performance.now();
   for (let i = 0; i < meshes.length; i += 1) {
