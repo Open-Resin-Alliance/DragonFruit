@@ -15,7 +15,6 @@ import type { ContactDiskDragHit } from '../SupportPrimitives/ContactDisk/contac
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { useContactDiskDragSession, type ContactDiskDragContact } from '../SupportTypes/useContactDiskDragSession';
-import { cancelPendingSupportEditHistory } from '../history/supportEditHistory';
 import { clearConeDragSession, getConeDragSession } from '../instanced/coneDragWriter';
 import { resetStore } from '../state';
 import type { SupportTypeId } from '../supportTypeRegistry';
@@ -215,7 +214,6 @@ function DragHarness({
 beforeEach(() => {
     clearAllSDFCaches();
     clearConeDragSession();
-    cancelPendingSupportEditHistory();
     clearHistory();
     resetStore();
     setSettings(createDefaultSettings());
@@ -224,7 +222,6 @@ beforeEach(() => {
 afterEach(() => {
     clearAllSDFCaches();
     clearConeDragSession();
-    cancelPendingSupportEditHistory();
     clearHistory();
     resetStore();
 });

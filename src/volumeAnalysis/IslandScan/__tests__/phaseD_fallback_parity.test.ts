@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import * as THREE from 'three';
 
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
+import { triangleCorners } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { scanLayer } from '@/volumeAnalysis/IslandScan/island';
 import {
   EMPTY_ROW,
@@ -51,10 +52,8 @@ function buildBoxPositions(
 ): Float32Array {
   const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
   geom.translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
-  const nonIndexed = geom.toNonIndexed();
-  const out = new Float32Array(nonIndexed.getAttribute('position').array as Float32Array);
+  const out = triangleCorners(geom);
   geom.dispose();
-  nonIndexed.dispose();
   return out;
 }
 
@@ -67,6 +66,12 @@ function concatPositions(...parts: Float32Array[]): Float32Array {
     offset += p.length;
   }
   return out;
+}
+
+function indexedSoup(positions: Float32Array): { positions: Float32Array; index: Uint32Array } {
+  const index = new Uint32Array(positions.length / 3);
+  for (let i = 0; i < index.length; i += 1) index[i] = i;
+  return { positions, index };
 }
 
 async function withInlineWorker<T>(fn: () => Promise<T>): Promise<T> {
@@ -200,7 +205,7 @@ test('FLD-06: scanlineScan.worker candidatesOnly returns and transfers { candida
     buildBoxPositions(0, 5, 0, 2, 1, 3),
     buildBoxPositions(0, 2, 4, 6, 1, 3),
   );
-  dispatchScanlineWorkerMessage({ type: 'init', positions }, () => {});
+  dispatchScanlineWorkerMessage({ type: 'init', mesh: indexedSoup(positions) }, () => {});
 
   const responses: Array<{ payload: { type: 'done'; result: Record<string, unknown> }; transfer?: Transferable[] }> = [];
   dispatchScanlineWorkerMessage(
@@ -255,7 +260,7 @@ test('FLD-06: detectVoxelIslands preserves multi-prong scalloped saddle tips at 
   const bbox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(6, 1, 7));
 
   const islands = await withInlineWorker(() =>
-    detectVoxelIslands({ positions, bbox }, 1.0, { pxMm: 1.0, supportBufferMm: 0, minAreaMm2: 0.1 }),
+    detectVoxelIslands({ mesh: indexedSoup(positions), bbox }, 1.0, { pxMm: 1.0, supportBufferMm: 0, minAreaMm2: 0.1 }),
   );
 
   assert.equal(islands.length, 2, 'scalloped two-prong saddle must yield 2 distinct islands');
@@ -289,7 +294,7 @@ test('FLD-06: sloped CantileverFringe chains across B+1 with peakAreaMm2 > areaM
   const bbox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(2.0, 1.0, 0.4));
 
   const islands = await withInlineWorker(() =>
-    detectVoxelIslands({ positions, bbox }, 0.1, { pxMm: 0.1, supportBufferMm: 0.2, minAreaMm2: 0.01 }),
+    detectVoxelIslands({ mesh: indexedSoup(positions), bbox }, 0.1, { pxMm: 0.1, supportBufferMm: 0.2, minAreaMm2: 0.01 }),
   );
 
   assert.equal(islands.length, 2, 'CantileverFringe + adjacent detached needle inside B+1 must remain 2 islands');
@@ -357,7 +362,7 @@ test('FLD-06: pre-merge noise speck < minAreaMm2 is rejected despite merging int
   try {
     const bbox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(1.5, 1.0, 0.3));
     const islands = await detectVoxelIslands(
-      { positions: new Float32Array(0), bbox },
+      { mesh: indexedSoup(new Float32Array(0)), bbox },
       0.1,
       { pxMm: 0.05, supportBufferMm: 0.25, minAreaMm2: 0.02 },
     );
@@ -452,7 +457,7 @@ test('FLD-06: same-layer saddle sibling continuation stays active, legacy candid
   try {
     const bbox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(7, 4, 4));
     const islands = await detectVoxelIslands(
-      { positions: new Float32Array(0), bbox },
+      { mesh: indexedSoup(new Float32Array(0)), bbox },
       1.0,
       { pxMm: 1.0, supportBufferMm: 0, minAreaMm2: 0.1 },
     );
@@ -488,7 +493,7 @@ test('FLD-06: same-layer saddle sibling continuation stays active, legacy candid
   try {
     const bbox = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(4, 4, 2));
     const islands = await detectVoxelIslands(
-      { positions: new Float32Array(0), bbox },
+      { mesh: indexedSoup(new Float32Array(0)), bbox },
       1.0,
       { pxMm: 1.0, supportBufferMm: 0, minAreaMm2: 0.1 },
     );

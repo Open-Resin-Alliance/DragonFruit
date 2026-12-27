@@ -47,7 +47,7 @@ function candidate(id: string, tipPos: Vec3, tipNormal: Vec3, extra?: Partial<Ca
 }
 
 function makeMesh(): { mesh: THREE.Mesh; dispose: () => void } {
-    const geometry = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(4, 4, 0.4);
     geometry.translate(0, 0, 10.2);
     (geometry as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
@@ -413,7 +413,7 @@ test('cache miss falls back to the native single preflight and then JS when nati
 test('computeAutoSupportPlan reuses its batch prefetch preflight for candidate placement', () => {
     resetStore();
     resetKickstandsInState();
-    const geometry = new THREE.BoxGeometry(20, 20, 2).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(20, 20, 2);
     geometry.deleteAttribute('uv');
     geometry.translate(0, 0, 11);
     geometry.computeVertexNormals();

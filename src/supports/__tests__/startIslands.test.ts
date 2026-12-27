@@ -479,7 +479,7 @@ test('4R-3: 3D tangent SDF collapses 0.40 mm diagonal fin, keeps 1.2x2.6 mm sole
 
         // (a) 0.40 x 2.2 mm 45°-rotated diagonal thin fin (0.25 mm voxel grid bloats W_vox_chord)
         const finBox = new THREE.BoxGeometry(2.2, 0.40, 1.0).rotateZ(Math.PI / 4).translate(0, 0, 10.5);
-        const finSoup = finBox.toNonIndexed();
+        const finSoup = finBox;
         accelerateGeometry(finSoup);
         const finMesh = new THREE.Mesh(finSoup);
         finMesh.updateMatrixWorld(true);
@@ -502,7 +502,7 @@ test('4R-3: 3D tangent SDF collapses 0.40 mm diagonal fin, keeps 1.2x2.6 mm sole
 
         // (b) Tilted 1.2 x 2.6 mm boot sole with rim-biased island.contact
         const soleBox = new THREE.BoxGeometry(2.6, 1.2, 1.0).rotateY(-0.18).translate(0, 0, 10.5);
-        const soleSoup = soleBox.toNonIndexed();
+        const soleSoup = soleBox;
         accelerateGeometry(soleSoup);
         const soleMesh = new THREE.Mesh(soleSoup);
         soleMesh.updateMatrixWorld(true);
@@ -612,7 +612,7 @@ test('4I2-2: resolveStartContactWidthPolicy clamps 0.14 mm thin diagonal fin wit
     // Unclamped deltaIn = 0.252 punches through the 0.14 mm fin into the 3 mm upper shelf, inflating minorWidthMm & minContacts=2.
     const thinFin = new THREE.BoxGeometry(2.2, 0.36, 0.14).rotateZ(Math.PI / 4).translate(0, 0, 10.07);
     const upperShelf = new THREE.BoxGeometry(3.0, 3.0, 1.0).translate(0, 0, 10.75);
-    const finSoup = mergeGeometries([thinFin, upperShelf])!.toNonIndexed();
+    const finSoup = mergeGeometries([thinFin, upperShelf])!;
     accelerateGeometry(finSoup);
     const finMesh = new THREE.Mesh(finSoup);
     finMesh.updateMatrixWorld(true);

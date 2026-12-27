@@ -58,7 +58,6 @@ pub async fn auto_support_precompute(
             let started = std::time::Instant::now();
             if let Err(error) = crate::mesh_minima::warm_verification_model_masks(
                 &request.mesh_id,
-                &soup,
                 verification.layer_height_mm,
                 verification.px_mm,
                 verification.origin_x_mm,

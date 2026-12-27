@@ -36,6 +36,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import { initializeBVH, accelerateGeometry } from '../src/utils/bvh';
 import { createDefaultSettings } from '../src/supports/Settings/types';
@@ -1152,23 +1153,9 @@ function buildLargeStressCorpusEntry(): CorpusEntry {
                     }
                 }
             }
-            const merged = new THREE.BufferGeometry();
-            let totalVerts = 0;
-            for (const g of parts) {
-                const ng = g.index ? g.toNonIndexed() : g;
-                totalVerts += ng.getAttribute('position').count;
-            }
-            const positions = new Float32Array(totalVerts * 3);
-            let offset = 0;
-            for (const g of parts) {
-                const ng = g.index ? g.toNonIndexed() : g;
-                const pos = ng.getAttribute('position') as THREE.BufferAttribute;
-                positions.set(pos.array as Float32Array, offset);
-                offset += pos.count * 3;
-                ng.dispose();
-                if (ng !== g) g.dispose();
-            }
-            merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const merged = mergeGeometries(parts);
+            if (!merged) throw new Error('failed to merge large-stress corpus geometry');
+            for (const g of parts) g.dispose();
             return merged;
         },
         islands: () => {

@@ -9,6 +9,7 @@ import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionMa
 import { serializeVoxlDocumentV2 } from '@/features/scene/voxl';
 import { useTransformManager } from '@/features/transform/useTransformManager';
 import { clearHistory, getUndoCount, redo, undo } from '@/history/historyStore';
+import { getSceneHistoryBytes } from '@/features/scene/useSceneCollectionManager';
 import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
 import { computePreciseModelWorldBounds } from '@/utils/modelBounds';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
@@ -51,30 +52,23 @@ class FakeBakeWorker {
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   private terminated = false;
-  postMessage(data: { positions: Float32Array; normals: Float32Array | null; indices: Uint32Array | null; posItemSize: number; axes: number[] }) {
+  postMessage(data: { positions: Float32Array; indices: Uint32Array; posItemSize: number; axes: number[] }) {
     if (!workerAnswers) return;
     const positions = data.positions.slice();
+    const indices = data.indices.slice();
     for (const axis of data.axes) {
       for (let i = 0; i < positions.length; i += data.posItemSize) {
         positions[i + axis] = -positions[i + axis];
       }
-      if (!data.indices) {
-        const stride = data.posItemSize * 3;
-        const triCount = Math.floor(positions.length / stride);
-        for (let t = 0; t < triCount; t += 1) {
-          const baseA = t * stride + data.posItemSize;
-          const baseB = baseA + data.posItemSize;
-          for (let c = 0; c < data.posItemSize; c += 1) {
-            const tmp = positions[baseA + c];
-            positions[baseA + c] = positions[baseB + c];
-            positions[baseB + c] = tmp;
-          }
-        }
+      for (let i = 0; i + 2 < indices.length; i += 3) {
+        const tmp = indices[i + 1];
+        indices[i + 1] = indices[i + 2];
+        indices[i + 2] = tmp;
       }
     }
     const deliver = () => {
       if (this.terminated) return;
-      this.onmessage?.({ data: { positions, normals: null, indices: data.indices } } as MessageEvent);
+      this.onmessage?.({ data: { positions, indices } } as MessageEvent);
     };
     if (deferWorkerAnswers) {
       manualWorkerReplies.push(deliver);
@@ -177,46 +171,60 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       clearHistory();
       current().scene.renameModel(modelId, 'Renamed again');
       await settle(20);
-      return { geometryBefore, poseBefore };
+      return { geometryBefore, poseBefore, positionsBefore: Array.from(geometryBefore.getAttribute('position').array) };
     };
+    // Undo mirrors the model again rather than swapping back to a kept mesh, so the
+    // restored mesh is a new geometry holding the same numbers.
+    const sameNumbers = (actual: ArrayLike<number>, expected: readonly number[]) => (
+      actual.length === expected.length && expected.every((value, i) => Object.is(actual[i], value))
+    );
 
     await t.test('when the bake worker answers', async () => {
       workerAnswers = true;
-      const { geometryBefore, poseBefore } = await renameThenClearHistory();
+      model().geometry.geometry.setAttribute('aBakedAo', new THREE.BufferAttribute(new Uint8Array(model().geometry.geometry.getAttribute('position').count).fill(200), 1, true));
+      const { geometryBefore, poseBefore, positionsBefore } = await renameThenClearHistory();
       current().mirror.handleMirror('x');
       await waitFor(() => model().geometry.geometry !== geometryBefore, 'the baked geometry');
       await settle(20);
       const geometryAfter = model().geometry.geometry;
+      const positionsAfter = Array.from(geometryAfter.getAttribute('position').array);
       const poseAfter = pose();
       assert.equal(getUndoCount(), 2, 'the rename and the mirror');
+      assert.ok(getSceneHistoryBytes() < 64 * 1024, 'the mirror step keeps no mesh');
 
       undo();
+      await waitFor(() => model().geometry.geometry !== geometryAfter, 'undo to mirror the model back');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryBefore, 'undo restores the unmirrored geometry');
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsBefore), 'undo restores the unmirrored mesh exactly');
+      assert.ok(model().geometry.geometry.getAttribute('aBakedAo'), 'with its AO');
       assert.deepEqual(pose(), poseBefore, 'undo restores the transform from before the first flip');
       assert.equal(model().name, 'Renamed again', 'the step before the mirror is untouched');
 
+      const undone = model().geometry.geometry;
       redo();
+      await waitFor(() => model().geometry.geometry !== undone, 'redo to mirror it again');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryAfter);
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsAfter));
       assert.deepEqual(pose(), poseAfter);
     });
 
     await t.test('when leaving the tool flushes the bake', async () => {
       workerAnswers = false;
-      const { geometryBefore, poseBefore } = await renameThenClearHistory();
+      const { geometryBefore, poseBefore, positionsBefore } = await renameThenClearHistory();
       current().mirror.handleMirror('y');
       await settle(20);
       current().mirror.handleMirror('x');
       await settle(20);
       current().mirror.flushPendingBake();
       await settle(20);
-      assert.notEqual(model().geometry.geometry, geometryBefore);
+      const geometryAfter = model().geometry.geometry;
+      assert.notEqual(geometryAfter, geometryBefore);
       assert.equal(getUndoCount(), 2, 'two flips in one session are one step');
 
       undo();
+      await waitFor(() => model().geometry.geometry !== geometryAfter, 'undo to mirror the model back');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryBefore);
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsBefore));
       assert.deepEqual(pose(), poseBefore);
       assert.equal(model().name, 'Renamed again');
     });
@@ -225,21 +233,25 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       // No native side here, so no refine: the test hands the model a display mesh
       // the way a loaded one carries it, then checks it comes back reflected.
       workerAnswers = true;
-      const display = model().geometry.geometry.toNonIndexed();
-      const corners = display.getAttribute('position').count;
-      display.setAttribute('aBakedAo', new THREE.BufferAttribute(Float32Array.from({ length: corners }, (_, i) => i / corners), 1));
+      const display = model().geometry.geometry.clone();
+      const vertices = display.getAttribute('position').count;
+      display.setAttribute('aBakedAo', new THREE.BufferAttribute(Float32Array.from({ length: vertices }, (_, i) => i / vertices), 1));
       model().geometry.displayGeometry = display;
       const geometryBefore = model().geometry.geometry;
+      // The step keeps no mesh, so the replaced display mesh is released once the mirror lands.
+      const before = Array.from(display.getAttribute('position').array);
+      const aoBefore = display.getAttribute('aBakedAo').getX(1);
+      const cornerBefore = display.getIndex()!.getX(2);
       current().mirror.handleMirror('z');
       await waitFor(() => model().geometry.geometry !== geometryBefore, 'the baked geometry');
       const reflected = model().geometry.displayGeometry;
       assert.ok(reflected && reflected !== display, 'the mirrored model lands with its own display mesh');
       assert.ok(reflected.getAttribute('aBakedAo'), 'and with its AO, so no frame draws it unoccluded');
-      const before = display.getAttribute('position').array;
       const after = reflected.getAttribute('position').array;
-      // Corner 0 keeps its place; corners 1 and 2 swap to keep the triangle facing out.
+      // Each vertex keeps its slot and its AO; corners 1 and 2 swap in the index to keep the triangle facing out.
       assert.deepEqual([after[0], after[1], after[2]], [before[0], before[1], -before[2]]);
-      assert.equal(reflected.getAttribute('aBakedAo').getX(2), display.getAttribute('aBakedAo').getX(1));
+      assert.equal(reflected.getAttribute('aBakedAo').getX(1), aoBefore);
+      assert.equal(reflected.getIndex()!.getX(1), cornerBefore);
     });
   } finally {
     await tree.unmount();
@@ -349,11 +361,13 @@ test('commitMirror clears stale sourcePath and originalRef with undo/redo symmet
     assert.equal(model().originalRef, undefined, 'commitMirror must clear originalRef');
 
     undo();
+    await waitFor(() => model().sourcePath === '/tmp/mirror-source.stl', 'undo restores sourcePath');
     await settle(20);
     assert.equal(model().sourcePath, '/tmp/mirror-source.stl', 'undo restores sourcePath');
     assert.equal(model().originalRef?.fileName, 'sidecars/mirror-orig.stl', 'undo restores originalRef');
 
     redo();
+    await waitFor(() => model().sourcePath === null, 'redo clears sourcePath');
     await settle(20);
     assert.equal(model().sourcePath, null, 'redo clears sourcePath');
     assert.equal(model().originalRef, undefined, 'redo clears originalRef');
@@ -473,7 +487,7 @@ test('deferred Z-modal onContinue after an in-flight X bake settles does not str
   }
 });
 
-test('worker bake preserves source.groups and swaps extra non-indexed attribute winding on odd flips', async () => {
+test('worker bake preserves source.groups, extra attributes and winding on an indexed mesh', async () => {
   workerAnswers = true;
   deferWorkerAnswers = false;
   zModalControl.defer = false;
@@ -497,6 +511,7 @@ test('worker bake preserves source.groups and swaps extra non-indexed attribute 
       0, 2, 0,
       0, 0, 3,
     ]), 3));
+    src.setIndex([0, 1, 2]);
     const srcColor = new THREE.BufferAttribute(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 3);
     const srcUv = new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2);
     const srcAo = new THREE.BufferAttribute(new Float32Array([0.1, 0.5, 0.9]), 1);
@@ -515,13 +530,13 @@ test('worker bake preserves source.groups and swaps extra non-indexed attribute 
 
     const baked = model().geometry.geometry;
     assert.deepEqual(baked.groups, [{ start: 0, count: 3, materialIndex: 2 }], 'source.groups preserved');
-    assert.notEqual(baked.getAttribute('color'), srcColor, 'color attribute cloned, not shared');
-    assert.deepEqual(Array.from(baked.getAttribute('color').array as Float32Array), [1, 0, 0, 0, 0, 1, 0, 1, 0]);
-    assert.deepEqual(Array.from(baked.getAttribute('uv').array as Float32Array), [0, 0, 0, 1, 1, 0]);
+    assert.deepEqual(Array.from(baked.getAttribute('color').array as Float32Array), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    assert.deepEqual(Array.from(baked.getAttribute('uv').array as Float32Array), [0, 0, 1, 0, 0, 1]);
     assert.deepEqual(
       Array.from(baked.getAttribute('aBakedOcclusion').array as Float32Array).map((v) => Math.round(v * 1e6) / 1e6),
-      [0.1, 0.9, 0.5],
+      [0.1, 0.5, 0.9],
     );
+    assert.deepEqual(Array.from(baked.getIndex()!.array), [0, 2, 1], 'mirror reverses the winding through the index');
   } finally {
     await tree.unmount();
   }
@@ -583,6 +598,7 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
         0, 0, 0,  0, 0, 10,  0, 10, 0,
         10, 0, 0,  0, 10, 0,  0, 0, 10,
       ]), 3));
+      src.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       src.computeVertexNormals();
       const srcColor = new THREE.BufferAttribute(new Float32Array(12 * 3).fill(0.5), 3);
       src.setAttribute('color', srcColor);
@@ -610,7 +626,9 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
         `expected positive scale (+1,+1,+1), got (${scale.x}, ${scale.y}, ${scale.z})`,
       );
       assert.ok(signedVolume(model().geometry.geometry) > 0, 'baked geometry must keep outward normals');
-      assert.notEqual(model().geometry.geometry.getAttribute('color'), srcColor, 'even-flip extra BufferAttribute must be cloned, not aliased');
+      const bakedColor = model().geometry.geometry.getAttribute('color');
+      assert.ok(bakedColor, 'extra attributes survive the mirror');
+      assert.deepEqual(Array.from(bakedColor.array as Float32Array).slice(0, 3), [0.5, 0.5, 0.5]);
       assert.deepEqual(
         collectWorldVertices(model().geometry, model().transform),
         expectedVerts,
@@ -655,6 +673,7 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
           0, 0, 0,  0, 0, 10,  0, 10, 0,
           10, 0, 0,  0, 10, 0,  0, 0, 10,
         ]), 3));
+        srcSync.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         srcSync.computeVertexNormals();
         current().scene.replaceModelGeometry(modelId, srcSync, msg`Set wedge geom for sync flush`);
         await settle(40);

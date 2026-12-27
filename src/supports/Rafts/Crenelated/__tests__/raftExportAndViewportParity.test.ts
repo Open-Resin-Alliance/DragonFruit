@@ -14,7 +14,16 @@ import { collectModelPlateFootprint, type PlateFootprintSource } from '../geomet
 import { buildSolidViewportRaftMeshes } from '../rendering/RaftRenderer';
 import { buildLineViewportRaftMeshes } from '../rendering/LineRaftRenderer';
 import { buildExportRaftGroups } from '@/features/export/logic/ExportManager';
-import { buildSupportAndRaftWorldTriangles } from '@/features/slicing/rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder } from '@/features/slicing/rasterLayerZipExport';
+
+function supportTriangleCount(
+  visible: Set<string>,
+  clearanceTargets: readonly PlateFootprintSource[] = [],
+): number {
+  const builder = new IndexedSliceMeshBuilder();
+  buildSupportAndRaftWorldTriangles(visible, builder, 0, clearanceTargets);
+  return builder.finish().toArrays().index.length / 3;
+}
 import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
 import type { Roots, Stump, SupportState } from '@/supports/types';
@@ -296,12 +305,7 @@ test('line raft emits 0 beamMeshes in viewport (matching export and slice) when 
       global: { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off', wallEnabled: false },
       perModel: {},
     });
-    const trisOff = buildSupportAndRaftWorldTriangles(
-      new Set(['model-blocked-line']),
-      undefined,
-      0,
-      [clearanceTarget],
-    );
+    const trisOff = supportTriangleCount(new Set(['model-blocked-line']), [clearanceTarget]);
 
     seedRaftStateSnapshot({
       global: lineRaftSettings,
@@ -313,15 +317,10 @@ test('line raft emits 0 beamMeshes in viewport (matching export and slice) when 
     });
     assert.equal(exportGroups.length, 0, 'export must emit 0 raft beams when clearanceTarget blocks all edges');
 
-    const trisLine = buildSupportAndRaftWorldTriangles(
-      new Set(['model-blocked-line']),
-      undefined,
-      0,
-      [clearanceTarget],
-    );
+    const trisLine = supportTriangleCount(new Set(['model-blocked-line']), [clearanceTarget]);
     assert.equal(
-      trisLine.length,
-      trisOff.length,
+      trisLine,
+      trisOff,
       'slicer must emit 0 line raft triangles when clearanceTarget blocks all edges',
     );
 

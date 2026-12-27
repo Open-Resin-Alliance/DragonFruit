@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { SYNTHETIC_CORPUS } from '../../../scripts/bench-auto-support-corpus';
 import {
     detectSlenderSubVolumes,
@@ -27,8 +28,7 @@ function boxAt(
     z1: number,
 ): THREE.BufferGeometry {
     const geom = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0)
-        .translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)
-        .toNonIndexed();
+        .translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
     geom.deleteAttribute('normal');
     geom.deleteAttribute('uv');
     return geom;
@@ -112,7 +112,7 @@ function makeAnnularArcGeometry(
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    return geom;
+    return indexedPositionOnly(geom);
 }
 
 /**
@@ -158,7 +158,7 @@ function makeShearedPrismGeometry(
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
-    return geom;
+    return indexedPositionOnly(geom);
 }
 
 test('Opt D: vertical blade and 30-deg rotated 2.0x0.6 mm bar match analytic moments and weakAxisXy within <=5% of Opt A', () => {
@@ -182,8 +182,7 @@ test('Opt D: vertical blade and 30-deg rotated 2.0x0.6 mm bar match analytic mom
     const sinT = Math.sin(theta);
     const barGeom = new THREE.BoxGeometry(2.0, 0.6, 5.0)
         .rotateZ(theta)
-        .translate(2.0, 2.0, 2.5)
-        .toNonIndexed();
+        .translate(2.0, 2.0, 2.5);
     const barBranches = detectSlenderSubVolumes(makeMesh(barGeom));
     assert.equal(barBranches.length, 1);
     const bar = barBranches[0];
@@ -275,8 +274,7 @@ test('Opt D: 60-deg tilted rapier merges into grounded hilt and proximity fallba
     const hilt3D = boxAt(8.5, 11.0, -0.6, 0.6, 0.0, 7.0);
     const rapierBox = new THREE.BoxGeometry(0.6, 0.5, 9.0)
         .rotateY((60 * Math.PI) / 180)
-        .translate(5.0, 0.0, 3.4)
-        .toNonIndexed();
+        .translate(5.0, 0.0, 3.4);
     rapierBox.deleteAttribute('normal');
     rapierBox.deleteAttribute('uv');
     const branches3D = detectSlenderSubVolumes(makeMesh(mergeGeometries([hilt3D, rapierBox])!));
@@ -451,6 +449,7 @@ test('Opt D: bridges <= 0.08 mm micro-cracks and enforces hSpanMm >= 3.5 && volM
 
     const crackGeom = new THREE.BufferGeometry();
     crackGeom.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    crackGeom.setIndex(Array.from({ length: p.length / 3 }, (_, i) => i));
     const crackBranches = detectSlenderSubVolumes(makeMesh(crackGeom));
     assert.equal(crackBranches.length, 1);
     assert.ok(Math.abs(crackBranches[0].areaP50Mm2 - 4.0) < 0.05);
@@ -553,8 +552,7 @@ test('O1: plateZMm grounding (K2), regime-jump checkpointing (S3), J_perp 60-deg
     const rod45 = new THREE.CylinderGeometry(0.5, 0.5, 8.0, 32)
         .rotateX(Math.PI / 2) // align cylinder axis to Z
         .rotateY(Math.PI / 4) // tilt 45 deg in XZ
-        .translate(0, 0, 5.0)
-        .toNonIndexed();
+        .translate(0, 0, 5.0);
     rod45.deleteAttribute('normal');
     rod45.deleteAttribute('uv');
     const rodRes = detectSlenderSubVolumes(makeMesh(rod45));

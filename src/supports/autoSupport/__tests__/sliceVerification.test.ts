@@ -26,6 +26,7 @@ import {
     SUPPORT_PRIMITIVE_RECORD_BYTES,
 } from '../supportSlicePrimitives';
 import { installFakeWindow } from '../../../utils/__tests__/helpers/fakeWindow';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { optimizeContactsByTraction } from '../tractionOptimization';
 import type { CandidatePoint } from '../types';
 
@@ -106,7 +107,7 @@ test('generateCandidates drops low-persistence standalone minimaOnly noise when 
     assert.ok(cands.some((c) => c.id === 'm-real'), 'deep minimaOnly tip must be kept');
 
     // Pass C global Voronoi pruning must never drop `isStart` candidates.
-    const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+    const box = new THREE.BoxGeometry(6, 6, 4);
     box.translate(0, 0, 12);
     box.computeVertexNormals();
     accelerateGeometry(box);
@@ -393,7 +394,7 @@ test('closeResidualSliceIslands closes residual detached island while preserving
     initializeBVH();
 
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -492,7 +493,7 @@ test('closeResidualSliceIslands retains entities placed by preFanResidualSliceIs
     initializeBVH();
 
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -663,30 +664,37 @@ function installVerifyScanner(
     let primitiveSeq = 0;
     let primitiveUploads = 0;
     let primitiveUploadedBytes = 0;
+    let primitiveUploadFailed = false;
     const verifyArgs: Array<Record<string, unknown>> = [];
     const restore = installFakeWindow({
         dispatchEvent: () => true,
         __TAURI_INTERNALS__: {
-            invoke: async (cmd: string, args?: unknown) => {
+            invoke: async (cmd: string, args?: unknown, invokeOptions?: { headers?: Record<string, string> }) => {
                 if (cmd === 'mesh_store_open_client') return 0;
-                if (cmd === 'mesh_store_put') return `mesh-${++meshSeq}`;
-                if (cmd === 'mesh_store_put_buffer') {
-                    if (options?.primitiveUploadFails) {
-                        throw new Error('mesh_store_put_buffer unavailable');
+                if (cmd === 'mesh_store_put') {
+                    if (invokeOptions?.headers?.['x-mesh-kind'] === 'buffer') {
+                        if (options?.primitiveUploadFails && !primitiveUploadFailed) {
+                            primitiveUploadFailed = true;
+                            throw new Error('mesh_store_put(buffer) unavailable');
+                        }
+                        if (options?.primitiveUploadFails) {
+                            // The soup fallback shares the buffer transport command; only the primitive upload fails.
+                            return `mesh-${++meshSeq}`;
+                        }
+                        const bytes = args as Uint8Array;
+                        primitiveUploads += 1;
+                        primitiveUploadedBytes += bytes.byteLength;
+                        return `prim-${++primitiveSeq}`;
                     }
-                    const bytes = args as Uint8Array;
-                    primitiveUploads += 1;
-                    primitiveUploadedBytes += bytes.byteLength;
-                    return `prim-${++primitiveSeq}`;
+                    return `mesh-${++meshSeq}`;
                 }
                 if (cmd === 'mesh_store_transform') return {
                     meshId: `mesh-${++meshSeq}`,
-                    minX: -100,
-                    maxX: 100,
-                    minY: -100,
-                    maxY: 100,
                 };
-                if (cmd === 'mesh_store_concat') return `mesh-${++meshSeq}`;
+                if (cmd === 'mesh_store_bbox') return {
+                    min: [-100, -100, 0],
+                    max: [100, 100, 100],
+                };
                 if (cmd === 'mesh_store_drop') return null;
                 if (cmd === 'verify_supports_slice_islands_reusable') {
                     verifyArgs.push((args ?? {}) as Record<string, unknown>);
@@ -728,7 +736,7 @@ function makeVerificationPlan(modelId: string, mesh: THREE.Mesh) {
 }
 
 function makeVerificationMesh() {
-    const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+    const box = new THREE.BoxGeometry(6, 6, 4);
     box.translate(0, 0, 12);
     box.computeVertexNormals();
     accelerateGeometry(box);
@@ -800,7 +808,7 @@ test('verifyAndCloseSliceIslands reuses a cached verified plan without re-runnin
     initializeBVH();
     const scanner = installVerifyScanner([() => []]);
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -992,7 +1000,7 @@ test('verifyAndCloseSliceIslands rescans repaired geometry and reports remaining
     ]);
 
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -1140,7 +1148,7 @@ test('verifyAndCloseSliceIslands marks a plan not verified when the desktop scan
     const restoreWindow = installFakeWindow({});
 
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -1207,7 +1215,7 @@ test('verifyAndCloseSliceIslands reports not verified when the final read-only s
     ]);
 
     try {
-        const box = new THREE.BoxGeometry(6, 6, 4).toNonIndexed();
+        const box = new THREE.BoxGeometry(6, 6, 4);
         box.translate(0, 0, 12);
         box.computeVertexNormals();
         accelerateGeometry(box);
@@ -1262,18 +1270,14 @@ test('buildCavityBridge builds a non-inverted twig across a shallow 0.35 mm vert
     initializeBVH();
 
     try {
-        const lower = new THREE.BoxGeometry(6, 6, 2).toNonIndexed();
+        const lower = new THREE.BoxGeometry(6, 6, 2);
         lower.translate(0, 0, 9);
-        const upper = new THREE.BoxGeometry(6, 6, 2).toNonIndexed();
+        const upper = new THREE.BoxGeometry(6, 6, 2);
         upper.translate(0, 0, 11.35);
 
-        const pLower = lower.getAttribute('position') as THREE.BufferAttribute;
-        const pUpper = upper.getAttribute('position') as THREE.BufferAttribute;
-        const combined = new Float32Array((pLower.count + pUpper.count) * 3);
-        combined.set(pLower.array as Float32Array, 0);
-        combined.set(pUpper.array as Float32Array, pLower.count * 3);
-        const geom = new THREE.BufferGeometry();
-        geom.setAttribute('position', new THREE.BufferAttribute(combined, 3));
+        const geom = mergeIndexedPositionOnly([lower, upper]);
+        lower.dispose();
+        upper.dispose();
         geom.computeVertexNormals();
         accelerateGeometry(geom);
         const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 
 import { buildKickstandData } from '../kickstandBuilder';
 import type { KickstandBuildInput } from '../types';
 
 /** A solid box centred on the origin, 20mm on a side. */
 function boxMesh(): THREE.Mesh {
-    const geometry = new THREE.BoxGeometry(20, 20, 20).toNonIndexed();
+    const geometry = weldExactGeometry(new THREE.BoxGeometry(20, 20, 20));
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
     return mesh;
@@ -59,7 +60,7 @@ test('without a mesh the column is not checked', () => {
 });
 
 test('a shelf across only the root-top span is a collision', () => {
-    const shelf = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    const shelf = new THREE.BoxGeometry(4, 4, 0.4);
     shelf.translate(0, 0, 4.2);
     const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);
@@ -81,7 +82,7 @@ test('a shelf across only the root-top span is a collision', () => {
 });
 
 test('a shelf away from the root-top span is clear', () => {
-    const shelf = new THREE.BoxGeometry(4, 4, 0.4).toNonIndexed();
+    const shelf = new THREE.BoxGeometry(4, 4, 0.4);
     shelf.translate(10, 0, 4.2);
     const mesh = new THREE.Mesh(shelf, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);

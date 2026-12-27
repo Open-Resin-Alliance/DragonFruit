@@ -1,4 +1,5 @@
 import { BucketedSlicer } from '@/components/analysis/Slice2D';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 import { scanLayer } from './island';
 import { rleEncode } from './rle';
 import { rasterizeSegmentsScanline as rasterizeSegmentsToMask, rasterizeSegmentsToExistingGridScanline as rasterizeSegmentsToExistingGrid } from './scanline';
@@ -8,7 +9,7 @@ let slicer: BucketedSlicer | null = null;
 
 interface InitMessage {
   type: 'init';
-  positions: Float32Array;
+  mesh: IndexedMeshArrays;
 }
 
 interface StartMessage {
@@ -39,7 +40,7 @@ export function dispatchIslandScanWorkerMessage(
   if (!msg) return;
 
   if (msg.type === 'init') {
-    slicer = new BucketedSlicer(msg.positions, 5.0);
+    slicer = new BucketedSlicer(msg.mesh, 5.0);
     return;
   }
 

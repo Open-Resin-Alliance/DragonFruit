@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
+import { indexedMeshFromGeometry } from '@/utils/indexedGeometry';
 import { computeLoopsAtZ, BucketedSlicer, polygonArea } from '../Slice2D';
 
 describe('Slicing Performance Benchmark', () => {
     it('should be significantly faster with BucketedSlicer', () => {
-        // 1. Generate a complex mesh (indexed and non-indexed views of a sphere)
+        // 1. Generate a complex mesh (e.g., a high-res sphere)
         const geometry = new THREE.SphereGeometry(10, 64, 64); // ~8000 triangles
-        const nonIndexed = geometry.toNonIndexed();
-        const positions = nonIndexed.getAttribute('position').array as Float32Array;
 
         // 2. Setup Slicers
-        const slicer = new BucketedSlicer(positions, 1.0); // 1mm buckets
+        const slicer = new BucketedSlicer(indexedMeshFromGeometry(geometry), 1.0); // 1mm buckets
 
         const numLayers = 100;
         const layerHeight = 0.2;
@@ -44,7 +43,6 @@ describe('Slicing Performance Benchmark', () => {
         assert.ok(Math.abs(polygonArea(eqNaive[0]) - polygonArea(eqBucketed[0])) < 1e-2);
 
         geometry.dispose();
-        nonIndexed.dispose();
 
         if (timeBucketed > timeNaive) {
             throw new Error('Bucketed slicer is slower!');

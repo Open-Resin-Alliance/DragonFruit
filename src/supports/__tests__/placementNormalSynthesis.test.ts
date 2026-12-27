@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as THREE from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
+import { buildMeshBVH } from '../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 
 import {
     renderedConeLeanFromVerticalDeg,
@@ -23,17 +25,17 @@ import { modelGeometryOf, setModelNodeGeometries } from '../autoSupport/meshStor
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
 function attachBvh(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
-    (geometry as BvhGeometry).boundsTree = new MeshBVH(geometry);
+    (geometry as BvhGeometry).boundsTree = buildMeshBVH(geometry);
     return geometry;
 }
 
-function makeNonIndexedMesh(geometry: THREE.BufferGeometry, withBvh = true): THREE.Mesh {
-    const soup = geometry.index ? geometry.toNonIndexed() : geometry;
-    soup.computeVertexNormals();
+function makeIndexedMesh(geometry: THREE.BufferGeometry, withBvh = true): THREE.Mesh {
+    const indexed = indexedPositionOnly(geometry);
+    indexed.computeVertexNormals();
     if (withBvh) {
-        attachBvh(soup);
+        attachBvh(indexed);
     }
-    const mesh = new THREE.Mesh(soup);
+    const mesh = new THREE.Mesh(indexed);
     mesh.updateMatrixWorld(true);
     return mesh;
 }
@@ -158,7 +160,7 @@ test('1. flat 32x32 grid with 0.01 mm diagonal ripple: raw jitters while bisecto
 });
 
 test('2. 90° convex cube edge: face interior preserved, midpoint & deadband converge to 45° bisector, continuous across seam', () => {
-    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const mesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const faceDown = new THREE.Vector3(0, 0, -1);
     const faceRight = new THREE.Vector3(1, 0, 0);
     const bisector45 = new THREE.Vector3(1, 0, -1).normalize();
@@ -341,7 +343,7 @@ test('4. 0.4 mm thinplate, 140° knife-edge, and behind-plane shell back-face re
 });
 
 test('5. mirrored and non-uniformly scaled rotated cube returns outward non-inverted normal', () => {
-    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(2, 2, 2));
+    const mesh = makeIndexedMesh(new THREE.BoxGeometry(2, 2, 2));
     mesh.scale.set(-1, 2, 0.5);
     mesh.rotation.set(0.35, -0.6, 0.45);
     mesh.position.set(12, -5, 8);
@@ -380,7 +382,7 @@ test('5. mirrored and non-uniformly scaled rotated cube returns outward non-inve
 });
 
 test('6. isDiskHudDrag: true disables deadband and clamps angular step to maxDragStepDeg (15°)', () => {
-    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const mesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const faceDown = new THREE.Vector3(0, 0, -1);
     const faceRight = new THREE.Vector3(1, 0, 0);
 
@@ -449,9 +451,9 @@ test('6. isDiskHudDrag: true disables deadband and clamps angular step to maxDra
 });
 
 test('7. #797 isolation preserves renderGeometry normals, raw skips synthesis, missing boundsTree falls back cleanly', () => {
-    const renderGeometry = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+    const renderGeometry = new THREE.BoxGeometry(10, 10, 10);
     renderGeometry.computeVertexNormals();
-    const raycastGeometry = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+    const raycastGeometry = new THREE.BoxGeometry(10, 10, 10);
     raycastGeometry.computeVertexNormals();
     attachBvh(raycastGeometry);
 
@@ -490,7 +492,7 @@ test('7. #797 isolation preserves renderGeometry normals, raw skips synthesis, m
     assert.deepEqual(raycastNormalsAfter, raycastNormalsBefore, 'raycastGeometry.attributes.normal untouched');
 
     // Missing boundsTree fallback
-    const noBvhMesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10), false);
+    const noBvhMesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10), false);
     const fallbackRes = synthesizePlacementNormal(
         noBvhMesh,
         new THREE.Vector3(4.95, 0, -5),
@@ -507,7 +509,7 @@ test('8. G2 50 mm coarse sphere cap weights closest-point distance d_t accuratel
     const maxUpwardSin = Math.sin((5 * Math.PI) / 180);
 
     // 50 mm diameter coarse sphere (radius = 25 mm, very coarse triangles whose centroids are >10 mm away)
-    const sphereMesh = makeNonIndexedMesh(new THREE.SphereGeometry(25, 6, 4));
+    const sphereMesh = makeIndexedMesh(new THREE.SphereGeometry(25, 6, 4));
     const sphereBvh = (sphereMesh.geometry as BvhGeometry).boundsTree!;
 
     // Pick an exact point on the coarse 50 mm sphere surface near the lower equator (z < 0, n_z ≈ 0)
@@ -674,7 +676,7 @@ test('11. synthesizePlacementNormal populates thetaSpreadRad and isConcave on co
     const faceDown = new THREE.Vector3(0, 0, -1);
 
     // (a) Flat face -> thetaSpreadRad === 0, isConcave === false
-    const cubeMesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const cubeMesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const flatRes = synthesizePlacementNormal(cubeMesh, new THREE.Vector3(0, 0, -5), faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.15,
@@ -692,7 +694,7 @@ test('11. synthesizePlacementNormal populates thetaSpreadRad and isConcave on co
     assert.equal(rawRes.thetaSpreadRad, 0);
     assert.equal(rawRes.isConcave, false);
 
-    const noBvhMesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10), false);
+    const noBvhMesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10), false);
     const fallbackRes = synthesizePlacementNormal(noBvhMesh, new THREE.Vector3(5, 0, -5), faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.15,
@@ -742,7 +744,7 @@ test('11. synthesizePlacementNormal populates thetaSpreadRad and isConcave on co
 
 test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall cleanly without normal mutation or SDF build', () => {
     // (a) 0.20 mm closed FrontSide wall -> 0.45 * 0.20 = 0.09 mm
-    const thinWallMesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 0.2));
+    const thinWallMesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 0.2));
     thinWallMesh.material = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
     const thinNormalsBefore = new Float32Array(thinWallMesh.geometry.attributes.normal.array as Float32Array);
 
@@ -758,14 +760,14 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
     assert.deepEqual(thinWallMesh.geometry.attributes.normal.array as Float32Array, thinNormalsBefore, '#797 normal buffer untouched');
 
     // (b) 3 mm slab -> undefined (exceeds 0.80 mm maxProbeMm)
-    const thickSlab = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 3));
+    const thickSlab = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 3));
     assert.equal(
         computeThinWallMaxSafePenetrationMm(thickSlab, { x: 0, y: 0, z: -1.5 }, { x: 0, y: 0, z: -1 }),
         undefined,
     );
 
     // (c) Mirrored (scale.x = -1), non-uniformly scaled, rotated 0.20 mm wall -> 0.09 mm
-    const mirroredWall = makeNonIndexedMesh(new THREE.BoxGeometry(0.2, 10, 10));
+    const mirroredWall = makeIndexedMesh(new THREE.BoxGeometry(0.2, 10, 10));
     mirroredWall.scale.set(-1, 2, 0.5);
     mirroredWall.rotation.set(0.25, -0.4, 0.35);
     mirroredWall.position.set(5, -3, 2);
@@ -780,7 +782,7 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
     assert.equal(hasWarmSDFCache(mirroredWall), false);
 
     // (d) Single PlaneGeometry -> undefined (no opposite exiting wall)
-    const singlePlane = makeNonIndexedMesh(new THREE.PlaneGeometry(10, 10));
+    const singlePlane = makeIndexedMesh(new THREE.PlaneGeometry(10, 10));
     assert.equal(
         computeThinWallMaxSafePenetrationMm(singlePlane, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }),
         undefined,
@@ -791,9 +793,9 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
     );
 
     // (e) #797 raycastGeometry isolation + invalid inputs
-    const renderGeom = new THREE.BoxGeometry(10, 10, 0.2).toNonIndexed();
+    const renderGeom = new THREE.BoxGeometry(10, 10, 0.2);
     renderGeom.computeVertexNormals();
-    const raycastGeom = new THREE.BoxGeometry(10, 10, 0.2).toNonIndexed();
+    const raycastGeom = new THREE.BoxGeometry(10, 10, 0.2);
     raycastGeom.computeVertexNormals();
     attachBvh(raycastGeom);
     const renderNormalsBefore = new Float32Array(renderGeom.attributes.normal.array as Float32Array);
@@ -832,7 +834,7 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
 });
 
 test('13. 12-tri cube edge sweep symmetry, 0.02 mm hover deadband, drag deadband=0, and monotonic adaptive cone lean', () => {
-    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const mesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const faceDown = new THREE.Vector3(0, 0, -1);
     const faceRight = new THREE.Vector3(1, 0, 0);
     const bisector45 = new THREE.Vector3(1, 0, -1).normalize();
@@ -952,7 +954,7 @@ test('14. 3-face corner (1/3, 1/3, 1/3) and 2:1 diagonal tessellation invariance
         return buildTriangleSoupMesh(tris);
     }
 
-    const regularCube = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const regularCube = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const tessCube = buildCustomTessCube();
     const cornerPt = new THREE.Vector3(5, 5, -5);
     const edgePt = new THREE.Vector3(5, 0, -5);
@@ -1145,7 +1147,7 @@ test('16. C3 parallel-only cos(5°) cap clustering preserves thetaSpreadRad >= 0
 });
 
 test('17. Compact macro-smooth eliminates boundary pop across d = R - 0.02 to R + 0.02', () => {
-    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const mesh = makeIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
     const faceDown = new THREE.Vector3(0, 0, -1);
     // contactRadiusMm = 0.25 -> D_disk = 0.50 -> macro-smooth R = 0.75 mm
     const opts = { mode: 'macro-smooth' as const, contactRadiusMm: 0.25 };
@@ -1205,7 +1207,7 @@ test('18. 4R-2: thin beveled flange rejects opposing top skin while preserving 0
 
     // (c) R = 0.8 mm convex cylinder bottom stays smooth across sphere
     const cylGeo = new THREE.CylinderGeometry(0.8, 0.8, 4, 24, 1);
-    const cylMesh = makeNonIndexedMesh(cylGeo);
+    const cylMesh = makeIndexedMesh(cylGeo);
     const cylRes = synthesizePlacementNormal(cylMesh, new THREE.Vector3(0.25, 0, -Math.sqrt(0.8 * 0.8 - 0.25 * 0.25)), new THREE.Vector3(0.25 / 0.8, 0, -Math.sqrt(0.8 * 0.8 - 0.25 * 0.25) / 0.8), {
         mode: 'bisector',
         contactRadiusMm: 0.25,

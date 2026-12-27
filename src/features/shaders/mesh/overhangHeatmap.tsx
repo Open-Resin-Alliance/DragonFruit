@@ -70,7 +70,7 @@ export function OverhangHeatmapMaterial({
             envMapIntensity={0.34}
             clippingPlanes={clippingPlanes}
             side={THREE.FrontSide}
-            flatShading={false}
+            flatShading
             onBeforeCompile={(shader) => {
                 shader.uniforms.uFakeAoStrength = uniformsRef.current.uFakeAoStrength;
                 shader.uniforms.uFakeLightDir = uniformsRef.current.uFakeLightDir;
@@ -79,14 +79,14 @@ export function OverhangHeatmapMaterial({
                 shader.uniforms.uHeatmapColors = uniformsRef.current.uHeatmapColors;
 
                 shader.vertexShader = `
-          varying vec3 vWorldNormalCustom;
+          varying vec3 vWorldPositionCustom;
         ` + shader.vertexShader;
 
                 shader.vertexShader = shader.vertexShader.replace(
                     '#include <worldpos_vertex>',
                     `
             #include <worldpos_vertex>
-            vWorldNormalCustom = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
+            vWorldPositionCustom = (modelMatrix * vec4(transformed, 1.0)).xyz;
           `
                 );
 
@@ -96,7 +96,7 @@ export function OverhangHeatmapMaterial({
           uniform float uMinAngle;
           uniform float uMaxAngle;
           uniform vec3 uHeatmapColors[5];
-          varying vec3 vWorldNormalCustom;
+          varying vec3 vWorldPositionCustom;
         ` + shader.fragmentShader;
 
                 shader.fragmentShader = shader.fragmentShader.replace(
@@ -104,10 +104,13 @@ export function OverhangHeatmapMaterial({
                     `
             #include <color_fragment>
 
+            vec3 worldNormal = normalize(cross(dFdx(vWorldPositionCustom), dFdy(vWorldPositionCustom)));
+            if (!gl_FrontFacing) worldNormal = -worldNormal;
+
             // Surface inclination from horizontal, 0° = flat underside (most overhang),
             // 90° = vertical wall (no overhang). Surfaces facing up (nz > 0) clamp to
             // 90° and therefore land in the safe/grey band.
-            float overhangDeg = degrees(acos(clamp(-vWorldNormalCustom.z, 0.0, 1.0)));
+            float overhangDeg = degrees(acos(clamp(-worldNormal.z, 0.0, 1.0)));
             float t = clamp((overhangDeg - uMinAngle) / max(uMaxAngle - uMinAngle, 0.001), 0.0, 1.0);
 
             // Custom heatmap colors

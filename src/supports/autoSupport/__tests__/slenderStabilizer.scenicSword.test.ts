@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
+import { buildMeshBVH } from '@/utils/bvh';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clearHistory } from '../../../history/historyStore';
 import type { DetectedIsland, SubVolumeBranch } from '../../../volumeAnalysis/Islands/types';
@@ -29,7 +30,7 @@ type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 function makeMesh(geom: THREE.BufferGeometry, modelId?: string): THREE.Mesh {
     const g = geom as BvhGeometry;
     if (!g.boundsTree) {
-        g.boundsTree = new MeshBVH(g);
+        g.boundsTree = buildMeshBVH(g);
     }
     const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);

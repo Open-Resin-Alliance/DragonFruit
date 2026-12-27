@@ -1,9 +1,10 @@
-//! The file writer's commands: open a file for a chunked write, append a chunk, close it.
+//! The file writer's commands: open a file for a chunked write, append a chunk or a range of
+//! an opened scene file, close it.
 //! The writer itself is `file_writer.rs`; `docs/dev/tauri-ipc-bridge.md` has the contract.
 
 use tauri::ipc::InvokeBody;
 
-use crate::file_writer;
+use crate::{file_writer, voxl_source};
 
 /// The header that names the open file a `file_write_append` chunk belongs to. A raw-body
 /// command cannot take JSON arguments as well, so the handle rides in a header.
@@ -34,6 +35,24 @@ pub async fn file_write_append(request: tauri::ipc::Request<'_>) -> Result<u64, 
         .map_err(|e| format!("invalid x-file-write-handle header: {e}"))?
         .trim();
     file_writer::global().append(handle, bytes)
+}
+
+/// Copies `length` bytes at `offset` of an opened scene file (`voxl_source.rs`) to the end of
+/// the handle's file, and returns the file's length so far. The bytes never reach the webview.
+#[tauri::command]
+pub async fn file_write_append_range(
+    handle: String,
+    source_id: String,
+    offset: u64,
+    length: u64,
+) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        file_writer::global().append_from(handle.trim(), length, |out| {
+            voxl_source::source(&source_id)?.copy_range(&source_id, offset, length, out)
+        })
+    })
+    .await
+    .map_err(|e| format!("file_write_append_range task panicked: {e}"))?
 }
 
 /// Lets go of the handle's file and returns its length.

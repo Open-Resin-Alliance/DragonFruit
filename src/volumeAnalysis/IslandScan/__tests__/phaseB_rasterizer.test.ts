@@ -36,11 +36,19 @@ import {
 } from '@/volumeAnalysis/IslandScan/rle';
 import { detectVoxelIslands } from '@/volumeAnalysis/Islands/detect';
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
+import { triangleCorners } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { Mask } from '@/volumeAnalysis/IslandScan/types';
 
 after(() => {
   disposeEventLoopChannel();
 });
+
+function indexedSoup(positions: Float32Array): { positions: Float32Array; index: Uint32Array } {
+  const triangleCount = Math.floor(positions.length / 9);
+  const index = new Uint32Array(triangleCount * 3);
+  for (let i = 0; i < index.length; i += 1) index[i] = i;
+  return { positions, index };
+}
 
 /** Build non-indexed world-space triangles (9 floats/tri) for an axis-aligned box. */
 function buildBoxPositions(
@@ -54,10 +62,8 @@ function buildBoxPositions(
 ): Float32Array {
   const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
   geom.translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
-  const nonIndexed = geom.toNonIndexed();
-  const src = new Float32Array(nonIndexed.getAttribute('position').array as Float32Array);
+  const src = triangleCorners(geom);
   geom.dispose();
-  nonIndexed.dispose();
   if (!invertWinding) return src;
 
   const out = new Float32Array(src.length);
@@ -209,7 +215,7 @@ test('FLD-01: Y-asymmetric & det<0 mirrored air cavities stay hollow, with exact
   assert.ok(leftInner.length > 0 && leftInner.every((s) => s.wind === -1), 'inverted inner -X wall must have wind = -1');
   assert.ok(rightInner.length > 0 && rightInner.every((s) => s.wind === 1), 'inverted inner +X wall must have wind = +1');
 
-  const slicer = new BucketedSlicer(positions, 5.0);
+  const slicer = new BucketedSlicer(indexedSoup(positions), 5.0);
   const segs = slicer.sliceSegments(4.0);
   const segMask = rasterizeSegmentsToExistingGridScanline(segs, makeMaskRef(20, 20, 0, -20, 1.0));
 
@@ -264,7 +270,7 @@ test('FLD-01: Y-asymmetric & det<0 mirrored air cavities stay hollow, with exact
 
   // Mirrored (det < 0) X-reflected mesh with flipped triangle winding keeps inner pocket hollow
   const mirrored = mirrorXWithWindingFlip(positions);
-  const mirrorSlicer = new BucketedSlicer(mirrored, 5.0);
+  const mirrorSlicer = new BucketedSlicer(indexedSoup(mirrored), 5.0);
   const mirrorSegMask = rasterizeSegmentsToExistingGridScanline(
     mirrorSlicer.sliceSegments(4.0),
     makeMaskRef(20, 20, -20, -20, 1.0),
@@ -379,7 +385,7 @@ test('FLD-02: single self-overlapping loop, nested same-winding solids, and pinc
   const sharedA = buildBoxPositions(2, 12, 3, 15, 0, 2);
   const sharedB = buildBoxPositions(2, 18, 3, 9, 0, 2);
   const lFoldPositions = concatPositions(sharedA, sharedB);
-  const lFoldSlicer = new BucketedSlicer(lFoldPositions, 5.0);
+  const lFoldSlicer = new BucketedSlicer(indexedSoup(lFoldPositions), 5.0);
   const lFoldSegMask = rasterizeSegmentsToExistingGridScanline(
     lFoldSlicer.sliceSegments(1.0),
     makeMaskRef(20, 20, 0, -20, 1.0),
@@ -422,7 +428,7 @@ test('FLD-02: single self-overlapping loop, nested same-winding solids, and pinc
     buildDiamondPrismPositions(8, 10, 2, 0, 2),
     buildDiamondPrismPositions(12, 10, 2, 0, 2),
   );
-  const pinchSlicer = new BucketedSlicer(pinchPositions, 5.0);
+  const pinchSlicer = new BucketedSlicer(indexedSoup(pinchPositions), 5.0);
   const pinchSegMask = rasterizeSegmentsToExistingGridScanline(
     pinchSlicer.sliceSegments(1.0),
     makeMaskRef(20, 20, 0, -20, 1.0),
@@ -456,7 +462,7 @@ test('MIR-07 (#1017): vertex on zSlice, indexed & empty BufferGeometry, and defe
   const sliceZ = 1.0 - 1e-5;
   const positions = buildVertexSplitBoxPositions(1.0, 1, 11, 2, 9);
 
-  const slicer = new BucketedSlicer(positions, 5.0);
+  const slicer = new BucketedSlicer(indexedSoup(positions), 5.0);
   const segs = slicer.sliceSegments(sliceZ);
   const segMask = rasterizeSegmentsToExistingGridScanline(segs, makeMaskRef(20, 20, -4, -15, 1.0));
 
@@ -485,7 +491,7 @@ test('MIR-07 (#1017): vertex on zSlice, indexed & empty BufferGeometry, and defe
     assert.equal(solidCount, 70, `${label}: asymmetric 10x7 vertex-split box solid pixel count`);
   }
 
-  // Indexed BoxGeometry (not .toNonIndexed()) in computeLoopsAtZ and computeLoopsAtY
+  // Indexed BoxGeometry in computeLoopsAtZ and computeLoopsAtY
   const indexedBox = new THREE.BoxGeometry(8, 6, 4);
   assert.ok(indexedBox.getIndex() !== null, 'BoxGeometry must remain indexed');
   const indexedZLoops = computeLoopsAtZ(indexedBox, 0.5);
@@ -502,7 +508,7 @@ test('MIR-07 (#1017): vertex on zSlice, indexed & empty BufferGeometry, and defe
   assert.deepEqual(computeLoopsAtY(emptyGeom, 0), []);
   emptyGeom.dispose();
 
-  const emptySlicer = new BucketedSlicer(new Float32Array(0), 5.0);
+  const emptySlicer = new BucketedSlicer(indexedSoup(new Float32Array(0)), 5.0);
   assert.deepEqual(emptySlicer.slice(0), []);
   assert.deepEqual(emptySlicer.sliceSegments(0), []);
   assert.equal(rasterizeSegmentsScanline([], 0.5, 0).width, 1);
@@ -517,7 +523,7 @@ test('NBR-04: non-unit px_mm sub-voxel alignment, VOXEL_OFFSET_Y = 0.5, markers,
   // ONLY col=1 (center x=2.25) and row=2 (center y=5.75) match!
   // On pre-Phase-B raster.ts, corner (col*px, row*px) = (2.0, -6.0) missed [2.1, 2.4] x [-5.9, -5.6].
   const subVoxelPos = buildBoxPositions(2.1, 2.4, 5.6, 5.9, 0, 1);
-  const slicer = new BucketedSlicer(subVoxelPos, 5.0);
+  const slicer = new BucketedSlicer(indexedSoup(subVoxelPos), 5.0);
   const segs = slicer.sliceSegments(0.5);
   const loops = computeLoopsFromPositions(subVoxelPos, 0.5).map((l) => l.map((v) => ({ x: v.x, y: v.y })));
 
@@ -652,7 +658,7 @@ test('NBR-04: non-unit px_mm sub-voxel alignment, VOXEL_OFFSET_Y = 0.5, markers,
   try {
     const detected = await detectVoxelIslands(
       {
-        positions: detectPositions,
+        mesh: indexedSoup(detectPositions),
         bbox: new THREE.Box3(new THREE.Vector3(1.5, 4.0, 0), new THREE.Vector3(4.5, 7.0, 1.5)),
       },
       0.25,
@@ -670,7 +676,7 @@ test('NBR-04: non-unit px_mm sub-voxel alignment, VOXEL_OFFSET_Y = 0.5, markers,
   // (a) triMinZ = 5.000002 starts in bucket 1 while z = 4.999995 (zSlice = 5.000005) looked in bucket 0 pre-Phase-B
   const anchor = buildBoxPositions(0, 1, 0, 1, 0, 10);
   const seamBox = buildBoxPositions(2, 6, 2, 6, 5.000002, 6.0);
-  const zTolSlicer = new BucketedSlicer(concatPositions(anchor, seamBox), 5.0);
+  const zTolSlicer = new BucketedSlicer(indexedSoup(concatPositions(anchor, seamBox)), 5.0);
   const seamSegMask = rasterizeSegmentsToExistingGridScanline(
     zTolSlicer.sliceSegments(4.999995),
     makeMaskRef(8, 8, 0, -8, 1.0),
@@ -691,7 +697,7 @@ test('NBR-04: non-unit px_mm sub-voxel alignment, VOXEL_OFFSET_Y = 0.5, markers,
   // (c) Non-zero minZ = 1.25: bucket 1 starts at 6.25; seamBox2 starts at 6.250002 and is sliced at z = 6.249994
   const anchor2 = buildBoxPositions(0, 1, 0, 1, 1.25, 11.25);
   const seamBox2 = buildBoxPositions(2, 6, 2, 6, 6.250002, 8.0);
-  const offsetSlicer = new BucketedSlicer(concatPositions(anchor2, seamBox2), 5.0);
+  const offsetSlicer = new BucketedSlicer(indexedSoup(concatPositions(anchor2, seamBox2)), 5.0);
   assert.equal(offsetSlicer.slice(6.249994).length, 2, 'non-zero minZ bucket seam must return both loops');
 });
 
@@ -702,8 +708,8 @@ test('Worker parity: both scanlineScan.worker and islandScan.worker reject hollo
   );
   const hollowGrid = { originX: 0, originZ: -20, width: 20, height: 20, px_mm: 1.0 };
 
-  dispatchScanlineWorkerMessage({ type: 'init', positions: hollowPositions }, () => {});
-  dispatchIslandScanWorkerMessage({ type: 'init', positions: hollowPositions }, () => {});
+  dispatchScanlineWorkerMessage({ type: 'init', mesh: indexedSoup(hollowPositions) }, () => {});
+  dispatchIslandScanWorkerMessage({ type: 'init', mesh: indexedSoup(hollowPositions) }, () => {});
 
   // At z=5.0 over z=4.0: zero candidates / zero new islands inside hollow interior
   const scanlineMid: Array<{ result: { candidatePairs?: Int32Array } }> = [];
@@ -810,8 +816,8 @@ test('Worker parity: both scanlineScan.worker and islandScan.worker reject hollo
   // #1017 vertex-split column: middle vertex at splitZ = 1.0 with sliceZ = 1.0 - 1e-5 (zSlice === 1.0 exact)
   const splitPositions = buildVertexSplitBoxPositions(1.0);
   const splitGrid = { originX: 0, originZ: -10, width: 10, height: 10, px_mm: 1.0 };
-  dispatchScanlineWorkerMessage({ type: 'init', positions: splitPositions }, () => {});
-  dispatchIslandScanWorkerMessage({ type: 'init', positions: splitPositions }, () => {});
+  dispatchScanlineWorkerMessage({ type: 'init', mesh: indexedSoup(splitPositions) }, () => {});
+  dispatchIslandScanWorkerMessage({ type: 'init', mesh: indexedSoup(splitPositions) }, () => {});
 
   for (const z of [1.0 - 1e-5, 1.5]) {
     const slFull: Array<{ result: { candidatePairs?: Int32Array; solidMaskRle?: RleMask; islandCount?: number } }> = [];

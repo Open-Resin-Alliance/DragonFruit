@@ -8,16 +8,22 @@ import {
   reflectTransformAcrossWorldAxis,
 } from '@/features/mirror/logic/buildMirrorSupportTransforms';
 import { getSnapshot as getSupportSnapshot, transformSupportsForModel } from '@/supports/state';
+import { diffSupportStates } from '@/supports/history/supportDelta';
 import type { SupportState } from '@/supports/types';
 import { computePreciseModelWorldBounds } from '@/utils/modelBounds';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { withCleanup } from '@/utils/compilerControlFlow';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
+import { isTauriRuntime } from '@/utils/tauriRuntime';
+import { suppressHistoryPushes } from '@/history/historyStore';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
-import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
+import { cloneTransform, emptySceneDelta, type SceneDelta } from '@/features/scene/sceneHistoryDelta';
+import type { LoadedModel, useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import type { useTransformManager } from '@/features/transform/useTransformManager';
+import { mirrorGeometryResident } from '@/features/mirror/logic/mirrorGeometryResident';
 import {
   mirrorModelLabel,
 } from '@/features/scene/sceneHistoryLabels';
-import { swapTriangleCorners } from '@/features/mirror/logic/swapTriangleCorners';
 
 export type MirrorSession = {
   modelId: string;
@@ -27,6 +33,9 @@ export type MirrorSession = {
   initialGeometry: GeometryWithBounds;
   /** Supports before the first flip: X/Y flips move them during the preview. */
   initialSupportState: SupportState;
+  /** Source linkage before the first flip: baking clears it, and undo puts it back. */
+  initialSourcePath?: string | null;
+  initialOriginalRef?: LoadedModel['originalRef'];
 };
 
 /**
@@ -47,6 +56,55 @@ function reflectDisplayGeometry(session: MirrorSession): THREE.BufferGeometry | 
     console.warn('[Mirror] reflecting the display mesh failed, deriving it afresh:', error);
     return undefined;
   }
+}
+
+const MIRROR_AXES: readonly MirrorAxis[] = ['x', 'y', 'z'];
+
+/** The session's mirror as a history step: the transform and supports, and the axes to rebake. */
+function mirrorSessionDelta(session: MirrorSession, finalizedTransform: ModelTransform): SceneDelta {
+  const delta: SceneDelta = {
+    ...emptySceneDelta(),
+    changed: [{
+      id: session.modelId,
+      before: {
+        transform: cloneTransform(session.initialTransform),
+        sourcePath: session.initialSourcePath ?? null,
+        originalRef: session.initialOriginalRef,
+      },
+      after: {
+        transform: cloneTransform(finalizedTransform),
+        sourcePath: null,
+        originalRef: undefined,
+      },
+    }],
+    mirror: { modelId: session.modelId, axes: MIRROR_AXES.filter((axis) => session.flips[axis]) },
+  };
+  if (!session.flips.z) {
+    const support = diffSupportStates(session.initialSupportState, getSupportSnapshot());
+    if (support.length > 0) delta.support = support;
+  }
+  return delta;
+}
+
+/** The session's mesh and display mesh reflected in the native mesh store. */
+async function bakeMirrorResident(session: MirrorSession): Promise<{
+  geometry: THREE.BufferGeometry;
+  displayGeometry: THREE.BufferGeometry | undefined;
+}> {
+  const core = await loadTauriCore();
+  if (!core) throw new Error('the native mesh store is not available');
+  const axes = MIRROR_AXES.filter((axis) => session.flips[axis]);
+  const sourceDisplay = session.initialGeometry.displayGeometry;
+  const [geometry, displayGeometry] = await Promise.all([
+    mirrorGeometryResident(core, session.initialGeometry.geometry, axes),
+    sourceDisplay
+      ? mirrorGeometryResident(core, sourceDisplay, axes).catch((error: unknown) => {
+        console.warn('[Mirror] reflecting the display mesh failed, deriving it afresh:', error);
+        return undefined;
+      })
+      : undefined,
+  ]);
+  return { geometry, displayGeometry };
 }
 
 export type UseMirrorManagerOptions = {
@@ -96,6 +154,8 @@ export function useMirrorManager({
   const pendingBakeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Tracks an in-flight bake worker so it can be terminated on flush.
   const pendingBakeWorkerRef = React.useRef<Worker | null>(null);
+  // Bumped to discard a native bake in flight.
+  const residentBakeGenerationRef = React.useRef(0);
 
   const syncTransformManagerToTransform = React.useCallback((nextTransform: ModelTransform) => {
     // Keep transform-manager state aligned with raw mirror updates so the
@@ -119,25 +179,29 @@ export function useMirrorManager({
   }, [suppressTransformPersistenceCycles, transformMgr.transformHook]);
 
   // One step for the whole session: the baked geometry and its transform land together,
-  // and undo returns to the model as it was before the first flip, not to the preview.
+  // and undo returns to the model as it was before the first flip, not to the preview. The
+  // step records the axes rather than the meshes; undo mirrors the model again.
   const commitMirror = React.useCallback((
     session: MirrorSession,
     baked: THREE.BufferGeometry,
+    displayGeometry: THREE.BufferGeometry | undefined,
     finalizedTransform: ModelTransform,
     axisLabel: string,
   ) => {
-    const displayGeometry = reflectDisplayGeometry(session);
-    const replaced = scene.replaceModelGeometry(session.modelId, baked, mirrorModelLabel(axisLabel), {
+    const release = suppressHistoryPushes();
+    const replaced = withCleanup(() => scene.replaceModelGeometry(session.modelId, baked, mirrorModelLabel(axisLabel), {
       // Z deletes the supports up front, behind its own confirmation.
       includeSupportState: !session.flips.z,
       transformAfter: finalizedTransform,
       historyBefore: { transform: session.initialTransform, supportState: session.initialSupportState },
       displayGeometry,
-    });
+    }), release);
     if (!replaced) {
       baked.dispose();
+      displayGeometry?.dispose();
       return;
     }
+    scene.pushSceneDelta(mirrorSessionDelta(session, finalizedTransform), mirrorModelLabel(axisLabel), session.modelId);
     if (activeModelIdRef.current === session.modelId) {
       syncTransformManagerToTransform(finalizedTransform);
     }
@@ -192,7 +256,7 @@ export function useMirrorManager({
     };
 
     const axes = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
-    commitMirror(session, baked, finalizedTransform, axes);
+    commitMirror(session, baked, reflectDisplayGeometry(session), finalizedTransform, axes);
   }, [commitMirror, mirrorSessionRef]);
 
   // Schedules baking off the main thread via a Web Worker so the visual mirror
@@ -244,11 +308,30 @@ export function useMirrorManager({
       scale: fScale,
     };
 
+    const axisLabel = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
+
+    if (isTauriRuntime()) {
+      residentBakeGenerationRef.current += 1;
+      const generation = residentBakeGenerationRef.current;
+      const current = () => residentBakeGenerationRef.current === generation && mirrorSessionRef.current === session;
+      void bakeMirrorResident(session).then(({ geometry, displayGeometry }) => {
+        if (!current()) return;
+        mirrorSessionRef.current = null;
+        commitMirror(session, geometry, displayGeometry, finalizedTransform, axisLabel);
+      }).catch((error: unknown) => {
+        if (!current()) return;
+        console.error('[Mirror] native bake failed – falling back to synchronous bake', error);
+        finalizeMirrorSession();
+      });
+      return;
+    }
+
     // Snapshot the geometry arrays needed by the worker.
     const source = initialGeometry.geometry;
     const posAttr = source.getAttribute('position') as THREE.BufferAttribute | undefined;
-    if (!posAttr) {
-      // No position attribute – fall back to synchronous bake.
+    const idxAttr = source.getIndex();
+    if (!posAttr || !idxAttr) {
+      // Nothing the worker can bake – fall back to synchronous bake.
       finalizeMirrorSession();
       return;
     }
@@ -256,21 +339,12 @@ export function useMirrorManager({
     // Slice (memcpy) the arrays we need to modify; the originals stay on the
     // main thread so the session geometry remains intact for flush fallback.
     const positions = (posAttr.array as Float32Array).slice();
-    const normAttr = source.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    const normals = normAttr ? (normAttr.array as Float32Array).slice() : null;
-    const idxAttr = source.getIndex();
-    const rawIdx = idxAttr?.array;
-    let indices: Uint16Array | Uint32Array | null = null;
-    if (rawIdx) {
-      indices = rawIdx.slice() as Uint16Array | Uint32Array;
-    }
+    const indices = (idxAttr.array as Uint16Array | Uint32Array).slice();
     const posItemSize = posAttr.itemSize;
-    const normItemSize = normAttr?.itemSize ?? 3;
     const axes: number[] = [];
     if (flips.x) axes.push(0);
     if (flips.y) axes.push(1);
     if (flips.z) axes.push(2);
-    const axisLabel = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
 
     const worker = new Worker(
       new URL('@/features/mirror/workers/bakeMirrorWorker', import.meta.url),
@@ -278,10 +352,7 @@ export function useMirrorManager({
     );
     pendingBakeWorkerRef.current = worker;
 
-    const transferables: Transferable[] = [positions.buffer];
-    if (normals) transferables.push(normals.buffer);
-    if (indices) transferables.push(indices.buffer);
-    worker.postMessage({ positions, normals, indices, posItemSize, normItemSize, axes }, transferables);
+    worker.postMessage({ positions, indices, posItemSize, axes }, [positions.buffer, indices.buffer]);
 
     worker.onmessage = (e: MessageEvent) => {
       // Discard result if a newer bake/flush already took over.
@@ -295,47 +366,30 @@ export function useMirrorManager({
       // Clear the session now that the worker has committed the bake.
       mirrorSessionRef.current = null;
 
-      const { positions: bp, normals: bn, indices: bi } = e.data as {
+      const { positions: bp, indices: bi } = e.data as {
         positions: Float32Array;
-        normals: Float32Array | null;
-        indices: Uint16Array | Uint32Array | null;
+        indices: Uint16Array | Uint32Array;
       };
 
       // Reconstruct a Three.js geometry from the worker-returned arrays.
-      // Clone extra BufferAttributes so baked geometries do not alias source instances.
+      // We avoid a full geometry.clone() – only the modified arrays were
+      // copied; all other per-vertex attributes (baked AO, etc.) are shared
+      // by reference from the source (safe since they are never modified).
       const baked = new THREE.BufferGeometry();
       baked.setAttribute('position', new THREE.BufferAttribute(bp, posItemSize));
-      if (bn) {
-        baked.setAttribute('normal', new THREE.BufferAttribute(bn, normItemSize));
-      } else {
-        baked.computeVertexNormals();
-      }
-      if (bi) {
-        baked.setIndex(new THREE.BufferAttribute(bi, 1));
-      }
+      baked.setIndex(new THREE.BufferAttribute(bi, 1));
       for (const g of source.groups) {
         baked.addGroup(g.start, g.count, g.materialIndex);
       }
-      // A non-indexed soup reverses its winding by swapping corners, which the
-      // worker did to positions and normals once per axis: with an odd number of
-      // axes every other per-corner attribute has to swap as well, on a copy.
-      const cornersSwapped = !bi && axes.length % 2 === 1;
       const srcAttrs = source.attributes;
       for (const name of Object.keys(srcAttrs)) {
-        if (name === 'position' || name === 'normal') continue;
-        const attr = srcAttrs[name];
-        if (cornersSwapped && attr instanceof THREE.BufferAttribute && attr.count === posAttr.count) {
-          const swapped = attr.clone();
-          swapTriangleCorners(swapped.array, swapped.itemSize);
-          baked.setAttribute(name, swapped);
-        } else {
-          baked.setAttribute(name, attr instanceof THREE.BufferAttribute ? attr.clone() : attr);
-        }
+        if (name === 'position') continue;
+        baked.setAttribute(name, srcAttrs[name] as THREE.BufferAttribute);
       }
       baked.computeBoundingBox();
       baked.computeBoundingSphere();
 
-      commitMirror(session, baked, finalizedTransform, axisLabel);
+      commitMirror(session, baked, reflectDisplayGeometry(session), finalizedTransform, axisLabel);
     };
 
     worker.onerror = () => {
@@ -351,6 +405,7 @@ export function useMirrorManager({
   // synchronously now. Used when exiting mirror mode so geometry is committed
   // before the tool switch fires.
   const flushPendingBake = React.useCallback(() => {
+    residentBakeGenerationRef.current += 1;
     if (pendingBakeTimerRef.current !== null) {
       clearTimeout(pendingBakeTimerRef.current);
       pendingBakeTimerRef.current = null;
@@ -413,6 +468,8 @@ export function useMirrorManager({
           },
           initialGeometry: liveModel.geometry,
           initialSupportState: getSupportSnapshot(),
+          initialSourcePath: liveModel.sourcePath ?? null,
+          initialOriginalRef: liveModel.originalRef,
         };
       }
 

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import { initializeBVH } from '../../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
 import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCachePool';
@@ -32,7 +33,7 @@ function makeBoxGeometry(
     minZ: number,
     maxZ: number,
 ): THREE.BufferGeometry {
-    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ).toNonIndexed();
+    const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
     geom.deleteAttribute('uv');
     geom.translate((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
     geom.computeVertexNormals();
@@ -108,7 +109,8 @@ function makeManifoldBustCylinder(
 }
 
 function makeMesh(parts: THREE.BufferGeometry[]): THREE.Mesh {
-    const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
+    const normalized = parts.map(indexedPositionOnly);
+    const merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
     assert.ok(merged, 'merged geometry should be created');
     (merged as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
     const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());

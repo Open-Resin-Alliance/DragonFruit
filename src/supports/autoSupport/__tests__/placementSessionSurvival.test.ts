@@ -49,7 +49,7 @@ function ok(value: Record<string, unknown>): Uint8Array {
 test('autoPlace keeps its placement session after a merge-miss when single-item ops are disabled', () => {
     resetStore();
     resetKickstandsInState();
-    const geometry = new THREE.BoxGeometry(20, 20, 2).toNonIndexed();
+    const geometry = new THREE.BoxGeometry(20, 20, 2);
     geometry.deleteAttribute('uv');
     geometry.translate(0, 0, 11);
     geometry.computeVertexNormals();

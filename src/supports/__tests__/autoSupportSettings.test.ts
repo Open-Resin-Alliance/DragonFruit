@@ -175,7 +175,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
     // - If sizingPreset were 'anchor' (live store), shaft would be >= 1.4mm instead of 'detail' (0.8mm).
     // - On a 0.52mm rib: default margin 0.9 -> 0.468mm (uncapped vs detail 0.25mm, or on structure 0.28mm),
     //   whereas tipContactMarginScale: 0.5 -> 0.52 * 0.5 = 0.26mm (< structure 0.28mm & < detail 30%-floor 0.24mm? Wait: on detail band tip is 0.25mm, on 0.46mm rib 0.46 * 0.5 = 0.23mm < 0.25mm!).
-    const ribGeo = new THREE.BoxGeometry(300, 0.46, 2).translate(0, 0, 31).toNonIndexed();
+    const ribGeo = new THREE.BoxGeometry(300, 0.46, 2).translate(0, 0, 31);
     ribGeo.computeVertexNormals();
     accelerateGeometry(ribGeo);
     const ribMesh = new THREE.Mesh(ribGeo, new THREE.MeshBasicMaterial());
@@ -295,7 +295,7 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
         // On a 0.56mm rib with anchor band (shaft 1.4mm, tipContact 0.40mm -> 30% floor 0.42mm):
         // With margin 0.95 -> 0.56 * 0.95 = 0.532 >= 0.40 (uncapped -> synced to 0.42mm);
         // With margin 0.5 -> 0.56 * 0.5 = 0.28mm (< 0.40mm, capped!). And sizingDebugSample / candidate pre-sync uses capped tip!
-        const rib60Geo = new THREE.BoxGeometry(30, 0.60, 2).translate(0, 0, 16).toNonIndexed();
+        const rib60Geo = new THREE.BoxGeometry(30, 0.60, 2).translate(0, 0, 16);
         rib60Geo.computeVertexNormals();
         accelerateGeometry(rib60Geo);
         const rib60Mesh = new THREE.Mesh(rib60Geo, new THREE.MeshBasicMaterial());

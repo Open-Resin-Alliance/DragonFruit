@@ -1,3 +1,4 @@
+import { hasStoredSnapshot } from '@/utils/geometrySnapshot';
 import type { ModelMeshModifiers } from './types';
 
 /** Panel-only hollowing metadata is not geometry waiting to be baked. */
@@ -5,9 +6,7 @@ export function hasHollowingToBake(modifiers: ModelMeshModifiers | undefined): b
     const hollowing = modifiers?.hollowing;
     return Boolean(
         hollowing?.enabled && !hollowing.bakedIntoGeometry
-        && hollowing.sourcePositionsBase64
-        && Number.isInteger(hollowing.sourcePositionCount)
-        && (hollowing.sourcePositionCount ?? 0) > 0,
+        && hasStoredSnapshot(hollowing),
     );
 }
 

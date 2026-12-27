@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn exact_distance_without_grid_works() {
         let soup = box_soup();
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = crate::weld_corner_mesh(&soup, 1e-5);
         let bvh = Bvh::build(&mesh);
         let geometry = PreparedGeometry {
             cache_id: 1,

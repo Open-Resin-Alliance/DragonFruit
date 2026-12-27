@@ -9,6 +9,7 @@ import { PlacedTipSpatialIndex } from '../autoSupport/placedTipSpatialIndex';
 import { MIN_CONTACT_TIP_DIAMETER_MM } from '../autoSupport/settings';
 import { DEFAULT_TIP_PROFILE } from '../SupportPrimitives/ContactCone/types';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { CandidatePoint } from '../autoSupport/types';
 import type { SupportState } from '../types';
 
@@ -34,12 +35,7 @@ function emptyDraft(): SupportState {
 
 function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const normalized = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = geoms.map(indexedPositionOnly);
     const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
     soup.computeVertexNormals();
     accelerateGeometry(soup);

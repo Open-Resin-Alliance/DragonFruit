@@ -5,44 +5,51 @@
 
 use std::path::Path;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+use dragonfruit_islands::geometry::{binary_stl_mesh, Triangle};
 use dragonfruit_islands::model::{RleLabels, RleMask};
-#[cfg(test)]
-use dragonfruit_slicing_engine::geometry::parse_triangles;
-use dragonfruit_slicing_engine::geometry::Triangle;
+use dragonfruit_mesh_core::dfim;
+use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
+use dragonfruit_mesh_core::mesh_ops::sanitize_non_finite;
+use dragonfruit_mesh_core::primitives::dfsp::{self, Dfsp};
+use dragonfruit_mesh_core::three::Mat4;
+use dragonfruit_mesh_repair::{classify_support_split, RepairOptions};
+use dragonfruit_slicing_engine::assembly::{
+    AssembledSlice, AssemblyPartRef, AssemblyRange, SliceAssembler,
+};
+use dragonfruit_slicing_engine::types::SliceJobV3;
 
 // ---------------------------------------------------------------------------
 // Slice job
 // ---------------------------------------------------------------------------
 
 /// Builds a slice job from the payload the app hands the native slicer
-/// (`toNativeMetadataPayload` in `nativeSlicerBridge.ts`), with the mesh from
-/// the input file instead of the app's staging buffer.
+/// (`toNativeMetadataPayload` in `nativeSlicerBridge.ts`). The mesh comes from
+/// the input file, so the job's geometry fields stay empty.
 ///
-/// The payload's own fields win, the layer count included. Its mesh transport
-/// fields (`output_path`, `mesh_encoding`, `mesh_quantization`) describe the
-/// app's buffer and are ignored. A zero `model_triangle_count` means the
-/// payload did not know the mesh, and the input file's count is used.
+/// The payload's own fields win, the layer count included. Its `output_path`
+/// describes the app's buffer and is ignored. A zero `model_triangle_count`
+/// means the payload did not know the mesh, and the input file's count is used.
 pub fn slice_job_from_json(
     text: &str,
-    triangles_xyz: Vec<f32>,
     file_model_triangle_count: u32,
-) -> Result<dragonfruit_slicing_engine::types::SliceJobV3, String> {
+) -> Result<SliceJobV3, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("Invalid slice job JSON: {e}"))?;
     let object = value
         .as_object_mut()
         .ok_or("The slice job must be a JSON object")?;
-    if object.contains_key("triangles_xyz") {
-        return Err(
-            "The slice job must not carry triangles_xyz; the mesh comes from the input file".into(),
-        );
+    for key in ["vertices_xyz", "triangle_indices"] {
+        if object.contains_key(key) {
+            return Err(format!(
+                "The slice job must not carry {key}; the mesh comes from the input file"
+            ));
+        }
+        object.insert(key.into(), serde_json::Value::Array(Vec::new()));
     }
-    object.insert("triangles_xyz".into(), serde_json::Value::Array(Vec::new()));
-    let mut job: dragonfruit_slicing_engine::types::SliceJobV3 =
+    let mut job: SliceJobV3 =
         serde_json::from_value(value).map_err(|e| format!("Invalid slice job: {e}"))?;
-    job.triangles_xyz = triangles_xyz;
     if job.model_triangle_count == 0 {
         job.model_triangle_count = file_model_triangle_count;
     }
@@ -50,91 +57,127 @@ pub fn slice_job_from_json(
 }
 
 // ---------------------------------------------------------------------------
-// STL Loading
+// Mesh files
 // ---------------------------------------------------------------------------
 
-/// Load a binary STL file and return flat `[x,y,z,...]` triangle vertex data.
-pub fn load_binary_stl(path: &Path) -> Result<Vec<f32>, String> {
+/// Load a binary STL file, welding corners at bit-identical positions.
+pub fn load_binary_stl(path: &Path) -> Result<IndexedMesh, String> {
     let data = std::fs::read(path).map_err(|e| format!("Failed to read STL: {e}"))?;
-    if data.len() < 84 {
-        return Err("STL file too small (< 84 bytes)".into());
-    }
-
-    let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-    let expected = 84 + num_triangles * 50;
-    if data.len() < expected {
-        return Err(format!(
-            "STL file truncated: expected {} bytes for {} triangles, got {}",
-            expected,
-            num_triangles,
-            data.len()
-        ));
-    }
-
-    let mut flat = Vec::with_capacity(num_triangles * 9);
-    let mut offset = 84;
-    for _ in 0..num_triangles {
-        offset += 12; // skip normal
-        for _ in 0..3 {
-            flat.push(f32::from_le_bytes([
-                data[offset],
-                data[offset + 1],
-                data[offset + 2],
-                data[offset + 3],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 4],
-                data[offset + 5],
-                data[offset + 6],
-                data[offset + 7],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 8],
-                data[offset + 9],
-                data[offset + 10],
-                data[offset + 11],
-            ]));
-            offset += 12;
-        }
-        offset += 2; // attribute byte count
-    }
-    Ok(flat)
+    binary_stl_mesh(&data)
 }
 
-/// Write raw f32 positions to a binary file (same format as `stage_mesh_binary`).
-pub fn write_positions_bin(path: &Path, flat: &[f32]) -> Result<(), String> {
-    let bytes: Vec<u8> = flat.iter().flat_map(|f| f.to_le_bytes()).collect();
-    std::fs::write(path, &bytes).map_err(|e| format!("Failed to write positions.bin: {e}"))
+/// Write `mesh` to `path` as DFIM.
+pub fn write_mesh_dfim(path: &Path, mesh: &IndexedMesh) -> Result<(), String> {
+    std::fs::write(path, dfim::encode(mesh))
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
-/// Read raw f32 positions from a binary file.
-pub fn read_positions_bin(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read positions.bin: {e}"))?;
-    if !bytes.len().is_multiple_of(4) {
-        return Err(format!(
-            "positions.bin size {} not multiple of 4",
-            bytes.len()
-        ));
+/// Read a DFIM file.
+pub fn read_mesh_dfim(path: &Path) -> Result<IndexedMesh, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    read_mesh_dfim_from_bytes(&bytes)
+}
+
+pub fn read_mesh_dfim_from_bytes(bytes: &[u8]) -> Result<IndexedMesh, String> {
+    dfim::decode(bytes).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Slice assembly
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyJson {
+    plate_offset_mm: [f64; 2],
+    parts: Vec<AssemblyPartJson>,
+    support_primitives_file: Option<String>,
+    raft_mesh_file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyPartJson {
+    mesh_file: String,
+    center: Option<[f64; 3]>,
+    matrix: Option<Mat4>,
+    ranges: Vec<AssemblyRange>,
+}
+
+/// A slice assembly as `scene slice` writes it: `assembly.json` and the
+/// part, support primitive and raft files it names, beside it.
+pub struct SliceAssemblyDir {
+    pub plate: (f64, f64),
+    parts: Vec<(IndexedMesh, AssemblyPartJson)>,
+    supports: Option<Dfsp>,
+    raft: Option<IndexedMesh>,
+}
+
+impl SliceAssemblyDir {
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let json_path = dir.join("assembly.json");
+        let text = std::fs::read_to_string(&json_path)
+            .map_err(|e| format!("Failed to read {}: {e}", json_path.display()))?;
+        let assembly: AssemblyJson = serde_json::from_str(&text)
+            .map_err(|e| format!("Invalid {}: {e}", json_path.display()))?;
+        let parts = assembly
+            .parts
+            .into_iter()
+            .map(|part| Ok((read_mesh_dfim(&dir.join(&part.mesh_file))?, part)))
+            .collect::<Result<_, String>>()?;
+        let supports = match assembly.support_primitives_file {
+            Some(file) => {
+                let path = dir.join(file);
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+                Some(dfsp::decode(&bytes).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
+        let raft = match assembly.raft_mesh_file {
+            Some(file) => Some(read_mesh_dfim(&dir.join(file))?),
+            None => None,
+        };
+        Ok(Self {
+            plate: (assembly.plate_offset_mm[0], assembly.plate_offset_mm[1]),
+            parts,
+            supports,
+            raft,
+        })
     }
-    let count = bytes.len() / 4;
-    let mut floats = vec![0.0f32; count];
-    #[cfg(target_endian = "little")]
-    {
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                floats.as_mut_ptr() as *mut u8,
-                bytes.len(),
-            );
+
+    pub fn parts(&self) -> Vec<AssemblyPartRef<'_>> {
+        self.parts
+            .iter()
+            .map(|(mesh, part)| AssemblyPartRef {
+                mesh,
+                center: part.center,
+                matrix: part.matrix,
+                ranges: part.ranges.clone(),
+            })
+            .collect()
+    }
+
+    /// The support primitives' meshes in record order, then the raft.
+    pub fn support_meshes(&self) -> impl Iterator<Item = IndexedMesh> + '_ {
+        self.supports
+            .iter()
+            .flat_map(dfsp::meshes)
+            .chain(self.raft.iter().cloned())
+    }
+
+    /// The whole assembled mesh, as `IndexedSliceMeshBuilder` builds it.
+    pub fn assemble_mesh(&self) -> AssembledSlice {
+        let mut assembler = SliceAssembler::new(self.plate.0, self.plate.1);
+        for part in self.parts() {
+            assembler.add_part(part.mesh, part.center, part.matrix.as_ref(), &part.ranges);
         }
-    }
-    #[cfg(not(target_endian = "little"))]
-    {
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
-            floats[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for mesh in self.support_meshes() {
+            assembler.add_support_mesh(&mesh);
         }
+        assembler.finish()
     }
-    Ok(floats)
 }
 
 // ---------------------------------------------------------------------------
@@ -310,35 +353,22 @@ pub fn read_rle_labels_json(path: &Path) -> Result<RleLabels, String> {
 // STL Export
 // ---------------------------------------------------------------------------
 
-/// Write flat `[x,y,z,...]` f32 positions as a binary STL file.
-/// Positions must be a multiple of 9 (3 vertices × 3 coords per triangle).
+/// Write `mesh` as a binary STL file, one facet per triangle.
 /// Computes face normals via cross product.
-pub fn write_binary_stl(path: &Path, positions: &[f32]) -> Result<(), String> {
-    if !positions.len().is_multiple_of(9) {
-        return Err(format!(
-            "Position count {} is not a multiple of 9",
-            positions.len()
-        ));
-    }
-
-    let num_triangles = positions.len() / 9;
+pub fn write_binary_stl(path: &Path, mesh: &IndexedMesh) -> Result<(), String> {
+    let num_triangles = mesh.triangles.len();
     let mut buf = Vec::with_capacity(84 + num_triangles * 50);
 
     // 80-byte header
     buf.extend_from_slice(&[0u8; 80]);
     buf.extend_from_slice(&(num_triangles as u32).to_le_bytes());
 
-    for t in 0..num_triangles {
-        let base = t * 9;
-        let ax = positions[base];
-        let ay = positions[base + 1];
-        let az = positions[base + 2];
-        let bx = positions[base + 3];
-        let by = positions[base + 4];
-        let bz = positions[base + 5];
-        let cx = positions[base + 6];
-        let cy = positions[base + 7];
-        let cz = positions[base + 8];
+    for face in 0..num_triangles as u32 {
+        let corners = mesh.tri_positions(face);
+        let [a, b, c] = corners;
+        let (ax, ay, az) = (a.x, a.y, a.z);
+        let (bx, by, bz) = (b.x, b.y, b.z);
+        let (cx, cy, cz) = (c.x, c.y, c.z);
 
         // Face normal via cross product
         let ux = bx - ax;
@@ -360,8 +390,10 @@ pub fn write_binary_stl(path: &Path, positions: &[f32]) -> Result<(), String> {
         buf.extend_from_slice(&nx.to_le_bytes());
         buf.extend_from_slice(&ny.to_le_bytes());
         buf.extend_from_slice(&nz.to_le_bytes());
-        for j in 0..9 {
-            buf.extend_from_slice(&positions[base + j].to_le_bytes());
+        for corner in corners {
+            buf.extend_from_slice(&corner.x.to_le_bytes());
+            buf.extend_from_slice(&corner.y.to_le_bytes());
+            buf.extend_from_slice(&corner.z.to_le_bytes());
         }
         buf.extend_from_slice(&0u16.to_le_bytes());
     }
@@ -373,45 +405,10 @@ pub fn write_binary_stl(path: &Path, positions: &[f32]) -> Result<(), String> {
 // 3MF Export
 // ---------------------------------------------------------------------------
 
-/// Write flat `[x,y,z,...]` f32 positions as a minimal 3MF file.
+/// Write `mesh` as a minimal 3MF file, each vertex once.
 /// 3MF is a ZIP containing XML model data. Produces a valid 3MF Core Spec archive.
-pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
+pub fn write_3mf(path: &Path, mesh: &IndexedMesh) -> Result<(), String> {
     use std::io::Write;
-
-    if !positions.len().is_multiple_of(9) {
-        return Err(format!(
-            "Position count {} is not a multiple of 9",
-            positions.len()
-        ));
-    }
-
-    let num_triangles = positions.len() / 9;
-
-    // Deduplicate vertices for compact 3MF (hash position to index)
-    let mut vertices: Vec<[f32; 3]> = Vec::new();
-    let mut vertex_map: std::collections::HashMap<[u32; 3], usize> =
-        std::collections::HashMap::new();
-    let mut tri_indices: Vec<[usize; 3]> = Vec::with_capacity(num_triangles);
-
-    for t in 0..num_triangles {
-        let base = t * 9;
-        let mut face = [0usize; 3];
-        for (v, corner) in face.iter_mut().enumerate() {
-            let vb = base + v * 3;
-            let key = [
-                positions[vb].to_bits(),
-                positions[vb + 1].to_bits(),
-                positions[vb + 2].to_bits(),
-            ];
-            let idx = vertex_map.entry(key).or_insert_with(|| {
-                let i = vertices.len();
-                vertices.push([positions[vb], positions[vb + 1], positions[vb + 2]]);
-                i
-            });
-            *corner = *idx;
-        }
-        tri_indices.push(face);
-    }
 
     // Build XML model
     let mut model_xml = String::new();
@@ -422,14 +419,14 @@ pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
       <mesh>
         <vertices>
 "#);
-    for v in &vertices {
+    for v in &mesh.positions {
         model_xml.push_str(&format!(
             "          <vertex x=\"{}\" y=\"{}\" z=\"{}\" />\n",
-            v[0], v[1], v[2]
+            v.x, v.y, v.z
         ));
     }
     model_xml.push_str("        </vertices>\n        <triangles>\n");
-    for tri in &tri_indices {
+    for tri in &mesh.triangles {
         model_xml.push_str(&format!(
             "          <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" />\n",
             tri[0], tri[1], tri[2]
@@ -488,51 +485,6 @@ pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
 // VOXL Loading (V2 binary + ORIG full-res chunk preference)
 // ---------------------------------------------------------------------------
 
-/// Helper function to parse binary STL buffer from memory.
-pub fn parse_binary_stl_bytes(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.len() < 84 {
-        return Err("STL byte buffer too small (< 84 bytes)".into());
-    }
-    let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-    let expected = 84 + num_triangles * 50;
-    if data.len() < expected {
-        return Err(format!(
-            "STL bytes truncated: expected {} bytes for {} triangles, got {}",
-            expected,
-            num_triangles,
-            data.len()
-        ));
-    }
-    let mut flat = Vec::with_capacity(num_triangles * 9);
-    let mut offset = 84;
-    for _ in 0..num_triangles {
-        offset += 12; // skip normal
-        for _ in 0..3 {
-            flat.push(f32::from_le_bytes([
-                data[offset],
-                data[offset + 1],
-                data[offset + 2],
-                data[offset + 3],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 4],
-                data[offset + 5],
-                data[offset + 6],
-                data[offset + 7],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 8],
-                data[offset + 9],
-                data[offset + 10],
-                data[offset + 11],
-            ]));
-            offset += 12;
-        }
-        offset += 2; // attribute byte count
-    }
-    Ok(flat)
-}
-
 /// Check if file starts with VOXL V2 binary header.
 pub fn is_voxl_file(path: &Path) -> bool {
     if let Ok(mut file) = std::fs::File::open(path) {
@@ -545,12 +497,12 @@ pub fn is_voxl_file(path: &Path) -> bool {
     false
 }
 
-/// Load triangles from a VOXL binary file.
+/// Load a VOXL binary file.
 ///
 /// Same resolution as {@link load_voxl}: per model, `ORIG` (full-resolution) over a
 /// sidecar file over `MESH` (preview), with the model's placement applied and its
-/// baked model/support split honoured. Returns `(positions_f32, used_orig_chunk)`.
-pub fn load_voxl_triangles(path: &Path) -> Result<(Vec<f32>, bool), String> {
+/// baked model/support split honoured. Refuses a container without geometry.
+pub fn load_voxl_triangles(path: &Path) -> Result<VoxlLoadedMesh, String> {
     let data = std::fs::read(path).map_err(|e| format!("Failed to read VOXL file: {e}"))?;
     if data.len() < 16 {
         return Err("VOXL file too small (< 16 bytes)".into());
@@ -563,13 +515,11 @@ pub fn load_voxl_triangles(path: &Path) -> Result<(Vec<f32>, bool), String> {
         return Err(unsupported_voxl_version_error(ver));
     }
 
-    let geometry = collect_voxl_geometry(&data, path)?;
-    let mut positions = geometry.model;
-    positions.extend(geometry.support);
-    if positions.is_empty() {
+    let voxl = collect_voxl_geometry(&data, path)?;
+    if voxl.mesh.triangles.is_empty() {
         return Err("No MESH or ORIG geometry chunks found in VOXL file".into());
     }
-    Ok((positions, geometry.used_orig))
+    Ok(voxl)
 }
 
 // ---------------------------------------------------------------------------
@@ -607,9 +557,6 @@ pub struct VoxlModelEntry {
     /// Where the model sits on the plate. Absent means identity.
     #[serde(default)]
     pub transform: Option<VoxlModelTransform>,
-    /// The model/support split the file was written with, if it had one.
-    #[serde(default)]
-    pub classification: Option<VoxlClassification>,
 }
 
 /// A triple out of a `MODL` entry: a translation in millimetres, a rotation in
@@ -658,27 +605,6 @@ impl Default for VoxlModelTransform {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
-pub struct VoxlTriangleCount {
-    #[serde(default)]
-    pub triangle_count: u64,
-}
-
-/// The model/support boundary a VOXL was written with.
-///
-/// The boundary is a triangle index into the mesh the classifying pass *ended* with,
-/// which is `post` — `pre` is the mesh that was sent in. A reader checks `post`
-/// against the triangles it holds and ignores the classification otherwise; see
-/// `reportAddressesTriangleSoup` on the TypeScript side and
-/// `docs/dev/voxl-format-spec.md`.
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
-pub struct VoxlClassification {
-    #[serde(default)]
-    pub post: VoxlTriangleCount,
-    #[serde(default)]
-    pub model_triangle_count: Option<u64>,
-}
-
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct VoxlMeshRef {
     pub mode: Option<String>,
@@ -688,100 +614,32 @@ pub struct VoxlMeshRef {
 
 #[derive(Debug, Clone)]
 pub struct VoxlLoadedMesh {
-    pub triangles_xyz: Vec<f32>,
+    /// Every model's vertices once; model triangles first, then support triangles.
+    pub mesh: IndexedMesh,
     pub model_triangle_count: usize,
     pub total_triangle_count: usize,
-    pub mesh_encoding: String,
 }
 
-pub fn load_binary_stl_from_bytes(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.len() < 84 {
-        return Err("STL data too small (< 84 bytes)".into());
+/// A mesh payload as a reader slices it: DFIM when it starts with the DFIM magic, else
+/// STL, classified into model-first and support-second triangles unless it is support
+/// geometry. Returns the mesh and its model triangle count.
+pub fn classified_payload(
+    bytes: &[u8],
+    support: bool,
+) -> Result<(IndexedMesh, Option<usize>), String> {
+    let mut mesh = if bytes.starts_with(&dfim::MAGIC) {
+        read_mesh_dfim_from_bytes(bytes)?
+    } else {
+        dragonfruit_mesh_repair::io::stl::parse_bytes(bytes).map_err(|e| e.to_string())?
+    };
+    let mut model_triangle_count = None;
+    if !support {
+        let outcome = classify_support_split(mesh, &RepairOptions::default());
+        mesh = outcome.mesh;
+        model_triangle_count = outcome.report.model_triangle_count;
     }
-
-    let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-    let expected = 84 + num_triangles * 50;
-    if data.len() < expected {
-        return Err(format!(
-            "STL data truncated: expected {} bytes for {} triangles, got {}",
-            expected,
-            num_triangles,
-            data.len()
-        ));
-    }
-
-    let mut flat = Vec::with_capacity(num_triangles * 9);
-    let mut offset = 84;
-    for _ in 0..num_triangles {
-        offset += 12; // skip normal
-        for _ in 0..3 {
-            flat.push(f32::from_le_bytes([
-                data[offset],
-                data[offset + 1],
-                data[offset + 2],
-                data[offset + 3],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 4],
-                data[offset + 5],
-                data[offset + 6],
-                data[offset + 7],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[offset + 8],
-                data[offset + 9],
-                data[offset + 10],
-                data[offset + 11],
-            ]));
-            offset += 12;
-        }
-        offset += 2; // attribute byte count
-    }
-    Ok(flat)
-}
-
-pub fn parse_mesh_bytes(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.len() >= 84 {
-        let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-        let expected_stl = 84 + num_triangles * 50;
-        if data.len() == expected_stl
-            || (data.len() >= expected_stl && !data.len().is_multiple_of(4))
-        {
-            return load_binary_stl_from_bytes(data);
-        }
-    }
-    if data.len().is_multiple_of(36) {
-        return read_positions_bin_from_bytes(data);
-    }
-    load_binary_stl_from_bytes(data)
-}
-
-pub fn read_positions_bin_from_bytes(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if !bytes.len().is_multiple_of(4) {
-        return Err(format!(
-            "positions.bin size {} not multiple of 4",
-            bytes.len()
-        ));
-    }
-    let count = bytes.len() / 4;
-    let mut floats = vec![0.0f32; count];
-    #[cfg(target_endian = "little")]
-    {
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                floats.as_mut_ptr() as *mut u8,
-                bytes.len(),
-            );
-        }
-    }
-    #[cfg(not(target_endian = "little"))]
-    {
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
-            floats[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-    }
-    Ok(floats)
+    sanitize_non_finite(&mut mesh);
+    Ok((mesh, model_triangle_count))
 }
 
 /// Error text for a VOXL container below the supported binary floor.
@@ -810,7 +668,7 @@ pub fn load_voxl_from_bytes_with_path(data: &[u8], path: &Path) -> Result<VoxlLo
             }
         }
         if data.len() >= 16 {
-            return load_voxl_v2_from_bytes_with_path(data, path);
+            return collect_voxl_geometry(data, path);
         }
         return Err(format!(
             "VOXL binary container is truncated ({} bytes, need at least 16)",
@@ -851,16 +709,6 @@ fn decompress_chunk_bytes(data: &[u8], chunk: &VoxlChunkHeader) -> Result<Vec<u8
             chunk.compression
         ))
     }
-}
-
-/// One VOXL's geometry, resolved and in the order the container addresses it: the
-/// model triangles, then the support triangles.
-struct VoxlGeometry {
-    model: Vec<f32>,
-    support: Vec<f32>,
-    /// Whether any model came from an `ORIG` chunk or a sidecar file rather than from
-    /// the decimated `MESH` preview.
-    used_orig: bool,
 }
 
 fn voxl_chunk_directory(data: &[u8]) -> Result<Vec<VoxlChunkHeader>, String> {
@@ -936,12 +784,12 @@ fn voxl_sidecar_path(model: &VoxlModelEntry, container: &Path) -> Option<std::pa
 /// Place one model's triangles where the file says they sit.
 ///
 /// The app stores a model centred on its own bounding box and renders it at
-/// `-centre` with the placement applied, so the local frame here is the soup minus
+/// `-centre` with the placement applied, so the local frame here is the mesh minus
 /// its own bbox centre — a translate of zero for a `MESH` chunk, which the writer
 /// already stored centred, and the normalisation an `ORIG` chunk or a sidecar file
 /// needs. `rotation` is extrinsic XYZ about the fixed plate axes, matching
 /// `quaternionFromGlobalEuler`: rotate about X, then Y, then Z.
-fn apply_model_transform(positions: &mut [f32], transform: Option<&VoxlModelTransform>) {
+fn apply_model_transform(positions: &mut [Vec3], transform: Option<&VoxlModelTransform>) {
     let Some(transform) = transform else { return };
     let (position, rotation, scale) = (transform.position, transform.rotation, transform.scale);
     let translate = position.x != 0.0 || position.y != 0.0 || position.z != 0.0;
@@ -949,20 +797,20 @@ fn apply_model_transform(positions: &mut [f32], transform: Option<&VoxlModelTran
     let rescale = scale.x != 1.0 || scale.y != 1.0 || scale.z != 1.0;
     if !rotate && !rescale {
         if translate {
-            for vertex in positions.chunks_exact_mut(3) {
-                vertex[0] += position.x;
-                vertex[1] += position.y;
-                vertex[2] += position.z;
+            for vertex in positions.iter_mut() {
+                vertex.x += position.x;
+                vertex.y += position.y;
+                vertex.z += position.z;
             }
         }
         return;
     }
 
     let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for vertex in positions.chunks_exact(3) {
-        for axis in 0..3 {
-            min[axis] = min[axis].min(vertex[axis]);
-            max[axis] = max[axis].max(vertex[axis]);
+    for vertex in positions.iter() {
+        for (axis, value) in [vertex.x, vertex.y, vertex.z].into_iter().enumerate() {
+            min[axis] = min[axis].min(value);
+            max[axis] = max[axis].max(value);
         }
     }
     let centre = [
@@ -975,52 +823,28 @@ fn apply_model_transform(positions: &mut [f32], transform: Option<&VoxlModelTran
     let (sin_y, cos_y) = rotation.y.sin_cos();
     let (sin_z, cos_z) = rotation.z.sin_cos();
 
-    for vertex in positions.chunks_exact_mut(3) {
-        let x = (vertex[0] - centre[0]) * scale.x;
-        let y = (vertex[1] - centre[1]) * scale.y;
-        let z = (vertex[2] - centre[2]) * scale.z;
+    for vertex in positions.iter_mut() {
+        let x = (vertex.x - centre[0]) * scale.x;
+        let y = (vertex.y - centre[1]) * scale.y;
+        let z = (vertex.z - centre[2]) * scale.z;
         // About X.
         let (y, z) = (y * cos_x - z * sin_x, y * sin_x + z * cos_x);
         // About Y.
         let (x, z) = (x * cos_y + z * sin_y, -x * sin_y + z * cos_y);
         // About Z.
         let (x, y) = (x * cos_z - y * sin_z, x * sin_z + y * cos_z);
-        vertex[0] = x + position.x;
-        vertex[1] = y + position.y;
-        vertex[2] = z + position.z;
+        *vertex = Vec3::new(x + position.x, y + position.y, z + position.z);
     }
-}
-
-/// The model/support boundary a model's classification names, if it still addresses
-/// the triangles it was loaded with.
-///
-/// The same rule the TypeScript reader applies (`reportAddressesTriangleSoup`): the
-/// boundary is an index into the mesh the classifying pass ended with, so `post` is
-/// the count to check, and a boundary that is not strictly inside the mesh splits
-/// nothing.
-fn voxl_classification_split(
-    classification: Option<&VoxlClassification>,
-    triangles: usize,
-) -> Option<usize> {
-    let classification = classification?;
-    let boundary = classification.model_triangle_count? as usize;
-    if classification.post.triangle_count as usize != triangles
-        || boundary == 0
-        || boundary >= triangles
-    {
-        return None;
-    }
-    Some(boundary)
 }
 
 /// Resolve a VOXL container's geometry: one model at a time, `ORIG` over a sidecar
-/// over `MESH`, placed by its transform and split by its baked classification.
+/// over `MESH`, placed by its transform and split by classifying its payload.
 ///
 /// Both CLI entry points read VOXL through this, because the second reader of the
 /// format is where the two implementations drifted: the triangle order here is the
 /// order every other consumer of the file indexes into (a classification boundary, a
-/// `MESH` chunk's soup, the AO bake's corner table).
-fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlGeometry, String> {
+/// `MESH` chunk's facets, the AO bake's vertex table).
+fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlLoadedMesh, String> {
     let chunks = voxl_chunk_directory(data)?;
     let modl_chunk = chunks
         .iter()
@@ -1032,11 +856,9 @@ fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlGeometry, Strin
     let models: Vec<VoxlModelEntry> = serde_json::from_str(modl_json_str)
         .map_err(|e| format!("Failed to parse MODL JSON: {e}"))?;
 
-    let mut geometry = VoxlGeometry {
-        model: Vec::new(),
-        support: Vec::new(),
-        used_orig: false,
-    };
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut model_triangles: Vec<[u32; 3]> = Vec::new();
+    let mut support_triangles: Vec<[u32; 3]> = Vec::new();
 
     for (index, model) in models.iter().enumerate() {
         if !model.visible.unwrap_or(true) {
@@ -1052,68 +874,51 @@ fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlGeometry, Strin
         let embedded = chunks
             .iter()
             .find(|c| &c.tag == b"ORIG" && c.index == chunk_index);
-        let mut triangles = match embedded {
-            Some(chunk) => {
-                geometry.used_orig = true;
-                parse_mesh_bytes(&decompress_chunk_bytes(data, chunk)?)?
-            }
+        let bytes = match embedded {
+            Some(chunk) => decompress_chunk_bytes(data, chunk)?,
             None => {
                 let sidecar = voxl_sidecar_path(model, path).filter(|candidate| candidate.exists());
                 match sidecar {
-                    Some(sidecar) => {
-                        geometry.used_orig = true;
-                        load_binary_stl(&sidecar)?
-                    }
+                    Some(sidecar) => std::fs::read(&sidecar)
+                        .map_err(|e| format!("Failed to read {}: {e}", sidecar.display()))?,
                     None => match chunks
                         .iter()
                         .find(|c| &c.tag == b"MESH" && c.index == chunk_index)
                     {
-                        Some(chunk) => parse_mesh_bytes(&decompress_chunk_bytes(data, chunk)?)?,
+                        Some(chunk) => decompress_chunk_bytes(data, chunk)?,
                         None => continue,
                     },
                 }
             }
         };
+        let (mut mesh, count) = classified_payload(&bytes, is_support)?;
+        drop(bytes);
 
-        apply_model_transform(&mut triangles, model.transform.as_ref());
+        apply_model_transform(&mut mesh.positions, model.transform.as_ref());
 
-        let total = triangles.len() / 9;
-        if !is_support {
-            if let Some(boundary) = voxl_classification_split(model.classification.as_ref(), total)
-            {
-                geometry
-                    .support
-                    .extend_from_slice(&triangles[boundary * 9..]);
-                triangles.truncate(boundary * 9);
-            }
-        }
-        if is_support {
-            geometry.support.extend(triangles);
+        let total = mesh.triangles.len();
+        let boundary = if is_support {
+            0
         } else {
-            geometry.model.extend(triangles);
-        }
+            count.filter(|&n| n > 0 && n < total).unwrap_or(total)
+        };
+        let base = positions.len() as u32;
+        let offset = |triangle: &[u32; 3]| triangle.map(|vertex| vertex + base);
+        model_triangles.extend(mesh.triangles[..boundary].iter().map(offset));
+        support_triangles.extend(mesh.triangles[boundary..].iter().map(offset));
+        positions.extend(mesh.positions);
     }
 
-    Ok(geometry)
-}
-
-fn load_voxl_v2_from_bytes_with_path(data: &[u8], path: &Path) -> Result<VoxlLoadedMesh, String> {
-    let geometry = collect_voxl_geometry(data, path)?;
-    let model_triangle_count = geometry.model.len() / 9;
-    let mut triangles_xyz = geometry.model;
-    triangles_xyz.extend(geometry.support);
-    let total_triangle_count = triangles_xyz.len() / 9;
-    let mesh_encoding = if geometry.used_orig {
-        "voxl_orig"
-    } else {
-        "voxl_mesh"
-    };
-
+    let model_triangle_count = model_triangles.len();
+    let mut triangles = model_triangles;
+    triangles.extend(support_triangles);
     Ok(VoxlLoadedMesh {
-        triangles_xyz,
+        total_triangle_count: triangles.len(),
         model_triangle_count,
-        total_triangle_count,
-        mesh_encoding: mesh_encoding.to_string(),
+        mesh: IndexedMesh {
+            positions,
+            triangles,
+        },
     })
 }
 
@@ -1152,26 +957,63 @@ mod tests {
         }
     }
 
-    // -- Positions binary roundtrip --
+    /// Two triangles sharing the edge (0,0,0)-(0,1,0).
+    fn two_triangle_mesh() -> IndexedMesh {
+        IndexedMesh {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }
+    }
+
+    fn mesh_strategy(extent: f32) -> impl Strategy<Value = IndexedMesh> {
+        (
+            proptest::collection::vec(-extent..extent, 3..300),
+            proptest::collection::vec(any::<u32>(), 0..90),
+        )
+            .prop_map(|(coords, corners)| {
+                let positions: Vec<Vec3> = coords
+                    .chunks_exact(3)
+                    .map(|c| Vec3::new(c[0], c[1], c[2]))
+                    .collect();
+                let count = positions.len() as u32;
+                let triangles = corners
+                    .chunks_exact(3)
+                    .map(|c| [c[0] % count, c[1] % count, c[2] % count])
+                    .collect();
+                IndexedMesh {
+                    positions,
+                    triangles,
+                }
+            })
+    }
+
+    // -- DFIM roundtrip --
 
     #[test]
-    fn positions_bin_roundtrip_basic() {
+    fn mesh_dfim_roundtrip_basic() {
         let dir = TempDir::new();
-        let path = dir.join("pos.bin");
-        let data = vec![1.0f32, 2.0, 3.0, 4.5, -1.0, 0.0];
-        write_positions_bin(&path, &data).unwrap();
-        let back = read_positions_bin(&path).unwrap();
-        assert_eq!(data, back);
+        let path = dir.join("mesh.dfim");
+        let mesh = two_triangle_mesh();
+        write_mesh_dfim(&path, &mesh).unwrap();
+        let back = read_mesh_dfim(&path).unwrap();
+        assert_eq!(back.positions, mesh.positions);
+        assert_eq!(back.triangles, mesh.triangles);
     }
 
     proptest! {
         #[test]
-        fn positions_bin_roundtrip_prop(data in proptest::collection::vec(-1000.0f32..1000.0, 0..300)) {
+        fn mesh_dfim_roundtrip_prop(mesh in mesh_strategy(1000.0)) {
             let dir = TempDir::new();
-            let path = dir.join("pos_prop.bin");
-            write_positions_bin(&path, &data).unwrap();
-            let back = read_positions_bin(&path).unwrap();
-            prop_assert_eq!(data, back);
+            let path = dir.join("mesh_prop.dfim");
+            write_mesh_dfim(&path, &mesh).unwrap();
+            let back = read_mesh_dfim(&path).unwrap();
+            prop_assert_eq!(back.positions, mesh.positions);
+            prop_assert_eq!(back.triangles, mesh.triangles);
         }
     }
 
@@ -1319,8 +1161,10 @@ mod tests {
 
     #[test]
     fn bbox_single_triangle() {
-        let flat = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let tris = parse_triangles(&flat);
+        let tris = dragonfruit_slicing_engine::geometry::build_triangles(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            &[[0, 1, 2]],
+        );
         let bb = compute_bbox(&tris);
         assert_eq!(bb.min_x, 0.0);
         assert_eq!(bb.max_x, 1.0);
@@ -1346,7 +1190,7 @@ mod tests {
 
     #[test]
     fn read_nonexistent_file_returns_error() {
-        let result = read_positions_bin(Path::new("/nonexistent/positions.bin"));
+        let result = read_mesh_dfim(Path::new("/nonexistent/mesh.dfim"));
         assert!(result.is_err());
     }
 
@@ -1363,40 +1207,25 @@ mod tests {
 
     #[test]
     fn stl_write_roundtrip() {
-        let positions = vec![
-            0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            1.0,
-        ];
+        let mesh = two_triangle_mesh();
         let dir = TempDir::new();
         let path = dir.join("rt.stl");
-        write_binary_stl(&path, &positions).unwrap();
+        write_binary_stl(&path, &mesh).unwrap();
         let back = load_binary_stl(&path).unwrap();
-        assert_eq!(positions.len(), back.len());
-        for (a, b) in positions.iter().zip(back.iter()) {
-            assert!((a - b).abs() < 1e-6, "{} != {}", a, b);
-        }
-    }
-
-    #[test]
-    fn stl_write_rejects_non_multiple_of_9() {
-        let dir = TempDir::new();
-        let result = write_binary_stl(&dir.join("bad.stl"), &[1.0, 2.0]);
-        assert!(result.is_err());
+        assert_eq!(back.positions, mesh.positions);
+        assert_eq!(back.triangles, mesh.triangles);
     }
 
     proptest! {
         #[test]
-        fn stl_roundtrip_prop(positions in proptest::collection::vec(-100.0f32..100.0, 0..90)
-            .prop_map(|mut v| { v.truncate(v.len() / 9 * 9); v }))
-        {
-            if positions.is_empty() { return Ok(()); }
+        fn stl_roundtrip_prop(mesh in mesh_strategy(100.0)) {
             let dir = TempDir::new();
             let path = dir.join("stl_prop.stl");
-            write_binary_stl(&path, &positions).unwrap();
+            write_binary_stl(&path, &mesh).unwrap();
             let back = load_binary_stl(&path).unwrap();
-            prop_assert_eq!(positions.len(), back.len());
-            for (a, b) in positions.iter().zip(back.iter()) {
-                prop_assert!((a - b).abs() < 1e-5, "{} != {}", a, b);
+            prop_assert_eq!(back.triangles.len(), mesh.triangles.len());
+            for face in 0..mesh.triangles.len() as u32 {
+                prop_assert_eq!(back.tri_positions(face), mesh.tri_positions(face));
             }
         }
     }
@@ -1405,10 +1234,17 @@ mod tests {
 
     #[test]
     fn write_3mf_produces_valid_zip() {
-        let positions = vec![0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mesh = IndexedMesh {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            triangles: vec![[0, 1, 2]],
+        };
         let dir = TempDir::new();
         let path = dir.join("test.3mf");
-        write_3mf(&path, &positions).unwrap();
+        write_3mf(&path, &mesh).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         assert!(zip.by_name("[Content_Types].xml").is_ok());
@@ -1418,40 +1254,25 @@ mod tests {
 
     #[test]
     fn write_3mf_contains_correct_counts() {
-        let positions = vec![
-            0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            1.0,
-        ];
+        let mesh = two_triangle_mesh();
         let dir = TempDir::new();
         let path = dir.join("test2.3mf");
-        write_3mf(&path, &positions).unwrap();
+        write_3mf(&path, &mesh).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         let mut model = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("3D/3dmodel.model").unwrap(), &mut model)
             .unwrap();
-        // 2 triangles
         assert_eq!(model.matches("<triangle ").count(), 2);
-        // vertices (deduplicated: 6 input verts but some may share coords)
-        assert!(model.matches("<vertex ").count() >= 4);
-    }
-
-    #[test]
-    fn write_3mf_rejects_non_multiple_of_9() {
-        let dir = TempDir::new();
-        let result = write_3mf(&dir.join("bad.3mf"), &[1.0, 2.0]);
-        assert!(result.is_err());
+        assert_eq!(model.matches("<vertex ").count(), 4);
     }
 
     proptest! {
         #[test]
-        fn write_3mf_valid_zip_prop(positions in proptest::collection::vec(-100.0f32..100.0, 0..90)
-            .prop_map(|mut v| { v.truncate(v.len() / 9 * 9); v }))
-        {
-            if positions.is_empty() { return Ok(()); }
+        fn write_3mf_valid_zip_prop(mesh in mesh_strategy(100.0)) {
             let dir = TempDir::new();
             let path = dir.join("3mf_prop.3mf");
-            write_3mf(&path, &positions).unwrap();
+            write_3mf(&path, &mesh).unwrap();
             let file = std::fs::File::open(&path).unwrap();
             let zip = zip::ZipArchive::new(file).unwrap();
             prop_assert!(zip.len() >= 3);
@@ -1503,10 +1324,10 @@ mod tests {
 
     #[test]
     fn inspect_3mf_archive() {
-        let positions = vec![0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mesh = two_triangle_mesh();
         let dir = TempDir::new();
         let path = dir.join("test.3mf");
-        write_3mf(&path, &positions).unwrap();
+        write_3mf(&path, &mesh).unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
         let archive = zip::ZipArchive::new(file).unwrap();
@@ -1517,19 +1338,16 @@ mod tests {
 
     #[test]
     fn stl_to_3mf_inspect_roundtrip() {
-        let positions = vec![
-            0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            1.0,
-        ];
+        let mesh = two_triangle_mesh();
         let dir = TempDir::new();
 
         // Write STL
         let stl_path = dir.join("test.stl");
-        write_binary_stl(&stl_path, &positions).unwrap();
+        write_binary_stl(&stl_path, &mesh).unwrap();
 
         // Read STL back
         let back = load_binary_stl(&stl_path).unwrap();
-        assert_eq!(positions.len(), back.len());
+        assert_eq!(back.triangles.len(), mesh.triangles.len());
 
         // Write as 3MF
         let mf_path = dir.join("test.3mf");
@@ -1563,7 +1381,7 @@ mod tests {
             "width_px": 100, "height_px": 100,
             "build_width_mm": 50, "build_depth_mm": 50,
             "layer_height_mm": 0.05, "total_layers": 10,
-            "triangles_xyz": [],
+            "vertices_xyz": [], "triangle_indices": [],
             "metadata_json": "{}",
             "format_version": "v5enc",
             "minimum_aa_alpha_percent": 5.0
@@ -1584,7 +1402,7 @@ mod tests {
             "width_px": 100, "height_px": 100,
             "build_width_mm": 50, "build_depth_mm": 50,
             "layer_height_mm": 0.05, "total_layers": 10,
-            "triangles_xyz": [],
+            "vertices_xyz": [], "triangle_indices": [],
             "metadata_json": "{}"
         }"#;
 
@@ -1595,7 +1413,7 @@ mod tests {
 
     // -- Slice job from the app's payload --
 
-    /// The shape `toNativeMetadataPayload` emits, mesh transport fields included.
+    /// The shape `toNativeMetadataPayload` emits.
     const APP_JOB: &str = r#"{
         "output_format": ".ctb", "format_version": "v5enc", "output_path": null,
         "source_width_px": 120, "source_height_px": 80, "width_px": 40, "height_px": 80,
@@ -1615,14 +1433,14 @@ mod tests {
         "z_blend_custom_lut": [0, 120, 255], "zaa_kernel": "perturb", "zaa_pattern": "halton",
         "model_triangle_count": 0, "container_compression_level": 3,
         "build_width_mm": 60, "build_depth_mm": 40, "layer_height_mm": 0.05, "total_layers": 123,
-        "export_thumbnail_png_base64": null, "mesh_encoding": "raw_f32", "mesh_quantization": null,
+        "export_thumbnail_png_base64": null,
         "metadata_json": "{\"version\":2}",
         "dither_enabled": false, "dither_bit_depth": null, "dither_device_gamma": 2.2
     }"#;
 
     #[test]
     fn slice_job_from_json_keeps_every_field_the_app_sends() {
-        let job = slice_job_from_json(APP_JOB, vec![0.0; 18], 2).unwrap();
+        let job = slice_job_from_json(APP_JOB, 2).unwrap();
         assert_eq!(job.output_format, ".ctb");
         assert_eq!(job.format_version.as_deref(), Some("v5enc"));
         assert_eq!(job.x_packing_mode, "rgb8_div3");
@@ -1646,27 +1464,28 @@ mod tests {
         assert_eq!(job.total_layers, 123, "the payload's layer count wins");
         assert!(job.mirror_x);
         assert_eq!(job.metadata_json, "{\"version\":2}");
-        assert_eq!(job.triangles_xyz.len(), 18);
+        assert!(job.vertices_xyz.is_empty());
+        assert!(job.triangle_indices.is_empty());
         assert_eq!(job.model_triangle_count, 2, "zero means the file's count");
     }
 
     #[test]
     fn slice_job_from_json_keeps_a_known_model_triangle_count() {
         let text = APP_JOB.replace("\"model_triangle_count\": 0", "\"model_triangle_count\": 1");
-        let job = slice_job_from_json(&text, vec![0.0; 18], 2).unwrap();
+        let job = slice_job_from_json(&text, 2).unwrap();
         assert_eq!(job.model_triangle_count, 1);
     }
 
     #[test]
     fn slice_job_from_json_refuses_inline_triangles() {
-        let text = APP_JOB.replacen('{', "{ \"triangles_xyz\": [0,0,0,0,0,0,0,0,0],", 1);
-        let err = slice_job_from_json(&text, Vec::new(), 0).unwrap_err();
-        assert!(err.contains("triangles_xyz"), "{err}");
+        let text = APP_JOB.replacen('{', "{ \"vertices_xyz\": [0,0,0],", 1);
+        let err = slice_job_from_json(&text, 0).unwrap_err();
+        assert!(err.contains("vertices_xyz"), "{err}");
     }
 
     #[test]
     fn slice_job_from_json_reports_a_missing_field() {
-        let err = slice_job_from_json(r#"{ "output_format": ".ctb" }"#, Vec::new(), 0).unwrap_err();
+        let err = slice_job_from_json(r#"{ "output_format": ".ctb" }"#, 0).unwrap_err();
         assert!(err.starts_with("Invalid slice job"), "{err}");
     }
 
@@ -1726,20 +1545,11 @@ mod tests {
 
     #[test]
     fn voxl_v2_priority_and_classification_loading() {
-        // Let's create two meshes
-        // Tri 1 (model): z=1.0. 9 floats = 36 bytes. We will use raw positions binary (since parse_mesh_bytes accepts it if multiple of 36)
-        let tri1_xyz = vec![0.0f32, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0];
-        let mut tri1_bytes = Vec::new();
-        for &f in &tri1_xyz {
-            tri1_bytes.extend_from_slice(&f.to_le_bytes());
-        }
+        // Tri 1 (model): z=1.0, as a binary STL.
+        let tri1_bytes = stl_bytes(&[[0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0]]);
 
-        // Tri 2 (support): z=5.0. 36 bytes.
-        let tri2_xyz = vec![0.0f32, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0, 5.0];
-        let mut tri2_bytes = Vec::new();
-        for &f in &tri2_xyz {
-            tri2_bytes.extend_from_slice(&f.to_le_bytes());
-        }
+        // Tri 2 (support): z=5.0, as a binary STL.
+        let tri2_bytes = stl_bytes(&[[0.0, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0, 5.0]]);
 
         // MODL JSON
         let modl_json = serde_json::json!([
@@ -1812,11 +1622,12 @@ mod tests {
         let voxl = load_voxl_from_bytes(&data).unwrap();
         assert_eq!(voxl.model_triangle_count, 1);
         assert_eq!(voxl.total_triangle_count, 2);
-        assert_eq!(voxl.mesh_encoding, "voxl_mesh");
         // Model tri first (z=1.0)
-        assert_eq!(voxl.triangles_xyz[2], 1.0);
+        assert_eq!(voxl.mesh.tri_positions(0)[0].z, 1.0);
         // Support tri second (z=5.0)
-        assert_eq!(voxl.triangles_xyz[11], 5.0);
+        assert_eq!(voxl.mesh.positions.len(), 6);
+        assert_eq!(voxl.mesh.triangles[1], [3, 4, 5]);
+        assert_eq!(voxl.mesh.tri_positions(1)[2].z, 5.0);
     }
 
     /// A container with one `MODL` and one `MESH` chunk, both uncompressed.
@@ -1846,79 +1657,105 @@ mod tests {
         data
     }
 
-    /// Two raw triangles (positions.bin layout), one at z=1 and one at z=5.
-    fn two_triangle_soup() -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for xyz in [
-            [0.0f32, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0, 5.0],
-        ] {
-            for f in xyz {
+    /// A binary STL of `facets`, nine floats each.
+    fn stl_bytes(facets: &[[f32; 9]]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 80];
+        bytes.extend_from_slice(&(facets.len() as u32).to_le_bytes());
+        for facet in facets {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for f in facet {
                 bytes.extend_from_slice(&f.to_le_bytes());
             }
+            bytes.extend_from_slice(&[0u8; 2]);
         }
         bytes
     }
 
-    #[test]
-    fn voxl_v2_applies_the_model_transform_before_the_bake_boundary() {
-        // A quarter turn about Z, then 10 mm along X. The soup's bbox centre is
-        // (0.5, 0.5, 3), so the first corner lands at (10.5, -0.5, -2): the first
-        // triangle's z=1 becomes z=-2, and its x=0 becomes x=10.5.
-        let modl = serde_json::json!([{
-            "id": "m1",
-            "visible": true,
-            "isSupportGeometry": false,
-            "mesh": { "chunkIndex": 0 },
-            "transform": {
-                "position": { "x": 10.0, "y": 0.0, "z": 0.0 },
-                "rotation": { "x": 0.0, "y": 0.0, "z": std::f32::consts::FRAC_PI_2 },
-                "scale": { "x": 1.0, "y": 1.0, "z": 1.0 }
-            },
-            "classification": {
-                "pre": { "triangle_count": 4 },
-                "post": { "triangle_count": 2 },
-                "model_triangle_count": 1
+    /// The outward-wound facets of an axis-aligned cube at `min` with edge `size`,
+    /// each face split into an `n` x `n` grid.
+    fn cube_facets(min: [f32; 3], size: f32, n: usize) -> Vec<[f32; 9]> {
+        let step = size / n as f32;
+        let mut facets = Vec::with_capacity(12 * n * n);
+        for axis in 0..3 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for side in [0, n] {
+                let point = |i: usize, j: usize| {
+                    let mut grid = [0; 3];
+                    grid[axis] = side;
+                    grid[u] = i;
+                    grid[v] = j;
+                    std::array::from_fn::<f32, 3, _>(|k| min[k] + grid[k] as f32 * step)
+                };
+                let facet =
+                    |p: [[f32; 3]; 3]| -> [f32; 9] { std::array::from_fn(|k| p[k / 3][k % 3]) };
+                for i in 0..n {
+                    for j in 0..n {
+                        let (a, b, c, d) = (
+                            point(i, j),
+                            point(i + 1, j),
+                            point(i + 1, j + 1),
+                            point(i, j + 1),
+                        );
+                        if side == n {
+                            facets.extend([facet([a, b, c]), facet([a, c, d])]);
+                        } else {
+                            facets.extend([facet([a, c, b]), facet([a, d, c])]);
+                        }
+                    }
+                }
             }
-        }])
-        .to_string();
-
-        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &two_triangle_soup())).unwrap();
-
-        assert_eq!(voxl.total_triangle_count, 2);
-        assert_eq!(
-            voxl.model_triangle_count, 1,
-            "the baked boundary splits the mesh"
-        );
-        let first = &voxl.triangles_xyz[0..3];
-        assert!((first[0] - 10.5).abs() < 1e-5, "x was {}", first[0]);
-        assert!((first[1] + 0.5).abs() < 1e-5, "y was {}", first[1]);
-        assert!((first[2] + 2.0).abs() < 1e-5, "z was {}", first[2]);
-        // The support tail carries the same placement: a quarter turn about Z leaves
-        // z alone, so the second triangle stays at z=5 minus the centre = +2.
-        assert!((voxl.triangles_xyz[11] - 2.0).abs() < 1e-5);
-        assert!((voxl.triangles_xyz[9] - 10.5).abs() < 1e-5);
+        }
+        facets
     }
 
     #[test]
-    fn voxl_v2_ignores_a_classification_that_does_not_address_the_payload() {
-        // `post` says three triangles; the payload has two. The boundary describes a
-        // different mesh, so nothing is split and every triangle stays model.
+    fn voxl_ignores_the_stored_classification_and_classifies_the_payload() {
+        // Support posts first: small cubes below 1 mm, then a body above 5 mm.
+        let mut facets = Vec::new();
+        for k in 0..200 {
+            let (x, y) = ((k % 20) as f32, (k / 20) as f32 - 20.0);
+            facets.extend(cube_facets([x, y, 0.0], 0.5, 1));
+        }
+        facets.extend(cube_facets([0.0, 0.0, 5.0], 10.0, 10));
+        let stl = stl_bytes(&facets);
+        let total = facets.len();
+        let expected = classify_support_split(
+            dragonfruit_mesh_repair::io::stl::parse_bytes(&stl).unwrap(),
+            &RepairOptions::default(),
+        )
+        .report
+        .model_triangle_count
+        .unwrap_or(0);
+        assert!(
+            expected > 0 && expected < total,
+            "the fixture splits: {expected} of {total}"
+        );
+
         let modl = serde_json::json!([{
             "id": "m1",
-            "visible": true,
             "mesh": { "chunkIndex": 0 },
             "classification": {
-                "pre": { "triangle_count": 3 },
-                "post": { "triangle_count": 3 },
+                "post": { "triangle_count": total },
                 "model_triangle_count": 1
             }
         }])
         .to_string();
 
-        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &two_triangle_soup())).unwrap();
+        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &stl)).unwrap();
 
-        assert_eq!(voxl.total_triangle_count, 2);
+        assert_eq!(voxl.total_triangle_count, total);
+        assert_eq!(voxl.model_triangle_count, expected);
+    }
+
+    #[test]
+    fn voxl_v2_reads_a_dfim_mesh_chunk() {
+        let modl = serde_json::json!([{ "id": "m1", "mesh": { "chunkIndex": 0 } }]).to_string();
+        let mesh = two_triangle_mesh();
+
+        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &dfim::encode(&mesh))).unwrap();
+
+        assert_eq!(voxl.mesh.positions, mesh.positions);
+        assert_eq!(voxl.mesh.triangles, mesh.triangles);
         assert_eq!(voxl.model_triangle_count, 2);
     }
 }

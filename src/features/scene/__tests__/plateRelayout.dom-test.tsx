@@ -4,6 +4,7 @@ import test from 'node:test';
 import { useEffect } from 'react';
 import { getMultiPlateSettingsSnapshot, saveMultiPlateSettings } from '@/components/settings/multiPlatePreferences';
 import { PLATE_CASCADE_GAP_MM, VOXL_PLATE_ORIGIN_EXTENSION } from '@/features/scene/plates/plateCascade';
+import { addPrinterProfile, getActivePrinterProfile, setActivePrinterProfile, updatePrinterProfile } from '@/features/profiles/profileStore';
 import { serializeVoxlDocumentV2 } from '@/features/scene/voxl/codec-v2';
 import { testInput, testModel } from '@/features/scene/voxl/__tests__/voxlTestSupport';
 import { clearHistory, getUndoCount, redo, undo } from '@/history/historyStore';
@@ -400,6 +401,40 @@ test('a scene saved under the other origin opens with each model and its support
     assert.equal(roots.length, 1, 'the model brought its support');
     const { x, y } = roots[0].transform.pos;
     assert.deepEqual({ x, y }, expected, 'its support follows it');
+  } finally {
+    await unmount();
+  }
+});
+
+test('a build volume edit is a step, and undo puts the volume and the models back without laying them out again', async () => {
+  const { scene, loadCube, plateOf, positionOf, unmount } = await mountScene();
+
+  try {
+    setActivePrinterProfile(addPrinterProfile({ buildVolumeMm: { width: 120, depth: 80, height: 150 } }));
+    await settle(50);
+    await loadCube('a.stl');
+    const c = await loadCube('c.stl');
+    const plate2 = scene().addPlate();
+    await settle(20);
+    scene().moveModelsToPlate([c], plate2);
+    await settle(50);
+    assert.equal(plateOf(c), plate2, 'set up as described');
+    const profile = getActivePrinterProfile();
+    assert.ok(profile);
+    const before = positionOf(c);
+
+    clearHistory();
+    updatePrinterProfile(profile.id, { buildVolumeMm: { ...profile.buildVolumeMm, width: 160 } });
+    await waitFor(() => positionOf(c).x !== before.x, 'the second bed to move');
+    await settle(50);
+    assert.equal(getUndoCount(), 1, 'the edit is one step');
+    assert.equal(plateOf(c), plate2, 'the model moved with its bed');
+
+    undo();
+    await waitFor(() => getActivePrinterProfile()?.buildVolumeMm.width === 120, 'undo to restore the width');
+    await settle(100);
+    assert.deepEqual(positionOf(c), before, 'the model is back where it was, not shifted again');
+    assert.equal(plateOf(c), plate2);
   } finally {
     await unmount();
   }

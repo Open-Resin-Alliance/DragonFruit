@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
+import { indexedPositionOnly, mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { setSettings, getSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
@@ -564,15 +565,11 @@ test('4C-3: omitted hostOrder stays steepest and lattice style keeps grid posts 
         s.autoSupport.latticeSpacingMm = 4.0;
         setSettings(s);
 
-        const sheetGeo = new THREE.BoxGeometry(7.2, 10, 2).translate(-2.8, 0, 25).toNonIndexed(); // underside z = 24
-        const lugGeo = new THREE.BoxGeometry(1.8, 2.0, 2).translate(3.0, 0, 19).toNonIndexed(); // underside z = 18
-        const ceilingGeo = new THREE.BufferGeometry();
-        const posA = sheetGeo.attributes.position.array as Float32Array;
-        const posB = lugGeo.attributes.position.array as Float32Array;
-        const mergedPos = new Float32Array(posA.length + posB.length);
-        mergedPos.set(posA, 0);
-        mergedPos.set(posB, posA.length);
-        ceilingGeo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+        const sheetGeo = new THREE.BoxGeometry(7.2, 10, 2).translate(-2.8, 0, 25); // underside z = 24
+        const lugGeo = new THREE.BoxGeometry(1.8, 2.0, 2).translate(3.0, 0, 19); // underside z = 18
+        const ceilingGeo = mergeIndexedPositionOnly([sheetGeo, lugGeo]);
+        sheetGeo.dispose();
+        lugGeo.dispose();
         ceilingGeo.computeVertexNormals();
         accelerateGeometry(ceilingGeo);
         const ceilingMesh = new THREE.Mesh(ceilingGeo, new THREE.MeshBasicMaterial());
@@ -933,12 +930,7 @@ test('4C-3: resolveCrossOrphansUncapped repairs > 8 cross orphans (10 nearest + 
 
 function makeMergedMesh4I2(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const normalized = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = geoms.map(indexedPositionOnly);
     const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
     soup.computeVertexNormals();
     accelerateGeometry(soup);

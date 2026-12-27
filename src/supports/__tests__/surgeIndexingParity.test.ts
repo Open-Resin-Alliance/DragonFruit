@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 initializeBVH();
 import {
     buildGapFillCandidates,
@@ -437,12 +438,7 @@ test('L3: spikeTwigRouter rejects flat G3 caps and routes valid acute cones to t
     // 2. Valid acute cone over lower body still routes to 'twig' identically.
     const bodyGeom = new THREE.BoxGeometry(6, 6, 3).translate(2.0, 0, 7.5);
     const coneGeom = makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12);
-    const normalized = [coneGeom, bodyGeom].map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = [coneGeom, bodyGeom].map(indexedPositionOnly);
     const merged = mergeGeometries(normalized, false)!;
     merged.computeVertexNormals();
     accelerateGeometry(merged);

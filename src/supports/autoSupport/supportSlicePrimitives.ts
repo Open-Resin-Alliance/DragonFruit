@@ -19,7 +19,7 @@ import { calculateDiskThickness, getDiskCenter, getDiskRotation } from '@/suppor
 import { braceSpanDiameters } from '@/supports/SupportTypes/Brace/braceSpanDiameters';
 import { getModelIdForSupportEntityId } from '@/supports/state';
 import { SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
-import { openNativeMeshClient } from '@/utils/nativeMeshStore';
+import { putNativeBuffer } from '@/utils/nativeMeshStore';
 import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
 import type { Brace, Branch, Knot, Leaf, Roots, Segment, SupportState, Trunk } from '../types';
 
@@ -834,11 +834,5 @@ export async function putNativePrimitiveBuffer(
     core: TauriCoreModule,
     bytes: Uint8Array,
 ): Promise<string> {
-    const client = await openNativeMeshClient(core);
-    return core.invoke<string>('mesh_store_put_buffer', bytes, {
-        headers: {
-            'Content-Type': 'application/octet-stream',
-            'x-mesh-client-id': client,
-        },
-    });
+    return putNativeBuffer(core, bytes);
 }

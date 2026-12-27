@@ -3,41 +3,29 @@ import test from 'node:test';
 import * as THREE from 'three';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { snapshotGeometryPositions } from '@/utils/geometrySnapshot';
-import { clearPreparedGeometryCacheForModel, prepareModelGeometryForOutput } from '../prepareModelGeometry';
+import { clearPreparedGeometryCacheForModel, prepareResidentModelsForOutput } from '../prepareModelGeometry';
 import { deleteStoredMeshModifiers, storeModelMeshModifiers } from '../meshModifierStore';
-import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
+import type { TauriCoreModule } from '@/utils/tauriMeshBridge';
 
-type InvokeCall = { cmd: string; args: unknown };
-
-// Installs a fake Tauri IPC boundary. `@tauri-apps/api/core`'s `invoke` reads
-// `window.__TAURI_INTERNALS__.invoke(cmd, args, options)` at call time
-// (node_modules/@tauri-apps/api/core.js:202), and meshHollowing.ts's
-// isTauriRuntime()/loadTauriCore() check lazily at call time, so re-installing
-// the window per test is sufficient even though loadTauriCore module-caches its
-// promise. Command names mirror the real hollowFromGeometry sequence on the
-// native mesh store (put, hollow by id, read the result, drop).
-function installFakeTauri(): InvokeCall[] {
-  const calls: InvokeCall[] = [];
-  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
-  const invoke = async (cmd: string, args?: unknown) => {
-    calls.push({ cmd, args });
+// A native mesh store that hollows by id; each hollow returns a fresh result id.
+function fakeTauri() {
+  let nextResult = 1;
+  return fakeMeshStoreCore((cmd) => {
     switch (cmd) {
-      case 'mesh_store_open_client':
-        return 0;
-      case 'mesh_store_put':
-        return 'hollow-input';
+      case 'mesh_store_lease':
+        return { missing: [] };
       case 'mesh_hollow_staged':
-        return JSON.stringify({ removedVoxels: 10, meshId: 'hollow-result' });
-      case 'mesh_store_read':
-        return new Uint8Array(positions.buffer.slice(0));
-      case 'mesh_store_drop':
-        return 1;
+        return JSON.stringify({ removedVoxels: 10, meshId: `hollow-result-${nextResult++}` });
       default:
-        throw new Error(`unexpected command: ${cmd}`);
+        return undefined;
     }
-  };
-  installFakeWindow({ __TAURI_INTERNALS__: { invoke } });
-  return calls;
+  });
+}
+
+async function prepare(core: TauriCoreModule, model: LoadedModel) {
+  const prepared = await prepareResidentModelsForOutput(core, [model], 'lease');
+  return { ...prepared.parts[0], baked: prepared.modifiedModelCount > 0 };
 }
 
 function buildHollowedModel(
@@ -49,6 +37,7 @@ function buildHollowedModel(
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([
     0, 0, 0, 2, 0, 0, 0, 2, 0,
   ], 3));
+  geometry.setIndex([0, 1, 2]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
   return {
@@ -84,7 +73,7 @@ function buildHollowedModel(
 }
 
 test('flags-only hollowing leaves the restored model solid at output', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
   const model = buildHollowedModel(new THREE.Euler(), []);
   const source = model.meshModifiers?.hollowing;
   assert.ok(source);
@@ -93,23 +82,21 @@ test('flags-only hollowing leaves the restored model solid at output', async () 
     storeModelMeshModifiers(model.id, {
       hollowing: { ...source, sourcePositionsBase64: undefined, sourcePositionCount: undefined },
     });
-    const prepared = await prepareModelGeometryForOutput(model);
-    assert.equal(prepared.geometry, model.geometry.geometry);
-    assert.equal(prepared.disposeAfterUse, false);
+    const prepared = await prepare(core, model);
+    assert.equal(prepared.baked, false);
     assert.equal(calls.filter(({ cmd }) => cmd === 'mesh_hollow_staged').length, 0);
   } finally {
     clearPreparedGeometryCacheForModel(model.id);
     deleteStoredMeshModifiers(model.id);
     model.geometry.geometry.dispose();
-    delete (globalThis as { window?: unknown }).window;
   }
 });
 
 test('slice-time hollowing forwards painted blocked voxel indices', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
+  const model = buildHollowedModel(new THREE.Euler(0, 0, 0), [3, 5, 8]);
   try {
-    const model = buildHollowedModel(new THREE.Euler(0, 0, 0), [3, 5, 8]);
-    await prepareModelGeometryForOutput(model);
+    await prepare(core, model);
 
     const hollowCall = calls.find((call) => call.cmd === 'mesh_hollow_staged');
     assert.ok(hollowCall, 'expected mesh_hollow_staged to be invoked');
@@ -122,15 +109,15 @@ test('slice-time hollowing forwards painted blocked voxel indices', async () => 
       'painted blockers must reach the slice-time hollow, not be silently dropped',
     );
   } finally {
-    delete (globalThis as { window?: unknown }).window;
+    clearPreparedGeometryCacheForModel(model.id);
   }
 });
 
 test('slice-time hollow cache misses when the model rotation changes', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
+  const modelA = buildHollowedModel(new THREE.Euler(0, 0, 0), []);
   try {
-    const modelA = buildHollowedModel(new THREE.Euler(0, 0, 0), []);
-    await prepareModelGeometryForOutput(modelA);
+    await prepare(core, modelA);
 
     // Same geometry object (same uuid/versions), different rotation — today
     // this is a cache HIT and the stale-orientation cavity is served.
@@ -141,7 +128,7 @@ test('slice-time hollow cache misses when the model rotation changes', async () 
         rotation: new THREE.Euler(0, 0, Math.PI / 2),
       },
     } as LoadedModel;
-    await prepareModelGeometryForOutput(modelB);
+    await prepare(core, modelB);
 
     const hollowCalls = calls.filter((call) => call.cmd === 'mesh_hollow_staged');
     assert.equal(
@@ -157,15 +144,15 @@ test('slice-time hollow cache misses when the model rotation changes', async () 
       'second hollow must be computed at the new rotation',
     );
   } finally {
-    delete (globalThis as { window?: unknown }).window;
+    clearPreparedGeometryCacheForModel(modelA.id);
   }
 });
 
 test('slice-time hollow cache misses when the painted blockers change', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
+  const modelA = buildHollowedModel(new THREE.Euler(0, 0, 0), [1, 2]);
   try {
-    const modelA = buildHollowedModel(new THREE.Euler(0, 0, 0), [1, 2]);
-    await prepareModelGeometryForOutput(modelA);
+    await prepare(core, modelA);
 
     // Same geometry object + rotation, different painted blockers. Today the
     // signature ignores blockedVoxelIndices → cache HIT → the previous cavity
@@ -179,7 +166,7 @@ test('slice-time hollow cache misses when the painted blockers change', async ()
         },
       },
     } as LoadedModel;
-    await prepareModelGeometryForOutput(modelB);
+    await prepare(core, modelB);
 
     const hollowCalls = calls.filter((call) => call.cmd === 'mesh_hollow_staged');
     assert.equal(
@@ -192,23 +179,23 @@ test('slice-time hollow cache misses when the painted blockers change', async ()
     ) as { blockedVoxelIndices?: number[] };
     assert.deepEqual(optionsB.blockedVoxelIndices, [1, 2, 3]);
   } finally {
-    delete (globalThis as { window?: unknown }).window;
+    clearPreparedGeometryCacheForModel(modelA.id);
   }
 });
 
 test('slice-time hollow converts world-mm params to local-mm on scaled models', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
+  // Uniform scale ×2: the voxel grid lives in local space, so a 2 mm world
+  // shell must be forwarded as a 1 mm local shell — the same conversion the
+  // preview and Apply paths already apply. Today the raw world value leaks
+  // through, painting blockers onto a mismatched grid on scaled models.
+  const model = buildHollowedModel(
+    new THREE.Euler(0, 0, 0),
+    [],
+    new THREE.Vector3(2, 2, 2),
+  );
   try {
-    // Uniform scale ×2: the voxel grid lives in local space, so a 2 mm world
-    // shell must be forwarded as a 1 mm local shell — the same conversion the
-    // preview and Apply paths already apply. Today the raw world value leaks
-    // through, painting blockers onto a mismatched grid on scaled models.
-    const model = buildHollowedModel(
-      new THREE.Euler(0, 0, 0),
-      [],
-      new THREE.Vector3(2, 2, 2),
-    );
-    await prepareModelGeometryForOutput(model);
+    await prepare(core, model);
 
     const hollowCall = calls.find((call) => call.cmd === 'mesh_hollow_staged');
     assert.ok(hollowCall, 'expected mesh_hollow_staged to be invoked');
@@ -220,12 +207,12 @@ test('slice-time hollow converts world-mm params to local-mm on scaled models', 
       `scaled-model shell must be world→local converted (expected 1, got ${options.shellThicknessMm})`,
     );
   } finally {
-    delete (globalThis as { window?: unknown }).window;
+    clearPreparedGeometryCacheForModel(model.id);
   }
 });
 
 test('undo releases only the reversed model\'s prepared shell before another bake', async () => {
-  const calls = installFakeTauri();
+  const { core, calls } = fakeTauri();
   const model = buildHollowedModel(new THREE.Euler(), []);
   const other = { ...buildHollowedModel(new THREE.Euler(), []), id: 'other-hollow-model' } as LoadedModel;
   const hollowing = model.meshModifiers?.hollowing;
@@ -234,32 +221,24 @@ test('undo releases only the reversed model\'s prepared shell before another bak
   other.meshModifiers = undefined;
   storeModelMeshModifiers(model.id, { hollowing });
   storeModelMeshModifiers(other.id, { hollowing });
-  const bake = async (target: LoadedModel) => {
-    const result = await prepareModelGeometryForOutput(target);
-    const attribute = result.geometry.getAttribute('position');
-    assert.ok(attribute);
-    const positions = Array.from(attribute.array);
-    if (result.disposeAfterUse) result.geometry.dispose();
-    return positions;
-  };
   const hollowCalls = () => calls.filter(({ cmd }) => cmd === 'mesh_hollow_staged').length;
   try {
-    const shell = await bake(model);
-    assert.deepEqual(shell, [0, 0, 0, 1, 0, 0, 0, 1, 0]);
-    await bake(other);
+    const shell = await prepare(core, model);
+    assert.ok(shell.baked);
+    assert.equal(shell.meshId, 'hollow-result-1');
+    await prepare(core, other);
     assert.equal(hollowCalls(), 2);
 
     storeModelMeshModifiers(model.id, { hollowing: { ...hollowing, enabled: false, bakedIntoGeometry: false } });
     clearPreparedGeometryCacheForModel(model.id);
-    const originalPositions = model.geometry.geometry.getAttribute('position');
-    assert.ok(originalPositions);
-    assert.deepEqual(await bake(model), Array.from(originalPositions.array));
+    const solid = await prepare(core, model);
+    assert.equal(solid.baked, false);
     assert.equal(hollowCalls(), 2, 'restored solid must not be baked');
 
     storeModelMeshModifiers(model.id, { hollowing });
-    assert.deepEqual(await bake(model), shell);
+    assert.notEqual((await prepare(core, model)).meshId, shell.meshId);
     assert.equal(hollowCalls(), 3, 're-enabled hollow must not reuse the discarded shell');
-    assert.deepEqual(await bake(other), shell);
+    assert.equal((await prepare(core, other)).meshId, 'hollow-result-2');
     assert.equal(hollowCalls(), 3, 'other model cache remains valid');
   } finally {
     clearPreparedGeometryCacheForModel(model.id);
@@ -268,6 +247,5 @@ test('undo releases only the reversed model\'s prepared shell before another bak
     deleteStoredMeshModifiers(other.id);
     model.geometry.geometry.dispose();
     other.geometry.geometry.dispose();
-    delete (globalThis as { window?: unknown }).window;
   }
 });

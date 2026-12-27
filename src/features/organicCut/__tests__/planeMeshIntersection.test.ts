@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { planeMeshIntersection } from '../planeMeshIntersection';
 import type { CutPlane } from '../cutPlane';
 
@@ -10,9 +12,9 @@ function plane(normal: [number, number, number], offset: number): CutPlane {
   return { normal: n, offset, point: n.clone().multiplyScalar(offset) };
 }
 
-/** Axis-aligned box centred on the origin. */
+/** Axis-aligned box centred on the origin, welded. */
 function box(width = 2, height = 2, depth = 2): THREE.BufferGeometry {
-  return new THREE.BoxGeometry(width, height, depth).toNonIndexed();
+  return weldExactGeometry(new THREE.BoxGeometry(width, height, depth));
 }
 
 test('a plane through the middle of a box gives one closed loop', () => {
@@ -53,13 +55,7 @@ test('a plane cutting two separate bodies returns a loop per body', () => {
   const left = box().translate(-5, 0, 0);
   const right = box().translate(5, 0, 0);
 
-  const merged = new THREE.BufferGeometry();
-  const a = left.getAttribute('position').array as Float32Array;
-  const b = right.getAttribute('position').array as Float32Array;
-  const all = new Float32Array(a.length + b.length);
-  all.set(a, 0);
-  all.set(b, a.length);
-  merged.setAttribute('position', new THREE.BufferAttribute(all, 3));
+  const merged = mergeGeometries([left, right], false);
 
   const curves = planeMeshIntersection(merged, plane([0, 0, 1], 0));
   assert.equal(curves.length, 2, 'one loop per body');
@@ -75,12 +71,12 @@ test('an offset plane still lands on the plane it was given', () => {
   }
 });
 
-test('an indexed geometry gives the same answer as a non-indexed one', () => {
-  const indexed = new THREE.BoxGeometry(2, 2, 2);
-  const nonIndexed = indexed.clone().toNonIndexed();
+test('a welded geometry gives the same answer as one with split vertices', () => {
+  const split = new THREE.BoxGeometry(2, 2, 2);
+  const welded = weldExactGeometry(split);
 
-  const a = planeMeshIntersection(indexed, plane([0, 1, 0], 0));
-  const b = planeMeshIntersection(nonIndexed, plane([0, 1, 0], 0));
+  const a = planeMeshIntersection(split, plane([0, 1, 0], 0));
+  const b = planeMeshIntersection(welded, plane([0, 1, 0], 0));
 
   assert.equal(a.length, 1);
   assert.equal(b.length, 1);

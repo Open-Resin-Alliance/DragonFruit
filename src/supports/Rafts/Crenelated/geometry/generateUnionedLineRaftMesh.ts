@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { FootprintProfile } from '../RaftTypes';
 import { insetConvexPolygon } from './insetConvexPolygon';
 import { generateChamferedBaseFromPolygons } from './generateRaftFromFootprint';
@@ -118,8 +119,7 @@ export function generateUnionedLineRaftMesh(
       bevelEnabled: false,
       curveSegments: 24,
     });
-    geometry.computeVertexNormals();
-    return new THREE.Mesh(geometry);
+    return new THREE.Mesh(weldExactGeometry(geometry));
   }
 
   const chamfered = generateChamferedBaseFromPolygons(polys, {
@@ -134,6 +134,5 @@ export function generateUnionedLineRaftMesh(
     bevelEnabled: false,
     curveSegments: 24,
   });
-  geometry.computeVertexNormals();
-  return new THREE.Mesh(geometry);
+  return new THREE.Mesh(weldExactGeometry(geometry));
 }

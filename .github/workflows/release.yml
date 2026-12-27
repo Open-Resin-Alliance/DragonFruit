@@ -289,6 +289,10 @@ jobs:
           done
           rustup toolchain list
 
+      - name: Set up pinned Windows MSVC
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-msvc
+
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
@@ -299,7 +303,7 @@ jobs:
           # The profile and the target are part of the artifacts, so they are part
           # of the key: without this the job restores a cache built the other way,
           # cannot reuse any of it, and skips saving its own.
-          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES
+          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES DF_MSVC_COMPILER_VERSION CMAKE_GENERATOR
 
       - name: Install frontend dependencies
         run: npm ci

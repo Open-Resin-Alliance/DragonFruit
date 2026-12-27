@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { initializeBVH, accelerateGeometry } from '@/utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import {
     measurePoseStability,
     plateContactsFromStability,
@@ -341,16 +342,10 @@ test('M2 Disk Fix #6: diskThicknessCache includes socket length so long cavity-c
     const lower = new THREE.BoxGeometry(20, 20, 0.8);
     lower.translate(0, 0, 6.4);
 
-    // Merge the two non-indexed boxes into one geometry.
-    const uNonIdx = upper.toNonIndexed();
-    const lNonIdx = lower.toNonIndexed();
-    const uPos = uNonIdx.getAttribute('position').array as Float32Array;
-    const lPos = lNonIdx.getAttribute('position').array as Float32Array;
-    const merged = new Float32Array(uPos.length + lPos.length);
-    merged.set(uPos, 0);
-    merged.set(lPos, uPos.length);
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(merged, 3));
+    // Merge the two indexed boxes into one geometry.
+    const geom = mergeIndexedPositionOnly([upper, lower]);
+    upper.dispose();
+    lower.dispose();
     geom.computeVertexNormals();
     accelerateGeometry(geom);
     const mesh = new THREE.Mesh(geom);

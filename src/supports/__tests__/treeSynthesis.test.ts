@@ -216,7 +216,7 @@ test('Phase 2: synthesizeTreeClusters prefers lower-Z leading edge on slopes and
 test('Phase 3: findOffsetSilhouetteRoute escapes around a lower obstacle within tight radial offsets', () => {
     initializeBVH();
     // Lower slab directly underneath (0, 0, 22): 4×4×2 mm at Z = 8..10 mm.
-    const slabGeo = new THREE.BoxGeometry(4, 4, 2).translate(0, 0, 9).toNonIndexed();
+    const slabGeo = new THREE.BoxGeometry(4, 4, 2).translate(0, 0, 9);
     slabGeo.computeVertexNormals();
     accelerateGeometry(slabGeo);
     const mesh = new THREE.Mesh(slabGeo, new THREE.MeshBasicMaterial());
@@ -360,7 +360,7 @@ test('Path C: elevated occluded chin cluster synthesizes a compact 2-level Trunk
         // Small chest obstacle directly under the chin (X = 3..9, Z = 10..12) so
         // the chin contacts are vertically occluded while the waist trunk at X = 0
         // has a clear vertical path to the build plate.
-        const chestGeo = new THREE.BoxGeometry(6, 6, 2).translate(6, 0, 11).toNonIndexed();
+        const chestGeo = new THREE.BoxGeometry(6, 6, 2).translate(6, 0, 11);
         chestGeo.computeVertexNormals();
         accelerateGeometry(chestGeo);
         const chestMesh = new THREE.Mesh(chestGeo, new THREE.MeshBasicMaterial());

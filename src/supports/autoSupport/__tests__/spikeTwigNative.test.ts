@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { getOrCreateSDFCache, clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { setNativeRpcTransport, setNativeSolverEnabled } from '../nativeRpcClient';
 import { PlacedTipSpatialIndex } from '../placedTipSpatialIndex';
@@ -42,18 +43,7 @@ function makeSpikeMesh(): THREE.Mesh {
         new THREE.BoxGeometry(2.0, 2.5, 2.0).translate(-0.6, 0, 8.0),
     ];
     initializeBVH();
-    const normalized = geometries.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
-    const merged: number[] = [];
-    for (const g of normalized) {
-        merged.push(...Array.from(g.getAttribute('position').array as ArrayLike<number>));
-    }
-    const soup = new THREE.BufferGeometry();
-    soup.setAttribute('position', new THREE.Float32BufferAttribute(merged, 3));
+    const soup = mergeIndexedPositionOnly(geometries);
     soup.computeVertexNormals();
     accelerateGeometry(soup);
     const mesh = new THREE.Mesh(soup);

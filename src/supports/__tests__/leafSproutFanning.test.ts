@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as THREE from 'three';
-import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { type MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { buildMeshBVH } from '../../utils/bvh';
 
 import {
     resolveLeafPlacementMeshHit,
@@ -27,7 +28,7 @@ function makeTriangleMesh(
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.computeVertexNormals();
     if (options.withBvh) {
-        (geometry as BvhGeometry).boundsTree = new MeshBVH(geometry);
+        (geometry as BvhGeometry).boundsTree = buildMeshBVH(geometry);
     }
 
     const material = new THREE.MeshBasicMaterial({

@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import * as THREE from 'three';
 
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
+import { triangleCorners } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { scanLayer } from '@/volumeAnalysis/IslandScan/island';
 import { IslandTracker } from '@/volumeAnalysis/IslandScan/islandTracker';
 import {
@@ -36,10 +37,8 @@ function buildBoxPositions(
 ): Float32Array {
   const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
   geom.translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
-  const nonIndexed = geom.toNonIndexed();
-  const out = new Float32Array(nonIndexed.getAttribute('position').array as Float32Array);
+  const out = triangleCorners(geom);
   geom.dispose();
-  nonIndexed.dispose();
   return out;
 }
 
@@ -52,6 +51,12 @@ function concatPositions(...parts: Float32Array[]): Float32Array {
     offset += p.length;
   }
   return out;
+}
+
+function indexedSoup(positions: Float32Array): { positions: Float32Array; index: Uint32Array } {
+  const index = new Uint32Array(positions.length / 3);
+  for (let i = 0; i < index.length; i += 1) index[i] = i;
+  return { positions, index };
 }
 
 async function withInlineWorker<T>(
@@ -162,7 +167,7 @@ test('C2 rollback: detectVoxelIslands restores 26/6-conn without indiscriminate 
     );
 
     const separateIslands = await detectVoxelIslands(
-      { positions: splitPositions, bbox: splitBbox },
+      { mesh: indexedSoup(splitPositions), bbox: splitBbox },
       0.05,
       { pxMm: 0.05, supportBufferMm: 0.25, minAreaMm2: 0.01 },
     );
@@ -188,7 +193,7 @@ test('C2 rollback: detectVoxelIslands restores 26/6-conn without indiscriminate 
     );
 
     const conn26 = await detectVoxelIslands(
-      { positions: diag3dPositions, bbox: diag3dBbox },
+      { mesh: indexedSoup(diag3dPositions), bbox: diag3dBbox },
       0.05,
       { pxMm: 0.05, supportBufferMm: 0, minAreaMm2: 0.001 },
     );
@@ -196,7 +201,7 @@ test('C2 rollback: detectVoxelIslands restores 26/6-conn without indiscriminate 
 
     sentMessages.length = 0;
     const conn6 = await detectVoxelIslands(
-      { positions: diag3dPositions, bbox: diag3dBbox },
+      { mesh: indexedSoup(diag3dPositions), bbox: diag3dBbox },
       0.05,
       { pxMm: 0.05, supportBufferMm: 0, connectivity: 4, diagonal3D: false, minAreaMm2: 0.001 },
     );

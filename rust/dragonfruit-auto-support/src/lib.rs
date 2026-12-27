@@ -594,6 +594,15 @@ fn quantized_signed_distance(mesh: &IndexedMesh, bvh: &Bvh, q: Vec3, det_sign: f
     distance
 }
 
+/// Weld raw corner positions (9 f32 per triangle) into an indexed mesh.
+pub(crate) fn weld_corner_mesh(positions: &[f32], merge_epsilon: f32) -> IndexedMesh {
+    IndexedMesh::weld_corners(
+        positions.len() / 3,
+        |i| Vec3::new(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]),
+        merge_epsilon,
+    )
+}
+
 /// Precompute the sparse-table-facing signed distance at every quantized cell
 /// in the mesh's XY/Z bounding box (plus a small margin).
 ///
@@ -611,7 +620,7 @@ pub fn build_signed_distance_grid(
     if soup.len() < 36 || soup.len() % 9 != 0 || max_cells == 0 {
         return None;
     }
-    let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+    let mesh = weld_corner_mesh(soup, 1e-5);
     if mesh.triangles.is_empty() {
         return None;
     }
@@ -833,7 +842,7 @@ pub fn get_or_prepare(
 
     let started = std::time::Instant::now();
     let built_mesh = if soup.len() >= 36 && soup.len() % 9 == 0 {
-        let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+        let mesh = weld_corner_mesh(soup, 1e-5);
         if mesh.triangles.is_empty() {
             None
         } else {
@@ -1107,7 +1116,7 @@ mod tests {
             soup.push(2.0 + chunk[1] * 0.6);
             soup.push(1.0 + chunk[2] * 1.0);
         }
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = weld_corner_mesh(&soup, 1e-5);
         let bvh = Bvh::build(&mesh);
         for det_sign in [1.0f32, -1.0f32] {
             let grid = build_signed_distance_grid_from_mesh(&mesh, &bvh, 0.4, 1, 200_000, det_sign)

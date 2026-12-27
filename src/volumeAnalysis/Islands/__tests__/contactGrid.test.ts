@@ -6,6 +6,7 @@ import { annotateAndCountSupports, buildIslandContactGrid, scanNeedsCoverage } f
 import type { DetectedIsland, PoseStabilityWire, TipInfo } from '../types';
 import { footprintFromPoints } from '../voxelFootprint';
 import { dispatchScanlineWorkerMessage } from '@/volumeAnalysis/IslandScan/scanlineScan.worker';
+import { triangleCorners } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 
 /** Build non-indexed world-space triangles (9 floats/tri) for an axis-aligned box. */
 function buildBoxPositions(
@@ -18,8 +19,15 @@ function buildBoxPositions(
 ): Float32Array {
   const geom = new THREE.BoxGeometry(maxX - minX, maxY - minY, maxZ - minZ);
   geom.translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
-  const nonIndexed = geom.toNonIndexed();
-  return new Float32Array(nonIndexed.getAttribute('position').array as Float32Array);
+  const out = triangleCorners(geom);
+  geom.dispose();
+  return out;
+}
+
+function indexedSoup(positions: Float32Array): { positions: Float32Array; index: Uint32Array } {
+  const index = new Uint32Array(positions.length / 3);
+  for (let i = 0; i < index.length; i += 1) index[i] = i;
+  return { positions, index };
 }
 
 test('MED-05: sloped 30° overhang stamps per-voxel Z so supports higher up the slope are counted', () => {
@@ -115,7 +123,7 @@ test('MED-07b: scanlineScan.worker honours candidatesOnly for detect.ts and full
   // Floating 4×4×2 mm box from Z = 5 to Z = 7 mm; slicing at Z = 5.05 mm has no
   // geometry at Z = 4.95 mm, so the entire 4×4 bottom cross-section is an unsupported island.
   const positions = buildBoxPositions(0, 4, 0, 4, 5, 7);
-  dispatchScanlineWorkerMessage({ type: 'init', positions }, () => {});
+  dispatchScanlineWorkerMessage({ type: 'init', mesh: indexedSoup(positions) }, () => {});
 
   const gridRef = { originX: -1, originZ: -5, width: 12, height: 12, px_mm: 0.5 };
   const opts = { px_mm: 0.5, support_buffer_mm: 0.5, connectivity: 4 as const };

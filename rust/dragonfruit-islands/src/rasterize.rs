@@ -159,7 +159,7 @@ pub(crate) fn rasterize_triangles_for_island_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::parse_triangles;
+    use crate::geometry::triangles_from_flat;
     use crate::model::{Connectivity, GridRef, IslandScanJob};
     use crate::pipeline::run_island_scan;
     use crate::stream::run_island_scan_streaming;
@@ -203,7 +203,7 @@ mod tests {
             flat.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
             flat.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
         }
-        let triangles = parse_triangles(&flat);
+        let triangles = triangles_from_flat(&flat);
 
         let (batch_masks, gw, gh, num_layers, ox, oz) = rasterize_for_island_scan(
             &triangles,
@@ -329,7 +329,7 @@ mod tests {
         let mut flat = Vec::new();
         push_oriented_box(&mut flat, 0.0, 20.0, 0.0, 20.0, 0.0, 10.0, true);
         push_oriented_box(&mut flat, 6.0, 14.0, 6.0, 14.0, 2.0, 8.0, false);
-        let triangles = parse_triangles(&flat);
+        let triangles = triangles_from_flat(&flat);
 
         let px_mm = 1.0_f64;
         let layer_height_mm = 1.0_f64;
@@ -418,7 +418,7 @@ mod tests {
         let mut flat_a = Vec::new();
         push_oriented_box(&mut flat_a, 2.0, 12.0, 4.0, 16.0, 0.0, 2.0, true);
         push_oriented_box(&mut flat_a, 2.0, 18.0, 4.0, 10.0, 0.0, 2.0, true);
-        let tris_a = parse_triangles(&flat_a);
+        let tris_a = triangles_from_flat(&flat_a);
         let (masks_a, _, _, _, _, _) =
             rasterize_for_island_scan(&tris_a, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         // rows 4..10 map to world Y in (10, 16] (box 1 [2, 12]), rows 10..16 map to world Y in (4, 10] (union [2, 18])
@@ -450,7 +450,7 @@ mod tests {
         let mut flat_nested = Vec::new();
         push_oriented_box(&mut flat_nested, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, true);
         push_oriented_box(&mut flat_nested, 6.0, 14.0, 6.0, 14.0, 0.0, 2.0, true);
-        let tris_nested = parse_triangles(&flat_nested);
+        let tris_nested = triangles_from_flat(&flat_nested);
         let (masks_nested, _, _, _, _, _) =
             rasterize_for_island_scan(&tris_nested, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         assert_eq!(masks_nested[0].pixel_count(), 400);
@@ -478,7 +478,7 @@ mod tests {
             0.0,
             2.0,
         );
-        let tris_b = parse_triangles(&flat_b);
+        let tris_b = triangles_from_flat(&flat_b);
         let (masks_b, _, _, _, _, _) =
             rasterize_for_island_scan(&tris_b, 0.0, 20.0, 0.0, 20.0, 0.0, 2.0, 1.0, 1.0);
         for row in 0..20 {
@@ -523,7 +523,7 @@ mod tests {
         flat.extend_from_slice(&[0.0, 0.0, 0.0, 10.0, 0.0, z_seam, 0.0, 0.0, 10.0]);
         flat.extend_from_slice(&[10.0, 0.0, z_seam, 10.0, 0.0, 10.0, 0.0, 0.0, 10.0]);
 
-        let triangles = parse_triangles(&flat);
+        let triangles = triangles_from_flat(&flat);
         let px_mm = 1.0_f64;
         let layer_height_mm = 1.0_f64;
         let (masks, gw, gh, num_layers, ox, oz) = rasterize_for_island_scan(
@@ -589,7 +589,7 @@ mod tests {
         let mut flat = Vec::new();
         push_oriented_box(&mut flat, 0.0, 0.5, 0.0, 0.5, 0.0, 2.0, true);
         push_oriented_box(&mut flat, 0.5, 1.0, 1.0, 1.25, 0.6, 2.0, true);
-        let triangles = parse_triangles(&flat);
+        let triangles = triangles_from_flat(&flat);
 
         let px_mm = 0.25_f64;
         let layer_height_mm = 0.5_f64;

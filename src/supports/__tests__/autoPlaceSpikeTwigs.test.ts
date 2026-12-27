@@ -14,9 +14,10 @@ import {
     setActiveMaterialProfile,
     setActivePrinterProfile,
 } from '@/features/profiles/profileStore';
-import { buildSupportAndRaftWorldTriangles } from '@/features/slicing/rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder } from '@/features/slicing/rasterLayerZipExport';
 import { clearHistory } from '@/history/historyStore';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
@@ -35,14 +36,38 @@ import { recomputeTwigForMovedDisk } from '../SupportTypes/Twig/TwigRenderer';
 import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
 import type { Twig } from '../types';
 
+interface SliceTriangle {
+    ax: number; ay: number; az: number;
+    bx: number; by: number; bz: number;
+    cx: number; cy: number; cz: number;
+    zMin: number; zMax: number;
+}
+
+function supportTriangles(visible: Set<string>): SliceTriangle[] {
+    const builder = new IndexedSliceMeshBuilder();
+    buildSupportAndRaftWorldTriangles(visible, builder);
+    const { positions, index } = builder.finish().toArrays();
+    const out: SliceTriangle[] = [];
+    for (let i = 0; i < index.length; i += 3) {
+        const a = index[i] * 3;
+        const b = index[i + 1] * 3;
+        const c = index[i + 2] * 3;
+        const az = positions[a + 2];
+        const bz = positions[b + 2];
+        const cz = positions[c + 2];
+        out.push({
+            ax: positions[a], ay: positions[a + 1], az,
+            bx: positions[b], by: positions[b + 1], bz,
+            cx: positions[c], cy: positions[c + 1], cz,
+            zMin: Math.min(az, bz, cz), zMax: Math.max(az, bz, cz),
+        });
+    }
+    return out;
+}
+
 function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
     initializeBVH();
-    const normalized = geoms.map((g) => {
-        const nonIdx = g.index ? g.toNonIndexed() : g;
-        const posOnly = new THREE.BufferGeometry();
-        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
-        return posOnly;
-    });
+    const normalized = geoms.map(indexedPositionOnly);
     const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
     soup.computeVertexNormals();
     accelerateGeometry(soup);
@@ -387,7 +412,7 @@ test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 
 
         // Slicer raster export check (`appendContactDiskPrimitive`): blade bottom at z=9.10 must never be punctured down to 9.00
         setSnapshot(plan.support);
-        const sliceTris = buildSupportAndRaftWorldTriangles(new Set([modelId]));
+        const sliceTris = supportTriangles(new Set([modelId]));
         const upperBladeContactTris = sliceTris.filter((tri) => {
             const cx = (tri.ax + tri.bx + tri.cx) / 3;
             const cy = (tri.ay + tri.by + tri.cy) / 3;

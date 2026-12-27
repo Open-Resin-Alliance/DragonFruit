@@ -92,7 +92,7 @@ test('normal click replaces the selection set with the clicked support', () => {
     resetStore();
 });
 
-test('a settings edit changes every Shift-click-selected support in one undo step', async () => {
+test('a settings edit changes every Shift-click-selected support in one undo step', () => {
     resetStore();
     clearSupportSelection();
     clearHistory();
@@ -111,7 +111,6 @@ test('a settings edit changes every Shift-click-selected support in one undo ste
 
         const after = captureSupportEditSnapshot();
         pushSupportEditHistory({ id: 'Adjust selected support settings' }, before, after);
-        await new Promise((resolve) => setTimeout(resolve, 0));
 
         assert.equal(getSnapshot().trunks['trunk-a'].baseDiameterMm, 2.75);
         assert.equal(getSnapshot().trunks['trunk-b'].baseDiameterMm, 2.75);

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
+import { decodeDfim, encodeDfim } from '../dfim';
 import { openHollowSession, previewHollowSession, type HollowOptions } from '../meshHollowing';
 import { NativeMeshStoreError } from '../nativeMeshStore';
+import { residentMeshId } from '../residentMesh';
 import { installFakeWindow } from './helpers/fakeWindow';
 
 type FakeEntry =
-  | { kind: 'soup' | 'buffer'; bytes: Uint8Array }
+  | { kind: 'mesh' | 'buffer'; bytes: Uint8Array }
   | { kind: 'session'; sourceTriangles: number };
 
 /**
@@ -28,7 +30,10 @@ function fakeHollowStore() {
     if (!found) throw `mesh-store/unknown: no mesh '${String(id)}' (never stored, or already dropped)`;
     return found;
   };
-  const floats = (...values: number[]) => ({ kind: 'soup' as const, bytes: new Uint8Array(new Float32Array(values).buffer) });
+  const triangle = (...values: number[]) => ({
+    kind: 'mesh' as const,
+    bytes: encodeDfim({ positions: new Float32Array(values), index: new Uint32Array([0, 1, 2]) }),
+  });
   const buffer = (array: Float32Array | Uint32Array) => ({ kind: 'buffer' as const, bytes: new Uint8Array(array.buffer) });
 
   const invoke = async (cmd: string, args?: unknown) => {
@@ -38,7 +43,7 @@ function fakeHollowStore() {
       case 'mesh_store_open_client':
         return 0;
       case 'mesh_store_put':
-        return put({ kind: 'soup', bytes: (args as Uint8Array).slice() });
+        return put({ kind: 'mesh', bytes: (args as Uint8Array).slice() });
       case 'mesh_store_read': {
         const found = get(named.meshId);
         if (found.kind === 'session') throw `mesh-store/wrong_kind: '${String(named.meshId)}' holds a hollow session`;
@@ -49,8 +54,8 @@ function fakeHollowStore() {
         return (named.meshIds as string[]).filter((id) => entries.delete(id)).length;
       case 'mesh_hollow_session_open': {
         const source = get(named.meshId);
-        if (source.kind !== 'soup') throw 'mesh-store/wrong_kind: not a soup';
-        return put({ kind: 'session', sourceTriangles: source.bytes.byteLength / 36 });
+        if (source.kind !== 'mesh') throw 'mesh-store/wrong_kind: not a mesh';
+        return put({ kind: 'session', sourceTriangles: decodeDfim(source.bytes).index.length / 3 });
       }
       case 'mesh_hollow_session_preview': {
         const session = get(named.sessionId);
@@ -58,9 +63,9 @@ function fakeHollowStore() {
         return JSON.stringify({
           sourceTriangleCount: session.sourceTriangles,
           removedVoxels: 2,
-          meshId: put(floats(0, 0, 0, 1, 0, 0, 0, 1, 0)),
-          cavityId: put(floats(0, 0, 1, 1, 0, 1, 0, 1, 1)),
-          infillId: put(floats(5, 5, 5, 6, 5, 5, 5, 6, 5)),
+          meshId: put(triangle(0, 0, 0, 1, 0, 0, 0, 1, 0)),
+          cavityId: put(triangle(0, 0, 1, 1, 0, 1, 0, 1, 1)),
+          infillId: put(triangle(5, 5, 5, 6, 5, 5, 5, 6, 5)),
           removedVoxelCentersId: put(buffer(new Float32Array([1, 2, 3, 4, 5, 6]))),
           removedVoxelIndicesId: put(buffer(new Uint32Array([7, 9]))),
           blockedVoxelCentersId: put(buffer(new Float32Array(0))),
@@ -77,6 +82,7 @@ function fakeHollowStore() {
 function triangles(count: number): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Array(count * 9).fill(0).map((_, i) => i), 3));
+  geometry.setIndex(Array.from({ length: count * 3 }, (_, i) => i));
   return geometry;
 }
 
@@ -104,29 +110,32 @@ test('a hollow session is reused for its source and dropped when the source chan
     const second = await openHollowSession(triangles(3), 'reuse::b');
     assert.ok(second && second !== first);
     await settle();
-    assert.deepEqual([...store.entries.keys()], [second], 'only the open session is left: inputs and the old session are dropped');
+    const sessions = [...store.entries].filter(([, entry]) => entry.kind === 'session').map(([id]) => id);
+    assert.deepEqual(sessions, [second], 'the old session is dropped');
   } finally {
     restore();
   }
 });
 
-test('a hollow preview reads the outputs it needs and leaves nothing behind', async () => {
+test('a hollow preview reads the outputs it needs and leaves only the session and its source', async () => {
   const store = fakeHollowStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
-    const sessionId = await openHollowSession(triangles(4), 'outputs::a');
+    const source = triangles(4);
+    const sessionId = await openHollowSession(source, 'outputs::a');
     assert.ok(sessionId);
     await settle();
     const result = await previewHollowSession(sessionId, cavityOptions);
     assert.ok(result);
     assert.equal(result.report.sourceTriangleCount, 4);
     assert.equal('meshId' in result.report, false, 'output ids are not part of the report');
-    assert.deepEqual([...result.positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
-    assert.deepEqual([...(result.cavityPositions ?? [])], [0, 0, 1, 1, 0, 1, 0, 1, 1]);
-    assert.equal(result.infillPositions, undefined, 'a cavity preview does not read the infill');
+    assert.deepEqual([...result.mesh.positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    assert.deepEqual([...result.mesh.index], [0, 1, 2]);
+    assert.deepEqual([...(result.cavity?.positions ?? [])], [0, 0, 1, 1, 0, 1, 0, 1, 1]);
+    assert.equal(result.infill, undefined, 'a cavity preview does not read the infill');
     assert.deepEqual([...(result.removedVoxelCenters ?? [])], [1, 2, 3, 4, 5, 6]);
     assert.deepEqual([...(result.removedVoxelIndices ?? [])], [7, 9]);
-    assert.deepEqual([...store.entries.keys()], [sessionId], 'every output id was read or dropped');
+    assert.deepEqual([...store.entries.keys()], [residentMeshId(source), sessionId], 'every output id was read or dropped');
   } finally {
     restore();
   }

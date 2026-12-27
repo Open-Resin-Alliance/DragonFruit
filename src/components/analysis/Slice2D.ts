@@ -1,6 +1,7 @@
 "use client";
 
 import * as THREE from 'three';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 
 const Z_TOL = 3e-5;
 
@@ -109,7 +110,8 @@ function extractTriangleSegmentAtZ(
 
 function extractSegmentsFromPositions(
   positions: Float32Array,
-  indices: Int32Array | null,
+  index: Uint32Array | null,
+  triangleStarts: Int32Array | null,
   z: number,
   skipHorizontal: boolean,
 ): OrientedSegment2D[] {
@@ -120,46 +122,58 @@ function extractSegmentsFromPositions(
     { x: 0, y: 0 },
     { x: 0, y: 0 },
   ];
+  const triangleCount = triangleStarts
+    ? triangleStarts.length
+    : index
+      ? Math.floor(index.length / 3)
+      : Math.floor(positions.length / 9);
 
-  if (indices === null) {
-    for (let i = 0; i + 8 < positions.length; i += 9) {
-      const seg = extractTriangleSegmentAtZ(
-        positions[i],
-        positions[i + 1],
-        positions[i + 2],
-        positions[i + 3],
-        positions[i + 4],
-        positions[i + 5],
-        positions[i + 6],
-        positions[i + 7],
-        positions[i + 8],
-        zSlice,
-        pts,
-      );
-      if (!seg) continue;
-      if (skipHorizontal && (seg.wind === 0 || Math.abs(seg.y2 - seg.y1) < 1e-8)) continue;
-      segments.push(seg);
+  for (let k = 0; k < triangleCount; k++) {
+    let a: number;
+    let b: number;
+    let c: number;
+    if (triangleStarts) {
+      // Buckets store the triangle's start offset in the index array (or in positions when non-indexed).
+      const start = triangleStarts[k];
+      if (index) {
+        a = index[start] * 3;
+        b = index[start + 1] * 3;
+        c = index[start + 2] * 3;
+      } else {
+        a = start;
+        b = start + 3;
+        c = start + 6;
+      }
+    } else if (index) {
+      a = index[k * 3] * 3;
+      b = index[k * 3 + 1] * 3;
+      c = index[k * 3 + 2] * 3;
+    } else {
+      a = k * 9;
+      b = a + 3;
+      c = a + 6;
     }
-  } else {
-    for (let k = 0; k < indices.length; k++) {
-      const i = indices[k];
-      const seg = extractTriangleSegmentAtZ(
-        positions[i],
-        positions[i + 1],
-        positions[i + 2],
-        positions[i + 3],
-        positions[i + 4],
-        positions[i + 5],
-        positions[i + 6],
-        positions[i + 7],
-        positions[i + 8],
-        zSlice,
-        pts,
-      );
-      if (!seg) continue;
-      if (skipHorizontal && (seg.wind === 0 || Math.abs(seg.y2 - seg.y1) < 1e-8)) continue;
-      segments.push(seg);
-    }
+    if (
+      a < 0 || b < 0 || c < 0
+      || a + 2 >= positions.length || b + 2 >= positions.length || c + 2 >= positions.length
+    ) continue;
+
+    const seg = extractTriangleSegmentAtZ(
+      positions[a],
+      positions[a + 1],
+      positions[a + 2],
+      positions[b],
+      positions[b + 1],
+      positions[b + 2],
+      positions[c],
+      positions[c + 1],
+      positions[c + 2],
+      zSlice,
+      pts,
+    );
+    if (!seg) continue;
+    if (skipHorizontal && (seg.wind === 0 || Math.abs(seg.y2 - seg.y1) < 1e-8)) continue;
+    segments.push(seg);
   }
 
   return segments;
@@ -418,22 +432,24 @@ export function polygonArea(loop: THREE.Vector2[]): number {
 }
 
 export function computeSegmentsFromPositions(positions: Float32Array, z: number): OrientedSegment2D[] {
-  return extractSegmentsFromPositions(positions, null, z, true);
+  return extractSegmentsFromPositions(positions, null, null, z, true);
 }
 
 export function computeLoopsFromPositions(positions: Float32Array, z: number): THREE.Vector2[][] {
-  return buildLoopsFromOriented(extractSegmentsFromPositions(positions, null, z, false));
+  return buildLoopsFromOriented(extractSegmentsFromPositions(positions, null, null, z, false));
 }
 
 export class BucketedSlicer {
   private positions: Float32Array;
+  private index: Uint32Array;
   private buckets: Int32Array[];
   private minZ: number;
   private maxZ: number;
   private bucketHeight: number;
 
-  constructor(positions: Float32Array, bucketHeight = 5.0) {
+  constructor({ positions, index }: IndexedMeshArrays, bucketHeight = 5.0) {
     this.positions = positions;
+    this.index = index;
     this.bucketHeight = bucketHeight;
 
     if (positions.length < 9) {
@@ -459,10 +475,10 @@ export class BucketedSlicer {
     const tempBuckets: number[][] = Array.from({ length: numBuckets }, () => []);
 
     // 3. Fill buckets with Z_TOL boundary margin
-    for (let i = 0; i + 8 < positions.length; i += 9) {
-      const z0 = positions[i + 2];
-      const z1 = positions[i + 5];
-      const z2 = positions[i + 8];
+    for (let i = 0; i < index.length; i += 3) {
+      const z0 = positions[index[i] * 3 + 2];
+      const z1 = positions[index[i + 1] * 3 + 2];
+      const z2 = positions[index[i + 2] * 3 + 2];
 
       const triMinZ = Math.min(z0, z1, z2);
       const triMaxZ = Math.max(z0, z1, z2);
@@ -471,7 +487,9 @@ export class BucketedSlicer {
       const endBucket = Math.min(numBuckets - 1, Math.floor((triMaxZ + Z_TOL - minZ) / bucketHeight));
 
       for (let b = startBucket; b <= endBucket; b++) {
-        tempBuckets[b].push(i); // Store triangle start index
+        if (b >= 0 && b < numBuckets) {
+          tempBuckets[b].push(i); // Store triangle start in the index
+        }
       }
     }
 
@@ -494,12 +512,12 @@ export class BucketedSlicer {
   sliceSegments(z: number): OrientedSegment2D[] {
     const indices = this.getBucketIndicesForZ(z);
     if (!indices || indices.length === 0) return [];
-    return extractSegmentsFromPositions(this.positions, indices, z, true);
+    return extractSegmentsFromPositions(this.positions, this.index, indices, z, true);
   }
 
   slice(z: number): THREE.Vector2[][] {
     const indices = this.getBucketIndicesForZ(z);
     if (!indices || indices.length === 0) return [];
-    return buildLoopsFromOriented(extractSegmentsFromPositions(this.positions, indices, z, false));
+    return buildLoopsFromOriented(extractSegmentsFromPositions(this.positions, this.index, indices, z, false));
   }
 }

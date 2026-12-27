@@ -6667,12 +6667,26 @@ mod tests {
     };
     use crate::binary_mask::BoundedGrayMask;
     use crate::encoders::registry::supported_output_formats;
-    use crate::geometry::{parse_triangles, project_triangles_inplace};
+    use crate::geometry::{build_triangles, project_triangles_inplace, Triangle};
+
+    fn flat_triangles(flat: &[f32]) -> Vec<Triangle> {
+        let positions: Vec<[f32; 3]> = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let indices: Vec<[u32; 3]> = (0..positions.len() / 3)
+            .map(|t| [t as u32 * 3, t as u32 * 3 + 1, t as u32 * 3 + 2])
+            .collect();
+        build_triangles(&positions, &indices)
+    }
     use crate::rle::expand_rle_to_mask;
     use crate::types::SliceJobV3;
 
-    fn push_box_triangles(
-        out: &mut Vec<f32>,
+    fn triangles_of(vertices: &[f32], indices: &[u32]) -> Vec<Triangle> {
+        build_triangles(vertices.as_chunks::<3>().0, indices.as_chunks::<3>().0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_box(
+        vertices: &mut Vec<f32>,
+        indices: &mut Vec<u32>,
         cx: f32,
         cy: f32,
         z0: f32,
@@ -6680,6 +6694,7 @@ mod tests {
         sx: f32,
         sy: f32,
     ) {
+        let base = (vertices.len() / 3) as u32;
         let x0 = cx - sx * 0.5;
         let x1 = cx + sx * 0.5;
         let y0 = cy - sy * 0.5;
@@ -6697,7 +6712,7 @@ mod tests {
         ];
 
         let faces = [
-            [0usize, 1usize, 2usize],
+            [0u32, 1, 2],
             [0, 2, 3],
             [4, 6, 5],
             [4, 7, 6],
@@ -6711,10 +6726,9 @@ mod tests {
             [3, 4, 0],
         ];
 
-        for [a, b, c] in faces {
-            out.extend_from_slice(&verts[a]);
-            out.extend_from_slice(&verts[b]);
-            out.extend_from_slice(&verts[c]);
+        vertices.extend(verts.iter().flatten());
+        for face in faces {
+            indices.extend(face.map(|index| base + index));
         }
     }
 
@@ -6762,7 +6776,6 @@ mod tests {
             dither_enabled: false,
             dither_bit_depth: None,
             dither_device_gamma: 3.0,
-            triangles_xyz: Vec::new(),
             metadata_json: "{}".to_string(),
             x_packing_mode: "none".to_string(),
             ..Default::default()
@@ -7402,8 +7415,8 @@ mod tests {
 
     #[test]
     fn duplicate_terminal_z_keeps_solid_interiors_opaque() {
-        let mut xyz = Vec::new();
-        push_box_triangles(&mut xyz, 0.0, 0.0, -1.0, 2.0, 40.0, 40.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, -1.0, 2.0, 40.0, 40.0);
 
         let center = |duplicate_z: Option<bool>| -> u8 {
             let mut job = job_for_single_layer();
@@ -7413,7 +7426,7 @@ mod tests {
 
             let width = job.source_width_px as usize;
             let height = job.source_height_px as usize;
-            let mut triangles = parse_triangles(&xyz);
+            let mut triangles = triangles_of(&vertices, &indices);
             project_triangles_inplace(&mut triangles, &job);
             let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -7435,10 +7448,10 @@ mod tests {
 
         // Plate coordinates are centre-origin: one box straddling the centre
         // seam (x = 0), one entirely in the left half.
-        let mut xyz = Vec::new();
-        push_box_triangles(&mut xyz, 0.0, 5.0, 0.0, 2.0, 30.0, 25.0);
-        push_box_triangles(&mut xyz, -30.0, -20.0, 0.0, 2.0, 18.0, 12.0);
-        let mut triangles = parse_triangles(&xyz);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 5.0, 0.0, 2.0, 30.0, 25.0);
+        push_box(&mut vertices, &mut indices, -30.0, -20.0, 0.0, 2.0, 18.0, 12.0);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -7576,7 +7589,8 @@ mod tests {
     }
 
     fn push_open_wall_triangle(
-        out: &mut Vec<f32>,
+        vertices: &mut Vec<f32>,
+        indices: &mut Vec<u32>,
         x: f32,
         y0: f32,
         y1: f32,
@@ -7588,14 +7602,12 @@ mod tests {
         let b = [x, y1, z1];
         let c = [x, y1, z0];
 
+        let base = (vertices.len() / 3) as u32;
+        vertices.extend(a.iter().chain(&b).chain(&c));
         if negative_x_normal {
-            out.extend_from_slice(&a);
-            out.extend_from_slice(&b);
-            out.extend_from_slice(&c);
+            indices.extend([base, base + 1, base + 2]);
         } else {
-            out.extend_from_slice(&a);
-            out.extend_from_slice(&c);
-            out.extend_from_slice(&b);
+            indices.extend([base, base + 2, base + 1]);
         }
     }
 
@@ -8116,12 +8128,12 @@ mod tests {
     fn open_wall_rows_do_not_leak_across_remaining_crossings() {
         let job = job_for_single_layer();
 
-        let mut flat = Vec::<f32>::new();
-        push_open_wall_triangle(&mut flat, -24.0, -18.0, 18.0, 0.0, 1.0, true);
-        push_open_wall_triangle(&mut flat, -8.0, -18.0, 18.0, 0.0, 1.0, true);
-        push_open_wall_triangle(&mut flat, 22.0, -18.0, 18.0, 0.0, 1.0, false);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_open_wall_triangle(&mut vertices, &mut indices, -24.0, -18.0, 18.0, 0.0, 1.0, true);
+        push_open_wall_triangle(&mut vertices, &mut indices, -8.0, -18.0, 18.0, 0.0, 1.0, true);
+        push_open_wall_triangle(&mut vertices, &mut indices, 22.0, -18.0, 18.0, 0.0, 1.0, false);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let mask = rasterize_layer(&job, &triangles, &indices, 0);
@@ -8184,11 +8196,11 @@ mod tests {
     fn overlapping_boxes_do_not_create_void_split() {
         let job = job_for_single_layer();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, -2.0, 0.0, 0.0, 1.0, 24.0, 24.0);
-        push_box_triangles(&mut flat, 8.0, 0.0, 0.0, 1.0, 24.0, 24.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, -2.0, 0.0, 0.0, 1.0, 24.0, 24.0);
+        push_box(&mut vertices, &mut indices, 8.0, 0.0, 0.0, 1.0, 24.0, 24.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let mask = rasterize_layer(&job, &triangles, &indices, 0);
@@ -8209,11 +8221,11 @@ mod tests {
     fn disjoint_boxes_do_not_get_bridge_lines() {
         let job = job_for_single_layer();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, -18.0, 0.0, 0.0, 1.0, 12.0, 12.0);
-        push_box_triangles(&mut flat, 18.0, 0.0, 0.0, 1.0, 12.0, 12.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, -18.0, 0.0, 0.0, 1.0, 12.0, 12.0);
+        push_box(&mut vertices, &mut indices, 18.0, 0.0, 0.0, 1.0, 12.0, 12.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let mask = rasterize_layer(&job, &triangles, &indices, 0);
@@ -8234,13 +8246,13 @@ mod tests {
     fn disconnected_islands_report_component_stats() {
         let job = job_for_single_layer();
 
-        let mut flat = Vec::<f32>::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Large island
-        push_box_triangles(&mut flat, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        push_box(&mut vertices, &mut indices, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
         // Smaller, disconnected island
-        push_box_triangles(&mut flat, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
+        push_box(&mut vertices, &mut indices, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (_mask, stats) = rasterize_layer_with_stats(&job, &triangles, &indices, 0, true);
@@ -8264,13 +8276,13 @@ mod tests {
     fn disconnected_islands_report_component_stats_in_rle_path() {
         let job = job_for_single_layer();
 
-        let mut flat = Vec::<f32>::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Large island
-        push_box_triangles(&mut flat, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        push_box(&mut vertices, &mut indices, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
         // Smaller, disconnected island
-        push_box_triangles(&mut flat, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
+        push_box(&mut vertices, &mut indices, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (_runs, stats) = rasterize_layer_rle(&job, &triangles, &indices, 0, true);
@@ -8295,13 +8307,13 @@ mod tests {
         let mut job = job_for_single_layer();
         job.anti_aliasing_level = "4x".to_string();
 
-        let mut flat = Vec::<f32>::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Large island
-        push_box_triangles(&mut flat, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        push_box(&mut vertices, &mut indices, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
         // Smaller, disconnected island
-        push_box_triangles(&mut flat, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
+        push_box(&mut vertices, &mut indices, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (_mask, stats) = rasterize_layer_with_stats(&job, &triangles, &indices, 0, true);
@@ -8326,13 +8338,13 @@ mod tests {
         let mut job = job_for_single_layer();
         job.anti_aliasing_level = "4x".to_string();
 
-        let mut flat = Vec::<f32>::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Large island
-        push_box_triangles(&mut flat, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        push_box(&mut vertices, &mut indices, -20.0, 0.0, 0.0, 1.0, 18.0, 18.0);
         // Smaller, disconnected island
-        push_box_triangles(&mut flat, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
+        push_box(&mut vertices, &mut indices, 20.0, 0.0, 0.0, 1.0, 8.0, 8.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (_runs, stats) = rasterize_layer_rle(&job, &triangles, &indices, 0, true);
@@ -8402,10 +8414,10 @@ mod tests {
         job.blur_brush_radius_px = 2;
         job.anti_aliasing_mode = "Blur".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (mask, stats) = rasterize_layer_with_stats(&job, &triangles, &indices, 0, true);
@@ -8433,10 +8445,10 @@ mod tests {
         job.blur_brush_radius_px = 2;
         job.anti_aliasing_mode = "Blur".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -8478,12 +8490,12 @@ mod tests {
         job.aa_on_supports = false;
         job.model_triangle_count = 12;
 
-        let mut flat = Vec::<f32>::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Model triangles live above the test layer so only the support half is active.
-        push_box_triangles(&mut flat, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let all_indices: Vec<usize> = (0..triangles.len()).collect();
         let support_indices: Vec<usize> = (12..24).collect();
@@ -8519,11 +8531,11 @@ mod tests {
         job.blur_brush_radius_px = 2;
         job.anti_aliasing_mode = "Blur".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, -16.0, 8.0, 0.0, 1.0, 20.0, 12.0);
-        push_box_triangles(&mut flat, 18.0, -10.0, 0.0, 1.0, 10.0, 22.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, -16.0, 8.0, 0.0, 1.0, 20.0, 12.0);
+        push_box(&mut vertices, &mut indices, 18.0, -10.0, 0.0, 1.0, 10.0, 22.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -8647,10 +8659,10 @@ mod tests {
         job.anti_aliasing_mode = "Blur".to_string();
         job.anti_aliasing_level = "4x".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
         let (mask, stats) = rasterize_layer_with_stats(&job, &triangles, &indices, 0, true);
@@ -8689,10 +8701,10 @@ mod tests {
         job.zaa_kernel = Some("perturb".to_string());
         job.zaa_pattern = Some("uniform".to_string());
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 0.25, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 0.25, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -8724,7 +8736,7 @@ mod tests {
         job.blur_brush_radius_px = 0;
         job.aa_on_supports = true;
 
-        let mut flat = Vec::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Pixel-space bounds: full-width rows, separated islands, fractional
         // edges that round to zero, clipped right edges and empty row gaps.
         for (x0, x1, y0, y1, z0, z1) in [
@@ -8735,8 +8747,9 @@ mod tests {
             (15.9999, 20.0001, 25.1, 29.8, 0.35, 0.8),
             (-9.0, -5.0, 0.0, 31.0, -0.25, 1.25),
         ] {
-            push_box_triangles(
-                &mut flat,
+            push_box(
+                &mut vertices,
+                &mut indices,
                 (x0 + x1) * 0.5 - 18.0,
                 15.0 - (y0 + y1) * 0.5,
                 z0,
@@ -8748,14 +8761,14 @@ mod tests {
 
         // This prism moves right and shrinks over physical rows, while its Z
         // slope makes the subscanlines touch different X ranges in each row.
-        let prism_start = flat.len();
-        push_box_triangles(&mut flat, -8.0, -2.0, -0.25, 1.25, 14.0, 10.0);
-        for vertex in flat[prism_start..].chunks_exact_mut(3) {
+        let prism_start = vertices.len();
+        push_box(&mut vertices, &mut indices, -8.0, -2.0, -0.25, 1.25, 14.0, 10.0);
+        for vertex in vertices[prism_start..].chunks_exact_mut(3) {
             let t = (15.0 - vertex[1] - 12.0) / 10.0;
             vertex[0] = (vertex[0] + 8.0) * (1.0 - 0.7 * t) - 8.0 + 12.0 * t + 2.0 * vertex[2];
         }
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &job);
         (job, triangles)
     }
@@ -8870,10 +8883,10 @@ mod tests {
         let mut ssaa_job = base_job.clone();
         ssaa_job.anti_aliasing_level = "4x".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &base_job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -8900,10 +8913,10 @@ mod tests {
         let mut ssaa_job = base_job.clone();
         ssaa_job.anti_aliasing_level = "4x".to_string();
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, 0.0, 0.0, 0.0, 1.0, 18.0, 18.0);
 
-        let mut triangles = parse_triangles(&flat);
+        let mut triangles = triangles_of(&vertices, &indices);
         project_triangles_inplace(&mut triangles, &base_job);
         let indices: Vec<usize> = (0..triangles.len()).collect();
 
@@ -9580,7 +9593,7 @@ mod tests {
         flat.extend_from_slice(&[5.0, 1.0, 2.0, 5.0, 4.0, 0.0, 5.0, 4.0, 4.0]);
         flat.extend_from_slice(&[5.0, 1.0, 2.0, 5.0, 4.0, 4.0, 5.0, 1.0, 4.0]);
 
-        let mut tris = parse_triangles(&flat);
+        let mut tris = flat_triangles(&flat);
         // Keep precomputed dir_y/fill_wind on x=1 wall (indices 4..6) and force
         // dir_y = 0.0 f64 fallback on x=5 wall (indices 7..9) so both must agree in winding sign.
         for t in &mut tris[7..] {

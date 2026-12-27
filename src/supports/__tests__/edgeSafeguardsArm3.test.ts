@@ -14,9 +14,10 @@ import {
     setActiveMaterialProfile,
     setActivePrinterProfile,
 } from '@/features/profiles/profileStore';
-import { buildSupportAndRaftWorldTriangles } from '@/features/slicing/rasterLayerZipExport';
+import { buildSupportAndRaftWorldTriangles, IndexedSliceMeshBuilder } from '@/features/slicing/rasterLayerZipExport';
 import { clearHistory } from '@/history/historyStore';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
+import { indexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { setModelNodeGeometries } from '../autoSupport/meshStore';
@@ -37,6 +38,20 @@ import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '..
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState, Vec3 } from '../types';
 
+function supportTriangles(visible: Set<string>) {
+    const builder = new IndexedSliceMeshBuilder();
+    buildSupportAndRaftWorldTriangles(visible, builder);
+    const { positions, index } = builder.finish().toArrays();
+    const out: Array<{ zMin: number; zMax: number }> = [];
+    for (let i = 0; i < index.length; i += 3) {
+        const az = positions[index[i] * 3 + 2];
+        const bz = positions[index[i + 1] * 3 + 2];
+        const cz = positions[index[i + 2] * 3 + 2];
+        out.push({ zMin: Math.min(az, bz, cz), zMax: Math.max(az, bz, cz) });
+    }
+    return out;
+}
+
 function emptySupportState(): SupportState {
     return {
         ...createEmptySupportCollections(),
@@ -53,10 +68,10 @@ function makeNonIndexedAcceleratedMesh(
     material: THREE.Material = new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
 ): THREE.Mesh {
     initializeBVH();
-    const nonIndexed = geom.index ? geom.toNonIndexed() : geom;
-    nonIndexed.computeVertexNormals();
-    accelerateGeometry(nonIndexed);
-    const mesh = new THREE.Mesh(nonIndexed, material);
+    const indexed = indexedPositionOnly(geom);
+    indexed.computeVertexNormals();
+    accelerateGeometry(indexed);
+    const mesh = new THREE.Mesh(indexed, material);
     mesh.updateMatrixWorld(true);
     return mesh;
 }
@@ -111,11 +126,11 @@ test('Test 1 (Pen-A1): 0.20 mm closed FrontSide blade stamps maxSafePenetrationM
     });
 
     // 0.20 mm closed FrontSide blade occupying z in [10.0, 10.2] with split render/raycast geometries (#797)
-    const renderGeom = new THREE.BoxGeometry(10, 10, 0.2).translate(0, 0, 10.1).toNonIndexed();
+    const renderGeom = new THREE.BoxGeometry(10, 10, 0.2).translate(0, 0, 10.1);
     renderGeom.computeVertexNormals();
     const renderNormalsBefore = new Float32Array(renderGeom.attributes.normal.array as Float32Array);
 
-    const raycastGeom = new THREE.BoxGeometry(10, 10, 0.2).translate(0, 0, 10.1).toNonIndexed();
+    const raycastGeom = new THREE.BoxGeometry(10, 10, 0.2).translate(0, 0, 10.1);
     raycastGeom.computeVertexNormals();
     accelerateGeometry(raycastGeom);
 
@@ -207,7 +222,7 @@ test('Test 1 (Pen-A1): 0.20 mm closed FrontSide blade stamps maxSafePenetrationM
             contactCone: recomputed,
         };
         setSnapshot(state);
-        const triangles = buildSupportAndRaftWorldTriangles(new Set(['m-blade']));
+        const triangles = supportTriangles(new Set(['m-blade']));
         const maxTriZ = triangles.reduce((acc, tri) => Math.max(acc, tri.zMax), -Infinity);
         // Unclamped AA=0.25 reaches 10.25 (past blade top 10.20); clamped stops at <= 10.09
         assert.ok(maxTriZ <= 10.09 + 1e-5, `expected raster triangles <= 10.09 mm, got ${maxTriZ}`);
