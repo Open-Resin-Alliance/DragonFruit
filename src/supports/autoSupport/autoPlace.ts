@@ -21176,7 +21176,6 @@ export function computeAutoSupportPlan(
                         entityId: string;
                         pos: Vec3;
                         origin?: SupportOrigin;
-                        targetCapMm: number;
                         peakUtilPct: number;
                         momentDirection?: { x: number; y: number };
                         momentBaselineDot?: number;
@@ -21200,19 +21199,17 @@ export function computeAutoSupportPlan(
                         const shaftDia = 'segments' in entity && entity.segments.length > 0
                             ? entity.segments[entity.segments.length - 1]?.diameter
                             : undefined;
-                        // `maxContactDiameterMm` may be only an initial sizing
-                        // override (root/reinforcement/force-budget tips), not
-                        // a fit limit. A cap at or below the band tip is the
-                        // narrow-feature cap; anything above it is re-measured
-                        // against the mesh so stress reinforcement can grow the
-                        // contact without spilling off its feature.
+                        // `maxContactDiameterMm` may be an initial sizing cap
+                        // (small-island detail or root/reinforcement tips), not a
+                        // fit limit. With a mesh, stress growth re-measures the
+                        // actual free width instead of trusting the stored value,
+                        // so a 0.26 mm floor contact on a wide feature can thicken.
                         const storedTipCapMm = cone.profile.maxContactDiameterMm;
                         const bandTipMm = activeBand.tipContactDiameterMm;
+                        const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
                         let freeWidthCapMm: number;
                         let measuredTipCapMm: number | undefined;
-                        if (storedTipCapMm !== undefined && storedTipCapMm <= bandTipMm + 1e-6) {
-                            freeWidthCapMm = storedTipCapMm;
-                        } else if (resolvedMesh) {
+                        if (resolvedMesh) {
                             const sdf = getOrCreateSDFCache(resolvedMesh);
                             sdf.refreshMatrix();
                             const contactNormal = cone.capAnchor?.baseNormal ?? cone.surfaceNormal ?? cone.normal;
@@ -21237,13 +21234,15 @@ export function computeAutoSupportPlan(
                         }
                         const bodyCapMm = cone.profile.maxBodyDiameterMm ?? 1.35;
                         const autoTipCeilingMm = Math.max(MAX_AUTO_CONTACT_TIP_DIAMETER_MM, bandTipMm);
-                        const targetCapMm = Math.min(
-                            freeWidthCapMm,
-                            bodyCapMm,
-                            autoTipCeilingMm,
-                            ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                        const targetCapMm = Math.max(
+                            curTipDia,
+                            Math.min(
+                                freeWidthCapMm,
+                                bodyCapMm,
+                                autoTipCeilingMm,
+                                ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                            ),
                         );
-                        const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
                         const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
 
                         const scaleAllowed = autoSettings.modelScaleEnabled !== false;
@@ -21273,9 +21272,7 @@ export function computeAutoSupportPlan(
                             && (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005)) {
                             cone.profile.contactDiameterMm = desiredTipDia;
                             cone.profile.bodyDiameterMm = desiredBodyDia;
-                            if (desiredTipDia > curTipDia + 0.005
-                                && measuredTipCapMm !== undefined
-                                && (storedTipCapMm === undefined || storedTipCapMm > bandTipMm + 1e-6)) {
+                            if (desiredTipDia > curTipDia + 0.005 && measuredTipCapMm !== undefined) {
                                 cone.profile.maxContactDiameterMm = Math.max(desiredTipDia, measuredTipCapMm);
                             }
                             stressTipUpsizes++;
@@ -21292,7 +21289,6 @@ export function computeAutoSupportPlan(
                                 entityId: eid,
                                 pos: { ...cone.pos },
                                 origin: entity.origin,
-                                targetCapMm,
                                 peakUtilPct: Math.max(estTipU, estConeU),
                             });
                         }
@@ -21314,7 +21310,6 @@ export function computeAutoSupportPlan(
                                 entityId: momentTarget.entityId,
                                 pos: momentTarget.pos,
                                 origin: entity?.origin,
-                                targetCapMm: Math.min(0.5, entity?.contactCone?.profile?.maxContactDiameterMm ?? 0.5),
                                 peakUtilPct: frameStress.maxTipUtilizationPct,
                                 momentDirection: momentTarget.direction,
                                 momentBaselineDot: momentTarget.baselineDot,
@@ -21330,6 +21325,20 @@ export function computeAutoSupportPlan(
                         const MAX_FLANK_SPAWNS_PER_HOTSPOT = 2;
                         let spawnedThisPass = 0;
                         const existingTips: Vec3[] = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
+                        const spawnSdf = getOrCreateSDFCache(resolvedMesh);
+                        spawnSdf.refreshMatrix();
+                        const spawnTipTargetMm = Math.max(
+                            activeBand.tipContactDiameterMm,
+                            MIN_CONTACT_TIP_DIAMETER_MM,
+                            0.42,
+                        );
+                        const spawnTipCeilingMm = Math.max(
+                            MAX_AUTO_CONTACT_TIP_DIAMETER_MM,
+                            activeBand.tipContactDiameterMm,
+                        );
+                        const spawnMarginScale = autoSettings.tipContactMarginScale
+                            ?? getSettings().autoSupport?.tipContactMarginScale
+                            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue;
 
                         for (const target of flankSpawnTargets) {
                             if (spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
@@ -21344,9 +21353,7 @@ export function computeAutoSupportPlan(
                                 activeBand.shaftDiameterMm,
                                 typeof targetShaftDia === 'number' && targetShaftDia > 0 ? targetShaftDia : 0,
                             );
-                            const spawnTipDia = Math.min(target.targetCapMm, spawnShaftDia, Math.max(activeBand.tipContactDiameterMm, 0.42));
-                            const spawnBodyDia = Math.min(1.35, spawnShaftDia, Math.max(activeBand.shaftDiameterMm, Number((spawnTipDia * 2.0).toFixed(2))));
-                            const minSpacing = Math.max(0.85, 1.35 * spawnTipDia);
+                            const minSpacing = Math.max(0.85, 1.35 * spawnTipTargetMm);
                             const minSpacingSq = minSpacing * minSpacing;
 
                             const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
@@ -21407,6 +21414,29 @@ export function computeAutoSupportPlan(
                                 }
                                 const rcNormal = resolveSurfaceNormal(rc.pos, resolvedMesh, synthesisOpts).normal;
                                 if (isSupportBlockedContactPoint(modelId, resolvedMesh, rc.pos.x, rc.pos.y, rc.pos.z)) continue;
+
+                                const rcWidthMm = localFreeWidthMm(
+                                    spawnSdf,
+                                    rc.pos.x,
+                                    rc.pos.y,
+                                    rc.pos.z,
+                                    rcNormal,
+                                );
+                                const rcFreeCapMm = rcWidthMm > 0 ? rcWidthMm * spawnMarginScale : Infinity;
+                                const spawnTipDia = Math.max(
+                                    MIN_CONTACT_TIP_DIAMETER_MM,
+                                    Math.min(
+                                        spawnShaftDia,
+                                        spawnTipCeilingMm,
+                                        rcFreeCapMm,
+                                        spawnTipTargetMm,
+                                    ),
+                                );
+                                const spawnBodyDia = Math.min(
+                                    1.35,
+                                    spawnShaftDia,
+                                    Math.max(activeBand.shaftDiameterMm, Number((spawnTipDia * 2.0).toFixed(2))),
+                                );
 
                                 // 1. Try independent load-sharing Trunk
                                 let placedFlank = false;

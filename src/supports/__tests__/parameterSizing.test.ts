@@ -259,9 +259,11 @@ test('per-point tip override stays inside the auto-scale bounds', () => {
     const low = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.1 }));
     assert.equal(low.tipContactDiameterMm, 0.26, 'explicit tip cannot drop under the floor');
     const high = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 2.0 }));
-    assert.equal(high.tipContactDiameterMm, 0.75, 'explicit tip cannot exceed the auto ceiling');
+    assert.equal(high.tipContactDiameterMm, 0.9, 'explicit tip cannot exceed the auto ceiling');
     const mid = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.4 }));
     assert.equal(mid.tipContactDiameterMm, 0.4, 'explicit tip between bounds wins over the band');
+    const stressed = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.85 }));
+    assert.equal(stressed.tipContactDiameterMm, 0.85, 'a stress-reinforced tip can grow past the old 0.75 cap');
     assert.equal(mid.tipBodyDiameterMm, mid.shaftDiameterMm, 'shaft untouched by the tip override');
 });
 

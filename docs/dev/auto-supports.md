@@ -714,9 +714,17 @@ whole-frame structural stress on the assembled forest via
     already at its diameter cap with no legal brace stays over and is reported;
     no fifth solve is spent on it. The frame is never pushed through the old
     brace→re-solve→thicken→re-solve churn. A stress-upsized contact is allowed
-    up to the feature's measured free width and its own body/shaft diameter;
-    a stored `maxContactDiameterMm` at or below the band tip is a narrow-feature
-    fit cap and stays honored.
+    up to the feature's measured free width and its own body/shaft diameter.
+    With the mesh present the loop re-measures that free width instead of
+    trusting a stored `maxContactDiameterMm` at or below the band tip: that
+    field also holds the small-island detail floor (0.26 mm), and treating it
+    as a narrow-feature fit cap left floor contacts unable to thicken on wide
+    features (a reported model's 105–115 % hotspots were all 0.26–0.28 mm
+    contacts with 0.6–1.0 mm free width; re-measuring cleared them). A flank
+    support spawned for a still-hot contact is sized from its own free width
+    too, starting from a 0.42 mm target rather than inheriting the hot
+    contact's narrow cap, so a newly spawned flank does not immediately repeat
+    the overload.
   - **A trunk whose brace request did not land gets a plate buttress.**
     `addTargetedStressBraces` returns `bracedEntityIds`; `autoPlace` maps the
     remaining request endpoints back to their owning trunks and calls
@@ -853,7 +861,7 @@ const frameStress = solveSupportFrameStress(graph, tractionProfile, {
 
 **The tier is a Support Studio preset id.** `autoSupport.sizingPreset` is an open id — `detail` / `structure` / `anchor` or any preset the user made, default `structure` — and `activeSizingBand()` resolves it through `getPresetById()`, falling back to the factory structure band when the id names no preset (a deleted one must not fail a run). `smallIslandTipDiameterMm()` and the load budget's cross-section resolve through the same function, so an edited manual preset moves all three together. **This is the accepted cost of the coupling** (see [`backlog.md`](backlog.md)): editing a manual preset changes what auto-support prints. The worker has no storage, so it cannot see a preset the user made: the main thread resolves every band a run can name (`resolvedSizingBandsForRun`) and hands them over in the run request (`AutoPlaceWorkerPayload.sizingBands`), which the worker reads verbatim. The migration rule is one function: `migrateLegacySizingPreset` (in `settings.ts`) maps a band-era block's `sizingBand` back to the factory preset whose band it matches (else `structure`) and drops the obsolete key; a payload without a band comes back as it is. `normalizeAutoSupportSettings` runs it on every block it reads, covering the settings store's own load path and every preset apply, and the auto-support preset store runs the same function as it adopts a payload (`snapshotPresetSettings`) and over an imported file.
 
-Tip contact is the band scaled by underside angle — flat ceilings get the full contact, steeper slopes less — floored at 30% of the shaft so a thick shaft keeps a proportional tip (the forest resize applies the same floor when it later thickens that shaft), and at **0.26 mm overall**: a run never produces a contact below that, whether the band, a preset or the 30% floor asked for one (`MIN_CONTACT_TIP_DIAMETER_MM` in `settings.ts`; `resolveSizingBand` and `sizeParameters` both clamp). The effort is also bounded above: `MAX_AUTO_CONTACT_TIP_DIAMETER_MM` (0.75 mm, or the active band tip when a user band is larger) caps angle, free-width, root and stress scaling in `sizeParameters` and the stress feedback loop, so automatic scaling cannot turn a contact into a club. Candidates from sub-0.15mm² islands carry a per-point `tipDiameterMm` (detail band, 0.26 mm) that still passes through the same floor/ceiling clamp, so fine detail gets a shrunk tip without dragging the shaft down. Tip length and penetration take the band flat.
+Tip contact is the band scaled by underside angle — flat ceilings get the full contact, steeper slopes less — floored at 30% of the shaft so a thick shaft keeps a proportional tip (the forest resize applies the same floor when it later thickens that shaft), and at **0.26 mm overall**: a run never produces a contact below that, whether the band, a preset or the 30% floor asked for one (`MIN_CONTACT_TIP_DIAMETER_MM` in `settings.ts`; `resolveSizingBand` and `sizeParameters` both clamp). The effort is also bounded above: `MAX_AUTO_CONTACT_TIP_DIAMETER_MM` (0.9 mm, or the active band tip when a user band is larger) caps angle, free-width, root and stress scaling in `sizeParameters` and the stress feedback loop, so automatic scaling cannot turn a contact into a club; overloaded tips still grow up to 0.9 mm before flank spawning takes over. Candidates from sub-0.15mm² islands carry a per-point `tipDiameterMm` (detail band, 0.26 mm) that still passes through the same floor/ceiling clamp, so fine detail gets a shrunk tip without dragging the shaft down. Tip length and penetration take the band flat.
 
 **A tip is also capped by the free width of the feature it lands on.** A contact
 tip is a rendered disc, and a disc wider than the tooth it sits on does not fit

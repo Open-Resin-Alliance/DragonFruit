@@ -188,6 +188,44 @@ test('O9.4: lifted pure-discrete model slices tractionProfile, reinforces tips/c
     }
 });
 
+test('O9.4: a lifted small-island contact grows past the 0.26 mm detail floor when stress-hot', () => {
+    const prevGrid = getSettings().grid;
+    updateGridSettings({ enabled: false });
+    resetStore();
+    resetKickstandsInState();
+    const modelId = 'o9-4-small-island-floor';
+    const { mesh, islands } = buildLiftedPureDiscreteFixture();
+    islands[0].areaMm2 = 0.05;
+    setModelMesh(modelId, mesh);
+
+    try {
+        const plan = computeAutoSupportPlan(
+            islands,
+            modelId,
+            { stabilizationEnabled: false },
+            undefined,
+            mesh,
+            undefined,
+            undefined,
+            0.05,
+        );
+        assert.ok(plan, 'plan should be created');
+        const frameStress = plan.analytics.forestReport?.frameStress;
+        assert.ok(frameStress, 'frameStress should be populated');
+        assert.equal(frameStress.overloadedTips, 0,
+            `expected 0 overloaded tips, got ${frameStress.overloadedTips} (max ${frameStress.maxTipUtilizationPct.toFixed(1)}%)`);
+        const tipDiameters = Object.values(plan.support.trunks)
+            .map((t) => t.contactCone?.profile?.contactDiameterMm ?? 0)
+            .filter((d) => d > 0);
+        assert.ok(tipDiameters.some((d) => d > 0.26 + 1e-6),
+            `a hot wide-feature contact must grow past the detail floor, got ${JSON.stringify(tipDiameters)}`);
+    } finally {
+        updateGridSettings(prevGrid);
+        clearSDFCacheForMesh(mesh.uuid);
+        mesh.geometry.dispose();
+    }
+});
+
 test('O9.4: solid 30 mm sphere has 0 Phase 5 exceptions and <= 85% peak tip & member utilization on both grid=off and grid=on', () => {
     const { mesh, islands } = buildSolid30mmSphereFixture();
     const prevGrid = getSettings().grid;

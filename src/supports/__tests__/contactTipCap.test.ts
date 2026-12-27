@@ -225,7 +225,7 @@ test('auto-support never produces a contact tip below 0.26 mm or above the auto 
             `an explicit per-point tip cannot go below 0.26 (got ${explicit.tipContactDiameterMm})`);
 
         const oversized = sizeParameters(makeCandidate({ tipDiameterMm: 2.0 }));
-        assert.equal(oversized.tipContactDiameterMm, 0.75,
+        assert.equal(oversized.tipContactDiameterMm, 0.9,
             'an oversized explicit tip is capped by the auto ceiling');
     });
 });

@@ -79,7 +79,7 @@ export type SizingPreset = 'detail' | 'structure' | 'anchor';
  */
 export const MIN_CONTACT_TIP_DIAMETER_MM = 0.26;
 /** Automatic tip caps (angle, free width, stress) stay inside printable bounds. */
-export const MAX_AUTO_CONTACT_TIP_DIAMETER_MM = 0.75;
+export const MAX_AUTO_CONTACT_TIP_DIAMETER_MM = 0.9;
 
 export const SIZING_BANDS: Record<SizingPreset, SizingBand> = {
     detail: {
