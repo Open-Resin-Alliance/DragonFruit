@@ -275,7 +275,7 @@ export function StressForceHeatmapMaterial({
       envMapIntensity={0.34}
       clippingPlanes={clippingPlanes}
       side={THREE.FrontSide}
-      flatShading={false}
+      flatShading
       customProgramCacheKey={() => 'df-stress-force-heatmap'}
       onBeforeCompile={(shader) => {
         shader.uniforms.uLayerForceTex = uniformsRef.current.uLayerForceTex;
@@ -294,7 +294,6 @@ export function StressForceHeatmapMaterial({
 
         shader.vertexShader = `
           varying vec3 vWorldPosStress;
-          varying vec3 vWorldNormalStress;
         ` + shader.vertexShader;
 
         shader.vertexShader = shader.vertexShader.replace(
@@ -302,7 +301,6 @@ export function StressForceHeatmapMaterial({
           `
             #include <worldpos_vertex>
             vWorldPosStress = (modelMatrix * vec4(transformed, 1.0)).xyz;
-            vWorldNormalStress = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
           `,
         );
 
@@ -321,13 +319,15 @@ export function StressForceHeatmapMaterial({
           uniform float uFakeAoStrength;
           uniform vec3 uFakeLightDir;
           varying vec3 vWorldPosStress;
-          varying vec3 vWorldNormalStress;
         ` + shader.fragmentShader;
 
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <color_fragment>',
           `
             #include <color_fragment>
+
+            vec3 vWorldNormalStress = normalize(cross(dFdx(vWorldPosStress), dFdy(vWorldPosStress)));
+            if (!gl_FrontFacing) vWorldNormalStress = -vWorldNormalStress;
 
             float zSpan = max(uZMax - uZMin, 0.001);
             float zNorm = clamp((vWorldPosStress.z - uZMin) / zSpan, 0.0, 1.0);
