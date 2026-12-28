@@ -264,6 +264,7 @@ export type AutoSupportFieldRef =
   | { kind: 'knob'; key: NumericAutoSupportSettingKey }
   | { kind: 'islandCoverage' }
   | { kind: 'structureStyle' }
+  | { kind: 'categoryPresets' }
   | { kind: 'sizingGeometry' }
   | { kind: 'bracingSection' };
 
@@ -292,6 +293,7 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
     {
       key: 'geometry',
       fields: [
+        { kind: 'categoryPresets' },
         { kind: 'sizingGeometry' },
         { kind: 'knob', key: 'sizeScale' },
       ],

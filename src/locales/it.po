@@ -675,6 +675,10 @@ msgstr "~{hours} ore {mins} min"
 msgid "~{mins} min"
 msgstr "~{mins} min"
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:48
+msgid "0 = conservative, 1 = support all. Leave unchanged to inherit the global value."
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:343
 msgid "1 excluded"
 msgstr ""
@@ -985,7 +989,7 @@ msgstr ""
 msgid "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:435
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:437
 msgid "Advanced"
 msgstr ""
 
@@ -1101,7 +1105,7 @@ msgstr ""
 msgid "Anchor"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:422
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:424
 msgid "Angles, density and detection"
 msgstr ""
 
@@ -1212,6 +1216,10 @@ msgstr ""
 
 #: src/app/page.tsx:11424
 msgid "Are you sure you want to remove every model from the plate?"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:70
+msgid "Area per Support"
 msgstr ""
 
 #. Cross-sectional area stats for the current print layer: "Area Σ" = total/summed solid area (Σ is the mathematical summation symbol, usually kept as-is); "Min"/"Max" = smallest/largest single contiguous area, abbreviating "Minimum"/"Maximum".
@@ -1445,7 +1453,7 @@ msgstr ""
 msgid "Auto-support settings"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:746
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:759
 msgid "Auto-support settings sections"
 msgstr ""
 
@@ -1652,7 +1660,7 @@ msgstr ""
 msgid "Balanced"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:457
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:459
 msgid "Balanced supports — the structure sizing band"
 msgstr ""
 
@@ -1803,7 +1811,7 @@ msgstr ""
 msgid "Branching & Fan-out"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:428
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
 msgid "Branching & Stability"
 msgstr ""
 
@@ -1819,7 +1827,7 @@ msgstr ""
 msgid "Bring in a mesh or scene to start preparing, analyzing, supporting, and exporting your print."
 msgstr "Carica una mesh o una scena per iniziare a preparare, analizzare, supportare ed esportare la stampa."
 
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:101
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:89
 msgid "Brush"
 msgstr ""
 
@@ -1900,6 +1908,10 @@ msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1778
 msgid "Busy…"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:93
+msgid "Buttress Tooth Spacing"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:2678
@@ -2040,12 +2052,20 @@ msgstr ""
 msgid "Cannot remove hollowing: original geometry is unavailable."
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:524
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:537
 msgid "Cap Orbiting"
 msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:1468
 msgid "Capabilities"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:234
+msgid "Category density"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:224
+msgid "Category geometry preset"
 msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:120
@@ -2091,7 +2111,7 @@ msgstr ""
 msgid "Centre of mass sits past the bearing edge."
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:150
+#: src/supports/Settings/components/RaftSettingsCard.tsx:148
 msgid "Chamfer Angle"
 msgstr ""
 
@@ -2208,7 +2228,7 @@ msgstr ""
 msgid "Choose the interface language. Detected from your system on first run; your choice is remembered."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:416
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:418
 msgid "Choose the support topology and self-contained tip, shaft, and root geometry"
 msgstr ""
 
@@ -2227,6 +2247,10 @@ msgstr ""
 
 #: src/components/modals/SceneMaterialReassignModal.tsx:151
 msgid "Choose which materials on <0>{newPrinterName}</0> the scene should use."
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:210
+msgid "Choose which support category these presets tune"
 msgstr ""
 
 #: src/features/updater/UpdatesSettingsTab.tsx:91
@@ -2300,6 +2324,10 @@ msgstr ""
 
 #: src/app/page.tsx:11376
 msgid "Clear Build Plate?"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:215
+msgid "Clear category overrides"
 msgstr ""
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:24
@@ -2595,6 +2623,7 @@ msgstr ""
 msgid "Closing the remaining gaps"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportBracingSection.tsx:201
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:162
 msgid "Cluster Spacing"
 msgstr ""
@@ -2911,7 +2940,7 @@ msgstr "Continua"
 msgid "Continue to Slicing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:474
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:476
 msgid "Continuous placement aggressiveness from Necessary (0%, critical detached starts and structural overhangs only) to All Islands (100%, unbundling close minima and shallow ledges). Default: 30%."
 msgstr ""
 
@@ -3046,7 +3075,7 @@ msgstr ""
 msgid "Count"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:596
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:609
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:124
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1279
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1640
@@ -3289,11 +3318,11 @@ msgstr ""
 msgid "Dashboard View"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:250
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:251
 msgid "Debug Mode"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:437
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:439
 msgid "Debug switches, and the calibration constants the engine ships with"
 msgstr ""
 
@@ -3305,11 +3334,11 @@ msgstr ""
 msgid "Debug: highlight slender protrusions on the model surface in the overhang overlay"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:207
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:208
 msgid "Debug: show the last run's sizing factors and forest report in the panel"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:206
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:207
 msgid "Debug: simplified support render — contact disks/cones plus line vectors instead of full shafts"
 msgstr ""
 
@@ -3377,6 +3406,10 @@ msgstr ""
 #: src/components/scene/MeshRepairReportModal.tsx:804
 msgctxt "Mesh analysis row"
 msgid "Degenerate tris"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:80
+msgid "degree"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:612
@@ -3553,7 +3586,7 @@ msgstr ""
 msgid "Dense Micro"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:458
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:460
 msgid "Dense supports — the anchor sizing band"
 msgstr ""
 
@@ -3617,11 +3650,11 @@ msgstr ""
 msgid "Device still processing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:390
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:392
 msgid "Diagnostics"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:436
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:438
 msgid "Diagnostics and calibration"
 msgstr ""
 
@@ -4410,7 +4443,7 @@ msgstr ""
 msgid "Fan Reach"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:429
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:431
 msgid "Fan reach, anchors and minima"
 msgstr ""
 
@@ -4526,7 +4559,7 @@ msgstr ""
 msgid "Fixing geometry issues."
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:447
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:460
 #: src/features/organicCut/OrganicCutPanel.tsx:468
 msgid "Flat"
 msgstr ""
@@ -4658,11 +4691,11 @@ msgctxt "Arrange array spacing"
 msgid "Gap"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:237
+#: src/supports/Settings/components/RaftSettingsCard.tsx:235
 msgid "Gap Spacing"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:224
+#: src/supports/Settings/components/RaftSettingsCard.tsx:222
 msgid "Gap Width"
 msgstr ""
 
@@ -4875,6 +4908,7 @@ msgstr ""
 msgid "Hierarchy"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportBracingSection.tsx:207
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:167
 msgctxt "Cluster spacing"
 msgid "High"
@@ -4902,11 +4936,6 @@ msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:48
 msgid "Higher-contrast structural dividers."
-msgstr ""
-
-#. Section heading: the colour that marks the area the smoothing brush touches.
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:165
-msgid "Highlight"
 msgstr ""
 
 #: src/features/hole-punching/HolePunchPanel.tsx:159
@@ -5031,7 +5060,7 @@ msgstr ""
 msgid "How far the contact tip embeds into the model surface."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:432
 msgid "How leaves fan out from columns, stabilization anchors, and minima reinforcement"
 msgstr ""
 
@@ -5448,7 +5477,7 @@ msgstr ""
 msgid "Installing…"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:226
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:227
 msgid "Instant view switches that apply immediately without modifying the active preset."
 msgstr ""
 
@@ -5475,7 +5504,8 @@ msgstr ""
 msgid "Interval"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:473
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:47
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:475
 msgid "Island Coverage"
 msgstr ""
 
@@ -5518,6 +5548,10 @@ msgstr ""
 msgid "Islands"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:37
+msgid "Islands / first layer"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:220
 msgid "Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)"
 msgstr ""
@@ -5536,7 +5570,7 @@ msgstr ""
 msgid "It's a trap! ...just kidding, drop your STL."
 msgstr "È una trappola! … scherzavo, rilascia il tuo STL."
 
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:132
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:120
 msgid "Iterations"
 msgstr ""
 
@@ -5936,20 +5970,20 @@ msgstr ""
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #: src/components/settings/GeneralSettingsTab.tsx:411
-#: src/supports/Settings/components/RaftSettingsCard.tsx:120
+#: src/supports/Settings/components/RaftSettingsCard.tsx:118
 msgid "Line"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:180
+#: src/supports/Settings/components/RaftSettingsCard.tsx:178
 msgid "Line Height"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:167
+#: src/supports/Settings/components/RaftSettingsCard.tsx:165
 msgid "Line Width"
 msgstr ""
 
 #. Smoothing brush falloff: strength fades evenly from the centre to the edge. Rendered uppercase on a narrow button.
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:27
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:26
 msgctxt "Brush falloff"
 msgid "Linear"
 msgstr ""
@@ -6194,6 +6228,7 @@ msgstr ""
 msgid "Loops of a multi-loop cut you are not editing."
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportBracingSection.tsx:205
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:165
 msgctxt "Cluster spacing"
 msgid "Low"
@@ -6325,7 +6360,7 @@ msgstr ""
 msgid "Max alpha {units}"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:497
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:510
 #: src/supports/Settings/components/ShaftSettingsCard.tsx:33
 msgid "Max Angle"
 msgstr ""
@@ -6347,7 +6382,7 @@ msgstr ""
 msgid "Max Brace Length"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:516
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:529
 msgid "Max Branches"
 msgstr ""
 
@@ -6398,7 +6433,7 @@ msgid "Member / Host Ratio"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:172
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:623
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:636
 msgid "Merge Radius"
 msgstr ""
 
@@ -6460,7 +6495,7 @@ msgstr ""
 msgid "Mesh Repair Report"
 msgstr ""
 
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:91
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:79
 msgid "Mesh Smoothing"
 msgstr ""
 
@@ -6469,6 +6504,7 @@ msgstr ""
 msgid "Meshes"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportBracingSection.tsx:206
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:166
 msgctxt "Cluster spacing"
 msgid "Mid"
@@ -6513,7 +6549,7 @@ msgstr ""
 msgid "Min Overlap: 4"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:604
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:617
 msgid "Min Size"
 msgstr ""
 
@@ -6553,6 +6589,16 @@ msgstr "Specchia su X, Y, o Z"
 #: src/features/scene/sceneHistoryLabels.ts:49
 msgctxt "Undo history entry"
 msgid "Mirror in {axes}"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:58
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:89
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:96
+msgid "mm"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:73
+msgid "mm²"
 msgstr ""
 
 #: src/features/hollowing/HollowingPanel.tsx:145
@@ -7202,6 +7248,10 @@ msgstr ""
 msgid "Nudge every waypoint onto the model's nearest sharp edge (crease or boundary), preferring a corner where several edges meet — for points placed roughly in a crease or corner. Does nothing on a smooth model with no sharp edges. Double-click a waypoint to lock it (white cage) so snap leaves it where it is."
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:63
+msgid "Number of contacts in the reinforcement ring."
+msgstr ""
+
 #: src/components/settings/BackupsSettingsTab.tsx:927
 msgid "OAuth .env template copied to clipboard."
 msgstr ""
@@ -7222,11 +7272,11 @@ msgstr ""
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #. Toggle state shown uppercase on the grid switch in the support settings.
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:527
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:540
 #: src/components/settings/GeneralSettingsTab.tsx:410
 #: src/components/settings/PerformanceSettingsTab.tsx:226
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
-#: src/supports/Settings/components/RaftSettingsCard.tsx:118
+#: src/supports/Settings/components/RaftSettingsCard.tsx:116
 msgid "Off"
 msgstr ""
 
@@ -7305,7 +7355,7 @@ msgid "on"
 msgstr ""
 
 #. Toggle state shown uppercase on the grid switch in the support settings.
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:527
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:540
 #: src/components/settings/PerformanceSettingsTab.tsx:227
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 msgid "On"
@@ -7607,11 +7657,12 @@ msgstr ""
 msgid "Outside plate"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:423
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:425
 msgid "Overhang thresholds, density spacing, and island detection rules"
 msgstr ""
 
 #. View mode colouring surfaces by how steeply they overhang, which is where supports are needed.
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:39
 #: src/components/controls/IslandsPanel.tsx:277
 #: src/features/shaders/mesh/types.ts:44
 msgid "Overhangs"
@@ -7621,7 +7672,7 @@ msgstr ""
 msgid "Overhangs & Density"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:421
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:423
 msgid "Overhangs & Islands"
 msgstr ""
 
@@ -8381,6 +8432,10 @@ msgstr ""
 msgid "Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:71
+msgid "Projected surface area each overhang support carries. Leave unchanged to inherit the global value."
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1163
 msgid "Projection and navigation behavior"
 msgstr ""
@@ -8432,6 +8487,10 @@ msgstr ""
 msgid "Radial color bloom in the scene backdrop."
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:56
+msgid "Radius of the reinforcement contact ring. Leave unchanged to use the engine default."
+msgstr ""
+
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:21
 msgid "Raft"
@@ -8463,7 +8522,7 @@ msgstr ""
 msgid "Re-slice required after profile change"
 msgstr "È necessario ripetere lo slicing dopo il cambio del profilo"
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:489
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:502
 msgid "Reach"
 msgstr ""
 
@@ -8610,6 +8669,18 @@ msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:402
 msgid "Reinforced 1 weak member"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:62
+msgid "Reinforcement Ring Count"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:55
+msgid "Reinforcement Ring Radius"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:38
+msgid "Reinforcements"
 msgstr ""
 
 #: src/features/updater/updaterMessages.ts:24
@@ -9179,7 +9250,7 @@ msgstr "Ripristina"
 msgid "Restore as Current"
 msgstr ""
 
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:206
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:155
 #: src/supports/Settings/SupportSidebar.tsx:1300
 msgid "Restore defaults"
 msgstr ""
@@ -9839,7 +9910,7 @@ msgstr ""
 msgid "Select folder"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:463
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:465
 msgid "Select how supports are routed from the build plate to the model overhang."
 msgstr ""
 
@@ -9964,7 +10035,7 @@ msgstr ""
 msgid "Self-contained tip, shaft, and root dimensions stored on this auto-support preset"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:468
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:470
 msgid "Self-contained tip, shaft, and root dimensions stored on this auto-support preset."
 msgstr ""
 
@@ -9979,8 +10050,9 @@ msgctxt "Mesh analysis row"
 msgid "Self-intersections"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:77
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:164
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:427
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:440
 msgid "Self-Support Angle"
 msgstr ""
 
@@ -10137,7 +10209,7 @@ msgid "Sharp"
 msgstr ""
 
 #. Smoothing brush falloff: strength drops quickly away from the centre. Rendered uppercase on a narrow button.
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:29
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:28
 msgctxt "Brush falloff"
 msgid "Sharp"
 msgstr ""
@@ -10329,7 +10401,7 @@ msgstr ""
 msgid "Signing key"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:243
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:244
 msgid "Simplified"
 msgstr ""
 
@@ -10445,7 +10517,7 @@ msgstr ""
 msgid "Slicing…"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:455
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:468
 msgid "Slope"
 msgstr ""
 
@@ -10468,7 +10540,7 @@ msgid "Smooth"
 msgstr ""
 
 #. Smoothing brush falloff: strength fades along a soft curve. Adjective, not the verb. Rendered uppercase on a narrow button.
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:28
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:27
 msgctxt "Brush falloff"
 msgid "Smooth"
 msgstr ""
@@ -10508,7 +10580,7 @@ msgstr ""
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #: src/components/settings/GeneralSettingsTab.tsx:412
-#: src/supports/Settings/components/RaftSettingsCard.tsx:119
+#: src/supports/Settings/components/RaftSettingsCard.tsx:117
 msgid "Solid"
 msgstr ""
 
@@ -10534,11 +10606,19 @@ msgstr ""
 msgid "Source"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:94
+msgid "Spacing between buttress teeth up the adjacent faces. Leave unchanged to use the engine default."
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:87
+msgid "Spacing between stabilization teeth along the low edge. Leave unchanged to use the engine default."
+msgstr ""
+
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:356
 msgid "Span {span}"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:456
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:458
 msgid "Sparse supports — the detail sizing band"
 msgstr ""
 
@@ -10613,12 +10693,20 @@ msgstr ""
 msgid "Stability Warning"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:40
+msgid "Stabilization"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:225
 msgid "Stabilization Anchors"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:85
 msgid "Stabilization anchors and minima reinforcement contacts that keep the part steady"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:86
+msgid "Stabilization Tooth Spacing"
 msgstr ""
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:389
@@ -10756,7 +10844,7 @@ msgstr ""
 msgid "Stopping…"
 msgstr ""
 
-#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:121
+#: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:109
 msgid "Strength"
 msgstr ""
 
@@ -10765,12 +10853,12 @@ msgstr ""
 msgid "Structure"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:414
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:416
 msgid "Structure & Sizing"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:54
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:462
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:464
 msgid "Structure Style"
 msgstr ""
 
@@ -10835,6 +10923,10 @@ msgstr ""
 msgid "Support buffer"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:209
+msgid "Support category"
+msgstr ""
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:165
 msgid "Support Density"
 msgstr ""
@@ -10852,7 +10944,7 @@ msgid "Support generation was cancelled."
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:59
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:467
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:469
 msgid "Support Geometry"
 msgstr ""
 
@@ -10897,6 +10989,10 @@ msgstr ""
 #: src/components/controls/toolRailEntries.ts:170
 #: src/supports/Settings/SupportSidebar.tsx:1285
 msgid "Support Studio"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:225
+msgid "Support Studio preset used for this category's tip, shaft and roots"
 msgstr ""
 
 #: src/components/settings/GeneralSettingsTab.tsx:323
@@ -10959,6 +11055,10 @@ msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:36
 msgid "Surface 2"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:78
+msgid "Surface angle from horizontal at and below which a face counts as an overhang."
 msgstr ""
 
 #: src/supports/PlacementLogic/SupportLimitations.tsx:11
@@ -11058,7 +11158,7 @@ msgstr ""
 msgid "Tapered rectangular tenon — locks the parts against rotation."
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:631
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:644
 msgid "Target"
 msgstr ""
 
@@ -11393,7 +11493,7 @@ msgstr ""
 msgid "Thicken overloaded trunks, branches, leaves, and braces"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:137
+#: src/supports/Settings/components/RaftSettingsCard.tsx:135
 msgid "Thickness"
 msgstr ""
 
@@ -11447,7 +11547,7 @@ msgstr ""
 msgid "This file is a VOXL V1 JSON scene."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:486
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:488
 msgid "This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile."
 msgstr ""
 
@@ -11710,7 +11810,7 @@ msgstr ""
 msgid "Top-level body text fallback color."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:415
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:417
 msgid "Topology, tip, shaft and root"
 msgstr ""
 
@@ -12108,6 +12208,10 @@ msgstr ""
 msgid "Use existing repo"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx:189
+msgid "Use global sizing band"
+msgstr ""
+
 #: src/components/modals/SceneMaterialReassignModal.tsx:208
 msgid "Use on this printer"
 msgstr ""
@@ -12345,15 +12449,15 @@ msgstr ""
 msgid "Waiting for repository check…"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:126
+#: src/supports/Settings/components/RaftSettingsCard.tsx:124
 msgid "Wall"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:198
+#: src/supports/Settings/components/RaftSettingsCard.tsx:196
 msgid "Wall Height"
 msgstr ""
 
-#: src/supports/Settings/components/RaftSettingsCard.tsx:211
+#: src/supports/Settings/components/RaftSettingsCard.tsx:209
 msgid "Wall Thickness"
 msgstr ""
 

@@ -67,30 +67,33 @@ export interface StabilizationAnchor {
  */
 const stabilizationAnchorCache = new WeakMap<THREE.Mesh, Map<string, StabilizationAnchor[]>>();
 
-function stabilizationAnchorCacheKey(mesh: THREE.Mesh, options: {
+export interface StabilizationAnchorOptions {
     hasRaft?: boolean;
     toppleCoverageNeeded?: boolean;
     plateZMm?: number;
     assumeDroppedToPlate?: boolean;
-}): string {
+    poseStability?: PoseStability | null;
+    /** Base tooth spacing; absent keeps the engine's fixed spacing. */
+    spacingMm?: number;
+    /** Flank tooth spacing; absent keeps the engine's fixed spacing. */
+    buttressSpacingMm?: number;
+}
+
+function stabilizationAnchorCacheKey(mesh: THREE.Mesh, options: StabilizationAnchorOptions): string {
     return [
         meshGeometryPoseKey(mesh),
         options.hasRaft === true ? 1 : 0,
         options.toppleCoverageNeeded === undefined ? 'u' : options.toppleCoverageNeeded ? 1 : 0,
         options.plateZMm ?? 0,
         options.assumeDroppedToPlate === true ? 1 : 0,
+        options.spacingMm ?? 'default',
+        options.buttressSpacingMm ?? 'default',
     ].join('|');
 }
 
 export function computeStabilizationAnchors(
     mesh: THREE.Mesh,
-    options: {
-        hasRaft?: boolean;
-        toppleCoverageNeeded?: boolean;
-        plateZMm?: number;
-        assumeDroppedToPlate?: boolean;
-        poseStability?: PoseStability | null;
-    } = {},
+    options: StabilizationAnchorOptions = {},
 ): StabilizationAnchor[] {
     const cacheKey = stabilizationAnchorCacheKey(mesh, options);
     let bucket = stabilizationAnchorCache.get(mesh);
@@ -107,13 +110,7 @@ export function computeStabilizationAnchors(
 
 function computeStabilizationAnchorsUncached(
     mesh: THREE.Mesh,
-    options: {
-        hasRaft?: boolean;
-        toppleCoverageNeeded?: boolean;
-        plateZMm?: number;
-        assumeDroppedToPlate?: boolean;
-        poseStability?: PoseStability | null;
-    } = {},
+    options: StabilizationAnchorOptions = {},
 ): StabilizationAnchor[] {
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const posAttr = geometry.getAttribute('position');
@@ -365,7 +362,9 @@ function computeStabilizationAnchorsUncached(
     // Half-spacing XY cell: teeth on a 45° climb edge sit ~1.77mm apart in XY
     // (2.5mm along the edge), so a full-spacing cell would merge consecutive
     // teeth on the SAME edge, not just the near-duplicates from parallel edges.
-    const cell = SPACING_MM * 0.5;
+    const spacingMm = options.spacingMm ?? SPACING_MM;
+    const buttressSpacingMm = options.buttressSpacingMm ?? BUTTRESS_SPACING_MM;
+    const cell = spacingMm * 0.5;
     // Rank, then keep: 0 = the bearing line (the stance — always first, it is
     // what broadens the base), 1 = a brace on the side the part lifts (the
     // longest lever from the tipping edge), 2 = the rest. The anchor cap then
@@ -429,10 +428,10 @@ function computeStabilizationAnchorsUncached(
     if (bearingEdges.length > 0) {
         // Edge/face contact: the bearing line is the stance; braces climb the
         // adjacent faces, tension side first.
-        for (const e of bearingEdges) emitEdge(e[0], e[1], Infinity, SPACING_MM, 0);
+        for (const e of bearingEdges) emitEdge(e[0], e[1], Infinity, spacingMm, 0);
         for (const e of climbEdges) {
             const tier = tensionSide(e[0]) || tensionSide(e[1]) ? 1 : 2;
-            emitEdge(e[0], e[1], riseCap, BUTTRESS_SPACING_MM, tier);
+            emitEdge(e[0], e[1], riseCap, buttressSpacingMm, tier);
         }
         const capped = [...best.values()].sort(byRank).slice(0, MAX_ANCHORS);
         logVerdict('unstable (edge contact)', capped.length, bearingAreaMm2, depthMm);
@@ -442,7 +441,7 @@ function computeStabilizationAnchorsUncached(
     // cap across the z range so the widest vertices are reached. Deliberately
     // NOT biased to the tension side: a point contact has no static margin in
     // any direction, so the tripod has to cover all of them.
-    for (const e of climbEdges) emitEdge(e[0], e[1], riseCap, SPACING_MM, 1);
+    for (const e of climbEdges) emitEdge(e[0], e[1], riseCap, spacingMm, 1);
     const all = [...best.values()].sort(byRank);
     if (all.length <= MAX_ANCHORS) {
         logVerdict('unstable (point contact)', all.length, bearingAreaMm2, depthMm);

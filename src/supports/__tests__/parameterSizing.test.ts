@@ -471,6 +471,33 @@ test('MINOR-03: estimateHostCount is deterministic and order-invariant across ca
     assert.equal(estimateHostCount(shuffled, { enabled: true, spacingMm: 1.0 }), gridCount);
 });
 
+test('category Support Studio presets size matching candidates and leave other categories on the global band', () => {
+    const baseline = createDefaultAutoSupportSettings();
+    const preset = createPreset('Category geometry');
+    preset.settings.shaft.diameterMm = 0.45;
+    preset.settings.tip.contactDiameterMm = 0.3;
+    preset.settings.roots.diameterMm = 1.2;
+    const settings: AutoSupportSettings = {
+        ...baseline,
+        categoryPresets: {
+            overhang: { sizingPreset: preset.id },
+        },
+    };
+    try {
+        const sized = sizeParameters(makeCandidate({ source: 'overhang' }), 1, undefined, settings);
+        assert.equal(sized.shaftDiameterMm, 0.45);
+        assert.equal(sized.rootsDiameterMm, 1.2);
+
+        const island = sizeParameters(makeCandidate({ source: 'voxel' }), 1, undefined, settings);
+        assert.equal(island.shaftDiameterMm, baseline.sizingBand.shaftDiameterMm);
+
+        const bands = resolvedSizingBandsForRun({ categoryPresets: settings.categoryPresets });
+        assert.equal(bands[preset.id]?.shaftDiameterMm, 0.45);
+    } finally {
+        deletePreset(preset.id);
+    }
+});
+
 test('HIGH-05: computeAutoSupportPlan computes world-scaled volume minus hollowed cavityMesh volume', () => {
     initializeBVH();
     // Raw 10×10×10 box (1000 mm³) scaled 2× uniformly -> world outer volume = 8000 mm³.

@@ -11,6 +11,7 @@ import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './A
 import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
 import { AutoSupportStructureStyleField } from './AutoSupportStructureStyleField';
 import { AutoSupportGeometrySection, CopyFromManualPresetControl } from './AutoSupportGeometrySection';
+import { AutoSupportCategoryPresetsSection } from './AutoSupportCategoryPresetsSection';
 import { AutoSupportBracingSection } from './AutoSupportBracingSection';
 import {
   BranchingLoadSvg,
@@ -346,6 +347,15 @@ export function AutoSupportSettingsBody({
             ) : undefined}
           />
         );
+      case 'categoryPresets':
+        return (
+          <AutoSupportCategoryPresetsSection
+            key="categoryPresets"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+          />
+        );
       case 'sizingGeometry':
         return (
           <AutoSupportGeometrySection
@@ -398,7 +408,10 @@ export function AutoSupportSettingsBody({
           section={section}
           headerAction={<CopyFromManualPresetControl setDraft={setDraft} disabled={presetLocked} />}
         >
-          {renderField({ kind: 'sizingGeometry' })}
+          <div className="space-y-3">
+            {renderField({ kind: 'categoryPresets' })}
+            {renderField({ kind: 'sizingGeometry' })}
+          </div>
         </FieldCard>
       );
     }

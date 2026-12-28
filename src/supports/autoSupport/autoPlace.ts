@@ -36,6 +36,7 @@ import {
     isMinimaFamilyIsland,
     isPolicyProtectedIsland,
     normalizeAutoSupportSettings,
+    settingsForSizingCategory,
     resolveEffectiveAutoNormalSynthesis,
     resolveIslandPlacementPolicy,
     toAutoBracingSettings,
@@ -46,7 +47,7 @@ import {
     type ResolvedIslandPlacementPolicy,
     type SizingBand,
 } from './settings';
-import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount } from './parameterSizing';
+import { activeSizingBand, activeSizingBandForCandidate, applySizingOverridesToSettings, estimateHostCount } from './parameterSizing';
 import { attachModelSupportsToLattice, createLatticeScaffoldForModel, type LatticeStructureMode } from './lattice';
 import {
     candidateFromIsland,
@@ -4145,7 +4146,7 @@ export interface NativeMergeMemberRefusalContext {
     knotPos: Vec3;
     /** Knot → tip 3D span (`leafSpanMm`). */
     leafSpanMm: number;
-    /** `activeSizingBand(auto).shaftDiameterMm`. */
+    /** `activeSizingBandForCandidate(candidate, auto).shaftDiameterMm`. */
     bandShaftMm: number;
     /** `Math.min(50, memberMaxAngleFromVerticalDeg(gridEnabled))`. */
     baseMaxAngleDeg: number;
@@ -4453,7 +4454,7 @@ function placeOneCandidate(
         }
     }
 
-    const defaultTipDiaMm = activeSizingBand(auto).tipContactDiameterMm;
+    const defaultTipDiaMm = activeSizingBandForCandidate(candidate, auto).tipContactDiameterMm;
     const tipRadiusMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm ?? defaultTipDiaMm) * 0.5;
     const relaxedProtectedPacking = isPolicyProtectedCandidate(candidate, {
         supportAllIslands: Boolean(auto.supportAllIslands),
@@ -4494,7 +4495,7 @@ function placeOneCandidate(
         // Internal support: the only legal shape is a bridge that stays in the
         // cavity. A plate trunk would leave through a wall or a bore, which is
         // what put supports through the shell.
-        const band = activeSizingBand(auto);
+        const band = activeSizingBandForCandidate(candidate, auto);
         const bridgeSizing = sizeParameters(candidate, auto.sizeScale ?? 1, sizingCtx, auto);
         const cappedBridgeTip = candidate.tipDiameterMm !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
@@ -4703,7 +4704,7 @@ function placeOneCandidate(
         let mergeMemberSettingsCache: NativeMergeMemberSettings | null = null;
         const mergeMemberSettings = (): NativeMergeMemberSettings => {
             if (mergeMemberSettingsCache) return mergeMemberSettingsCache;
-            const mergeBand = activeSizingBand(auto);
+            const mergeBand = activeSizingBandForCandidate(candidate, auto);
             mergeMemberSettingsCache = {
                 shaftDiameterMm: mergeBand.shaftDiameterMm,
                 tipContactDiameterMm: mergeBand.tipContactDiameterMm,
@@ -5005,7 +5006,7 @@ function placeOneCandidate(
                         tipPos,
                         knotPos,
                         leafSpanMm,
-                        bandShaftMm: activeSizingBand(auto).shaftDiameterMm,
+                        bandShaftMm: activeSizingBandForCandidate(candidate, auto).shaftDiameterMm,
                         baseMaxAngleDeg: Math.min(50, memberMaxAngleFromVerticalDeg(gridEnabled)),
                         atCapacity: isHostAtAttachmentCapacity(
                             host.hostTypeId,
@@ -5039,7 +5040,7 @@ function placeOneCandidate(
                             const cappedTip = candidate.tipDiameterMm !== undefined
                                 ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
                                 : undefined;
-                            const mergeBand = activeSizingBand(auto);
+                            const mergeBand = activeSizingBandForCandidate(candidate, auto);
                             const tipContactDia = cappedTip ?? mergeBand.tipContactDiameterMm;
                             let leafSurfaceNormal = tipNormal;
                             let mergeCapAnchor: LeafCapAnchor | undefined;
@@ -5116,7 +5117,7 @@ function placeOneCandidate(
                     );
                     const vDist2 = tipPos.z - knotPos.z;
                     const mergeAngleDeg = (Math.atan2(hDist2, vDist2) * 180) / Math.PI;
-                    const mergeBandDiaMm = activeSizingBand(auto).shaftDiameterMm;
+                    const mergeBandDiaMm = activeSizingBandForCandidate(candidate, auto).shaftDiameterMm;
                     const maxMergeSpanMm = maxEulerBucklingSpanMm(mergeBandDiaMm);
                     const maxMergeAngleDeg = maxStableAngleForSpanDeg(
                         leafSpanMm,
@@ -5127,7 +5128,7 @@ function placeOneCandidate(
                         logPlacement(
                             `Merge skip ${candidate.id}: cantilever unstable (${mergeAngleDeg.toFixed(0)}° > ${maxMergeAngleDeg.toFixed(0)}° @ span=${leafSpanMm.toFixed(1)}mm)`);
                     } else try {
-                        const band = activeSizingBand(auto);
+                        const band = activeSizingBandForCandidate(candidate, auto);
                         const cappedTip = candidate.tipDiameterMm !== undefined
                             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
                             : undefined;
@@ -5329,7 +5330,7 @@ function placeOneCandidate(
 
     const tryCavityBridgeRescue = (tag: string, cavityFanRefusal?: string) => {
         if (!mesh) return null;
-        const band = activeSizingBand(auto);
+        const band = activeSizingBandForCandidate(candidate, auto);
         const cappedBridgeTip = candidate.tipDiameterMm !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
             : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
@@ -13217,12 +13218,34 @@ export function computeAutoSupportPlan(
         tipContactDiameterMm: activeSizingBand(autoSettings).tipContactDiameterMm,
         layerHeightMm: effectiveLayerHeightMm,
     });
+    const islandCategoryPolicy = resolveIslandPlacementPolicy({
+        ...settingsForSizingCategory('island', autoSettings),
+        tipContactDiameterMm: activeSizingBandForCandidate({ source: 'voxel' }, autoSettings).tipContactDiameterMm,
+        layerHeightMm: effectiveLayerHeightMm,
+    });
+    const overhangCategoryPolicy = resolveIslandPlacementPolicy({
+        ...settingsForSizingCategory('overhang', autoSettings),
+        tipContactDiameterMm: activeSizingBandForCandidate({ source: 'overhang' }, autoSettings).tipContactDiameterMm,
+        layerHeightMm: effectiveLayerHeightMm,
+    });
     const baseIslandsToCover = islands.filter(
         (i) =>
             !i.steepFlat ||
             steepFlatNeedsCoverage(i.surfaceAreaMm2, toppleCoverageNeeded),
     );
-    const policySelection = selectIslandsForPlacement(baseIslandsToCover, placementPolicy);
+    const islandSelection = selectIslandsForPlacement(
+        baseIslandsToCover.filter((i) => i.source !== 'overhang'),
+        islandCategoryPolicy,
+    );
+    const overhangSelection = selectIslandsForPlacement(
+        baseIslandsToCover.filter((i) => i.source === 'overhang'),
+        overhangCategoryPolicy,
+    );
+    const policySelection = {
+        selected: [...islandSelection.selected, ...overhangSelection.selected],
+        suppressed: [...islandSelection.suppressed, ...overhangSelection.suppressed],
+        policy: placementPolicy,
+    };
     const policySuppressedIds = new Set<string>();
     for (const sup of policySelection.suppressed) {
         if (
@@ -13236,7 +13259,8 @@ export function computeAutoSupportPlan(
                 resolvedMesh,
                 effectiveLayerHeightMm,
             );
-            if (!(standoff <= placementPolicy.lateralWallRadiusMm)) {
+            const policy = sup.island.source === 'overhang' ? placementPolicy : islandCategoryPolicy;
+            if (!(standoff <= policy.lateralWallRadiusMm)) {
                 continue;
             }
         }
@@ -13244,7 +13268,8 @@ export function computeAutoSupportPlan(
     }
     if (resolvedMesh) {
         for (const isl of policySelection.selected) {
-            if (isTrivialWallBackedOverhangLedge(isl, placementPolicy, resolvedMesh, effectiveLayerHeightMm)) {
+            const policy = isl.source === 'overhang' ? placementPolicy : islandCategoryPolicy;
+            if (isTrivialWallBackedOverhangLedge(isl, policy, resolvedMesh, effectiveLayerHeightMm)) {
                 policySuppressedIds.add(isl.id);
             }
         }
@@ -13304,6 +13329,7 @@ export function computeAutoSupportPlan(
     // will not (see the placement gate below).
     let stabilizationAnchors = 0;
     if (autoSettings.stabilizationEnabled !== false && resolvedMesh) {
+        const stabilizationCategorySettings = settingsForSizingCategory('stabilization', autoSettings);
         const anchors = computeStabilizationAnchors(resolvedMesh, {
             hasRaft,
             toppleCoverageNeeded,
@@ -13312,6 +13338,8 @@ export function computeAutoSupportPlan(
             // when it is lifted above the plate; its lowest face is the base the
             // support forest bears against.
             assumeDroppedToPlate: true,
+            spacingMm: stabilizationCategorySettings.stabilizationSpacingMm,
+            buttressSpacingMm: stabilizationCategorySettings.stabilizationButtressSpacingMm,
         });
         const STAB_COVERED_RADIUS_SQ = 9.0; // 3.0 mm
         const uncoveredAnchors = candidates.length > 0
@@ -13359,7 +13387,7 @@ export function computeAutoSupportPlan(
         try {
             generated = generateGridCandidates(
                 eligible,
-                autoSettings,
+                settingsForSizingCategory('overhang', autoSettings),
                 resolvedMesh,
                 modelId,
                 slenderPart,
@@ -13391,7 +13419,7 @@ export function computeAutoSupportPlan(
         const points = computeMinimaReinforcementPoints(
             islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
             resolvedMesh,
-            autoSettings,
+            settingsForSizingCategory('reinforcement', autoSettings),
             {
                 existingContacts: candidates.map((c) => c.tipPos),
                 lowestZMm: modelMinZ,

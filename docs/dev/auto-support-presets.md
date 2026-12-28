@@ -10,6 +10,80 @@ names by `src/supports/Settings/autoSupportPresetMessages.ts`.
 This is what the Auto Support panel's light/medium/heavy quick-select becomes: a
 list the user can extend, rename, duplicate and share as a file.
 
+## Category presets
+
+`AutoSupportSettings.categoryPresets` adds optional per-category geometry and
+density overrides to the existing auto-support preset. The map is keyed by
+`AutoSupportSizingCategory` (`island`, `reinforcement`, `overhang` or
+`stabilization`); each value is an `AutoSupportCategoryPreset`. Missing fields
+inherit the global `autoSupport` block, and an empty map preserves today's
+behavior.
+
+| Category | Geometry preset | Density override |
+| --- | --- | --- |
+| `island` | Support Studio preset id for island/first-layer supports | `islandCoverageSlider` |
+| `reinforcement` | Support Studio preset id for reinforcement contacts | `reinforcementRingRadiusMm`, `reinforcementRingCount` |
+| `overhang` | Support Studio preset id for overhang supports | `areaPerSupportMm2`, `overhangSelfSupportAngleDeg` |
+| `stabilization` | Support Studio preset id for stabilization teeth | `stabilizationSpacingMm`, `stabilizationButtressSpacingMm` |
+
+The public surface is:
+
+- `src/supports/autoSupport/settings.ts`: `AutoSupportCategoryPreset`,
+  `AutoSupportSizingCategory`, `categoryPresets`,
+  `settingsForSizingCategory()` and `applyAutoSupportSettingsPatch()`.
+- `src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx`:
+  the category selector, Support Studio geometry dropdown and density fields.
+  It is registered in `autoSupportPanelTabs.ts` and rendered by
+  `AutoSupportSettingsBody.tsx` in **Support Geometry**.
+- `src/supports/autoSupport/parameterSizing.ts`:
+  `sizingCategoryForCandidate()` maps `CandidatePoint.source` to a category,
+  `activeSizingBandForCandidate()` resolves that category's Support Studio
+  band, and `sizeParameters()` uses the resolved band. A missing or deleted
+  preset falls back to the run's `sizingBand`; it never fails the run.
+- `src/supports/autoSupport/autoPlaceWorkerClient.ts` and
+  `autoPlace.worker.shared.ts`: `resolvedSizingBandsForRun()` resolves every
+  referenced custom band on the main thread and sends it as
+  `AutoPlaceWorkerPayload.sizingBands`, because the worker has no preset store.
+
+Minimal settings:
+
+```ts
+const settings = normalizeAutoSupportSettings({
+  ...createDefaultAutoSupportSettings(),
+  categoryPresets: {
+    island: { islandCoverageSlider: 0.3 },
+    reinforcement: { reinforcementRingRadiusMm: 2.5, reinforcementRingCount: 3 },
+    overhang: {
+      sizingPreset: 'anchor',
+      areaPerSupportMm2: 5,
+      overhangSelfSupportAngleDeg: 35,
+    },
+    stabilization: {
+      stabilizationSpacingMm: 2.5,
+      stabilizationButtressSpacingMm: 8,
+    },
+  },
+});
+```
+
+Constraints:
+
+- Category keys and density field names are fixed. Unknown keys are dropped;
+  optional numeric values are clamped with `AUTO_SUPPORT_CONSTRAINTS` or
+  `AUTO_SUPPORT_CATEGORY_CONSTRAINTS`.
+- `sizingPreset` is an open Support Studio id, not an auto-support preset id.
+  The global `sizingBand` is still required and remains the fallback when a
+  category has no resolvable preset.
+- First-layer/start islands stay in the `island` category. `CandidatePoint.isStart`
+  does not create a fifth preset category.
+- Density inheritance is per field: an absent category entry or absent field
+  uses the global value/engine constant. **Clear category overrides** in the
+  category selector removes the whole entry; Reset in the dialog restores the
+  selected preset.
+
+Related pages: [Auto-Support Preset Format](../reference/auto-support-preset-format.md),
+[Auto-Supports](auto-supports.md), [Support System](support-system.md).
+
 ## Separate from the Support Studio presets
 
 These are **two systems**, and neither store knows the other exists:
@@ -22,15 +96,12 @@ These are **two systems**, and neither store knows the other exists:
 | Storage | `support-presets-v1` | `auto-support-presets-v1` |
 | UX | pinned slots, hotkeys, reordering, one selection driving the whole settings panel | pick per run, save / revert, import / export |
 
-They have no shared storage, state, ids or functions. Support Studio's presets
-keep excluding `autoSupport`, and an auto-support preset carries no geometry: its
-`sizingPreset` is the id of the Support Studio preset the run borrows its tip,
-shaft and roots from, resolved at run time. That one read is the coupling the user
-chose — see [backlog.md](backlog.md) for the decision and its cost. A payload
-written by the band-as-data build carries a `sizingBand` object instead; the store
-runs `migrateLegacySizingPreset` (from `src/supports/autoSupport/settings.ts`) over
-a payload as it adopts it and over an imported file, so the band maps back to the
-factory preset it matches (else `structure`) and the obsolete key is dropped.
+They have no shared storage, state or files. The optional `categoryPresets` map is
+the one coupling: a category can name a Support Studio preset id for geometry,
+while the global `sizingBand` remains the fallback. See [Category presets](#category-presets).
+A payload written by the band-as-data build carries a `sizingBand` object; the store
+runs `migrateLegacySizingPreset` (from `src/supports/autoSupport/settings.ts`) as it
+adopts or imports a payload, migrating a legacy global `sizingPreset` to that band.
 
 ## Public surface
 

@@ -19,10 +19,11 @@ switch to, and the whole policy fits without one. Every field has a unitless lab
 a ⓘ with its help text, and its own tooltip on hover. Numbers are typed or stepped
 with `LabeledNumberInput`'s own carets rather than dragged on a slider, with each
 unit rendered inside the input field (`mm²`, `°`, `%`) and bounds matching
-`AUTO_SUPPORT_CONSTRAINTS`. A switch is a pill. **Sizing Tier** at the top of
-**Density & Sizing** is a dropdown of your Support Studio presets (`sizingPreset`) —
-the tip, shaft and root numbers of the one you pick are what the run sizes with,
-so editing that manual preset changes what auto-support prints.
+`AUTO_SUPPORT_CONSTRAINTS`. A switch is a pill. **Category Presets** at the top of **Support Geometry** selects the support category
+and a Support Studio geometry preset (`categoryPresets[category].sizingPreset`).
+The global `sizingBand` remains the fallback for categories without a resolvable
+preset. Each category can also override its density fields; absent fields inherit
+the global value. See [Category presets](../dev/auto-support-presets.md#category-presets).
 
 **Edits are staged.** Changing a policy field in the dialog does nothing until you
 press **Save** (which keeps the dialog open and flashes `Saved!` for two seconds;
@@ -87,10 +88,11 @@ Support Studio's presets — the Detail / Structure / Anchor cards you pick when
 placing supports by hand — are a **different system**. They describe the geometry
 of a *manually placed* support (tip, shaft, roots) and do not carry auto-support
 settings; these auto-support presets describe how an automatic run is policed and
-carry no geometry. They do not share storage or files — **except** that each
-auto-support policy names a Support Studio preset via `sizingPreset`, so editing
-the Studio preset referenced by `sizingPreset` directly changes auto-support
-tip, shaft, and root sizing. See [Support Placement](../workflows/support-placement.md).
+carry no geometry of their own. They do not share storage or files — **except** that
+`categoryPresets[category].sizingPreset` can reference a Support Studio preset for
+that category's tip, shaft and root sizing. Editing the referenced Studio preset
+changes what auto-support prints; other categories keep the global `sizingBand`.
+See [Support Placement](../workflows/support-placement.md).
 
 ## Advanced (calibration)
 

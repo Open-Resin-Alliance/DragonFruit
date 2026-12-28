@@ -18,9 +18,13 @@ Files are plain JSON and safe to read, edit or hand to someone else.
   "preset": {
     "name": "Heavy 0.05",
     "settings": {
-      "areaPerSupportMm2": 5,
-      "overhangSelfSupportAngleDeg": 45,
-      "sizingPreset": "anchor"
+      "categoryPresets": {
+        "overhang": {
+          "sizingPreset": "anchor",
+          "areaPerSupportMm2": 5,
+          "overhangSelfSupportAngleDeg": 35
+        }
+      }
     }
   }
 }
@@ -32,7 +36,7 @@ Files are plain JSON and safe to read, edit or hand to someone else.
 | `formatVersion` | The shape of the file. Currently `1` |
 | `exportedAt` | When the file was written, as an ISO timestamp. Informational — it is not read back |
 | `preset.name` | The preset's name. Required and not empty |
-| `preset.settings` | The auto-support settings, as a JSON object |
+| `preset.settings` | The auto-support settings, as a JSON object. `categoryPresets` is an optional map keyed by `island`, `reinforcement`, `overhang` or `stabilization`; each entry can name a Support Studio `sizingPreset` and override that category's density fields |
 
 Only the fields shown are written. Nothing about the model is: a preset is a
 policy, not geometry.
@@ -65,9 +69,11 @@ build. Keys this build cannot name are simply not applied to the run.
   imported over; an import of a file named after one gets its own new name.
 - A file that fails any check above adds nothing.
 - A file from the band-as-data build — one whose block carries a `sizingBand`
-  object instead of the tier id — is migrated: the seven numbers map back to the
-  factory preset whose band they match (`structure` when they match none), the
-  obsolete key is dropped, and nothing else about the block changes.
+  object instead of the legacy global `sizingPreset` — is migrated: the seven
+  numbers map back to the factory preset whose band they match (`structure` when
+  they match none), the obsolete key is dropped, and nothing else about the block
+  changes. `categoryPresets` is additive and does not require a format-version
+  bump; absent category entries and fields inherit the global settings.
 
 ## Not the Support Studio presets
 
@@ -75,4 +81,7 @@ Support Studio's own presets (the Detail / Structure / Anchor cards, with their
 pinning, and their own export) describe the geometry of **manually placed**
 supports and are a separate system: separate storage, separate ids, separate
 files. An auto-support preset carries only the automatic run's settings, and a
-Support Studio preset never carries auto-support settings.
+Support Studio preset never carries auto-support settings. The optional
+`categoryPresets[category].sizingPreset` reference is the one coupling: it borrows
+that Support Studio preset's tip, shaft and root numbers for the named category,
+while other categories continue to use the global `sizingBand`.

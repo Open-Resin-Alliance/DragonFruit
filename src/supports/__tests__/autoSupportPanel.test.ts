@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@lingui/react';
 import type { MessageDescriptor } from '@lingui/core';
 import { i18n } from '../../i18n';
-import type { AutoSupportSettings, ForestReport, SizingDebugInfo } from '@/supports/autoSupport';
+import type { AutoSupportSettings, ForestReport, SizingDebugInfo, AutoSupportSizingCategory } from '@/supports/autoSupport';
 import type { AutoSupportPreset } from '@/supports/Settings/autoSupportPresets';
 import type { AutoSupportSettingsBodyProps } from '@/components/controls/autoSupport/AutoSupportSettingsBody';
 import type { AutoSupportRunDiagnosticsProps } from '@/components/controls/autoSupport/AutoSupportRunDiagnostics';
@@ -43,6 +43,11 @@ import type { SupportState, Trunk } from '../types';
  */
 
 let AutoSupportSettingsBody: React.ComponentType<AutoSupportSettingsBodyProps>;
+let AutoSupportCategoryPresetsSection: React.ComponentType<{
+  draft: AutoSupportSettings;
+  setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
+  initialCategory?: AutoSupportSizingCategory;
+}>;
 let AutoSupportRunDiagnostics: React.ComponentType<AutoSupportRunDiagnosticsProps>;
 let selectAutoSupportPreset: (id: string, setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>) => void;
 let deleteActiveAutoSupportPreset: (setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>) => void;
@@ -73,6 +78,7 @@ let tierHints: Record<string, MessageDescriptor>;
 
 before(async () => {
   ({ AutoSupportSettingsBody } = await import('@/components/controls/autoSupport/AutoSupportSettingsBody'));
+  ({ AutoSupportCategoryPresetsSection } = await import('@/components/controls/autoSupport/AutoSupportCategoryPresetsSection'));
   ({ AutoSupportRunDiagnostics } = await import('@/components/controls/autoSupport/AutoSupportRunDiagnostics'));
   ({ selectAutoSupportPreset, deleteActiveAutoSupportPreset } = await import('@/components/controls/autoSupport/AutoSupportPresets'));
   ({ autoSupportPresetOptions } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
@@ -135,6 +141,21 @@ function renderBody(
     ),
   );
   // Static markup escapes text ("Density &amp; Sizing"); the assertions read labels.
+  return markup.replace(/&amp;/g, '&');
+}
+
+function renderCategory(category: AutoSupportSizingCategory): string {
+  const markup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportCategoryPresetsSection, {
+        draft: getSettings().autoSupport,
+        setDraft: (() => {}) as React.Dispatch<React.SetStateAction<AutoSupportSettings>>,
+        initialCategory: category,
+      }),
+    ),
+  );
   return markup.replace(/&amp;/g, '&');
 }
 
@@ -295,6 +316,27 @@ test('a numeric knob is a labelled field with its unit and a stepper, never a sl
   // A toggle is the pill the material editor's switches use, not a slider.
   assert.ok(markup.includes('role="switch"'));
   assert.ok(markup.includes('aria-checked="true"'));
+});
+
+test('category preset controls render in Support Geometry', () => {
+  const markup = renderBody(undefined, { initialTab: 'structure' });
+  assert.ok(markup.includes('Support category'), 'category selector must render');
+  assert.ok(markup.includes('Category geometry preset'), 'geometry preset selector must render');
+  assert.ok(markup.includes('Category density'), 'density controls must render');
+  assert.ok(markup.includes('Island Coverage'), 'island density control must render');
+});
+
+test('each category exposes its density controls', () => {
+  assert.ok(renderCategory('island').includes('Island Coverage'));
+  const reinforcement = renderCategory('reinforcement');
+  assert.ok(reinforcement.includes('Reinforcement Ring Radius'));
+  assert.ok(reinforcement.includes('Reinforcement Ring Count'));
+  const overhang = renderCategory('overhang');
+  assert.ok(overhang.includes('Area per Support'));
+  assert.ok(overhang.includes('Self-Support Angle'));
+  const stabilization = renderCategory('stabilization');
+  assert.ok(stabilization.includes('Stabilization Tooth Spacing'));
+  assert.ok(stabilization.includes('Buttress Tooth Spacing'));
 });
 
 test('the preset strip carries the reference actions, and the footer the commit pair', () => {

@@ -1,14 +1,16 @@
 import { clamp, round } from '@/utils/math';
 import type { CandidatePoint } from './types';
 import { getSettings } from '../Settings/state';
+import { getPresetById } from '../Settings/presets';
 import {
     AUTO_SUPPORT_CONSTRAINTS,
     MAX_AUTO_CONTACT_TIP_DIAMETER_MM,
     MIN_CONTACT_TIP_DIAMETER_MM,
     SIZING_BANDS,
+    normalizeAutoSupportSettings,
     normalizeSizingBand,
 } from './settings';
-import type { AutoSupportSettings, SizingBand, SizingPreset } from './settings';
+import type { AutoSupportSettings, AutoSupportSizingCategory, SizingBand, SizingPreset } from './settings';
 import type { SupportSettings } from '../Settings/types';
 import { GRIDLESS_MERGE_RADIUS_MM } from './constants';
 
@@ -82,32 +84,60 @@ export function sizingBandFromSupportSettings(
     });
 }
 
-/** Optional worker-provided overrides for the three analytic tier bands. */
+/** Optional worker-provided overrides for Support Studio preset bands. */
 let resolvedSizingBands: Record<string, SizingBand> | null = null;
 
 export function setResolvedSizingBands(bands: Record<string, SizingBand> | null): void {
     resolvedSizingBands = bands;
 }
 
-/** Return the three factory analytic bands (`detail` / `structure` / `anchor`) for worker runs. */
-export function resolvedSizingBandsForRun(): Record<string, SizingBand> {
-    return {
-        detail: resolveSizingBand('detail'),
-        structure: resolveSizingBand('structure'),
-        anchor: resolveSizingBand('anchor'),
-    };
+/** Resolve a Support Studio preset on the main thread, or use the worker's resolved copy. */
+function sizingBandOfPreset(id: string | null | undefined): SizingBand | null {
+    const preset = id ? getPresetById(id) : undefined;
+    if (!preset) return null;
+    return sizingBandFromSupportSettings(preset.settings);
 }
 
-/**
- * Resolve one of the analytic tier ids (`detail` / `structure` / `anchor`),
- * checking worker overrides first, then `SIZING_BANDS`, else `structure`.
- */
-export function resolveSizingBand(id: string | null | undefined): SizingBand {
-    const factory = id && Object.hasOwn(SIZING_BANDS, id) ? SIZING_BANDS[id as SizingPreset] : undefined;
-    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? factory ?? SIZING_BANDS.structure;
+function withMinimumTipContact(band: SizingBand): SizingBand {
     return band.tipContactDiameterMm >= MIN_CONTACT_TIP_DIAMETER_MM
         ? band
         : { ...band, tipContactDiameterMm: MIN_CONTACT_TIP_DIAMETER_MM };
+}
+
+function resolveCategoryPresetBand(id: string | null | undefined): SizingBand | null {
+    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? sizingBandOfPreset(id);
+    return band ? withMinimumTipContact(band) : null;
+}
+
+/** Resolve the bands a worker run may name, including custom Support Studio presets. */
+export function resolvedSizingBandsForRun(
+    settingsOverride?: Partial<AutoSupportSettings>,
+): Record<string, SizingBand> {
+    const live = getSettings().autoSupport;
+    const defined = settingsOverride
+        ? Object.fromEntries(Object.entries(settingsOverride).filter(([, value]) => value !== undefined))
+        : {};
+    const effective = normalizeAutoSupportSettings({ ...(live ?? {}), ...defined });
+    const ids = new Set<string>(['detail', 'structure', 'anchor']);
+    for (const preset of Object.values(effective.categoryPresets)) {
+        const id = preset?.sizingPreset;
+        if (id) ids.add(id);
+    }
+    const bands: Record<string, SizingBand> = {};
+    for (const id of ids) {
+        const band = id === 'detail' || id === 'structure' || id === 'anchor'
+            ? resolveSizingBand(id)
+            : resolveCategoryPresetBand(id);
+        if (band) bands[id] = band;
+    }
+    return bands;
+}
+
+/** Resolve one of the analytic tier ids (`detail` / `structure` / `anchor`). */
+export function resolveSizingBand(id: string | null | undefined): SizingBand {
+    const factory = id && Object.hasOwn(SIZING_BANDS, id) ? SIZING_BANDS[id as SizingPreset] : undefined;
+    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? factory ?? SIZING_BANDS.structure;
+    return withMinimumTipContact(band);
 }
 
 /** The self-contained sizing band the run sizes with. */
@@ -115,6 +145,31 @@ export function activeSizingBand(autoSettings?: Partial<AutoSupportSettings>): S
     const raw = autoSettings?.sizingBand ?? getSettings().autoSupport?.sizingBand;
     if (!raw) return SIZING_BANDS.structure;
     return normalizeSizingBand(raw, SIZING_BANDS.structure);
+}
+
+/** Map a candidate to the four user-facing support categories. */
+export function sizingCategoryForCandidate(
+    candidate: Pick<CandidatePoint, 'source'>,
+): AutoSupportSizingCategory {
+    if (candidate.source === 'overhang') return 'overhang';
+    if (candidate.source === 'reinforcement') return 'reinforcement';
+    if (candidate.source === 'stabilization') return 'stabilization';
+    return 'island';
+}
+
+/** Resolve category geometry, falling back to the run's self-contained band when no preset resolves. */
+export function activeSizingBandForCandidate(
+    candidate: Pick<CandidatePoint, 'source'>,
+    autoSettings?: Partial<AutoSupportSettings>,
+): SizingBand {
+    const category = sizingCategoryForCandidate(candidate);
+    const settings = autoSettings ?? getSettings().autoSupport;
+    const presetId = settings?.categoryPresets?.[category]?.sizingPreset;
+    if (presetId) {
+        const band = resolveCategoryPresetBand(presetId);
+        if (band) return band;
+    }
+    return activeSizingBand(autoSettings);
 }
 
 /** Tip contact for small-island candidates: the factory `detail` tier's tip,
@@ -360,7 +415,7 @@ export function sizeParameters(
     ctx?: ModelSizingContext,
     autoSettings?: Partial<AutoSupportSettings>,
 ): SizeOverrides {
-    const band = activeSizingBand(autoSettings);
+    const band = activeSizingBandForCandidate(candidate, autoSettings);
 
     // The area that drives thickness: the candidate's own supported island.
     // No merge-radius cluster summing — dense regions would double-count

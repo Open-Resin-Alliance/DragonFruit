@@ -24,6 +24,9 @@ export {
   normalizeAutoSupportBracingSettings,
   normalizeSizingBand,
   normalizeStructureStyle,
+  AUTO_SUPPORT_CATEGORY_CONSTRAINTS,
+  AUTO_SUPPORT_SIZING_CATEGORIES,
+  settingsForSizingCategory,
   toAutoBracingSettings,
   applyAutoSupportSettingsPatch,
   migrateLegacySizingPreset,
@@ -39,6 +42,8 @@ export type {
   SizingBand,
   SizingBandFieldKey,
   SizingPreset,
+  AutoSupportSizingCategory,
+  AutoSupportCategoryPreset,
 } from "./settings";
 
 export {
@@ -48,7 +53,12 @@ export {
   candidatesFromIsland,
 } from "./candidateGeneration";
 
-export { sizeParameters, sizingBandFromSupportSettings } from "./parameterSizing";
+export {
+  sizeParameters,
+  sizingBandFromSupportSettings,
+  activeSizingBandForCandidate,
+  sizingCategoryForCandidate,
+} from "./parameterSizing";
 export type { SizeOverrides } from "./parameterSizing";
 
 export { runAutoPlace, commitAutoPlacePlan, forestReportToText, syncContactConeDiameters } from "./autoPlace";

@@ -8,7 +8,10 @@ import {
     normalizeAutoSupportSettings,
     migrateLegacySizingPreset,
     AUTO_SUPPORT_CONSTRAINTS,
+    AUTO_SUPPORT_CATEGORY_CONSTRAINTS,
     SIZING_BANDS,
+    applyAutoSupportSettingsPatch,
+    settingsForSizingCategory,
 } from '../autoSupport/settings';
 import { computeAutoSupportPlan, forestReportToText } from '../autoSupport/autoPlace';
 import { getSettings, updateAutoSupportSettings } from '../Settings/state';
@@ -166,6 +169,43 @@ test("migrateLegacySizingPreset keeps a preset payload's unknown keys", () => {
 
     const clean = { areaPerSupportMm2: 7 };
     assert.equal(migrateLegacySizingPreset(clean), clean);
+});
+
+test('category presets normalize density overrides, merge patches and clear only the selected category', () => {
+    const normalized = normalizeAutoSupportSettings({
+        categoryPresets: {
+            island: { islandCoverageSlider: 2 },
+            overhang: { areaPerSupportMm2: 100, overhangSelfSupportAngleDeg: 10 },
+            reinforcement: { reinforcementRingRadiusMm: 0.1, reinforcementRingCount: 99 },
+            stabilization: { stabilizationSpacingMm: 0.1, stabilizationButtressSpacingMm: 100 },
+        },
+    });
+    assert.equal(normalized.categoryPresets.island?.islandCoverageSlider, AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.max);
+    assert.equal(normalized.categoryPresets.overhang?.areaPerSupportMm2, AUTO_SUPPORT_CONSTRAINTS.areaPerSupportMm2.max);
+    assert.equal(normalized.categoryPresets.overhang?.overhangSelfSupportAngleDeg, AUTO_SUPPORT_CONSTRAINTS.overhangSelfSupportAngleDeg.min);
+    assert.equal(normalized.categoryPresets.reinforcement?.reinforcementRingRadiusMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.reinforcementRingRadiusMm.min);
+    assert.equal(normalized.categoryPresets.reinforcement?.reinforcementRingCount, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.reinforcementRingCount.max);
+    assert.equal(normalized.categoryPresets.stabilization?.stabilizationSpacingMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.stabilizationSpacingMm.min);
+    assert.equal(normalized.categoryPresets.stabilization?.stabilizationButtressSpacingMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.stabilizationButtressSpacingMm.max);
+    assert.deepEqual(normalizeAutoSupportSettings({}).categoryPresets, {});
+
+    const current = createDefaultAutoSupportSettings();
+    const patched = applyAutoSupportSettingsPatch(current, {
+        categoryPresets: {
+            island: { islandCoverageSlider: 0.8 },
+            overhang: { areaPerSupportMm2: 20 },
+        },
+    });
+    assert.equal(patched.categoryPresets.island?.islandCoverageSlider, 0.8);
+    assert.equal(patched.categoryPresets.overhang?.areaPerSupportMm2, 20);
+
+    const cleared = applyAutoSupportSettingsPatch(patched, { categoryPresets: { island: {} } });
+    assert.equal(cleared.categoryPresets.island, undefined);
+    assert.equal(cleared.categoryPresets.overhang?.areaPerSupportMm2, 20);
+
+    const effective = settingsForSizingCategory('overhang', patched);
+    assert.equal(effective.areaPerSupportMm2, 20);
+    assert.equal(effective.categoryPresets.overhang?.areaPerSupportMm2, 20);
 });
 
 test('computeAutoSupportPlan merges settingsOverride undefined-safely over live store and threads overrides without store mutation', () => {
