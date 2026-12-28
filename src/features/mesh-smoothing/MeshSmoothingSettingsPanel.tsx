@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { HexColorPicker } from 'react-colorful';
 import { RotateCcw } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -60,24 +59,13 @@ export function MeshSmoothingSettingsPanel() {
   }, [
     settings.brushSizeMm,
     settings.strength,
-    settings.highlightColor,
     settings.falloff,
     settings.iterations,
   ]);
 
-  const clampedColorInput = React.useMemo(() => {
-    const raw = settings.highlightColor.trim();
-    return raw.startsWith('#') ? raw.toUpperCase() : `#${raw.toUpperCase()}`;
-  }, [settings.highlightColor]);
-
   const brushCardStyle: React.CSSProperties = {
     borderColor: 'color-mix(in srgb, #4f8cff, var(--border-subtle) 78%)',
     background: 'color-mix(in srgb, #4f8cff, var(--surface-1) 94%)',
-  };
-
-  const highlightCardStyle: React.CSSProperties = {
-    borderColor: 'color-mix(in srgb, #8f6cff, var(--border-subtle) 80%)',
-    background: 'color-mix(in srgb, #8f6cff, var(--surface-1) 95%)',
   };
 
   const valueInputClass = 'ui-input h-8 w-full px-2 text-xs sm:text-sm text-center tabular-nums no-spinners';
@@ -134,64 +122,25 @@ export function MeshSmoothingSettingsPanel() {
 
               <div className="grid grid-cols-3 gap-1.5">
                 {(['linear', 'smooth', 'sharp'] as MeshSmoothingFalloff[]).map((falloff) => (
-                  <button
+                  <Button
                     key={falloff}
-                    type="button"
+                    variant="secondary"
+                    size="auto"
                     onClick={() => updateMeshSmoothingSettings({ falloff })}
-                    className="min-h-[36px] rounded-md border px-3 text-[12px] font-semibold uppercase tracking-wide transition-colors"
+                    className="!h-8 whitespace-nowrap px-1.5 text-[10px] sm:text-[11px]"
                     style={
                       settings.falloff === falloff
                         ? {
-                            borderColor: 'color-mix(in srgb, var(--accent), white 10%)',
-                            background: 'color-mix(in srgb, var(--accent), var(--surface-1) 84%)',
-                            color: 'color-mix(in srgb, var(--accent), var(--text-strong) 25%)',
+                            borderColor: 'color-mix(in srgb, var(--accent), var(--border-subtle) 30%)',
+                            background: 'color-mix(in srgb, var(--accent), var(--surface-1) 85%)',
+                            color: 'var(--text-strong)',
                           }
-                        : {
-                            borderColor: 'var(--border-subtle)',
-                            background: 'var(--surface-1)',
-                            color: 'var(--text-muted)',
-                          }
+                        : { background: 'var(--surface-0)' }
                     }
                   >
                     {_(FALLOFF_LABELS[falloff])}
-                  </button>
+                  </Button>
                 ))}
-              </div>
-            </div>
-          </div>
-
-          {/* HIGHLIGHT SECTION */}
-          <div className="rounded-md border p-2" style={highlightCardStyle}>
-            <SectionHeader title={_(msg({ message: 'Highlight', comment: 'Section heading: the colour that marks the area the smoothing brush touches.' }))} />
-            <div className="pt-1.5 space-y-2">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-8 w-8 shrink-0 rounded-md border"
-                  style={{
-                    background: settings.highlightColor,
-                    borderColor: 'color-mix(in srgb, var(--border-subtle), white 8%)',
-                  }}
-                />
-                <input
-                  type="text"
-                  value={clampedColorInput}
-                  onChange={(e) => updateMeshSmoothingSettings({ highlightColor: e.target.value })}
-                  className="ui-input flex-1 min-w-0 h-8 text-xs uppercase"
-                  placeholder="#269EFF"
-                />
-              </div>
-
-              <div
-                className="h-28 rounded-md border p-1 overflow-hidden"
-                data-no-drag="true"
-                style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--surface-0), transparent 6%)' }}
-              >
-                <HexColorPicker
-                  data-no-drag="true"
-                  color={settings.highlightColor}
-                  onChange={(c) => updateMeshSmoothingSettings({ highlightColor: c })}
-                  style={{ width: '100%', height: '100%' }}
-                />
               </div>
             </div>
           </div>
