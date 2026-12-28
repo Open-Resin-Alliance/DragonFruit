@@ -19,6 +19,12 @@ Two things the form asks for:
 - If your employer owns the work, use the same link and choose the employer option. It records that you may accept on their behalf; there is no separate document.
 - It asks once whether ORA may file copyright notices (DMCA or equivalent) on your behalf. Either answer lets you sign.
 
+## Licensing exception
+
+DragonFruit ships under the AGPL together with an additional permission in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION). It lets the project, and anyone else, convey a build through an app store whose terms would otherwise conflict with the AGPL — the Apple App Store, Google Play, the Microsoft Store, and similar. Your contribution stays available under the AGPL either way; the permission only widens where a build may travel, and it never permits a closed-source derivative.
+
+Contributions are accepted on that basis, so signing the CLA is also your agreement that your work may be conveyed with it. If that is a problem for you, say so before you start rather than after the review, and we will work something out.
+
 ## Before you open a PR
 
 - Target the `dev` branch.
