@@ -12,6 +12,7 @@ import {
     SIZING_BANDS,
     applyAutoSupportSettingsPatch,
     settingsForSizingCategory,
+    resolveIslandPlacementPolicy,
 } from '../autoSupport/settings';
 import { computeAutoSupportPlan, forestReportToText } from '../autoSupport/autoPlace';
 import { getSettings, updateAutoSupportSettings } from '../Settings/state';
@@ -206,6 +207,9 @@ test('category presets normalize density overrides, merge patches and clear only
     const effective = settingsForSizingCategory('overhang', patched);
     assert.equal(effective.areaPerSupportMm2, 20);
     assert.equal(effective.categoryPresets.overhang?.areaPerSupportMm2, 20);
+
+    const islandPolicy = resolveIslandPlacementPolicy(settingsForSizingCategory('island', patched));
+    assert.equal(islandPolicy.s, 0.8, 'the island density override reaches the placement policy');
 });
 
 test('computeAutoSupportPlan merges settingsOverride undefined-safely over live store and threads overrides without store mutation', () => {
