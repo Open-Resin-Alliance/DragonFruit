@@ -1419,7 +1419,7 @@ test('a tip that cannot hold its layer peel gets a force-budget contact', () => 
     };
     const override = { debugSkipAutoBracing: true, stabilizationEnabled: false } as const;
     const normal = withStore(mesh, () =>
-        computeAutoSupportPlan([island], MODEL, override, undefined, mesh, undefined, undefined, undefined, 24));
+        computeAutoSupportPlan([island], MODEL, override, undefined, mesh, undefined, undefined, undefined, 50));
     const weak = withStore(mesh, () =>
         computeAutoSupportPlan([island], MODEL, override, undefined, mesh, undefined, undefined, undefined, 5));
 

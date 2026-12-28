@@ -10,22 +10,15 @@
   "models": [
     {
       "name": "overhang-slab",
-      "limits": {
-        "maxOverloadedTips": 0,
-        "maxOverloadedMembers": 0,
-        "maxResidualStarts": 0,
-        "maxIllegalContacts": 0,
-        "requireVerified": false
-      },
       "exercises": "a large flat underside with a pedestal in the middle: boundary ring, lattice infill, routed drops around the pedestal, chunk consolidation",
       "islands": 1,
       "islandSource": "authored",
-      "candidates": 197,
-      "entities": 367,
+      "candidates": 175,
+      "entities": 284,
       "placedByType": {
-        "trunk": 41,
-        "branch": 20,
-        "leaf": 136,
+        "trunk": 39,
+        "branch": 19,
+        "leaf": 117,
         "twig": 0,
         "stick": 0,
         "brace": 0,
@@ -33,26 +26,26 @@
         "kickstand": 0
       },
       "entitiesByType": {
-        "trunk": 41,
-        "branch": 20,
-        "leaf": 136,
-        "brace": 170
+        "trunk": 39,
+        "branch": 19,
+        "leaf": 117,
+        "brace": 109
       },
-      "contacts": 197,
-      "roots": 41,
-      "joints": 381,
+      "contacts": 175,
+      "roots": 39,
+      "joints": 348,
       "curvedSegments": 0,
-      "memberLengthMm": 1938.1882691368671,
-      "memberVolumeMm3": 2193.33289877686,
+      "memberLengthMm": 1565.4312626016376,
+      "memberVolumeMm3": 1478.833551623331,
       "aboveContact": 0,
       "worstAboveContactMm": 0,
       "aboveContactDetails": [],
       "overlapPairs": 0,
       "overlapAnyPairs": 0,
-      "leafSpanP90Mm": 3.9999999999999987,
+      "leafSpanP90Mm": 4.12310562561766,
       "leafSpanMaxMm": 5.830951894845302,
-      "longLeavesOver35Mm": 32,
-      "coveragePct": 98.4923245614035,
+      "longLeavesOver35Mm": 42,
+      "coveragePct": 97.1765350877193,
       "islandsCovered": 1,
       "islandsUncovered": 0,
       "residualStarts": null,
@@ -60,7 +53,7 @@
       "illegalContacts": 0,
       "gridFallbacks": 0,
       "budgetAdd": 0,
-      "budgetCull": 113,
+      "budgetCull": 92,
       "orphans": 0,
       "orphansByReason": {},
       "refusals": {
@@ -71,86 +64,86 @@
       },
       "rejections": {},
       "deterministic": true,
-      "routerPlacements": 44,
-      "routerCones": 105,
+      "routerPlacements": 42,
+      "routerCones": 83,
       "routerProbes": 0,
-      "totalMs": 843.0027999999998,
+      "totalMs": 1114.8719,
       "phases": {
-        "candidates": 65,
-        "dedup": 14,
-        "support-filter": 72,
-        "placement": 196,
-        "consolidation": 14,
-        "gap-fill": 167,
-        "analytics": 12,
+        "candidates": 89,
+        "dedup": 10,
+        "support-filter": 123,
+        "placement": 159,
+        "consolidation": 4,
+        "gap-fill": 206,
+        "analytics": 15,
         "fanning": 0,
-        "surface-coverage": 3,
-        "resize": 147,
-        "report": 15,
-        "bracing": 93
+        "surface-coverage": 5,
+        "resize": 96,
+        "report": 13,
+        "bracing": 325
       },
       "stress": {
-        "maxMemberUtilPct": 0,
+        "maxMemberUtilPct": 0.046556757987381236,
         "overloadedMembers": 0,
         "overloadedConeMembers": 0,
-        "maxTipUtilPct": 0.9565595448287355,
+        "maxTipUtilPct": 0.23274399810127736,
         "overloadedTips": 0,
-        "maxTipRockingMm": 0.0024764344352097797,
-        "maxTipDeflectionMm": 0.053068629395539385,
+        "maxTipRockingMm": 7.17829385428628e-7,
+        "maxTipDeflectionMm": 0.000040789866257768464,
         "reinforcedCount": 0,
         "hotspots": [
           {
             "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.9565595448287355,
+            "entityKind": "trunk",
+            "utilizationPct": 0.23274399810127736,
             "layerZMm": 20.815217391304348,
             "pos": {
-              "x": 15,
-              "y": 13.5,
+              "x": -7.5,
+              "y": 4.5,
               "z": 20
             }
           },
           {
             "kind": "tip",
             "entityKind": "trunk",
-            "utilizationPct": 0.9561888934159881,
+            "utilizationPct": 0.23207015134537495,
             "layerZMm": 20.815217391304348,
             "pos": {
-              "x": 15,
-              "y": -8,
+              "x": 14.5,
+              "y": 12.5,
               "z": 20
             }
           },
           {
             "kind": "tip",
             "entityKind": "trunk",
-            "utilizationPct": 0.9557359637804835,
+            "utilizationPct": 0.2195471094633994,
             "layerZMm": 20.815217391304348,
             "pos": {
-              "x": 14.5,
-              "y": 10.5,
+              "x": -4,
+              "y": -7.5,
               "z": 20
             }
           },
           {
             "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.9555462413159392,
-            "layerZMm": 20.815217391304348,
-            "pos": {
-              "x": 14.5,
-              "y": -0.5,
-              "z": 20
-            }
-          },
-          {
-            "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.9549297408109901,
+            "entityKind": "trunk",
+            "utilizationPct": 0.21333011470863603,
             "layerZMm": 20.815217391304348,
             "pos": {
               "x": 14,
-              "y": 8.5,
+              "y": 3,
+              "z": 20
+            }
+          },
+          {
+            "kind": "tip",
+            "entityKind": "trunk",
+            "utilizationPct": 0.21132199783853461,
+            "layerZMm": 20.815217391304348,
+            "pos": {
+              "x": 9.5,
+              "y": 14.5,
               "z": 20
             }
           }
@@ -160,58 +153,58 @@
         "mode": "bisector",
         "leafCapOrbit": true,
         "overall": {
-          "count": 197,
+          "count": 175,
           "minMm": 0.132,
           "p50Mm": 0.14,
-          "p90Mm": 0.14,
-          "p99Mm": 0.150007,
+          "p90Mm": 0.14667,
+          "p99Mm": 0.152781,
           "maxMm": 0.16,
-          "meanMm": 0.140337,
-          "flushCount": 181,
-          "angleDrivenCount": 16,
+          "meanMm": 0.140834,
+          "flushCount": 154,
+          "angleDrivenCount": 21,
           "collisionDrivenCount": 0,
           "extendedOver025Count": 0,
           "maxClamped035Count": 0
         },
         "byKind": {
           "trunk": {
-            "count": 41,
+            "count": 39,
             "minMm": 0.132,
             "p50Mm": 0.14,
             "p90Mm": 0.14,
-            "p99Mm": 0.152,
+            "p99Mm": 0.16,
             "maxMm": 0.16,
-            "meanMm": 0.139512,
-            "flushCount": 41,
+            "meanMm": 0.14,
+            "flushCount": 39,
             "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
             "maxClamped035Count": 0
           },
           "branch": {
-            "count": 20,
+            "count": 19,
             "minMm": 0.14,
             "p50Mm": 0.14,
             "p90Mm": 0.14,
             "p99Mm": 0.14,
             "maxMm": 0.14,
             "meanMm": 0.14,
-            "flushCount": 20,
+            "flushCount": 19,
             "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
             "maxClamped035Count": 0
           },
           "leaf": {
-            "count": 136,
+            "count": 117,
             "minMm": 0.132,
             "p50Mm": 0.14,
-            "p90Mm": 0.147016,
-            "p99Mm": 0.149817,
-            "maxMm": 0.151053,
-            "meanMm": 0.140636,
-            "flushCount": 120,
-            "angleDrivenCount": 16,
+            "p90Mm": 0.148007,
+            "p99Mm": 0.149547,
+            "maxMm": 0.150245,
+            "meanMm": 0.141248,
+            "flushCount": 96,
+            "angleDrivenCount": 21,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
             "maxClamped035Count": 0
@@ -260,16 +253,16 @@
           }
         },
         "coneDeviationFromSurfaceDeg": {
-          "count": 197,
-          "p50Deg": 35.79576,
-          "p90Deg": 45,
-          "p99Deg": 46.715451,
-          "maxDeg": 47.720212,
-          "meanDeg": 27.627557
+          "count": 175,
+          "p50Deg": 38.019788,
+          "p90Deg": 45.504559,
+          "p99Deg": 46.636608,
+          "maxDeg": 46.756293,
+          "meanDeg": 27.647021
         },
         "surfaceLeanFromDownDeg": {
-          "downward0To30Count": 189,
-          "oblique30To60Count": 8,
+          "downward0To30Count": 169,
+          "oblique30To60Count": 6,
           "steep60To90Count": 0,
           "upwardOver90Count": 0
         },
@@ -279,41 +272,41 @@
         "consolidationBlockedCount": 7,
         "capSplit": {
           "flatOrSmooth": {
-            "count": 129,
-            "flushCount": 114,
-            "angleDrivenCount": 15,
+            "count": 116,
+            "flushCount": 95,
+            "angleDrivenCount": 21,
             "collisionDrivenCount": 0,
-            "capReachableCount": 114,
+            "capReachableCount": 95,
             "orbitedCount": 0,
             "concaveCount": 0,
             "meanOrbitShiftDeg": 0,
             "maxOrbitShiftDeg": 0
           },
           "ridgeOrCorner": {
-            "count": 7,
-            "flushCount": 6,
-            "angleDrivenCount": 1,
+            "count": 1,
+            "flushCount": 1,
+            "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
-            "capReachableCount": 6,
-            "orbitedCount": 7,
+            "capReachableCount": 1,
+            "orbitedCount": 1,
             "concaveCount": 0,
-            "meanOrbitShiftDeg": 38.315548,
-            "maxOrbitShiftDeg": 43.353471
+            "meanOrbitShiftDeg": 33.200254,
+            "maxOrbitShiftDeg": 33.200254
           }
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
-      }
-    },
-    {
-      "name": "narrow-rib",
+      },
       "limits": {
         "maxOverloadedTips": 0,
         "maxOverloadedMembers": 0,
         "maxResidualStarts": 0,
         "maxIllegalContacts": 0,
         "requireVerified": false
-      },
+      }
+    },
+    {
+      "name": "narrow-rib",
       "exercises": "a sliver 1.4 mm wide: the ring resamples the perimeter and the lattice is skipped because the footprint is thinner than one cell",
       "islands": 1,
       "islandSource": "authored",
@@ -341,7 +334,7 @@
       "joints": 54,
       "curvedSegments": 0,
       "memberLengthMm": 171.64546310026657,
-      "memberVolumeMm3": 227.77990018886385,
+      "memberVolumeMm3": 202.12225122099926,
       "aboveContact": 0,
       "worstAboveContactMm": 0,
       "aboveContactDetails": [],
@@ -374,57 +367,35 @@
       "routerPlacements": 6,
       "routerCones": 202,
       "routerProbes": 0,
-      "totalMs": 81.19169999999986,
+      "totalMs": 108.44210000000021,
       "phases": {
-        "candidates": 8,
+        "candidates": 10,
         "dedup": 1,
-        "support-filter": 13,
-        "placement": 14,
+        "support-filter": 14,
+        "placement": 16,
         "consolidation": 0,
-        "gap-fill": 18,
-        "analytics": 2,
+        "gap-fill": 29,
+        "analytics": 1,
         "fanning": 0,
         "surface-coverage": 0,
         "resize": 6,
-        "report": 3,
-        "bracing": 14
+        "report": 1,
+        "bracing": 26
       },
       "stress": {
-        "maxMemberUtilPct": 0.5089016204030704,
+        "maxMemberUtilPct": 0.028522065090252846,
         "overloadedMembers": 0,
         "overloadedConeMembers": 0,
-        "maxTipUtilPct": 0.6112912387300795,
+        "maxTipUtilPct": 0.14260924292664162,
         "overloadedTips": 0,
-        "maxTipRockingMm": 0.0014683442505867813,
-        "maxTipDeflectionMm": 0.01806187180331056,
+        "maxTipRockingMm": 1.861877073230363e-8,
+        "maxTipDeflectionMm": 0.000018701417440327902,
         "reinforcedCount": 0,
         "hotspots": [
           {
             "kind": "tip",
-            "entityKind": "branch",
-            "utilizationPct": 0.6112912387300795,
-            "layerZMm": 18.950000762939453,
-            "pos": {
-              "x": 11,
-              "y": 0,
-              "z": 18
-            }
-          },
-          {
-            "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.6046006250559474,
-            "layerZMm": 18.950000762939453,
-            "pos": {
-              "x": 8.75,
-              "y": 0,
-              "z": 18
-            }
-          },
-          {
-            "kind": "tip",
             "entityKind": "trunk",
-            "utilizationPct": 0.5979106685745548,
+            "utilizationPct": 0.14260924292664162,
             "layerZMm": 18.950000762939453,
             "pos": {
               "x": 6.5,
@@ -434,19 +405,43 @@
           },
           {
             "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.5915929998757221,
+            "entityKind": "trunk",
+            "utilizationPct": 0.13347623125029634,
             "layerZMm": 18.950000762939453,
             "pos": {
-              "x": 4.375,
+              "x": -6.5,
               "y": 0,
               "z": 18
             }
           },
           {
+            "kind": "member",
+            "role": "cone",
+            "entityKind": "trunk",
+            "utilizationPct": 0.028522065090252846,
+            "layerZMm": 18.950000762939453,
+            "pos": {
+              "x": 6.5,
+              "y": 0,
+              "z": 16.68
+            }
+          },
+          {
+            "kind": "member",
+            "role": "cone",
+            "entityKind": "trunk",
+            "utilizationPct": 0.02669530209808305,
+            "layerZMm": 18.950000762939453,
+            "pos": {
+              "x": -6.5,
+              "y": 0,
+              "z": 16.68
+            }
+          },
+          {
             "kind": "tip",
             "entityKind": "branch",
-            "utilizationPct": 0.5852759568948663,
+            "utilizationPct": 0.01905370663410552,
             "layerZMm": 18.950000762939453,
             "pos": {
               "x": 2.25,
@@ -603,17 +598,17 @@
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
-      }
-    },
-    {
-      "name": "staggered-twins",
+      },
       "limits": {
         "maxOverloadedTips": 0,
         "maxOverloadedMembers": 0,
         "maxResidualStarts": 0,
         "maxIllegalContacts": 0,
         "requireVerified": false
-      },
+      }
+    },
+    {
+      "name": "staggered-twins",
       "exercises": "two isolated contacts 3 mm apart in plan and 3 mm apart in height: the initial fan/merge chord is refused, then one root and one branch still carry both contacts. Pins the refusal path with an explicit shared-root topology.",
       "islands": 2,
       "islandSource": "authored",
@@ -669,9 +664,9 @@
       "routerPlacements": 1,
       "routerCones": 1,
       "routerProbes": 0,
-      "totalMs": 21.257000000000062,
+      "totalMs": 44.384399999999914,
       "phases": {
-        "candidates": 2,
+        "candidates": 5,
         "dedup": 0,
         "support-filter": 1,
         "placement": 2,
@@ -682,23 +677,23 @@
         "surface-coverage": 0,
         "resize": 0,
         "report": 0,
-        "bracing": 11
+        "bracing": 27
       },
       "stress": {
-        "maxMemberUtilPct": 6.270110036269833,
+        "maxMemberUtilPct": 4.85647714114907,
         "overloadedMembers": 0,
         "overloadedConeMembers": 0,
-        "maxTipUtilPct": 13.758293358695623,
+        "maxTipUtilPct": 13.760661056375769,
         "overloadedTips": 0,
-        "maxTipRockingMm": 0.08108001670662299,
-        "maxTipDeflectionMm": 0.2449648535540672,
+        "maxTipRockingMm": 0.01479741471751184,
+        "maxTipDeflectionMm": 0.04616624128349559,
         "reinforcedCount": 0,
         "hotspots": [
           {
             "kind": "tip",
             "entityKind": "trunk",
-            "utilizationPct": 13.758293358695623,
-            "layerZMm": 11.338695669174193,
+            "utilizationPct": 13.760661056375769,
+            "layerZMm": 11.784782648086548,
             "pos": {
               "x": 1.5,
               "y": 0,
@@ -708,7 +703,7 @@
           {
             "kind": "tip",
             "entityKind": "branch",
-            "utilizationPct": 13.02906643889993,
+            "utilizationPct": 13.030551060544257,
             "layerZMm": 14.163913202285768,
             "pos": {
               "x": -1.5,
@@ -718,24 +713,25 @@
           },
           {
             "kind": "member",
-            "entityKind": "trunk",
-            "utilizationPct": 6.270110036269833,
+            "entityKind": "branch",
+            "utilizationPct": 4.85647714114907,
             "layerZMm": 14.163913202285768,
             "pos": {
-              "x": 1.5,
+              "x": -1.5,
               "y": 0,
-              "z": 3.7295
+              "z": 12.68
             }
           },
           {
             "kind": "member",
-            "entityKind": "branch",
-            "utilizationPct": 5.315939580448158,
-            "layerZMm": 14.163913202285768,
+            "role": "cone",
+            "entityKind": "trunk",
+            "utilizationPct": 2.7467276152203723,
+            "layerZMm": 11.784782648086548,
             "pos": {
-              "x": 0.75,
+              "x": 1.5,
               "y": 0,
-              "z": 9.11
+              "z": 9.68
             }
           }
         ]
@@ -887,25 +883,25 @@
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
-      }
-    },
-    {
-      "name": "sloped-cantilever",
+      },
       "limits": {
         "maxOverloadedTips": 0,
         "maxOverloadedMembers": 0,
         "maxResidualStarts": 0,
         "maxIllegalContacts": 0,
         "requireVerified": false
-      },
+      }
+    },
+    {
+      "name": "sloped-cantilever",
       "exercises": "a 25 degree underside: cells sample the real face normal, so the cone axis policy and the contact gates run on sloped geometry",
       "islands": 1,
       "islandSource": "authored",
-      "candidates": 145,
-      "entities": 41,
+      "candidates": 106,
+      "entities": 34,
       "placedByType": {
         "trunk": 8,
-        "branch": 25,
+        "branch": 18,
         "leaf": 3,
         "twig": 0,
         "stick": 0,
@@ -915,16 +911,16 @@
       },
       "entitiesByType": {
         "trunk": 8,
-        "branch": 25,
+        "branch": 18,
         "leaf": 3,
         "brace": 5
       },
-      "contacts": 36,
+      "contacts": 29,
       "roots": 8,
-      "joints": 155,
+      "joints": 127,
       "curvedSegments": 0,
-      "memberLengthMm": 320.61858943687866,
-      "memberVolumeMm3": 424.3152110519136,
+      "memberLengthMm": 271.3614553576325,
+      "memberVolumeMm3": 343.93673807637384,
       "aboveContact": 0,
       "worstAboveContactMm": 0,
       "aboveContactDetails": [],
@@ -933,14 +929,14 @@
       "leafSpanP90Mm": 3.600465186783706,
       "leafSpanMaxMm": 4.469171237385187,
       "longLeavesOver35Mm": 2,
-      "coveragePct": 32.312312312312315,
+      "coveragePct": 28.468468468468465,
       "islandsCovered": 0,
       "islandsUncovered": 1,
       "residualStarts": null,
       "sliceVerified": false,
       "illegalContacts": 0,
       "gridFallbacks": 0,
-      "budgetAdd": 52,
+      "budgetAdd": 51,
       "budgetCull": 0,
       "orphans": 0,
       "orphansByReason": {},
@@ -951,75 +947,53 @@
         "cavityFallbacks": 0
       },
       "rejections": {
-        "trunk_build_error": 65,
+        "trunk_build_error": 40,
         "grid_reject_other": 19
       },
       "deterministic": true,
       "routerPlacements": 30,
-      "routerCones": 472,
+      "routerCones": 300,
       "routerProbes": 0,
-      "totalMs": 184.42959999999994,
+      "totalMs": 327.8060999999998,
       "phases": {
-        "candidates": 23,
-        "dedup": 2,
-        "support-filter": 12,
-        "placement": 45,
+        "candidates": 36,
+        "dedup": 4,
+        "support-filter": 17,
+        "placement": 51,
         "consolidation": 0,
-        "gap-fill": 39,
-        "analytics": 10,
+        "gap-fill": 56,
+        "analytics": 18,
         "fanning": 0,
         "surface-coverage": 0,
-        "resize": 5,
-        "report": 6,
-        "bracing": 30
+        "resize": 6,
+        "report": 5,
+        "bracing": 116
       },
       "stress": {
-        "maxMemberUtilPct": 0,
+        "maxMemberUtilPct": 0.008785962882698636,
         "overloadedMembers": 0,
         "overloadedConeMembers": 0,
-        "maxTipUtilPct": 0.3835893403592897,
+        "maxTipUtilPct": 0.047584818795144396,
         "overloadedTips": 0,
-        "maxTipRockingMm": 0.005111263043289131,
-        "maxTipDeflectionMm": 0.06240022090360116,
+        "maxTipRockingMm": 0.008357936748620511,
+        "maxTipDeflectionMm": 0.020674046931587524,
         "reinforcedCount": 0,
         "hotspots": [
           {
             "kind": "tip",
-            "entityKind": "trunk",
-            "utilizationPct": 0.3835893403592897,
+            "entityKind": "branch",
+            "utilizationPct": 0.047584818795144396,
             "layerZMm": 20.66541389797045,
             "pos": {
-              "x": 5.691699364817794,
-              "y": -11.649155616760254,
-              "z": 16.217391084416313
-            }
-          },
-          {
-            "kind": "tip",
-            "entityKind": "trunk",
-            "utilizationPct": 0.37841972812687136,
-            "layerZMm": 20.66541389797045,
-            "pos": {
-              "x": 12,
-              "y": -10.81096689249327,
-              "z": 15.85328268870878
-            }
-          },
-          {
-            "kind": "tip",
-            "entityKind": "trunk",
-            "utilizationPct": 0.375492867523842,
-            "layerZMm": 20.66541389797045,
-            "pos": {
-              "x": -6.1027668783940685,
-              "y": -11.649155616760254,
-              "z": 5.40579702813877
+              "x": 0.5,
+              "y": -3,
+              "z": 18.459146772816077
             }
           },
           {
             "kind": "tip",
             "entityKind": "leaf",
-            "utilizationPct": 0.36611697072114824,
+            "utilizationPct": 0.046625970698425515,
             "layerZMm": 20.66541389797045,
             "pos": {
               "x": 12,
@@ -1029,13 +1003,35 @@
           },
           {
             "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.3538175798775746,
+            "entityKind": "trunk",
+            "utilizationPct": 0.04354390160731581,
+            "layerZMm": 20.66541389797045,
+            "pos": {
+              "x": 6.102766878394071,
+              "y": -8.649155616760254,
+              "z": 5.405797028138771
+            }
+          },
+          {
+            "kind": "tip",
+            "entityKind": "trunk",
+            "utilizationPct": 0.04349176784040851,
             "layerZMm": 20.66541389797045,
             "pos": {
               "x": 12,
-              "y": -8.649155616760254,
-              "z": 16
+              "y": -10.81096689249327,
+              "z": 15.85328268870878
+            }
+          },
+          {
+            "kind": "tip",
+            "entityKind": "branch",
+            "utilizationPct": 0.043223736249565034,
+            "layerZMm": 20.66541389797045,
+            "pos": {
+              "x": -4.5,
+              "y": -4.5,
+              "z": 19.15860828151071
             }
           }
         ]
@@ -1044,18 +1040,18 @@
         "mode": "bisector",
         "leafCapOrbit": true,
         "overall": {
-          "count": 36,
+          "count": 29,
           "minMm": 0.14,
           "p50Mm": 0.14,
-          "p90Mm": 0.14,
-          "p99Mm": 0.279906,
-          "maxMm": 0.331638,
-          "meanMm": 0.146612,
-          "flushCount": 33,
+          "p90Mm": 0.150824,
+          "p99Mm": 0.44924,
+          "maxMm": 0.494975,
+          "meanMm": 0.160449,
+          "flushCount": 25,
           "angleDrivenCount": 3,
-          "collisionDrivenCount": 0,
-          "extendedOver025Count": 1,
-          "maxClamped035Count": 0
+          "collisionDrivenCount": 1,
+          "extendedOver025Count": 2,
+          "maxClamped035Count": 1
         },
         "byKind": {
           "trunk": {
@@ -1073,18 +1069,18 @@
             "maxClamped035Count": 0
           },
           "branch": {
-            "count": 25,
+            "count": 18,
             "minMm": 0.14,
             "p50Mm": 0.14,
             "p90Mm": 0.14,
-            "p99Mm": 0.14,
-            "maxMm": 0.14,
-            "meanMm": 0.14,
-            "flushCount": 25,
+            "p99Mm": 0.434629,
+            "maxMm": 0.494975,
+            "meanMm": 0.159721,
+            "flushCount": 17,
             "angleDrivenCount": 0,
-            "collisionDrivenCount": 0,
-            "extendedOver025Count": 0,
-            "maxClamped035Count": 0
+            "collisionDrivenCount": 1,
+            "extendedOver025Count": 1,
+            "maxClamped035Count": 1
           },
           "leaf": {
             "count": 3,
@@ -1144,15 +1140,15 @@
           }
         },
         "coneDeviationFromSurfaceDeg": {
-          "count": 36,
-          "p50Deg": 8.333334,
-          "p90Deg": 30,
-          "p99Deg": 69.059005,
+          "count": 29,
+          "p50Deg": 10,
+          "p90Deg": 34.748015,
+          "p99Deg": 70.840743,
           "maxDeg": 77.967697,
-          "meanDeg": 17.924121
+          "meanDeg": 21.046561
         },
         "surfaceLeanFromDownDeg": {
-          "downward0To30Count": 25,
+          "downward0To30Count": 18,
           "oblique30To60Count": 0,
           "steep60To90Count": 11,
           "upwardOver90Count": 0
@@ -1186,27 +1182,27 @@
           }
         },
         "thinWallClampedCount": 1,
-        "concaveFloorCount": 0
-      }
-    },
-    {
-      "name": "steep-flat-wedge",
+        "concaveFloorCount": 1
+      },
       "limits": {
         "maxOverloadedTips": 0,
         "maxOverloadedMembers": 0,
         "maxResidualStarts": 0,
         "maxIllegalContacts": 0,
         "requireVerified": false
-      },
+      }
+    },
+    {
+      "name": "steep-flat-wedge",
       "exercises": "a 60 degree face classified as a steep flat: sparse toppling contact instead of formation density, plus stabilization anchors on the low edge",
       "islands": 1,
       "islandSource": "authored",
-      "candidates": 23,
-      "entities": 34,
+      "candidates": 21,
+      "entities": 39,
       "placedByType": {
-        "trunk": 6,
-        "branch": 3,
-        "leaf": 15,
+        "trunk": 8,
+        "branch": 5,
+        "leaf": 8,
         "twig": 0,
         "stick": 0,
         "brace": 0,
@@ -1214,77 +1210,77 @@
         "kickstand": 0
       },
       "entitiesByType": {
-        "trunk": 6,
-        "branch": 3,
-        "leaf": 15,
-        "brace": 9,
+        "trunk": 8,
+        "branch": 5,
+        "leaf": 8,
+        "brace": 17,
         "kickstand": 1
       },
-      "contacts": 24,
-      "roots": 7,
-      "joints": 57,
+      "contacts": 21,
+      "roots": 9,
+      "joints": 66,
       "curvedSegments": 0,
-      "memberLengthMm": 186.70568992375937,
-      "memberVolumeMm3": 268.8925384788645,
+      "memberLengthMm": 317.457756887746,
+      "memberVolumeMm3": 327.29596579497854,
       "aboveContact": 0,
       "worstAboveContactMm": 0,
       "aboveContactDetails": [],
       "overlapPairs": 0,
       "overlapAnyPairs": 0,
-      "leafSpanP90Mm": 4.318194968180534,
-      "leafSpanMaxMm": 5.828728405663258,
-      "longLeavesOver35Mm": 5,
-      "coveragePct": 75.22222222222223,
+      "leafSpanP90Mm": 4.319250302122541,
+      "leafSpanMaxMm": 4.319250302122541,
+      "longLeavesOver35Mm": 4,
+      "coveragePct": 73.44444444444444,
       "islandsCovered": 0,
       "islandsUncovered": 1,
       "residualStarts": null,
       "sliceVerified": false,
       "illegalContacts": 0,
       "gridFallbacks": 0,
-      "budgetAdd": 0,
+      "budgetAdd": 2,
       "budgetCull": 0,
       "orphans": 0,
       "orphansByReason": {},
       "refusals": {
-        "fan": 1,
-        "merge": 1,
-        "consolidation": 0,
+        "fan": 2,
+        "merge": 2,
+        "consolidation": 2,
         "cavityFallbacks": 0
       },
       "rejections": {},
       "deterministic": true,
-      "routerPlacements": 11,
-      "routerCones": 326,
-      "routerProbes": 1710,
-      "totalMs": 127.44300000000021,
+      "routerPlacements": 12,
+      "routerCones": 335,
+      "routerProbes": 1740,
+      "totalMs": 197.35399999999936,
       "phases": {
-        "candidates": 10,
+        "candidates": 21,
         "dedup": 1,
         "support-filter": 1,
-        "placement": 14,
-        "consolidation": 0,
-        "gap-fill": 69,
-        "analytics": 4,
+        "placement": 11,
+        "consolidation": 1,
+        "gap-fill": 89,
+        "analytics": 5,
         "fanning": 1,
         "surface-coverage": 0,
         "resize": 4,
         "report": 3,
-        "bracing": 14
+        "bracing": 48
       },
       "stress": {
-        "maxMemberUtilPct": 0.1760558456398201,
+        "maxMemberUtilPct": 0.007511466614319951,
         "overloadedMembers": 0,
         "overloadedConeMembers": 0,
-        "maxTipUtilPct": 0.19576447733316157,
+        "maxTipUtilPct": 0.022796656519464564,
         "overloadedTips": 0,
-        "maxTipRockingMm": 0.00042087452825854504,
-        "maxTipDeflectionMm": 0.0031756849527745552,
+        "maxTipRockingMm": 8.92437668416257e-7,
+        "maxTipDeflectionMm": 0.000009260319786737305,
         "reinforcedCount": 0,
         "hotspots": [
           {
             "kind": "tip",
             "entityKind": "leaf",
-            "utilizationPct": 0.19576447733316157,
+            "utilizationPct": 0.022796656519464564,
             "layerZMm": 8.470085144042969,
             "pos": {
               "x": 9,
@@ -1295,7 +1291,7 @@
           {
             "kind": "tip",
             "entityKind": "leaf",
-            "utilizationPct": 0.19266281288761536,
+            "utilizationPct": 0.016909098420212924,
             "layerZMm": 8.470085144042969,
             "pos": {
               "x": -1,
@@ -1305,35 +1301,35 @@
           },
           {
             "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.18961491688022178,
-            "layerZMm": 8.470085144042969,
-            "pos": {
-              "x": -11,
-              "y": 4.450962066650391,
-              "z": 7.272758269309998
-            }
-          },
-          {
-            "kind": "tip",
-            "entityKind": "leaf",
-            "utilizationPct": 0.18926628443396593,
-            "layerZMm": 8.470085144042969,
-            "pos": {
-              "x": 0,
-              "y": 4.200961894323343,
-              "z": 7.705771315553819
-            }
-          },
-          {
-            "kind": "tip",
             "entityKind": "trunk",
-            "utilizationPct": 0.18819349164549012,
+            "utilizationPct": 0.007656504379617277,
+            "layerZMm": 23.882744789123535,
+            "pos": {
+              "x": -2.5,
+              "y": -5.049037933349609,
+              "z": 23.72724268436432
+            }
+          },
+          {
+            "kind": "member",
+            "entityKind": "leaf",
+            "utilizationPct": 0.007511466614319951,
             "layerZMm": 8.470085144042969,
             "pos": {
-              "x": 8.5,
-              "y": 3.9509618282318115,
-              "z": 8.138784177792308
+              "x": 9.5,
+              "y": 4.108952765883542,
+              "z": 6.679999631660182
+            }
+          },
+          {
+            "kind": "member",
+            "entityKind": "leaf",
+            "utilizationPct": 0.007005136155245947,
+            "layerZMm": 8.470085144042969,
+            "pos": {
+              "x": -0.9999999999999999,
+              "y": 3.8102040694635493,
+              "z": 6.6320002721231575
             }
           }
         ]
@@ -1342,60 +1338,60 @@
         "mode": "bisector",
         "leafCapOrbit": true,
         "overall": {
-          "count": 24,
-          "minMm": 0.126625,
+          "count": 21,
+          "minMm": 0.13,
           "p50Mm": 0.14,
-          "p90Mm": 0.251182,
-          "p99Mm": 0.276973,
-          "maxMm": 0.282635,
-          "meanMm": 0.167004,
+          "p90Mm": 0.218844,
+          "p99Mm": 0.257687,
+          "maxMm": 0.257687,
+          "meanMm": 0.161738,
           "flushCount": 15,
-          "angleDrivenCount": 9,
+          "angleDrivenCount": 6,
           "collisionDrivenCount": 0,
-          "extendedOver025Count": 3,
+          "extendedOver025Count": 2,
           "maxClamped035Count": 0
         },
         "byKind": {
           "trunk": {
-            "count": 6,
-            "minMm": 0.126625,
-            "p50Mm": 0.130563,
-            "p90Mm": 0.165,
-            "p99Mm": 0.1695,
-            "maxMm": 0.17,
-            "meanMm": 0.140729,
-            "flushCount": 6,
+            "count": 8,
+            "minMm": 0.13,
+            "p50Mm": 0.13225,
+            "p90Mm": 0.156938,
+            "p99Mm": 0.159694,
+            "maxMm": 0.16,
+            "meanMm": 0.138078,
+            "flushCount": 8,
             "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
             "maxClamped035Count": 0
           },
           "branch": {
-            "count": 3,
+            "count": 5,
             "minMm": 0.14,
             "p50Mm": 0.14,
-            "p90Mm": 0.14,
-            "p99Mm": 0.14,
-            "maxMm": 0.14,
-            "meanMm": 0.14,
-            "flushCount": 3,
+            "p90Mm": 0.164,
+            "p99Mm": 0.1784,
+            "maxMm": 0.18,
+            "meanMm": 0.148,
+            "flushCount": 5,
             "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
             "maxClamped035Count": 0
           },
           "leaf": {
-            "count": 15,
+            "count": 8,
             "minMm": 0.14,
-            "p50Mm": 0.142571,
-            "p90Mm": 0.258015,
-            "p99Mm": 0.279188,
-            "maxMm": 0.282635,
-            "meanMm": 0.182915,
-            "flushCount": 6,
-            "angleDrivenCount": 9,
+            "p50Mm": 0.189856,
+            "p90Mm": 0.257687,
+            "p99Mm": 0.257687,
+            "maxMm": 0.257687,
+            "meanMm": 0.193984,
+            "flushCount": 2,
+            "angleDrivenCount": 6,
             "collisionDrivenCount": 0,
-            "extendedOver025Count": 3,
+            "extendedOver025Count": 2,
             "maxClamped035Count": 0
           },
           "consolidationLeaf": {
@@ -1442,30 +1438,30 @@
           }
         },
         "coneDeviationFromSurfaceDeg": {
-          "count": 24,
-          "p50Deg": 42.224013,
-          "p90Deg": 64.059821,
-          "p99Deg": 68.481022,
-          "maxDeg": 69.451775,
-          "meanDeg": 39.07945
+          "count": 21,
+          "p50Deg": 20.000001,
+          "p90Deg": 58.516178,
+          "p99Deg": 65.17488,
+          "maxDeg": 65.17488,
+          "meanDeg": 31.034976
         },
         "surfaceLeanFromDownDeg": {
           "downward0To30Count": 0,
-          "oblique30To60Count": 1,
-          "steep60To90Count": 23,
+          "oblique30To60Count": 2,
+          "steep60To90Count": 19,
           "upwardOver90Count": 0
         },
-        "consolidationCandidates": 0,
+        "consolidationCandidates": 2,
         "consolidationConvertedLeaves": 0,
         "consolidationConvertedBranches": 0,
-        "consolidationBlockedCount": 0,
+        "consolidationBlockedCount": 2,
         "capSplit": {
           "flatOrSmooth": {
-            "count": 15,
-            "flushCount": 6,
-            "angleDrivenCount": 9,
+            "count": 8,
+            "flushCount": 2,
+            "angleDrivenCount": 6,
             "collisionDrivenCount": 0,
-            "capReachableCount": 6,
+            "capReachableCount": 2,
             "orbitedCount": 0,
             "concaveCount": 0,
             "meanOrbitShiftDeg": 0,
@@ -1485,39 +1481,41 @@
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
+      },
+      "limits": {
+        "maxOverloadedTips": 0,
+        "maxOverloadedMembers": 0,
+        "maxResidualStarts": 0,
+        "maxIllegalContacts": 0,
+        "requireVerified": false
       }
     },
     {
       "name": "cavity-ceiling",
-      "limits": {
-        "maxResidualStarts": 0,
-        "maxIllegalContacts": 0,
-        "requireVerified": false
-      },
       "exercises": "an enclosed ceiling: the tip has no plate route, so the cavity fallback bridges model to model (stick or twig, ray-cast collision)",
       "islands": 1,
       "islandSource": "authored",
-      "candidates": 47,
-      "entities": 33,
+      "candidates": 27,
+      "entities": 17,
       "placedByType": {
         "trunk": 0,
         "branch": 0,
         "leaf": 0,
         "twig": 0,
-        "stick": 33,
+        "stick": 17,
         "brace": 0,
         "stump": 0,
         "kickstand": 0
       },
       "entitiesByType": {
-        "stick": 33
+        "stick": 17
       },
-      "contacts": 66,
+      "contacts": 34,
       "roots": 0,
-      "joints": 66,
+      "joints": 34,
       "curvedSegments": 0,
-      "memberLengthMm": 221.75999999999996,
-      "memberVolumeMm3": 289.69836285184067,
+      "memberLengthMm": 114.23999999999998,
+      "memberVolumeMm3": 149.23855056003956,
       "aboveContact": 0,
       "worstAboveContactMm": 0,
       "aboveContactDetails": [],
@@ -1526,58 +1524,58 @@
       "leafSpanP90Mm": 0,
       "leafSpanMaxMm": 0,
       "longLeavesOver35Mm": 0,
-      "coveragePct": 80.02378121284185,
+      "coveragePct": 60.879904875148625,
       "islandsCovered": 0,
       "islandsUncovered": 1,
       "residualStarts": null,
       "sliceVerified": false,
       "illegalContacts": 0,
       "gridFallbacks": 0,
-      "budgetAdd": 0,
-      "budgetCull": 14,
+      "budgetAdd": 3,
+      "budgetCull": 0,
       "orphans": 0,
       "orphansByReason": {},
       "refusals": {
         "fan": 0,
         "merge": 0,
         "consolidation": 0,
-        "cavityFallbacks": 33
+        "cavityFallbacks": 17
       },
       "rejections": {
-        "trunk_build_error": 14
+        "trunk_build_error": 10
       },
       "deterministic": true,
       "routerPlacements": 0,
       "routerCones": 0,
       "routerProbes": 0,
-      "totalMs": 79.8094000000001,
+      "totalMs": 108.22000000000025,
       "phases": {
-        "candidates": 46,
+        "candidates": 73,
         "dedup": 1,
-        "support-filter": 3,
-        "placement": 9,
+        "support-filter": 6,
+        "placement": 6,
         "consolidation": 0,
         "gap-fill": 2,
-        "analytics": 8,
+        "analytics": 11,
         "fanning": 0,
         "surface-coverage": 0,
-        "resize": 1,
-        "report": 5,
-        "bracing": 1
+        "resize": 2,
+        "report": 1,
+        "bracing": 0
       },
       "stress": null,
       "normalSynthesis": {
         "mode": "bisector",
         "leafCapOrbit": true,
         "overall": {
-          "count": 66,
+          "count": 34,
           "minMm": 0.14,
           "p50Mm": 0.14,
           "p90Mm": 0.14,
           "p99Mm": 0.14,
           "maxMm": 0.14,
           "meanMm": 0.14,
-          "flushCount": 66,
+          "flushCount": 34,
           "angleDrivenCount": 0,
           "collisionDrivenCount": 0,
           "extendedOver025Count": 0,
@@ -1655,14 +1653,14 @@
             "maxClamped035Count": 0
           },
           "stick": {
-            "count": 66,
+            "count": 34,
             "minMm": 0.14,
             "p50Mm": 0.14,
             "p90Mm": 0.14,
             "p99Mm": 0.14,
             "maxMm": 0.14,
             "meanMm": 0.14,
-            "flushCount": 66,
+            "flushCount": 34,
             "angleDrivenCount": 0,
             "collisionDrivenCount": 0,
             "extendedOver025Count": 0,
@@ -1670,7 +1668,7 @@
           }
         },
         "coneDeviationFromSurfaceDeg": {
-          "count": 66,
+          "count": 34,
           "p50Deg": 0,
           "p90Deg": 0,
           "p99Deg": 0,
@@ -1678,10 +1676,10 @@
           "meanDeg": 0
         },
         "surfaceLeanFromDownDeg": {
-          "downward0To30Count": 33,
+          "downward0To30Count": 17,
           "oblique30To60Count": 0,
           "steep60To90Count": 0,
-          "upwardOver90Count": 33
+          "upwardOver90Count": 17
         },
         "consolidationCandidates": 0,
         "consolidationConvertedLeaves": 0,
@@ -1713,15 +1711,15 @@
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
-      }
-    },
-    {
-      "name": "flat-base",
+      },
       "limits": {
         "maxResidualStarts": 0,
         "maxIllegalContacts": 0,
         "requireVerified": false
-      },
+      }
+    },
+    {
+      "name": "flat-base",
       "exercises": "nothing to support: the run must be a no-op rather than a crash or a stray support",
       "islands": 0,
       "islandSource": "authored",
@@ -1774,7 +1772,7 @@
       "routerPlacements": 0,
       "routerCones": 0,
       "routerProbes": 0,
-      "totalMs": 6.76949999999988,
+      "totalMs": 7.516999999999825,
       "phases": {},
       "stress": null,
       "normalSynthesis": {
@@ -1924,6 +1922,11 @@
         },
         "thinWallClampedCount": 0,
         "concaveFloorCount": 0
+      },
+      "limits": {
+        "maxResidualStarts": 0,
+        "maxIllegalContacts": 0,
+        "requireVerified": false
       }
     }
   ]

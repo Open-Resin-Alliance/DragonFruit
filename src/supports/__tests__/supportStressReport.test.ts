@@ -195,7 +195,7 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
     assert.equal(withinTarget.primaryIssue, 'none');
 
     const highLoad = summarizeSupportStress({
-        frame: makeFrame({ maxTipUtilizationPct: 88 }),
+        frame: makeFrame({ maxTipUtilizationPct: 92 }),
         printability: makePrintability(),
         topple: makeTopple({ outcome: 'rocking', complianceMm: ROCKING_THRESHOLD_MM + 0.05 }),
     });

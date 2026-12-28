@@ -21258,11 +21258,11 @@ export function computeAutoSupportPlan(
                                 activeBand.shaftDiameterMm,
                                 typeof targetShaftDia === 'number' && targetShaftDia > 0 ? targetShaftDia : 0,
                             );
-                            const minSpacing = Math.max(0.65, 1.25 * spawnTipTargetMm);
+                            const minSpacing = Math.max(0.85, 1.35 * spawnTipTargetMm);
                             const minSpacingSq = minSpacing * minSpacing;
 
                             const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
-                            const probeRadii = target.momentDirection ? [0.8, 1.2, 1.8, 2.3, 3.0] : [0.8, 1.2, 1.8, 2.3];
+                            const probeRadii = target.momentDirection ? [1.2, 1.8, 2.3, 3.0] : [1.2, 1.8, 2.3];
                             const maxDzMm = target.momentDirection ? 3.5 : 2.5;
                             const maxLayerZMm = target.momentLayerZMm !== undefined
                                 ? target.momentLayerZMm + tipActivationToleranceMm(tractionProfile)
@@ -22868,7 +22868,7 @@ export function reinforcePostClosureStressTips(
     const supportStrengthMpa = supportBreakStrengthMpa(bulkTensileMpa);
     const memberStrengthMpa = bulkTensileMpa;
 
-    let draft: SupportState = createOwnedDraft(plan.support);
+    const draft: SupportState = createOwnedDraft(plan.support);
     let supportGraph = buildSupportGraph(draft, modelId);
     if (supportGraph.rootCount === 0 || supportGraph.tipCount === 0) return plan;
 
