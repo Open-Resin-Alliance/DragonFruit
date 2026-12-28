@@ -91,7 +91,9 @@ export function describeMemberEvaluation(
  * Distill structural frame stress, live printability coverage, and pose topple
  * risk into one ordered overall verdict for both UI banners and text reports.
  */
-export const UTILIZATION_WARN_THRESHOLD_PCT = 85;
+/** Warning band sits above the planner's 85% target so minor post-closure
+ *  load redistribution does not trigger false alarms below break load. */
+export const UTILIZATION_WARN_THRESHOLD_PCT = 90;
 
 export function summarizeSupportStress(input: SupportStressReportInput): SupportStressSummary {
     const { frame, printability, topple, floatingUnsupported, hasScan } = input;

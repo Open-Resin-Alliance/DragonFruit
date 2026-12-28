@@ -1700,6 +1700,43 @@ export function rigidBodyRockingMm(
     return Math.abs(theta) * (maxS - minS);
 }
 
+let lastFrameHash = '';
+let lastFrameSystemKey: string | null = null;
+
+function resolveNativeFrameSystemKey(
+    freeCount: number,
+    freeA: Int32Array,
+    freeB: Int32Array,
+    rot: Float64Array,
+    stiff: Float64Array,
+): string {
+    // 1-entry content cache: avoids re-uploading unchanged stiffness systems
+    // across feedback passes while bounding native memory to one live system.
+    let h1 = 2166136261 >>> 0;
+    let h2 = 0x9e3779b9 >>> 0;
+    const mixU32 = (v: number) => {
+        h1 = Math.imul(h1 ^ (v >>> 0), 16777619) >>> 0;
+        h2 = Math.imul(h2 ^ ((v * 2654435761) >>> 0), 2246822507) >>> 0;
+    };
+    mixU32(freeCount);
+    mixU32(freeA.length);
+    for (let i = 0; i < freeA.length; i++) {
+        mixU32(freeA[i]);
+        mixU32(freeB[i]);
+    }
+    const rotU32 = new Uint32Array(rot.buffer, rot.byteOffset, rot.length * 2);
+    for (let i = 0; i < rotU32.length; i++) mixU32(rotU32[i]);
+    const stiffU32 = new Uint32Array(stiff.buffer, stiff.byteOffset, stiff.length * 2);
+    for (let i = 0; i < stiffU32.length; i++) mixU32(stiffU32[i]);
+    const hash = `${freeCount}:${freeA.length}:${h1.toString(16)}:${h2.toString(16)}`;
+    if (lastFrameSystemKey && lastFrameHash === hash) {
+        return lastFrameSystemKey;
+    }
+    lastFrameHash = hash;
+    lastFrameSystemKey = createNativeFrameSystemKey();
+    return lastFrameSystemKey;
+}
+
 export function solveSupportFrameStress(
     graph: SupportGraph,
     profile: RepresentativeLayerProfile | undefined,
@@ -1735,6 +1772,10 @@ export function solveSupportFrameStress(
         coupledRigidBody?: boolean;
         /** Explicit conjugate-gradient iteration cap (diagnostics/tests). */
         maxCgIterations?: number;
+        /** Optional subset of critical-layer Z positions (mm) to solve during
+         *  intermediate feedback passes. Peak peel metadata still scans all
+         *  selected critical layers. */
+        onlyLayerZs?: ReadonlySet<number>;
     },
 ): SupportFrameStressReport {
     const maxCriticalLayers = Math.max(1, options?.maxCriticalLayers ?? 3);
@@ -1887,7 +1928,7 @@ export function solveSupportFrameStress(
     }
 
     const nativeFrameKey = canUseNativeFrameSolver() && solverMode === 'frame3d' && freeNodeCount > 0
-        ? createNativeFrameSystemKey()
+        ? resolveNativeFrameSystemKey(freeNodeCount, elFreeA, elFreeB, elRot, elStiff)
         : null;
     const nativeFrameSystem: NativeFrameSystemInput | null = nativeFrameKey
         ? {
@@ -2629,12 +2670,16 @@ export function solveSupportFrameStress(
         uPreset?: Float64Array;
     }> = [];
 
+    const onlyLayerZs = options?.onlyLayerZs && options.onlyLayerZs.size > 0
+        ? options.onlyLayerZs
+        : null;
     for (let layerIdx = 0; layerIdx < criticalLayers.length; layerIdx++) {
         const layer = criticalLayers[layerIdx];
         if (layer.peelForceN > peakLayerPeelForceN) {
             peakLayerPeelForceN = layer.peelForceN;
             peakLayerZMm = layer.zMm;
         }
+        if (onlyLayerZs && !onlyLayerZs.has(Math.round(layer.zMm * 1000) / 1000)) continue;
         rhs.fill(0);
         let layerMaxTipUtilPct = 0;
 

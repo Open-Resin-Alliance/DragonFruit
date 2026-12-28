@@ -20719,6 +20719,20 @@ export function computeAutoSupportPlan(
                 let stressTipUpsizes = 0;
                 let stressFlankSpawns = 0;
                 let lastTipCapDiagnostics: TipCapDiagnostic[] = [];
+                const criticalLayerCount = frameStress.layerProfile.filter((lp) => lp.critical).length;
+                const hotLayerZs = new Set<number>();
+                for (const lp of frameStress.layerProfile) {
+                    if (
+                        lp.critical
+                        && (
+                            (lp.maxTipUtilPct ?? 0) > STRESS_TARGET_UTIL_PCT - 25
+                            || (lp.maxMemberUtilPct ?? 0) > STRESS_TARGET_UTIL_PCT - 25
+                        )
+                    ) {
+                        hotLayerZs.add(lp.zMm);
+                    }
+                }
+                let usedFilteredSolve = false;
                 const struttedEntityIds = new Set<string>();
                 const stressTouchedEntityIds = new Set<string>();
                 const autoBracingSettings = effectiveAutoBracing;
@@ -21515,15 +21529,28 @@ export function computeAutoSupportPlan(
                     perfMeasure('bracing:stress:actions', 'bracing:stress:actions');
                     if (!changedThisPass) break;
                     supportGraph = buildSupportGraph(draft, modelId);
+                    const filterLayers = hotLayerZs.size > 0 && hotLayerZs.size < criticalLayerCount;
+                    if (filterLayers) usedFilteredSolve = true;
                     perfMark('bracing:stress:solve');
                     frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
                         areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                         supportStrengthMpa,
                         memberStrengthMpa,
                         ...(plateContacts ? { plateContacts } : {}),
+                        ...(filterLayers ? { onlyLayerZs: hotLayerZs } : {}),
                         taperedConeStress: true,
                     });
                     perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
+                    if (filterLayers) {
+                        for (const lp of frameStress.layerProfile) {
+                            if (
+                                (lp.maxTipUtilPct ?? 0) > STRESS_TARGET_UTIL_PCT - 25
+                                || (lp.maxMemberUtilPct ?? 0) > STRESS_TARGET_UTIL_PCT - 25
+                            ) {
+                                hotLayerZs.add(lp.zMm);
+                            }
+                        }
+                    }
                     console.log(LOG_PREFIX,
                         `Stress feedback pass ${pass + 1}: reinforced ${reinforcedThisPass} member(s), `
                         + `braced ${bracedThisPass} pair/member(s), buttressed ${kickstandsThisPass} trunk(s) → `
@@ -21536,6 +21563,7 @@ export function computeAutoSupportPlan(
                 }
                 // Leaf promotions, flank spawns, and stress struts build cones after the
                 // resize pass safeguarded them: re-run the edge safeguards.
+                let ranFullPostLoopSolve = false;
                 if (effective.edgeSafeguards && resolvedMesh && (stressLeafPromotions > 0 || stressTwigStruts > 0 || stressFlankSpawns > 0)) {
                     perfMark('bracing:stress:safeguards');
                     const safeguarded = applyEdgeSafeguardsToDraftCones(draft, modelId, resolvedMesh, effective, stressTouchedEntityIds);
@@ -21556,12 +21584,28 @@ export function computeAutoSupportPlan(
                                 taperedConeStress: true,
                             });
                             perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
+                            ranFullPostLoopSolve = true;
                             if (reinforcedCount !== undefined) {
                                 frameStress = { ...frameStress, reinforcedCount };
                             }
                         }
                     }
                     concaveFloorCount = (concaveFloorCount ?? 0) + safeguarded.concaveFloorCount;
+                }
+                if (usedFilteredSolve && !ranFullPostLoopSolve && supportGraph.rootCount > 0 && supportGraph.tipCount > 0) {
+                    const reinforcedCount = frameStress.reinforcedCount;
+                    perfMark('bracing:stress:solve');
+                    frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
+                        areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                        supportStrengthMpa,
+                        memberStrengthMpa,
+                        ...(plateContacts ? { plateContacts } : {}),
+                        taperedConeStress: true,
+                    });
+                    perfMeasure('bracing:stress:solve', 'bracing:stress:solve');
+                    if (reinforcedCount !== undefined) {
+                        frameStress = { ...frameStress, reinforcedCount };
+                    }
                 }
                 if (
                     stressBracesAdded > 0
