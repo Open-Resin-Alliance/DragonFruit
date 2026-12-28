@@ -16,6 +16,7 @@ export interface AutoSupportBracingSettings {
     repeatingPattern: AutoBracingPattern;
     patternIntervalMm: number;
     maxBraceLengthMm: number;
+    seedSpacingMm: number;
 }
 
 
@@ -530,6 +531,7 @@ export function createDefaultAutoSupportBracingSettings(): AutoSupportBracingSet
         repeatingPattern: 'crossDiagonal',
         patternIntervalMm: AUTO_BRACING_CONSTRAINTS.patternIntervalMm.defaultValue,
         maxBraceLengthMm: AUTO_BRACING_CONSTRAINTS.maxBraceLengthMm.defaultValue,
+        seedSpacingMm: AUTO_BRACING_CONSTRAINTS.seedSpacingMm.defaultValue,
     };
 }
 
@@ -558,6 +560,10 @@ export function normalizeAutoSupportBracingSettings(
             ...AUTO_BRACING_CONSTRAINTS.maxBraceLengthMm,
             defaultValue: fallback.maxBraceLengthMm,
         }),
+        seedSpacingMm: clampNumeric(candidate.seedSpacingMm, {
+            ...AUTO_BRACING_CONSTRAINTS.seedSpacingMm,
+            defaultValue: fallback.seedSpacingMm,
+        }),
     };
 }
 
@@ -570,6 +576,7 @@ export function toAutoBracingSettings(bracing: AutoSupportBracingSettings): Auto
         repeatingPattern: bracing.repeatingPattern,
         patternIntervalMm: bracing.patternIntervalMm,
         maxBraceLengthMm: bracing.maxBraceLengthMm,
+        seedSpacingMm: bracing.seedSpacingMm,
         removeExistingBracing: true,
     };
 }

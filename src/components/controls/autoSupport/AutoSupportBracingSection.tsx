@@ -195,6 +195,39 @@ export function AutoSupportBracingSection({
             />
           </div>
         </div>
+
+        <div className="space-y-1.5 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            {_(msg`Cluster Spacing`)}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {([
+              [msg({ message: 'Low', context: 'Cluster spacing' }), 2],
+              [msg({ message: 'Mid', context: 'Cluster spacing' }), 5],
+              [msg({ message: 'High', context: 'Cluster spacing' }), 10],
+            ] as const).map(([label, value]) => {
+              const isActive = bracing.seedSpacingMm === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={fieldsDisabled}
+                  className="ui-input h-8 rounded border px-2 text-[11px] font-medium transition-colors disabled:opacity-50"
+                  style={isActive ? {
+                    borderColor: 'var(--accent)',
+                    background: 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)',
+                    color: 'var(--accent)',
+                  } : {
+                    background: 'var(--surface-0)',
+                  }}
+                  onClick={() => update({ seedSpacingMm: value })}
+                >
+                  {_(label)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );

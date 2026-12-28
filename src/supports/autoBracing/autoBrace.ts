@@ -1253,35 +1253,60 @@ export function buildAutoBracedSnapshot(
     // pairing then finds no edges for them and they get kickstands despite
     // braceable neighbors. Distance limits (maxRun) keep the global pairing
     // local.
+    // Per-cluster trunk pairing driven by the Voronoi partition (`seedSpacingMm`).
+    // Singleton/isolated trunks that have no intra-cluster edge fall back to
+    // their nearest model-wide neighbor edges so dense grids don't leave a lone
+    // cell braceless and spawn spurious kickstands.
     const pairsByModel = new Map<string, Edge[]>();
+    const pairKeysByModel = new Map<string, Set<string>>();
     const pairDistanceOverrides = new Map<string, PairDistanceOverride>();
     const pairKey = (aId: string, bId: string) => [aId, bId].sort().join(':');
     const braceProfile = buildBraceProfile(settings.braceDiameterMm);
 
+    const addModelPair = (modelId: string, edge: Edge): void => {
+        let seen = pairKeysByModel.get(modelId);
+        if (!seen) {
+            seen = new Set<string>();
+            pairKeysByModel.set(modelId, seen);
+        }
+        const key = pairKey(edge.a.supportId, edge.b.supportId);
+        if (seen.has(key)) return;
+        seen.add(key);
+        let list = pairsByModel.get(modelId);
+        if (!list) {
+            list = [];
+            pairsByModel.set(modelId, list);
+        }
+        list.push(edge);
+        if (edge.diagonalFallback) {
+            pairDistanceOverrides.set(key, {
+                ignoreMaxDistance: false,
+                allowDiagonal: true,
+            });
+        }
+    };
+
+    const clusteredTrunkIds = new Set<string>();
     for (let groupIndex = 0; groupIndex < groupedSupports.length; groupIndex += 1) {
         const groupMembers = groupedSupports[groupIndex];
         const groupTrunks = groupMembers.filter((s) => isAutoBraceableShaftType(s.supportKind));
         const modelId = groupTrunks[0]?.modelId;
-        let pairs = modelId ? pairsByModel.get(modelId) : undefined;
-        if (!pairs) {
-            const modelTrunks = trunkSamples.filter((s) => s.modelId === modelId);
-            pairs = (modelId ? modelTrunkPairsByModel.get(modelId) : undefined) ?? buildGroupPairs(
-                modelTrunks,
+        const pairs = groupTrunks.length >= 2
+            ? buildGroupPairs(
+                groupTrunks,
                 settings.maxBraceLengthMm,
                 activeGridSettings,
                 autoBracingMinPairSpanMm(settings),
                 ladderFilter,
                 dryRunPairHasValidTier,
-            );
+            )
+            : [];
+        if (modelId) {
             for (const e of pairs) {
-                if (e.diagonalFallback) {
-                    pairDistanceOverrides.set(pairKey(e.a.supportId, e.b.supportId), {
-                        ignoreMaxDistance: false,
-                        allowDiagonal: true,
-                    });
-                }
+                addModelPair(modelId, e);
+                clusteredTrunkIds.add(e.a.supportId);
+                clusteredTrunkIds.add(e.b.supportId);
             }
-            if (modelId) pairsByModel.set(modelId, pairs);
         }
         const extra = groupMembers.filter((s) => isLateralStabiliserType(s.supportKind));
         if (extra.length > 0 && groupTrunks.length > 0) {
@@ -1395,6 +1420,7 @@ export function buildAutoBracedSnapshot(
             };
 
             const addEdge = (e: Edge) => {
+                if (modelId) addModelPair(modelId, e);
                 pairs.push(e);
                 existingEdgeIds.add(edgeId(e));
                 inc(trunkEdgeCount, e.a.supportId);
@@ -1502,6 +1528,20 @@ export function buildAutoBracedSnapshot(
 
                 if (bestCandidate) {
                     addEdge(bestCandidate);
+                }
+            }
+        }
+    }
+
+    // Lone-trunk fallback: if a trunk ended up in a singleton Voronoi cell
+    // with no intra-cluster edge, pull its nearest valid neighbor edge(s) from
+    // the precomputed model-wide pairing so it braces to a neighbor instead of
+    // standing alone or spawning a kickstand.
+    if (allowGroupPairing) {
+        for (const [modelId, modelPairs] of modelTrunkPairsByModel) {
+            for (const e of modelPairs) {
+                if (!clusteredTrunkIds.has(e.a.supportId) || !clusteredTrunkIds.has(e.b.supportId)) {
+                    addModelPair(modelId, e);
                 }
             }
         }
