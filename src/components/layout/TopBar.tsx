@@ -9,7 +9,7 @@ import { ViewTypeDropdown } from '@/components/controls/ViewTypeDropdown';
 import { SettingsModal, type SettingsTabKey } from '@/components/settings/SettingsModal';
 import { ProfileSettingsModal } from '@/components/settings/ProfileSettingsModal';
 import type { SupportMode } from '@/supports/types';
-import type { MatcapVariant, MeshShaderType } from '@/features/shaders/mesh';
+import type { MeshShaderType } from '@/features/shaders/mesh';
 import { AlertDiamondIcon, Button } from '@/components/atoms';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { ContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
@@ -45,34 +45,6 @@ import { useIsLinux } from '@/hooks/usePlatform';
 const loadWindow = () => import('@tauri-apps/api/window');
 
 interface TopBarProps {
-  meshColor: string;
-  onMeshColorChange: (color: string) => void;
-  /** The type the Mesh tab in Settings is configuring. */
-  configuredShaderType: MeshShaderType;
-  onConfiguredShaderTypeChange: (shaderType: MeshShaderType) => void;
-  matcapVariant: MatcapVariant;
-  onMatcapVariantChange: (variant: MatcapVariant) => void;
-  flatUseVertexColors: boolean;
-  onFlatUseVertexColorsChange: (value: boolean) => void;
-  ambientIntensity: number;
-  onAmbientIntensityChange: (value: number) => void;
-  directionalIntensity: number;
-  onDirectionalIntensityChange: (value: number) => void;
-  materialRoughness: number;
-  /** Multiplier on the baked occlusion's strength; 0 means the bake is off. */
-  bakedAoIntensity: number;
-  onMaterialRoughnessChange: (value: number) => void;
-  onBakedAoIntensityChange: (value: number) => void;
-  xrayOpacity: number;
-  onXrayOpacityChange: (value: number) => void;
-  heatmapMinAngle: number;
-  onHeatmapMinAngleChange: (value: number) => void;
-  heatmapMaxAngle: number;
-  onHeatmapMaxAngleChange: (value: number) => void;
-  hoverTintStrength: number;
-  onHoverTintStrengthChange: (value: number) => void;
-  selectedTintStrength: number;
-  onSelectedTintStrengthChange: (value: number) => void;
   view3dSettings: View3DSettings;
   onView3dSettingsChange: (settings: View3DSettings) => void;
   slicingThumbnailRenderSettings: SlicingThumbnailRenderSettings;
@@ -88,8 +60,6 @@ interface TopBarProps {
   /** True while the Overhangs view mode is active, so the quick toggle can show it. */
   overhangViewActive: boolean;
   onOverhangViewChange: (value: boolean) => void;
-  heatmapColors: string[];
-  onHeatmapColorChange: (index: number, color: string) => void;
   isSlicingBusy?: boolean;
   onNewScene?: () => void;
   onSaveScene?: () => void;
@@ -123,32 +93,6 @@ function formatPrinterProfileAriaLabel(translate: Translate, activePrinterProfil
 }
 
 export function TopBar({
-  meshColor,
-  onMeshColorChange,
-  configuredShaderType,
-  onConfiguredShaderTypeChange,
-  matcapVariant,
-  onMatcapVariantChange,
-  flatUseVertexColors,
-  onFlatUseVertexColorsChange,
-  ambientIntensity,
-  onAmbientIntensityChange,
-  directionalIntensity,
-  onDirectionalIntensityChange,
-  materialRoughness,
-  bakedAoIntensity,
-  onBakedAoIntensityChange,
-  onMaterialRoughnessChange,
-  xrayOpacity,
-  onXrayOpacityChange,
-  heatmapMinAngle,
-  onHeatmapMinAngleChange,
-  heatmapMaxAngle,
-  onHeatmapMaxAngleChange,
-  hoverTintStrength,
-  onHoverTintStrengthChange,
-  selectedTintStrength,
-  onSelectedTintStrengthChange,
   view3dSettings,
   onView3dSettingsChange,
   slicingThumbnailRenderSettings,
@@ -161,8 +105,6 @@ export function TopBar({
   onViewTypeChange,
   overhangViewActive,
   onOverhangViewChange,
-  heatmapColors,
-  onHeatmapColorChange,
   isSlicingBusy = false,
   onLoadMeshChange,
   onImportSceneChange,
@@ -1235,39 +1177,11 @@ export function TopBar({
         isOpen={isSettingsOpen}
         onClose={() => { setIsSettingsOpen(false); setSettingsInitialTab('general'); }}
         initialTab={settingsInitialTab}
-        meshColor={meshColor}
-        onMeshColorChange={onMeshColorChange}
-        configuredShaderType={configuredShaderType}
-        onConfiguredShaderTypeChange={onConfiguredShaderTypeChange}
-        matcapVariant={matcapVariant}
-        onMatcapVariantChange={onMatcapVariantChange}
-        flatUseVertexColors={flatUseVertexColors}
-        onFlatUseVertexColorsChange={onFlatUseVertexColorsChange}
-        ambientIntensity={ambientIntensity}
-        onAmbientIntensityChange={onAmbientIntensityChange}
-        directionalIntensity={directionalIntensity}
-        onDirectionalIntensityChange={onDirectionalIntensityChange}
-        materialRoughness={materialRoughness}
-        bakedAoIntensity={bakedAoIntensity}
-        onBakedAoIntensityChange={onBakedAoIntensityChange}
-        onMaterialRoughnessChange={onMaterialRoughnessChange}
-        xrayOpacity={xrayOpacity}
-        onXrayOpacityChange={onXrayOpacityChange}
-        heatmapMinAngle={heatmapMinAngle}
-        onHeatmapMinAngleChange={onHeatmapMinAngleChange}
-        heatmapMaxAngle={heatmapMaxAngle}
-        onHeatmapMaxAngleChange={onHeatmapMaxAngleChange}
-        hoverTintStrength={hoverTintStrength}
-        onHoverTintStrengthChange={onHoverTintStrengthChange}
-        selectedTintStrength={selectedTintStrength}
-        onSelectedTintStrengthChange={onSelectedTintStrengthChange}
         view3dSettings={view3dSettings}
         onView3dSettingsChange={onView3dSettingsChange}
         slicingThumbnailRenderSettings={slicingThumbnailRenderSettings}
         onSlicingThumbnailRenderSettingsChange={onSlicingThumbnailRenderSettingsChange}
         activeOutputFormat={activePrinterProfile?.display.outputFormat ?? null}
-        heatmapColors={heatmapColors}
-        onHeatmapColorChange={onHeatmapColorChange}
       />
 
       <ProfileSettingsModal

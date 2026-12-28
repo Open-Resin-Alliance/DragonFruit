@@ -3,6 +3,7 @@ import test, { describe, beforeEach } from 'node:test';
 
 import { serializeVoxlDocumentV2, parseVoxlBinaryV2, resetVoxlCodecStats, voxlCodecStats } from '../codec-v2';
 import { MeshChunkStore } from '../meshChunkStore';
+import type { PrecompressedChunk } from '../types';
 import {
   countVoxlChunks,
   meshLike,
@@ -27,7 +28,7 @@ const MESH_B = meshLike(2);
 async function bakeAll(store: MeshChunkStore, meshes: Array<[string, Uint8Array]>) {
   const meshBytes = new Map<number, Uint8Array>();
   const sha256Map = new Map<number, string>();
-  const precompressed = new Map<number, { data: Uint8Array; compression: number; uncompressedSize: number }>();
+  const precompressed = new Map<number, PrecompressedChunk>();
 
   for (let i = 0; i < meshes.length; i += 1) {
     const [modelId, bytes] = meshes[i];
@@ -100,7 +101,7 @@ describe('pre-compressed chunk payloads', () => {
     const { meshBytes, sha256Map } = await bakeAll(store, [['m0', MESH_A], ['m1', MESH_B]]);
 
     // Tick 2: only the transform changed, so every signature still matches.
-    const precompressed = new Map<number, { data: Uint8Array; compression: number; uncompressedSize: number }>();
+    const precompressed = new Map<number, PrecompressedChunk>();
     for (const [i, modelId] of ['m0', 'm1'].entries()) {
       const cached = store.lookup(modelId, `sig:${modelId}`);
       assert.ok(cached, 'an unchanged model must still be resolvable from the store');

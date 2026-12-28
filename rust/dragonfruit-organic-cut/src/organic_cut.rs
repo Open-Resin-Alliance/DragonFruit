@@ -1551,6 +1551,15 @@ mod tests {
         soup
     }
 
+    fn cube(size: f32) -> IndexedMesh {
+        let soup = cube_soup(size);
+        IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-6,
+        )
+    }
+
     fn loop_on_plane_z(z: f32, size: f32) -> Vec<OrganicCutLoopPoint> {
         // A square loop at height z, normals pointing +Z (defines a horizontal
         // cutting plane through the cube).
@@ -1657,7 +1666,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn cube_splits_into_two_nonempty_parts() {
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6);
+        let mesh = cube(10.0);
         let options = OrganicCutOptions {
             cut: OrganicCutSpec {
                 loop_points: loop_on_plane_z(5.0, 10.0),
@@ -1678,7 +1687,7 @@ mod tests {
     fn cube_splits_by_explicit_plane() {
         // Explicit z=5 plane should split the [0,10]^3 cube into two parts,
         // ignoring loop_points entirely.
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6);
+        let mesh = cube(10.0);
         let options = OrganicCutOptions {
             cut: OrganicCutSpec {
                 loop_points: vec![],
@@ -1709,7 +1718,7 @@ mod tests {
         // Contour mode + a DENSE loop tracing the cube's equator (like a real
         // surface loop, not 4 points on hard edges) → membrane cut → two parts,
         // engine="membrane".
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6);
+        let mesh = cube(10.0);
         let steps = 8;
         let z = 5.0_f32;
         let f = |i: usize| 10.0_f32 * i as f32 / steps as f32;
@@ -1760,7 +1769,7 @@ mod tests {
     #[test]
     fn plane_section_measures_the_cut_face() {
         let size = 30.0_f32;
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(size), 1e-6);
+        let mesh = cube(size);
         let section = crate::membrane::plane_section(
             &mesh,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1900,7 +1909,7 @@ mod tests {
     #[test]
     fn plane_cut_places_a_tenon() {
         let size = 30.0_f32;
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(size), 1e-6);
+        let mesh = cube(size);
         let options = OrganicCutOptions {
             cut: OrganicCutSpec {
                 loop_points: loop_on_plane_z(size * 0.5, size),
@@ -1949,7 +1958,7 @@ mod tests {
         // seam should get its own registration tenon (tenon + mortise), so the report
         // records a placed tenon and both parts gain geometry from the booleans.
         let size = 30.0_f32;
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(size), 1e-6);
+        let mesh = cube(size);
         let band = |z: f32| -> Vec<OrganicCutLoopPoint> {
             let steps = 8usize;
             let f = |i: usize| size * i as f32 / steps as f32;
@@ -2014,7 +2023,7 @@ mod tests {
         // plus one merged "everything else" mesh (which is what made Squirtle's two
         // arms a single part). No tenon, so geometry isn't perturbed.
         let size = 30.0_f32;
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(size), 1e-6);
+        let mesh = cube(size);
         let band = |z: f32| -> Vec<OrganicCutLoopPoint> {
             let steps = 8usize;
             let f = |i: usize| size * i as f32 / steps as f32;
@@ -2193,7 +2202,7 @@ mod tests {
             tenon_roll_rad: 0.0,
         };
         let run = |loop_tenons: Vec<LoopTenonSpec>| {
-            let mesh = IndexedMesh::from_triangle_soup(&cube_soup(size), 1e-6);
+            let mesh = cube(size);
             let options = OrganicCutOptions {
                 cut: OrganicCutSpec {
                     loop_points: band(10.0),
@@ -2241,7 +2250,7 @@ mod tests {
         // seam the user drew, and the preview never falls back, so what they saw (a
         // membrane over the diamond) and what they got (a guillotine across the
         // body, with the seam and tenon stuck to the offcut) were different cuts.
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6);
+        let mesh = cube(10.0);
         let source_tris = mesh.triangles.len();
         let loop_points = vec![
             OrganicCutLoopPoint {
@@ -2285,7 +2294,7 @@ mod tests {
             outcome.report.source_triangle_count, source_tris,
             "and it reports the body it was given",
         );
-        let whole = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6).signed_volume();
+        let whole = cube(10.0).signed_volume();
         let parts: f64 = outcome.parts.iter().map(|p| p.signed_volume()).sum();
         assert!(
             (parts - whole).abs() < whole.abs() * 1e-3,
@@ -2305,7 +2314,7 @@ mod tests {
 
     #[test]
     fn degenerate_loop_falls_back_to_noop() {
-        let mesh = IndexedMesh::from_triangle_soup(&cube_soup(10.0), 1e-6);
+        let mesh = cube(10.0);
         let src_tris = mesh.triangle_count();
         let options = OrganicCutOptions::default(); // empty loop
         let outcome = organic_cut(mesh, &options);

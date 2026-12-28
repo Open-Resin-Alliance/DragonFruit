@@ -41,7 +41,7 @@ pub use crate::organic_cut::{
 };
 #[cfg(feature = "manifold")]
 pub use crate::tenon::{
-    apply_tenon, apply_tenon_at_frame, build_tenon_preview_at_frame, build_tenon_preview_soup,
+    apply_tenon, apply_tenon_at_frame, build_tenon_preview, build_tenon_preview_at_frame,
     frame_from_plane, TenonAnchor, TenonFrame, TenonFrameInfo, TenonKind, TenonOutcome,
     TenonPreview, TenonShape, TenonTilt, DEFAULT_TENON_DEPTH_MM, DEFAULT_TENON_TOLERANCE_MM,
     DEFAULT_TENON_WIDTH_MM, TENON_MAX_TILT_RAD,

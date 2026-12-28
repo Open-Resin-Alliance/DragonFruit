@@ -52,14 +52,12 @@ const AA_SCENARIOS: AaScenario[] = [
 
 
 /**
- * Fields that are not the job's to decide: the mesh transport and the model
- * triangle count (slice run reads both from the mesh it loads), and the
- * thumbnail and output path, which the CLI does not produce.
+ * Fields that are not the job's to decide: the model triangle count (slice run
+ * reads it from the mesh it loads), and the thumbnail and output path, which
+ * the CLI does not produce.
  */
 const NOT_COMPARED = new Set([
   'model_triangle_count',
-  'mesh_encoding',
-  'mesh_quantization',
   'export_thumbnail_png_base64',
   'output_path',
 ]);
@@ -80,11 +78,11 @@ for (const printer of PRINTERS) {
         const run = buildSceneSliceRun(
           resolveSceneSliceJob({ printer: printer.cliPrinter(), material: material(materialFixture), ...aa.cli }),
           { maxZMm: 10, models: [describeSliceJobModel(cube)] },
-          'positions.bin',
+          ['mesh.dfim'],
           'out',
           'job.json',
         );
-        assert.deepStrictEqual(run.args, ['slice', 'run', 'positions.bin', '-o', 'out', '--job', 'job.json', '--json']);
+        assert.deepStrictEqual(run.args, ['slice', 'run', 'mesh.dfim', '-o', 'out', '--job', 'job.json', '--json']);
         assert.ok(run.jobJson);
         const cli = JSON.parse(run.jobJson) as CapturedSliceJob;
 

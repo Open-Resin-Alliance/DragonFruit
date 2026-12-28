@@ -8,6 +8,17 @@ Please discuss your change with us on Discord before you start working on it, fo
 
 Small fixes such as typos, broken links or obvious one-line bugs can go straight to a PR.
 
+## Sign the CLA
+
+Every contribution is accepted under the [Open Resin Alliance CLA](https://github.com/Open-Resin-Alliance/.github/blob/main/CLA.md). Sign once, on your first pull request: a bot comments a link, you click it and accept. One signature covers every ORA repository, including this one, so you will not be asked again.
+
+In short: **you keep the copyright**. You grant the project a permanent licence to use the contribution, including licensing it commercially or under a different open-source licence, while your contribution stays available under the licence you submitted it under.
+
+Two things the form asks for:
+
+- If your employer owns the work, use the same link and choose the employer option. It records that you may accept on their behalf; there is no separate document.
+- It asks once whether ORA may file copyright notices (DMCA or equivalent) on your behalf. Either answer lets you sign.
+
 ## Before you open a PR
 
 - Target the `dev` branch.

@@ -8,6 +8,7 @@
  *
  * Everything in src/features/organicCut/ is self-contained.
  */
+import type * as THREE from 'three';
 
 /** A single point on the loop the user draws on the model surface (local space). */
 export interface OrganicCutLoopPoint {
@@ -215,10 +216,10 @@ export interface OrganicCutReport {
 export interface OrganicCutResult {
   report: OrganicCutReport;
   /**
-   * Every part the cut produced, in order (largest first) — each a flat triangle
-   * soup (9 floats per triangle), model-local. 2 for a normal cut; more when a
+   * Every part the cut produced, in order (largest first) — each a geometry viewing
+   * its resident mesh, model-local. 2 for a normal cut; more when a
    * multi-loop cut frees several pieces. Each is committed as its own model.
    */
-  parts: Float32Array[];
+  parts: THREE.BufferGeometry[];
 }
 

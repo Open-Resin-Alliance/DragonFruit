@@ -17,13 +17,11 @@ import {
 
 test('a panel of two triangles has faces too long for the AO', () => {
   assert.equal(hasCoarseFaces(new THREE.PlaneGeometry(10, 10, 1, 1)), true);
-  assert.equal(hasCoarseFaces(new THREE.PlaneGeometry(10, 10, 1, 1).toNonIndexed()), true);
 });
 
 test('a mesh already finer than the AO needs is left alone', () => {
   // 1/60 of the side is under 2% of the diagonal, and so is each cell's diagonal.
   assert.equal(hasCoarseFaces(new THREE.PlaneGeometry(10, 10, 60, 60)), false);
-  assert.equal(hasCoarseFaces(new THREE.PlaneGeometry(10, 10, 60, 60).toNonIndexed()), false);
 });
 
 test('empty and flat-to-a-point meshes have nothing to split', () => {

@@ -130,20 +130,15 @@ pub struct OverhangRegion {
     pub perimeter_loops: Vec<Vec<[f32; 3]>>,
 }
 
-/// Weld a world-space triangle soup (9 floats per triangle), classify overhang
-/// regions, and compute the topple report from the same mesh. One weld serves
-/// both, which is why they share an entry point: the soup for a dense model is
-/// tens of megabytes and welding it twice is a second full hash pass. Mirrors
-/// `scan_mesh_minima`'s stateless IPC shape.
-pub fn overhang_and_stability_from_soup(
-    positions: &[f32],
+/// Classify overhang regions and compute the topple report from the same mesh.
+pub fn overhang_and_stability(
+    mesh: &IndexedMesh,
     self_support_angle_deg: f32,
     px_mm: f32,
     has_raft: bool,
 ) -> (Vec<OverhangRegion>, Option<StabilityReport>) {
-    let mesh = IndexedMesh::from_triangle_soup(positions, 1e-5);
-    let regions = classify_overhangs(&mesh, self_support_angle_deg, px_mm);
-    let report = compute_stability_report(&mesh, self_support_angle_deg, has_raft);
+    let regions = classify_overhangs(mesh, self_support_angle_deg, px_mm);
+    let report = compute_stability_report(mesh, self_support_angle_deg, has_raft);
     (regions, report)
 }
 
@@ -1466,78 +1461,28 @@ pub struct OverhangScan {
     pub stability: Option<StabilityReport>,
 }
 
-/// Tauri IPC command: weld a world-space triangle soup (9 floats per triangle)
-/// and classify overhang regions with projected-footprint masks. Stateless —
-/// no model cache. Mirrors `scan_mesh_minima`'s shape.
+/// Tauri IPC command: classify the overhang regions of a stored mesh placed in
+/// world space by `world`, with projected-footprint masks, plus the topple report
+/// ([`compute_stability_report`]) on the same mesh.
 ///
-/// Also emits the topple report ([`compute_stability_report`]) on the same
-/// welded soup. This command is the one every model passes through — the
-/// sideload path re-classifies here because its triangle ids do not match the
-/// rendered geometry, and the client-side fallback has nowhere else to run —
-/// so the report is logged here rather than from `scan_islands_from_path`.
-#[tauri::command]
-pub async fn scan_overhangs(
-    positions: Vec<f32>,
-    self_support_angle_deg: f32,
-    px_mm: f32,
-    label: Option<String>,
-    has_raft: Option<bool>,
-) -> Result<OverhangScan, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (regions, report) = overhang_and_stability_from_soup(
-            &positions,
-            self_support_angle_deg,
-            px_mm,
-            has_raft.unwrap_or(false),
-        );
-        if let Some(report) = &report {
-            log::info!(
-                "[stability] {}: {}",
-                label.as_deref().unwrap_or("world soup"),
-                report.to_log_line(),
-            );
-            if !regions.is_empty() {
-                log::info!(
-                    "[stability] regions by drag moment (pose total {:.0}mm³): {}",
-                    report.drag_moment_mm3,
-                    region_moment_ranking(&regions, report.drag_moment_mm3, 4),
-                );
-            }
-        }
-        log::info!(
-            "[overhang] scan complete: {} regions from {} triangles",
-            regions.len(),
-            positions.len() / 9,
-        );
-        Ok(OverhangScan {
-            regions,
-            stability: report,
-        })
-    })
-    .await
-    .map_err(|e| format!("Overhang scan task panicked: {e}"))?
-}
-
-/// Tauri IPC command: weld a stored world-space triangle soup and classify
-/// overhang regions plus the topple report.
-///
-/// The frontend stores exactly the positions it renders, so the returned
-/// `triangleIds` index the rendered geometry. This is the binary counterpart
-/// of `scan_overhangs`: no JSON number array crosses the boundary. The command
-/// consumes the stored soup.
+/// The frontend names the resident mesh it renders, and the placed mesh keeps
+/// its triangle order, so the returned `triangleIds` index the rendered geometry.
+/// The stored mesh stays in the store. The Islands panel runs it when the
+/// combined scan fails, and logs the topple report.
 #[tauri::command]
 pub async fn scan_overhangs_staged(
     mesh_id: String,
+    world: crate::mesh_resident::WorldTransform,
     self_support_angle_deg: f32,
     px_mm: f32,
     label: Option<String>,
     has_raft: Option<bool>,
 ) -> Result<OverhangScan, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let soup = crate::take_stored_soup(&mesh_id, "Staged overhang scan")?;
+        let mesh = world.apply(&*crate::stored_mesh(&mesh_id, "Staged overhang scan")?);
 
-        let (regions, report) = overhang_and_stability_from_soup(
-            &soup,
+        let (regions, report) = overhang_and_stability(
+            &mesh,
             self_support_angle_deg,
             px_mm,
             has_raft.unwrap_or(false),
@@ -1545,7 +1490,7 @@ pub async fn scan_overhangs_staged(
         if let Some(report) = &report {
             log::info!(
                 "[stability] {}: {}",
-                label.as_deref().unwrap_or("world soup"),
+                label.as_deref().unwrap_or("world mesh"),
                 report.to_log_line(),
             );
             if !regions.is_empty() {
@@ -1559,7 +1504,7 @@ pub async fn scan_overhangs_staged(
         log::info!(
             "[overhang] staged scan complete: {} regions from {} triangles",
             regions.len(),
-            soup.len() / 9,
+            mesh.triangles.len(),
         );
         Ok(OverhangScan {
             regions,
@@ -1574,6 +1519,24 @@ pub async fn scan_overhangs_staged(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Weld a triangle soup fixture (9 floats per triangle) the way a loader does.
+    fn welded(soup: &[f32]) -> IndexedMesh {
+        IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        )
+    }
+
+    fn classify_soup(
+        soup: &[f32],
+        self_support_angle_deg: f32,
+        px_mm: f32,
+        has_raft: bool,
+    ) -> (Vec<OverhangRegion>, Option<StabilityReport>) {
+        overhang_and_stability(&welded(soup), self_support_angle_deg, px_mm, has_raft)
+    }
 
     /// Rotate a triangle soup about the X axis by `angle_deg`.
     fn rotate_x(positions: &[f32], angle_deg: f32) -> Vec<f32> {
@@ -1659,7 +1622,7 @@ mod tests {
     #[test]
     fn flat_ceiling_is_overhang() {
         let soup = unit_cube_soup();
-        let regions = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false).0;
+        let regions = classify_soup(&soup, 45.0, 0.25, false).0;
         // Only the bottom face (2 triangles, 100 mm², angle 0°) is flagged.
         assert_region(&regions, 0.0, 100.0);
         assert_eq!(regions[0].triangle_ids.len(), 2);
@@ -1675,7 +1638,7 @@ mod tests {
         // one overhang region covering the WHOLE face, not just the lowest
         // vertex (which is all the minima detector would catch).
         let soup = rotate_x(&unit_cube_soup(), 30.0);
-        let regions = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false).0;
+        let regions = classify_soup(&soup, 45.0, 0.25, false).0;
         assert_region(&regions, 30.0, 100.0);
         assert_eq!(regions[0].triangle_ids.len(), 2, "whole face, not an edge");
         // Projected footprint of a 30° face: 100 × cos(30°) ≈ 86.6 mm².
@@ -1734,7 +1697,7 @@ mod tests {
         let soup: Vec<f32> = vec![
             0.0, 0.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0, // normal -Z
         ];
-        let regions = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false).0;
+        let regions = classify_soup(&soup, 45.0, 0.25, false).0;
         assert_eq!(regions.len(), 1);
         assert!((regions[0].projected_area_mm2 - 50.0).abs() < 1.0);
 
@@ -1759,7 +1722,7 @@ mod tests {
 
     #[test]
     fn vertical_wall_is_not_overhang() {
-        let regions = overhang_and_stability_from_soup(&quad_at(90.0), 45.0, 0.25, false).0;
+        let regions = classify_soup(&quad_at(90.0), 45.0, 0.25, false).0;
         assert!(
             regions.is_empty(),
             "no overhang on a vertical wall: {regions:?}"
@@ -1770,12 +1733,12 @@ mod tests {
     fn slope_steeper_than_threshold_is_self_supporting() {
         // 60° slope: self-supporting at the 45° threshold, flagged at 70°.
         let soup60 = quad_at(60.0);
-        let regions = overhang_and_stability_from_soup(&soup60, 45.0, 0.25, false).0;
+        let regions = classify_soup(&soup60, 45.0, 0.25, false).0;
         assert!(
             regions.is_empty(),
             "60° slope must be self-supporting at 45°: {regions:?}"
         );
-        let regions70 = overhang_and_stability_from_soup(&soup60, 70.0, 0.25, false).0;
+        let regions70 = classify_soup(&soup60, 70.0, 0.25, false).0;
         assert_eq!(regions70.len(), 1, "60° slope flagged at 70° threshold");
         assert!((regions70[0].angle_deg - 60.0).abs() < 1.5);
     }
@@ -1813,7 +1776,7 @@ mod tests {
         // A 30×30 mm face at 60° from horizontal: 900 mm² of down-facing
         // surface the angle rule calls self-supporting. It is the topple lever
         // the steep-flat pass exists for, so it must come back as a region.
-        let regions = overhang_and_stability_from_soup(&big_quad_at(30.0, 60.0), 45.0, 0.25, false).0;
+        let regions = classify_soup(&big_quad_at(30.0, 60.0), 45.0, 0.25, false).0;
         assert_region(&regions, 60.0, 900.0);
     }
 
@@ -1822,7 +1785,7 @@ mod tests {
         // The density grid places only inside the region's projected footprint
         // and takes each point's Z from its surface raster, so the mask must
         // cover the projection (900 × cos 60° = 450 mm²) and follow the slope.
-        let regions = overhang_and_stability_from_soup(&big_quad_at(30.0, 60.0), 45.0, 0.25, false).0;
+        let regions = classify_soup(&big_quad_at(30.0, 60.0), 45.0, 0.25, false).0;
         assert_eq!(regions.len(), 1, "one region: {regions:?}");
         let f = &regions[0].footprint;
         let inside = f.data.iter().filter(|&&v| v == 1).count() as f32;
@@ -1848,7 +1811,7 @@ mod tests {
         // unsupported. Derived from the constant so tuning the gate does not
         // silently turn this into a test of something else.
         let side = (STEEP_FLAT_MIN_AREA_MM2 * 0.5).sqrt();
-        let regions = overhang_and_stability_from_soup(&big_quad_at(side, 60.0), 45.0, 0.25, false).0;
+        let regions = classify_soup(&big_quad_at(side, 60.0), 45.0, 0.25, false).0;
         assert!(regions.is_empty(), "{} mm² facet: {regions:?}", side * side);
     }
 
@@ -1858,7 +1821,7 @@ mod tests {
         // meet it and only grazes the surface, so there is no contact to
         // place. Clamped below vertical, which is the other end of the band.
         let angle = (STEEP_FLAT_MAX_ANGLE_DEG + 5.0).min(89.0);
-        let regions = overhang_and_stability_from_soup(&big_quad_at(30.0, angle), 45.0, 0.25, false).0;
+        let regions = classify_soup(&big_quad_at(30.0, angle), 45.0, 0.25, false).0;
         assert!(
             regions.is_empty(),
             "no contact on a wall at {angle}°: {regions:?}"
@@ -1883,7 +1846,7 @@ mod tests {
         let width = 15.0;
         let len = STEEP_FLAT_MIN_AREA_MM2 * 0.6 / width;
         let regions =
-            overhang_and_stability_from_soup(&folded_quads(width, len, angle_a, angle_b), 45.0, 0.25, false).0;
+            classify_soup(&folded_quads(width, len, angle_a, angle_b), 45.0, 0.25, false).0;
         assert!(
             regions.is_empty(),
             "crease held the patches apart: {regions:?}"
@@ -1898,7 +1861,7 @@ mod tests {
         for v in second.chunks_exact(3) {
             soup.extend_from_slice(&[v[0] + 100.0, v[1], v[2]]);
         }
-        let regions = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false).0;
+        let regions = classify_soup(&soup, 45.0, 0.25, false).0;
         assert_eq!(regions.len(), 2, "two disjoint slopes: {regions:?}");
         assert!((regions[0].angle_deg - 20.0).abs() < 1.5);
         assert!((regions[1].angle_deg - 20.0).abs() < 1.5);
@@ -2053,12 +2016,12 @@ mod tests {
     }
 
     fn report_for(soup: &[f32], angle_deg: f32) -> StabilityReport {
-        let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+        let mesh = welded(soup);
         compute_stability_report(&mesh, angle_deg, false).expect("report")
     }
 
     fn report_for_raft(soup: &[f32], angle_deg: f32) -> StabilityReport {
-        let mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+        let mesh = welded(soup);
         compute_stability_report(&mesh, angle_deg, true).expect("report")
     }
 
@@ -2255,7 +2218,7 @@ mod tests {
         // it leans, and its drag pushes along its own normal's XY direction.
         let side = STEEP_FLAT_MIN_AREA_MM2 * 0.6;
         let soup = big_quad_at(side, 60.0);
-        let (regions, report) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        let (regions, report) = classify_soup(&soup, 45.0, 0.25, false);
         let report = report.expect("report");
         assert_eq!(regions.len(), 1, "{regions:?}");
         let r = &regions[0];
@@ -2281,7 +2244,7 @@ mod tests {
     fn a_region_that_does_not_lean_carries_no_moment() {
         // A 30° quad is a plain overhang below the steep-flat band, and its
         // moment is what the pose total says it is.
-        let (regions, report) = overhang_and_stability_from_soup(&quad_at(30.0), 45.0, 0.25, false);
+        let (regions, report) = classify_soup(&quad_at(30.0), 45.0, 0.25, false);
         assert_eq!(regions.len(), 1);
         assert!(!regions[0].steep_flat, "30° is below the band");
         assert!(regions[0].drag_moment_mm3 > 0.0);
@@ -2387,12 +2350,24 @@ mod tests {
 
     fn store_soup(owner: &str, soup: &[f32]) -> String {
         use crate::mesh_store::{self, Entry, Owner};
-        let bytes = soup.iter().flat_map(|v| v.to_le_bytes()).collect();
-        mesh_store::global().put(Owner::Frontend(owner.to_string()), Entry::Soup(bytes))
+        mesh_store::global().put(
+            Owner::Frontend(owner.to_string()),
+            Entry::Indexed(std::sync::Arc::new(welded(soup))),
+        )
     }
 
     fn scan_stored(mesh_id: String) -> Result<OverhangScan, String> {
-        tauri::async_runtime::block_on(scan_overhangs_staged(mesh_id, 45.0, 0.5, None, None))
+        use crate::mesh_resident::{WorldMode, WorldTransform};
+        let identity = WorldTransform {
+            center: [0.0; 3],
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            mode: WorldMode::OneRounding,
+        };
+        tauri::async_runtime::block_on(scan_overhangs_staged(
+            mesh_id, identity, 45.0, 0.5, None, None,
+        ))
     }
 
     /// What a scan found, without the perimeter loops, whose starting vertex varies from run
@@ -2416,7 +2391,7 @@ mod tests {
             .map(|v| v * 2.0)
             .collect();
         let expected = [&upright, &tilted]
-            .map(|soup| region_json(&overhang_and_stability_from_soup(soup, 45.0, 0.5, false).0));
+            .map(|soup| region_json(&classify_soup(soup, 45.0, 0.5, false).0));
         assert_ne!(
             expected[0], expected[1],
             "the two meshes must scan differently"
@@ -2442,11 +2417,12 @@ mod tests {
     }
 
     #[test]
-    fn an_overhang_scan_consumes_its_stored_soup() {
-        let id = store_soup("overhang-consumes", &unit_cube_soup());
-        scan_stored(id.clone()).unwrap();
-        let err = scan_stored(id).unwrap_err();
-        assert!(err.starts_with("mesh-store/unknown"), "{err}");
+    fn an_overhang_scan_leaves_its_stored_mesh() {
+        let id = store_soup("overhang-leaves", &unit_cube_soup());
+        let first = region_json(&scan_stored(id.clone()).unwrap().regions);
+        let second = region_json(&scan_stored(id.clone()).unwrap().regions);
+        assert_eq!(first, second);
+        crate::mesh_store::global().drop_ids(&[id]);
     }
 
     #[test]
@@ -2461,11 +2437,11 @@ mod tests {
         assert!(err.starts_with("mesh-store/wrong_kind"), "{err}");
         assert!(
             store.read_bytes(&buffer).is_ok(),
-            "a failed take leaves the entry"
+            "a failed read leaves the entry"
         );
 
-        let ragged = store_soup("overhang-errors", &[0.0; 10]);
-        let err = scan_stored(ragged).unwrap_err();
-        assert!(err.contains("9 floats per triangle"), "{err}");
+        let empty = store_soup("overhang-errors", &[]);
+        let err = scan_stored(empty).unwrap_err();
+        assert!(err.contains("needs a mesh with triangles"), "{err}");
     }
 }

@@ -29,6 +29,7 @@
     "check:generated-plugin-registry": "node scripts/verify-generated-plugin-registry.mjs",
     "check:i18n-literals": "node scripts/check-i18n-literals.mjs",
     "check:lint": "node scripts/check-lint-clean.mjs",
+    "check:no-soup": "node scripts/check-no-soup.mjs",
     "check:plugin-allowlist": "node scripts/check-complex-plugin-allowlist.mjs",
     "check:rust-lint": "node scripts/check-rust-lint.mjs",
     "check:rust-lint:fix": "node scripts/check-rust-lint.mjs --fix",

@@ -96,7 +96,7 @@ test('a container parses into geometry, transform and identity', () => {
 
 test('several models keep their own identity and geometry', () => {
   const container = buildContainer([
-    { modelId: 'a', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] },
+    { modelId: 'a', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
     { modelId: 'b', positions: [0, 0, 0, 2, 0, 0, 0, 2, 0], indices: [0, 1, 2] },
   ]);
 
@@ -106,6 +106,30 @@ test('several models keep their own identity and geometry', () => {
     ['a', 'b'],
   );
   assert.equal(models[1].geometry.getAttribute('position').count, 3);
+});
+
+test('a model without a triangle index is refused', () => {
+  const soup = buildContainer([{ modelId: 'soup', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }]);
+  assert.throws(() => parseSideloadedSceneContainer(soup), /no triangle index/);
+  const ragged = buildContainer([{ modelId: 'ragged', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1] }]);
+  assert.throws(() => parseSideloadedSceneContainer(ragged), /multiple of 3/);
+});
+
+test('normals are read past, so the index and supports after them still parse', () => {
+  const support = { roots: [], trunks: [], branches: [], leaves: [], braces: [], knots: [] };
+  const [model] = parseSideloadedSceneContainer(buildContainer([
+    {
+      modelId: 'with-normals',
+      positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2],
+      support,
+    },
+  ]));
+
+  assert.deepEqual(Array.from(model.geometry.getIndex()!.array), [0, 1, 2]);
+  assert.equal(model.geometry.getAttribute('normal'), undefined);
+  assert.deepEqual(model.supportData, support);
 });
 
 test('a foreign header is refused', () => {
@@ -132,7 +156,7 @@ test('a support document travels with its model', () => {
     knots: [],
   };
   const container = buildContainer([
-    { modelId: 'with-supports', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], support },
+    { modelId: 'with-supports', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2], support },
   ]);
 
   const models = parseSideloadedSceneContainer(container);
@@ -140,7 +164,7 @@ test('a support document travels with its model', () => {
 });
 
 test('a model without supports has none', () => {
-  const container = buildContainer([{ modelId: 'plain', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }]);
+  const container = buildContainer([{ modelId: 'plain', positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] }]);
   const models = parseSideloadedSceneContainer(container);
   assert.equal(models[0].supportData, undefined);
 });

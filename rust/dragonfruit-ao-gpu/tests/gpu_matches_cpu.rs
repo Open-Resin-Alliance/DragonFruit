@@ -4,7 +4,7 @@
 //! Skips (with a printed note) where wgpu finds no adapter, because the CPU path
 //! is the shipped one and this crate is an accelerator.
 
-use dragonfruit_mesh_core::mesh::IndexedMesh;
+use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
 use dragonfruit_mesh_core::vertex_occlusion::bake_vertex_occlusion;
 
 fn slot_fixture() -> IndexedMesh {
@@ -49,7 +49,11 @@ fn slot_fixture() -> IndexedMesh {
             }
         }
     }
-    IndexedMesh::from_triangle_soup(&soup, 1e-5)
+    IndexedMesh::weld_corners(
+        soup.len() / 3,
+        |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+        1e-5,
+    )
 }
 
 #[test]

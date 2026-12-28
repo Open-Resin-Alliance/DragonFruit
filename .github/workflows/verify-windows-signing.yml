@@ -172,6 +172,9 @@ jobs:
           done
           rustup toolchain list
 
+      - name: Set up pinned Windows MSVC
+        uses: ./.github/actions/windows-msvc
+
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
@@ -180,7 +183,7 @@ jobs:
             ./rust/dragonfruit-voxl-thumbnail -> target
           shared-key: tauri
           # Same list as the release job, so the two share one cache entry.
-          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES
+          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES DF_MSVC_COMPILER_VERSION CMAKE_GENERATOR
 
       - name: Install frontend dependencies
         run: npm ci

@@ -978,9 +978,8 @@ the same scene and build:
 | JS mesh bytes held | 677 MB | 0 |
 | per-model native read+inflate | — | 80-228 ms, pipelined |
 
-Backwards compatible by construction: the byte path is the *default*
-(`deferMeshChunks` is opt-in) and is what a source without a path still takes — a file
-out of a zip has no range to give. The range arithmetic is pinned by reading a
+Backwards compatible by construction: the byte path is what a source without a path
+still takes — a file out of a zip has no range to give. The range arithmetic is pinned by reading a
 descriptor back out of the file and comparing it to the bytes the eager parse hands
 over, dedup included.
 
@@ -1121,7 +1120,7 @@ three runs and a median; the `[voxl] load:` line makes that cheap to take.
 
 | phase | mean | sum |
 | --- | --- | --- |
-| weld the soup (`from_triangle_soup_with_corner_map`) | 208 ms | 2.7 s |
+| weld the uploaded soup | 208 ms | 2.7 s |
 | tree + normals + kernel (`dragonfruit_ao_gpu::bake_smoothed`) | 518 ms | 6.7 s |
 | expand the welded values back onto corners | 4 ms | 0.06 s |
 
@@ -1160,26 +1159,13 @@ Reported as mottling that appeared on STL imports and not on LYS ones, and
 mistaken for broken baked ambient occlusion. Three separate causes, on the same
 path, none of them in the occlusion estimator:
 
-**1. The loader shaded the model with a normal the mesh does not have.**
-The STL response encoder wrote one triangle's normal onto all three of its corners.
-An STL has no vertex normals, so that looked faithful, but with
-`flatShading={false}` three *interpolates* a constant and every face is lit by its
-own orientation. Measured on `poussin.stl` (150k triangles, 75k welded vertices),
-counting shared positions shaded by more than one normal: **74976 / 75000 and up
-to 168° apart**. It was read as a defect at the time and the encoder was changed to
-accumulate face normals over the already-welded mesh — and then, when that average
-drew a forty-five degree ramp across every ninety degree crease, to average only
-the faces within 60° of each corner's own.
-
-**Both averages are reverted (issue #797).** They were a shading *look* baked into
-the import, wrong twice over: they paint a smooth surface over the triangulation
-the file describes, so a scan's facets and an imported edge both come out soft, and
-they disagreed with the geometry a repair pass hands back — the renderer recomputes
-*that* per face, so the same model changed its shading the moment it was repaired.
-The encoder writes each triangle's own geometric normal onto its three corners
-again, which `imported_normals_are_each_face_own_geometric_normal` pins. The
-ambient-occlusion bake is untouched: it derives its own welded normals for the probe
-fan (`vertex_occlusion`), and it was the only consumer that ever wanted an average.
+**1. A shading look baked into the import.** Averaged vertex normals painted a
+smooth surface over the triangulation the file describes, and disagreed with the
+geometry a repair pass hands back, so the same model changed its shading the moment
+it was repaired (issue #797). Model geometry now carries no `normal` attribute at
+all and every model material shades flat, from the screen-space face normal, so
+there is no normal to disagree. The ambient-occlusion bake derives its own welded
+normals for the probe fan (`vertex_occlusion`).
 
 This was *not* the mottling: rendering the same geometry through the app's
 material with smooth and with per-face normals differs by **0.5-1.5% mean
@@ -1187,33 +1173,21 @@ brightness** even under a hard key light (measured in a headless render of the
 real loader output), so the mosaic reading was about a shading difference smaller
 than the report.
 
-**2. A repaired geometry kept no normals at all.** The Manifold repair rewrote
-positions and index in place and deleted the now-stale `normal` attribute, with a
-comment saying the caller must recompute. It did not set
-`nativeModifiedGeometry`, and STL loading passes `_skipComputeNormals: true`
-because the loader "already computed them" — so `processGeometry` skipped the
-recompute and the model shaded from a zeroed attribute. That is precisely the
-imports that needed repair, which is to say the messy STLs, which is to say the
-ones that look broken. Fixed by recomputing whenever the attribute is absent,
-whatever the skip flag says.
+**2. A repaired geometry kept no normals at all,** and the prep skipped the
+recompute, so the model shaded from a zeroed attribute: precisely the messy STLs
+that needed repair. Flat shading needs no attribute, so this cannot recur.
 
-**3. The bake's values were shuffled on indexed geometry.** The bake returns one
-value per triangle corner in the order the soup was sent. A non-indexed geometry
-*is* that soup, so the mapping is the identity; an indexed geometry's index buffer
-is the *corner* order, so slot `s` draws value `s` at vertex `index.getX(s)`. The
-code read it the other way round — `values[vertex] = cornerValues[index.getX(vertex)]`
-— which is only correct when the index buffer is its own inverse. `MeshDefects`
-repair switches the geometry from a soup to indexed (`setIndex`), so **every
-repaired STL got its occlusion values shuffled**, and LYS imports, which arrive
-clean and are never repaired, did not. That is the reported split exactly.
-
-Fixed by walking the index buffer as slots. `bakedOcclusion.test.ts` covers the
-non-self-inverse quad case: 3/3 with the fix, 2/3 against the previous mapping.
+**3. The bake's values were shuffled on indexed geometry.** A per-corner field mapped
+through the index buffer the wrong way round is only correct when the index buffer
+is its own inverse, so every repaired (indexed) STL got its occlusion values
+shuffled, and LYS imports, which were never repaired, did not. The bake now returns
+one value per vertex of the indexed mesh it was handed, in vertex order, so there is
+no mapping to get wrong.
 
 The lesson worth keeping: defects 1 and 2 live in the *geometry* and defect 3 in
 the *attribute*, and all three present as "the per-vertex data is wrong". Before
 disbelieving a per-vertex field, check what the geometry it is attached to
-actually is — indexed or not, and whether it has normals at all.
+actually is.
 
 ## Gotcha: a Rust mesh result must be indexed against the geometry you sent
 
@@ -1233,21 +1207,18 @@ its second version was speckled shading on an imported mesh. It shows only on
 
 **Four ways the Rust-side mesh diverges from the frontend's mesh:**
 
-- **The shared staging buffer is process-wide mutable state.** Hole punching,
-  hollowing and the next import all write it (repair, classify and analyze moved
-  to the native mesh store, `native-mesh-store.md`). A command that stages a
-  mesh, then reads it back later (an idle callback, an `await`), can find a
-  *different* mesh there and compute values for that one.
+- **A shared buffer is process-wide mutable state.** A command that stages a mesh
+  in one shared slot, then reads it back later (an idle callback, an `await`), can
+  find a *different* mesh there and compute values for that one. The native mesh
+  store (`native-mesh-store.md`) names each mesh by id instead.
 - **Re-loading the file on the Rust side re-welds it.** The loader welds with its
-  own epsilon and vertex order (`DEFAULT_MERGE_EPSILON`, `from_triangle_soup`),
+  own epsilon and vertex order (`DEFAULT_MERGE_EPSILON`, `IndexedMesh::weld_corners`),
   which need not match whatever produced the geometry the frontend renders.
   That is the island scanner's original bug: the sideloaded mesh's `triangleIds`
   pointed at the wrong triangles.
-- **Welding the same soup twice, with different tolerances.** A bake that takes a
-  soup welds it, and then rebuilds a corner-to-vertex map to expand its values
-  back out must use the *same* weld for both directions. Two tolerances disagree
-  about which corners are the same vertex, so the expansion reads one mapping's
-  ids into a mesh built by the other.
+- **Welding the same mesh twice, with different tolerances.** Two tolerances
+  disagree about which corners are the same vertex, so values computed on one weld
+  and read through the other land on the wrong vertices.
 - **The geometry's index moving while the request is in flight.** A command's
   values come back addressed against the mesh it was handed, and the mapping back
   onto the frontend's vertices has to use the corner table the request was built
@@ -1255,15 +1226,16 @@ its second version was speckled shading on an imported mesh. It shows only on
   as building the BVH re-indexes a geometry (`three-mesh-bvh` indexes a soup it is
   given), and a bake started early to overlap that build mapped its values through
   the table that existed *afterwards*: the field landed one triangle over.
-  `bakeOcclusionForGeometry` snapshots the table with the request and warns if the
-  live one moved; a guard drops the values outright when the *positions* attribute
-  is replaced under it, because those belong to a mesh that is no longer there.
+  The BVH is now built `indirect`, so it never touches the geometry's index, and
+  the bake returns values per vertex of the indexed mesh it was handed; a guard
+  drops the values outright when the *positions* attribute is replaced under it,
+  because those belong to a mesh that is no longer there.
 
 **The rule.** Send the geometry in the request and return values in the geometry's
-own order or index space. For indexed geometry, map back through the index buffer
-so shared vertices share one value. Use staging only for commands that *produce*
-or *transform* a mesh, where the output replaces the buffer and there is nothing
-to index against. This is written up prescriptively in
+own order or index space: a mesh put into the native mesh store keeps the frontend's
+vertices and triangles in order, so values addressed against it address the
+geometry. Commands that *produce* or *transform* a mesh have nothing to index
+against. This is written up prescriptively in
 `dev/tauri-ipc-bridge.md` under *Conventions to respect*; it is repeated here
 because that is the document you read when writing a command, and this is the one
 you read when something renders wrong.
@@ -1573,7 +1545,7 @@ the pose's moment is dominated by a single patch near the top.
 **Inputs, already shipped.** `OverhangRegion.drag_moment_mm3` (the patch's
 `Σ A·sinθ·z`), `drag_dir_deg` (which way its drag pushes the part — the side
 that lifts), `steep_flat`, and the pose totals from `compute_stability_report`
-(`drag_moment_mm3`, `adhesion_ratio`, `margin_mm`). `scan_overhangs` logs the
+(`drag_moment_mm3`, `adhesion_ratio`, `margin_mm`). `scan_overhangs_staged` logs the
 top four regions by moment, so a placement rule can be judged against real
 models before it ships.
 
@@ -1613,10 +1585,9 @@ disjoint model merely by omitting the UI's exclusion list.
 
 `buildSolidSliceMeshForWasm` in `src/features/slicing/rasterLayerZipExport.ts`
 collects complete model surfaces, then support surfaces and generated support/raft
-geometry. `src/features/slicing/sliceExportOrchestrator.ts` stages their coordinates
-unchanged as `raw_f32`, in both single-shot and chunked transfers. This uses twice
-the transport bytes of `quantized_u16` but avoids its quantization allocation and
-pass, and does not clamp coordinates to the printable volume.
+geometry, into one indexed mesh. `src/features/slicing/sliceExportOrchestrator.ts`
+uploads it as DFIM with its coordinates unchanged: nothing quantizes or clamps them to
+the printable volume.
 
 The native rasterizer retains outside crossings when computing scanline winding,
 then crops filled spans to the printable raster. Layer count limits build height;
@@ -1630,41 +1601,20 @@ disappear, and several objects can produce an inverted band through their gaps.
 Zero XY projected area is not a valid reason to drop a 3D triangle: vertical walls
 can have zero XY area while supplying essential winding crossings.
 
-## Known: a scene history push snapshots the whole support state, twice
+## Fixed: a scene history push snapshots the whole support state, twice
 
-Every scene-level edit pushes a `{ before, after }` pair into
-`sceneSnapshotRegistry` (`useSceneCollectionManager.ts`), and each half carries a
+Every scene-level edit pushed a `{ before, after }` pair, and each half carried a
 full deep copy of the support store — thousands of entities once a plate has been
 auto-supported. `Confirm Duplicate` measured ~340 ms on a synthetic 20-model ×
 150-support scene (9,000 entities) with 8 copies: ~130 ms for the two support
 snapshots and ~195 ms for the per-copy support paste.
 
-Fixed so far, measured with `npm run bench:duplicate-confirm` (same scene, best
-of five runs):
-
-- the snapshot copy walks plain data (`clonePlainData` in
-  `src/utils/plainDataClone.ts`) instead of `structuredClone`, whose ~10 µs fixed
-  cost per call dominates thousands of small records — ~2.8× faster on the same
-  state;
-- `cloneSupportState` installs the collection views over the copy instead of
-  re-deriving them through `normaliseSupportState`, which walked the whole state
-  twice more per snapshot;
-- `pasteModelSupports` merges every target of one gesture into a single store
-  write; the per-copy call rebuilt the store's whole index once per copy.
-
-That scene and copy count now measures ~146 ms. Still open:
-
-1. Both halves are full copies, so a duplicate adding N entities still pays
-   2 × O(total support entities). A patch-shaped entry — the ids added, and the
-   ids removed with their entities — would make it O(N) and delete the copies
-   from the confirm path entirely.
-2. ~~`estimateSceneSnapshotRegistryBytes` counts geometry only~~ — fixed: the
-   budget now counts each pair's support states (~700 B per entity, measured at
-   ~14 MB per half on the 20-model scene), and a pair spills its states even
-   when its geometry is shared, so the budget offloads them to disk instead of
-   throwing undo entries away.
-3. Undo copies the stored snapshot again (`applySceneSnapshot`), so a restore
-   pays a third full copy.
+Scene steps now store a delta: the support entities that changed, by reference,
+and no copy of the store (see
+[History and Undo/Redo](history-and-undo-redo.md#scene-deltas)). Undo writes those
+entities back without copying anything. `pasteModelSupports` merges every target
+of one gesture into a single store write; the per-copy call rebuilt the store's
+whole index once per copy.
 
 ## Measured: a cleared scene flushes, and what is still retained
 
@@ -1681,7 +1631,7 @@ clearing with Ctrl+A, Delete:
 | load 3 → clear 3 | 2023 → 508 MB | 1838 → 280 MB |
 
 The four retainers fixed are in
-[History and Undo/Redo](history-and-undo-redo.md#disk-backed-geometry-spill).
+[History and Undo/Redo](history-and-undo-redo.md#releasing-scene-geometry).
 What is left, in the order it pays:
 
 1. **~19 MB of plain objects per load**, retained across clears. usedSize
@@ -1694,13 +1644,11 @@ What is left, in the order it pays:
    listener. Next step: bottom-up diff of the retained closure set (the render
    scope holds `entryDropOffsets`, `prepareMergedSupports`, ...) and a check of
    whether a pending `requestAnimationFrame`/timer holds one scope per load.
-2. **Undo of a cleared scene re-reads the whole file** (~800 MB on the scene
-   above, geometry + support JSON). It lands in ~15 s on the test machine,
-   which is acceptable for an explicit undo but is the reason a clear writes
-   800 MB of scratch in the first place.
-3. The scratch store keeps one file per spilled entry under a 4 GB ceiling
-   (`SCENE_HISTORY_MAX_SPILLED_BYTES`); a session that clears many large scenes
-   evicts the oldest entries (and their undo) rather than filling the disk.
+2. **Undo of a cleared scene reads every mesh back from the native store**,
+   which may have packed or spilled them (see
+   [Native Mesh Store](native-mesh-store.md)). The store caps its spill files
+   at 4 GiB; past that it drops the oldest spilled meshes, and the steps that
+   held them are discarded on undo.
 
 ## Fixed: support batches built their swept tubes inside render
 
@@ -1831,8 +1779,7 @@ from staging), and hovering/stepping values is clean. **Toggling Cavity ↔ Infi
 blocks ~110–150 ms per switch** — that re-runs the native preview and decodes its
 buffers on the main thread. It is the same shape as the preview warm-up: the
 round trip is fine, the buffer read-back is what blocks. A chunked read (yield
-between buffers, as `sceneSnapshotSpill` does) is the smallest change that would
-keep the frame moving.
+between buffers) is the smallest change that would keep the frame moving.
 
 ## Fixed: placing a support no longer rebuilds the whole support map
 

@@ -16,12 +16,14 @@ estimator.
 | the frontend side | `src/features/scene/bakedOcclusion.ts` |
 | the material | `src/features/shaders/mesh/softClay.tsx` |
 
-The bake returns one `f32` per soup corner, in the order the soup was sent, and
-the frontend attaches them as the `aBakedAo` attribute that `softClay` samples.
-The mesh travels **in the request body**, never through the shared staging
-buffer: staging is process-wide state that repair, punching and hollowing write,
-so a bake that read it could compute occlusion for a different mesh than the one
-the values get attached to. See `tauri-ipc-bridge.md` for that seam's rules.
+The bake takes an indexed mesh out of the native mesh store — the one the loader
+kept for the geometry, or the geometry uploaded for the bake — and returns one
+`f32` per vertex of that mesh, in vertex order. The frontend attaches them as the
+`aBakedAo` attribute that `softClay` samples, built by `occlusionAttribute`:
+`BAKED_OCCLUSION_STORAGE` is `unorm8` (one normalized byte a vertex) by default,
+`float32` keeps the native values exactly, and the shader reads either as a float.
+The command refuses a mesh whose vertex count is not the geometry's
+(`expectedVertices`), so values never land on a different mesh.
 
 ## Where the bake is requested
 
@@ -50,29 +52,19 @@ every mesh in the batch has been prepared and before any model is placed. On the
 15-model scene measured in `backlog.md` the thirteen bakes total 7.4 s of GPU time
 that used to run one model at a time, with the main thread idle in between.
 
-**A geometry whose mesh the loader kept is baked by naming it, not by upload.** When the
-AO will be baked (`bakeClientForLoad`), the native loader keeps each model's mesh in the
-native mesh store as it encodes the `DFMX` payload and names it there
-(`mesh-wire-formats.md`); the bake sends forty bytes naming it, and
-the native side welds nothing — the mesh it uses is the one the loader already welded and
-indexed. The field is the same by construction: measured on a real model, re-welding the
-same soup at the bake's own epsilon produces the identical vertex set and a bit-identical
-field. The kept mesh is recorded against the geometry's *position array* and checked
-natively against the corner count, so a geometry that was repaired, swapped, cloned or
-rewritten since — and a kept mesh the store no longer has — fall back to the soup path,
-which cannot go stale. That fallback is what every other geometry uses: a plugin's, a
-repaired one, a file out of a zip. The bake takes the kept mesh whatever happens, and a
-geometry that will not be baked by it drops it (`releaseKeptMesh`).
+**A geometry with a resident copy is baked by naming it, not by upload.** The bake runs
+inside `withResidentMesh` (`src/utils/residentMesh.ts`, `dev/native-mesh-store.md`). An
+import prepares its mesh in the native mesh store and reads the final mesh back once with
+`geometryFromResident`, which records the id against the geometry; the display mesh is
+read back the same way. The bake names that id, and the native side welds nothing — the
+mesh it uses is the geometry's own vertex table. The record holds the geometry's position
+and index arrays and their versions, so a geometry that was repaired, swapped, cloned or
+edited in place since has no valid record and is uploaded once first, which cannot go
+stale. A resident copy the store has evicted is uploaded again and the bake rerun.
 
-The recording happens in the loader, immediately after the decoded bodies are merged and
-*before* prep runs (`rememberKeptMesh`, called from `loadMeshGeometryFromRange` — the
-range load is the one model loader whose `DFMX` payload names a kept mesh). It used to happen at the
-end of prep, which was one pass too late: a classify pass replaces the position attribute
-with the reordered soup at the same corner count, so the array recorded afterwards was the
-*new* one and the guard passed — the bake then indexed the loader's triangle order into a
-geometry drawn in the classifier's order, one triangle over, which renders as speckle.
-Recorded first, the reorder invalidates the record by itself. A centering translate
-mutates the array in place and correctly keeps it.
+The record is made after prep, on the mesh prep ended with: prep runs on the resident mesh
+and the geometry is built from its result, so a classify pass's reorder cannot put one
+vertex order's occlusion onto a geometry drawn in another, which renders as speckle.
 
 `aBakedAo` is the queue's only key, so the sweep must not re-issue a bake whose
 result has not landed yet: a geometry with a bake in flight has no attribute, and
@@ -81,7 +73,7 @@ geometries it has on the wire (`pendingAoGeometriesRef`) out of its queue, and
 attaches whatever comes back even when the effect run that started it was
 superseded — the values belong to that geometry, and discarding them is what left
 it unbaked and re-queueable on the next `models` change. Both halves are needed:
-without the first, one `models` change during a bake sends the soup twice; without
+without the first, one `models` change during a bake uploads the mesh twice; without
 the second, the same model is re-baked on every later change.
 
 **"Outstanding" is the run's remaining queue plus the bakes in flight**, and both
@@ -97,9 +89,9 @@ out its 20-second cap with all the work already done.
 
 ## The shipped recipe
 
-`bake_smoothed_occlusion_for_soup` is what the command calls: the estimator with
-the fan **turned per vertex**, 32 rays, then **one pass** of mesh-graph
-smoothing. Measured against a reference built from two 64-ray bakes:
+`bake_smoothed_vertex_occlusion` is the CPU recipe the command runs (the GPU accelerator
+below runs the same one): the estimator with the fan **turned per vertex**, 32 rays, then
+**one pass** of mesh-graph smoothing. Measured against a reference built from two 64-ray bakes:
 
 | | 384,324-vertex model | 85,395-vertex model |
 | --- | --- | --- |
@@ -114,8 +106,7 @@ field 12% toward the reference, where a pass over a *turned* fan moves it 34%.
 Decorrelating without following it with a pass is worse than leaving the fan
 fixed, which is why `SMOOTHING_PASSES` and the turn ship as one thing.
 
-The pass runs on the welded mesh, before values are expanded back out to corners:
-a pass over the soup's corner graph would average a vertex with copies of itself.
+The pass runs over the mesh's own vertex graph, so values meet across shared edges.
 One pass, not more, because a second moves the field *further* from the reference
 — it has started averaging the field's own sub-millimetre detail.
 
@@ -156,19 +147,12 @@ different fields.
   default were tuned as a pair with the estimator, so re-tune them together.
 - **The fan turn needs the pass.** See above; shipping one without the other is
   the grain regression recorded in `backlog.md`.
-- **Weld before you smooth.** Both soup entry points weld with
-  `SOUP_MERGE_EPSILON`; a caller that welds with its own tolerance bakes a
-  different mesh than the corners it expands onto.
-- **A bake's values belong to the corner table its soup was expanded through, not
-  to whatever the geometry's index is when the reply lands.** The bake can be
+- **A bake's values are per vertex of the mesh it was handed.** The bake can be
   started long before the geometry is finished — that is how it overlaps the BVH
-  and the flattening planes — and those steps re-index geometry (building the BVH
-  gives a soup an index it did not have). `bakeOcclusionForGeometry` snapshots the
-  table with the request and maps through the snapshot; `mapCornerValuesToVertices`
-  takes it as a parameter for that reason. Reading the live index at reply time
-  landed the field one triangle over, which shows as speckled shading on an
-  imported mesh (`backlog.md`, "a Rust mesh result must be indexed against the
-  geometry you sent").
+  and the flattening planes — and nothing after it may renumber the vertices: the
+  BVH is built `indirect`, so the geometry's index stays as it was. A geometry
+  whose position attribute is replaced while the bake is in flight gets no values
+  (`bakeOcclusionForGeometry` checks the attribute's identity on reply).
 
 ## Related pages
 

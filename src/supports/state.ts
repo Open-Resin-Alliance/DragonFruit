@@ -34,6 +34,8 @@ import { decodeSupportSettingsHex, encodeSupportSettingsHex } from './Settings/s
 import { resolveTwigDiameterAtSegmentT, twigJointDiameterForLocalDiameter } from './SupportTypes/Twig/twigTaper';
 import { hasWindow } from '@/utils/dom';
 import { clonePlainData } from '@/utils/plainDataClone';
+import type { HistoryDirection } from '@/history/types';
+import type { SupportEntityChange } from './history/supportDelta';
 
 export type { SupportState } from './types';
 
@@ -1574,6 +1576,34 @@ export function setSnapshot(next: SupportState) {
     rebuildSupportSettingsHexCacheFromState();
     emitSupportInteractionReset('setSnapshot');
     notify();
+}
+
+/**
+ * Writes one side of a history delta: each changed entity is put back, or
+ * removed where that side had none. Untouched collections keep their identity.
+ */
+export function applySupportEntityChanges(changes: readonly SupportEntityChange[], direction: HistoryDirection): void {
+    const next = Object.create(null) as Record<string, unknown>;
+    next.selectedId = null;
+    next.selectedCategory = null;
+    next.hoveredId = null;
+    next.hoveredCategory = 'none';
+    next.interactionWarning = state.interactionWarning;
+
+    const patched = new Map<SupportCollectionKey, Record<string, unknown>>();
+    for (const change of changes) {
+        let record = patched.get(change.key);
+        if (!record) {
+            record = { ...state[change.key] };
+            patched.set(change.key, record);
+        }
+        const value = direction === 'undo' ? change.before : change.after;
+        if (value === undefined) delete record[change.id];
+        else record[change.id] = value;
+    }
+    for (const key of SUPPORT_COLLECTION_KEYS) next[key] = patched.get(key) ?? state[key];
+
+    setSnapshot(next as unknown as SupportState);
 }
 
 function transformVec3(value: Vec3, matrix: THREE.Matrix4): Vec3 {

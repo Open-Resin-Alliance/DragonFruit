@@ -158,7 +158,7 @@ export function SliceMetricsDebugModal({
     },
   ];
   const trianglesPerLayer = benchmark.totalLayers && benchmark.totalLayers > 0
-    ? benchmark.jobConfig.triangleFloatCount / 9 / benchmark.totalLayers
+    ? benchmark.jobConfig.triangleCount / benchmark.totalLayers
     : null;
 
   return (
@@ -300,8 +300,6 @@ export function SliceMetricsDebugModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-xs max-h-[28vh] overflow-auto custom-scrollbar pr-1">
                   <RuntimeStat label="artifactDir" value={runtime?.artifactDir ?? '—'} />
                   <RuntimeStat label="bridgePayloadChars" value={benchmark.nativePerf.bridgePayloadChars != null ? benchmark.nativePerf.bridgePayloadChars.toLocaleString() : '—'} />
-                  <RuntimeStat label="triangleFloatCount" value={benchmark.nativePerf.triangleFloatCount != null ? benchmark.nativePerf.triangleFloatCount.toLocaleString() : '—'} />
-                  <RuntimeStat label="meshBytesLen" value={benchmark.nativePerf.meshBytesLen != null ? benchmark.nativePerf.meshBytesLen.toLocaleString() : '—'} />
                   <RuntimeStat label="stageMeshChunkCount" value={benchmark.nativePerf.stageMeshChunkCount != null ? benchmark.nativePerf.stageMeshChunkCount.toLocaleString() : '—'} />
                   <RuntimeStat label="stageMeshAvgChunkBytes" value={benchmark.nativePerf.stageMeshAvgChunkBytes != null ? Math.round(benchmark.nativePerf.stageMeshAvgChunkBytes).toLocaleString() : '—'} />
                   <RuntimeStat label="totalNs" value={formatNs(perf?.totalNs)} />
@@ -358,10 +356,6 @@ export function SliceMetricsDebugModal({
                   <RuntimeStat label="PNG strategy" value={benchmark.jobConfig.pngCompressionStrategy} />
                   <RuntimeStat label="Container compression" value={String(benchmark.jobConfig.containerCompressionLevel)} />
                   <RuntimeStat label="X packing mode" value={benchmark.jobConfig.xPackingMode} />
-                  <RuntimeStat label="Mesh transfer mode" value={benchmark.jobConfig.meshTransferMode} />
-                  <RuntimeStat label="Mesh encoding" value={benchmark.jobConfig.meshEncoding} />
-                  <RuntimeStat label="Initial staging reserve" value={formatBytes(benchmark.jobConfig.initialMeshStagingBytes)} />
-                  <RuntimeStat label="Target chunk size" value={formatBytes(benchmark.jobConfig.meshChunkTargetBytes)} />
                 </div>
               </div>
             </div>
@@ -372,9 +366,9 @@ export function SliceMetricsDebugModal({
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-3 gap-y-0.5 text-xs">
               <RuntimeStat label="Model triangles" value={benchmark.jobConfig.modelTriangleCount.toLocaleString()} />
               <RuntimeStat label="Triangles / layer" value={trianglesPerLayer != null ? trianglesPerLayer.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'} />
-              <RuntimeStat label="Triangle floats" value={benchmark.jobConfig.triangleFloatCount.toLocaleString()} />
+              <RuntimeStat label="Triangles" value={benchmark.jobConfig.triangleCount.toLocaleString()} />
               <RuntimeStat label="Staged mesh bytes" value={formatBytes(benchmark.nativePerf.stageMeshBytes)} />
-              <RuntimeStat label="Mesh payload bytes" value={formatBytes(benchmark.nativePerf.meshBytesLen)} />
+              <RuntimeStat label="Mesh payload bytes" value={formatBytes(benchmark.jobConfig.meshBytes)} />
               <RuntimeStat label="Bridge payload chars" value={benchmark.nativePerf.bridgePayloadChars != null ? benchmark.nativePerf.bridgePayloadChars.toLocaleString() : '—'} />
               <RuntimeStat label="Staged chunk count" value={benchmark.nativePerf.stageMeshChunkCount != null ? benchmark.nativePerf.stageMeshChunkCount.toLocaleString() : '—'} />
               <RuntimeStat label="Average chunk bytes" value={formatBytes(benchmark.nativePerf.stageMeshAvgChunkBytes)} />
@@ -403,8 +397,8 @@ function formatCounterDelta(before: number | undefined, after: number | undefine
   return `+${Math.max(0, after - before).toLocaleString()}`;
 }
 
-/** The native mesh store around this slice: what it held, what the run cost it, and how the
- * slice took its mesh. */
+/** The native mesh store around this slice: what it held, what the run cost it, and what the
+ * slice read from it. */
 function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
   const { before, after, input } = meshStore;
   return (
@@ -417,8 +411,6 @@ function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
         <RuntimeStat label="Evictions" value={formatCounterDelta(before?.evictions, after?.evictions)} />
         <RuntimeStat label="Expired reads" value={formatCounterDelta(before?.expiredReads, after?.expiredReads)} />
         <RuntimeStat label="Slice input bytes" value={formatBytes(input?.bytes)} />
-        <RuntimeStat label="Take copied" value={input ? (input.takeCopied ? 'yes' : 'no') : '—'} />
-        <RuntimeStat label="Take" value={input ? formatMs(input.takeNs / 1_000_000, 3) : '—'} />
       </div>
     </div>
   );

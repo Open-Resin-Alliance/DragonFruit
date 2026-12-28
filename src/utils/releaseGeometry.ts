@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { disposeGeometryBVH } from '@/utils/bvh';
+import { forgetResidentMesh } from '@/utils/residentMesh';
 
 /**
  * Releases every heavy allocation a geometry owns.
@@ -13,6 +14,7 @@ import { disposeGeometryBVH } from '@/utils/bvh';
  * Only call this when the geometry is truly no longer drawn or kept for undo.
  */
 export function releaseGeometryStorage(geometry: THREE.BufferGeometry): void {
+  forgetResidentMesh(geometry);
   disposeGeometryBVH(geometry);
   try {
     geometry.dispose();
@@ -24,4 +26,13 @@ export function releaseGeometryStorage(geometry: THREE.BufferGeometry): void {
   }
   geometry.setIndex(null);
   geometry.morphAttributes = {};
+}
+
+/**
+ * Drops a geometry's position and index, keeping every other attribute and its resident
+ * record, for a mesh whose copy in the native store is kept for undo.
+ */
+export function releasePositionAndIndex(geometry: THREE.BufferGeometry): void {
+  geometry.deleteAttribute('position');
+  geometry.setIndex(null);
 }

@@ -167,6 +167,11 @@ Rust follows the same rule with rustfmt and Clippy together:
 `cargo fmt` and `cargo clippy --fix` also rewrite the plugin submodules that
 `#[path]` pulls into our crates.
 
+Meshes are indexed everywhere; `npm run check:no-soup` fails on triangle-soup
+code (non-indexed geometry, soup store/IPC helpers, BVHs built outside
+`src/utils/bvh.ts`). STL bytes are the only soup, read by welding parsers and
+written from the index.
+
 ## React Compiler skips
 
 A component or hook the React Compiler skips loses its memoisation, and its

@@ -4,7 +4,7 @@ import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { ArrowLeft, ArrowUp, Bug, ClipboardCopy, Database, HelpCircle, Languages, LayoutGrid, PanelTop, RotateCcw, ZoomIn } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Database, HelpCircle, Languages, LayoutGrid, PanelTop, RotateCcw, ZoomIn } from 'lucide-react';
 import { Button, SegmentedControl, SettingRow } from '@/components/atoms';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import { ScrollableNumberField } from '@/components/ui/scrollableNumberField';
@@ -12,12 +12,7 @@ import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { type Locale } from '@/i18n';
 import type { ImportDefaultsSettings, StepQuality } from '@/features/scene/importDefaultsPreferences';
 import type { RaftBottomMode } from '@/supports/Rafts/Crenelated/RaftTypes';
-import {
-  FLOATING_LAYOUT_DEBUG_REQUEST_EVENT,
-  FLOATING_LAYOUT_STORAGE_KEY,
-  type FloatingLayoutDebugRequestDetail,
-  type ToolLayout,
-} from '@/components/layout/floatingLayoutPreferences';
+import type { ToolLayout } from '@/components/layout/floatingLayoutPreferences';
 import {
   UI_SCALE_PRESETS,
   MIN_UI_SCALE,
@@ -59,8 +54,6 @@ export function GeneralSettingsTab({
 }: GeneralSettingsTabProps) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
-  const [layoutDump, setLayoutDump] = React.useState<string>('');
-  const [dumpStatus, setDumpStatus] = React.useState<string | null>(null);
   const rootsLockedByLineRaft = importDefaults.raftBottomMode === 'line';
 
   const [uiScale, setUiScale] = React.useState<UiScaleValue>(() => getSavedUiScale());
@@ -87,56 +80,6 @@ export function GeneralSettingsTab({
     setUiScale(next);
     saveUiScale(next);
   };
-
-  // i18n-ignore-start: developer-only layout dump, never rendered in the dialog
-  const handleDumpCurrentLayout = React.useCallback(() => {
-    if (typeof window === 'undefined') return;
-
-    const detail: FloatingLayoutDebugRequestDetail = {
-      onResult: (snapshot) => {
-        setLayoutDump(JSON.stringify(snapshot, null, 2));
-        setDumpStatus('Captured current floating layout from runtime state.');
-      },
-    };
-
-    window.dispatchEvent(new CustomEvent(FLOATING_LAYOUT_DEBUG_REQUEST_EVENT, { detail }));
-  }, []);
-
-  const handleDumpSavedLayout = React.useCallback(() => {
-    if (typeof window === 'undefined') return;
-
-    const raw = window.localStorage.getItem(FLOATING_LAYOUT_STORAGE_KEY);
-    if (!raw) {
-      setLayoutDump('');
-      setDumpStatus('No saved layout JSON found in local storage.');
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(raw);
-      setLayoutDump(JSON.stringify(parsed, null, 2));
-      setDumpStatus('Loaded saved floating layout JSON from local storage.');
-    } catch {
-      setLayoutDump(raw);
-      setDumpStatus('Saved layout was not valid JSON; showing raw payload.');
-    }
-  }, []);
-
-  const handleCopyDump = React.useCallback(async () => {
-    if (!layoutDump) return;
-    if (typeof navigator === 'undefined' || !navigator.clipboard) {
-      setDumpStatus('Clipboard API unavailable in this environment.');
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(layoutDump);
-      setDumpStatus('Copied layout JSON to clipboard.');
-    } catch {
-      setDumpStatus('Failed to copy layout JSON to clipboard.');
-    }
-  }, [layoutDump]);
-  // i18n-ignore-end
 
   return (
     <div className="space-y-3">

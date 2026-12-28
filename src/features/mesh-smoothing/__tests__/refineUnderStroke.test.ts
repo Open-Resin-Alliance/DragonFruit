@@ -7,25 +7,25 @@ import { refineUnderStroke } from '../refineUnderStroke';
 import { smoothStrokeOnGeometry } from '../meshSmoothingEngine';
 import { DEFAULT_MESH_SMOOTHING_SETTINGS } from '../settings';
 
-/** A closed 12-triangle cube of side `s`, as a soup wound outward. */
+/** A closed 12-triangle cube of side `s`, indexed and wound outward. */
 function cube(s: number): THREE.BufferGeometry {
   const v = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
   const faces = [
     [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
     [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
   ];
-  const soup = new Float32Array(faces.flatMap((face) => face.flatMap((i) => v[i].map((c) => c * s))));
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(soup, 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(v.flat().map((c) => c * s)), 3));
+  geometry.setIndex(faces.flat());
   return geometry;
 }
 
 function corner(geometry: THREE.BufferGeometry, t: number, k: number): THREE.Vector3 {
-  return new THREE.Vector3().fromBufferAttribute(geometry.getAttribute('position'), t * 3 + k);
+  return new THREE.Vector3().fromBufferAttribute(geometry.getAttribute('position'), geometry.getIndex()!.getX(t * 3 + k));
 }
 
 function triangleCount(geometry: THREE.BufferGeometry): number {
-  return geometry.getAttribute('position').count / 3;
+  return geometry.getIndex()!.count / 3;
 }
 
 /** How many faces use each edge, keyed on its rounded endpoints. */
@@ -102,7 +102,7 @@ test('a mesh already finer than the brush is left alone', () => {
 
 test('per-vertex data the split would have to invent is left alone', () => {
   const coloured = cube(10);
-  coloured.setAttribute('color', new THREE.BufferAttribute(new Float32Array(36 * 3).fill(1), 3));
+  coloured.setAttribute('color', new THREE.BufferAttribute(new Float32Array(8 * 3).fill(1), 3));
   assert.equal(refineUnderStroke(coloured, topCorner, 0.5, 0.5), null);
 });
 
@@ -111,7 +111,7 @@ test('one material over the whole mesh carries over; several are left alone', ()
   single.addGroup(0, 36, 0);
   const refined = refineUnderStroke(single, topCorner, 0.5, 0.5);
   assert.ok(refined, 'the importers give every mesh one group');
-  assert.deepEqual(refined.groups, [{ start: 0, count: refined.getAttribute('position').count, materialIndex: 0 }]);
+  assert.deepEqual(refined.groups, [{ start: 0, count: refined.getIndex()!.count, materialIndex: 0 }]);
 
   const several = cube(10);
   several.addGroup(0, 18, 0);
@@ -119,12 +119,10 @@ test('one material over the whole mesh carries over; several are left alone', ()
   assert.equal(refineUnderStroke(several, topCorner, 0.5, 0.5), null);
 });
 
-test('an indexed mesh is split too, and comes back as a soup', () => {
-  const indexed = cube(10);
-  indexed.setIndex([...Array(36).keys()]);
-  const refined = refineUnderStroke(indexed, topCorner, 0.5, 0.5);
+test('the split mesh shares its vertices between faces', () => {
+  const refined = refineUnderStroke(cube(10), topCorner, 0.5, 0.5);
   assert.ok(refined);
-  assert.equal(refined.getIndex(), null);
+  assert.ok(refined.getAttribute('position').count < refined.getIndex()!.count / 2, 'a closed mesh has about half as many vertices as triangles');
 });
 
 test('smoothing the split corner rounds it locally, where the coarse cube could only tilt faces', () => {

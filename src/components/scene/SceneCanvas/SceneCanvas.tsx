@@ -30,7 +30,7 @@ import { ScreenSpaceGizmo as UnifiedGizmo } from '@/components/gizmo';
 import { warmTransformGizmoGeometryCache } from '@/components/gizmo/gizmoGeometryCache';
 import { cancelActiveGizmoDrag } from '@/components/gizmo/gizmoDragRegistry';
 import { PickingDebugOverlay } from '@/components/picking';
-import { SelectionProvider, SelectionManager, SelectionSpotlight } from '@/components/selection';
+import { SelectionSpotlight } from '@/components/selection';
 import type { SelectionHighlightMode } from '@/components/selection';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import type { ScanResults } from '@/volumeAnalysis/IslandScan/ScanOrchestrator';
@@ -148,9 +148,10 @@ import { PickingEmptySpaceHoverResetter, SceneRenderBindings } from './SceneCanv
 import { SceneRenderProfiler } from './SceneRenderProfiler';
 import { recordReactCommit } from '@/utils/debug/renderProfiler';
 
-import { PickingProviderWrapper, SelectionSync, useInteractionWarning } from './SceneSelectionAndPicking';
+import { PickingProviderWrapper, useInteractionWarning } from './SceneSelectionAndPicking';
 import { CameraClipPlaneStabilizer, CameraProvider, EnableLocalClipping, Helpers, Lights, SceneMoodOverlay } from './SceneEnvironment';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
+import { publishPlateLockRefusal } from '@/features/notifications/plateLockRefusalStore';
 import type { PlateOrdering } from '@/features/scene/plates/plateCascade';
 import { appendedPlateSlots, plateFrameFor, plateLocalRect } from '@/features/scene/plates/plateLayout';
 import { modelAnswersPointer, modelPlateScope, sceneryModelIds, SCENERY_DIM, type PlateScope } from '@/features/scene/plates/plateInteractivity';
@@ -158,6 +159,11 @@ import type { PlateFrame, ScenePlate } from '@/features/scene/useSceneCollection
 import { StlMesh } from './StlMesh';
 import { setClipBounds } from './clipBoundsStore';
 import { getSceneClip, subscribeSceneClip } from '@/features/slicing/sceneClipStore';
+import {
+  getMeshAppearanceServerSnapshot,
+  getMeshAppearanceSnapshot,
+  subscribeToMeshAppearance,
+} from '@/components/settings/meshAppearancePreferences';
 import { setSupportPlacementGuideZ, useSupportPlacementGuideActive } from './supportPlacementGuideStore';
 import { setModelMesh } from '@/supports/autoSupport/meshStore';
 import { setSupportNavigationActive } from '@/supports/interaction/navigationActiveStore';
@@ -562,15 +568,15 @@ export function SceneCanvas({
   selectedModelIds,
   // Legacy props kept for compatibility if needed
   geom,
-  meshColor, // Global fallback color? Each model has color.
+  meshColor: meshColorProp, // Global fallback color? Each model has color.
   meshVisible,
   shaderType,
-  matcapVariant,
-  flatUseVertexColors,
-  xrayOpacity,
-  heatmapMinAngle,
-  heatmapMaxAngle,
-  heatmapColors,
+  matcapVariant: matcapVariantProp,
+  flatUseVertexColors: flatUseVertexColorsProp,
+  xrayOpacity: xrayOpacityProp,
+  heatmapMinAngle: heatmapMinAngleProp,
+  heatmapMaxAngle: heatmapMaxAngleProp,
+  heatmapColors: heatmapColorsProp,
   interiorView = false,
   plates,
   plateFrames,
@@ -594,8 +600,8 @@ export function SceneCanvas({
   onArrangePlate,
   duplicateGhostPlates,
   disableRaycast,
-  ambientIntensity,
-  directionalIntensity,
+  ambientIntensity: ambientIntensityProp,
+  directionalIntensity: directionalIntensityProp,
   headlightIntensity,
   onCameraChange,
   onCameraEnd,
@@ -609,8 +615,8 @@ export function SceneCanvas({
   overlayOpacity,
   overlaySelectedIslandId,
   showOverhangs = true,
-  materialRoughness,
-  bakedAoIntensity,
+  materialRoughness: materialRoughnessProp,
+  bakedAoIntensity: bakedAoIntensityProp,
   scanResults,
   layerHeightMm,
   scanBBox,
@@ -629,7 +635,6 @@ export function SceneCanvas({
   onTransformChange,
   onTransformStart,
   isModelPlateLocked,
-  onBlockedByPlateLock,
   onGizmoTransformCommit,
   onGizmoTransformGroupCommit,
   onTransformEnd,
@@ -689,7 +694,6 @@ export function SceneCanvas({
   freezeViewportActive = false,
   cavityGeometryByModelId,
   onClearSelection,
-  onNewDeviceDetected,
 }: {
   models?: LoadedModel[];
   cavityGeometryByModelId?: Map<string, THREE.BufferGeometry>;
@@ -795,8 +799,6 @@ export function SceneCanvas({
   onTransformChange?: (position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3) => void;
   /** Whether a model's bed refuses edits, so a drag never starts on one. */
   isModelPlateLocked?: (modelId: string) => boolean;
-  /** Told when a gesture is refused by a plate lock, so the app can say so. */
-  onBlockedByPlateLock?: () => void;
   onTransformStart?: (
     operation: 'move' | 'rotate' | 'scale',
     details?: { axis?: 'x' | 'y' | 'z' | 'uniform'; isUniform?: boolean },
@@ -953,9 +955,25 @@ export function SceneCanvas({
   indicatorPlaneColor?: string;
   deferCameraIntro?: boolean;
   freezeViewportActive?: boolean;
-  onNewDeviceDetected?: (deviceId: string) => void;
 }) {
   const { _ } = useLingui();
+  // Preferences read here; the props that remain are view overrides, which win.
+  const meshAppearance = React.useSyncExternalStore(
+    subscribeToMeshAppearance,
+    getMeshAppearanceSnapshot,
+    getMeshAppearanceServerSnapshot,
+  );
+  const meshColor = meshColorProp ?? meshAppearance.meshColor;
+  const matcapVariant = matcapVariantProp ?? meshAppearance.matcapVariant;
+  const flatUseVertexColors = flatUseVertexColorsProp ?? meshAppearance.flatUseVertexColors;
+  const xrayOpacity = xrayOpacityProp ?? meshAppearance.xrayOpacity;
+  const heatmapMinAngle = heatmapMinAngleProp ?? meshAppearance.heatmapMinAngle;
+  const heatmapMaxAngle = heatmapMaxAngleProp ?? meshAppearance.heatmapMaxAngle;
+  const heatmapColors = heatmapColorsProp ?? meshAppearance.heatmapColors;
+  const ambientIntensity = ambientIntensityProp ?? meshAppearance.ambientIntensity;
+  const directionalIntensity = directionalIntensityProp ?? meshAppearance.directionalIntensity;
+  const materialRoughness = materialRoughnessProp ?? meshAppearance.materialRoughness;
+  const bakedAoIntensity = bakedAoIntensityProp ?? meshAppearance.bakedAoIntensity;
   // The cross-section clip lives outside React so a slider drag does not
   // re-render the page (and with it every panel) once per tick.
   const sceneClip = React.useSyncExternalStore(subscribeSceneClip, getSceneClip, getSceneClip);
@@ -6598,7 +6616,7 @@ export function SceneCanvas({
     // A bed that refuses edits refuses them at the start of the gesture: a drag that moved the
     // model and snapped it back on release reads as a bug, not as a lock.
     if (isModelPlateLocked?.(modelId)) {
-      onBlockedByPlateLock?.();
+      publishPlateLockRefusal();
       return;
     }
     selectDragCandidateRef.current = { modelId, clientX, clientY };
@@ -6609,7 +6627,7 @@ export function SceneCanvas({
     // start primes again with the committed transform, which is idempotent.
     const model = modelById.get(modelId);
     if (model) scheduleDragCornerCagePrime([modelId], model.transform);
-  }, [isModelPlateLocked, modelById, onBlockedByPlateLock, scheduleDragCornerCagePrime]);
+  }, [isModelPlateLocked, modelById, scheduleDragCornerCagePrime]);
 
   // Support/raft presses in Select mode also grab the model: select its model
   // (so the drag targets it) then start the same XY drag as a model-mesh press.
@@ -6852,13 +6870,7 @@ export function SceneCanvas({
           <PickingStateSyncer enabled={cameraInteractionCycleEnabled} />
           <PickingEmptySpaceHoverResetter enabled={cameraInteractionCycleEnabled && (mode === 'prepare' || mode === 'support')} />
 
-          {/* Selection Provider - manages model selection state */}
-          <SelectionProvider initialSelection={activeModelId || 'default-model'}>
-            <SelectionSync activeModelId={activeModelId ?? null} />
-            {/* Selection Manager - handles click-to-select/deselect logic */}
-            <SelectionManager enabled={cameraInteractionCycleEnabled && mode === 'prepare'} mode={mode} handleCanvasDeselect={false} />
-
-            <React.Suspense fallback={null}>
+          <React.Suspense fallback={null}>
               {models.map((model) => {
                 const meshGroupRefCallback = cachedRefCallback(meshGroupRefCallbacks, model.id, assignMeshGroupRef);
                 const actualMeshRefCallback = cachedRefCallback(actualMeshRefCallbacks, model.id, assignActualMeshRef);
@@ -8281,8 +8293,7 @@ export function SceneCanvas({
                 isDragging: isGizmoDragging || isPostGizmoInteractionGuardActive,
               })}
 
-            </React.Suspense>
-          </SelectionProvider>
+          </React.Suspense>
         </PickingProviderWrapper>
         {/* Selection spotlight - illuminates only the selected model via layers */}
         <SelectionSpotlight
@@ -8356,7 +8367,6 @@ export function SceneCanvas({
             fovDeg={perspectiveFov}
             onNavigationActiveChange={setSpaceMouseNavigationActive}
             onNavigationFrame={handleSpaceMouseNavigationFrame}
-            onNewDeviceDetected={onNewDeviceDetected}
           />
         )}
         {cameraInteractionCycleEnabled && (

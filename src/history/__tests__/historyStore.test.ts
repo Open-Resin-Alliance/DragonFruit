@@ -10,7 +10,12 @@ import {
   getUndoCount,
   getRedoCount,
   subscribeHistoryChanges,
+  registerHistoryDiscard,
+  discardHistoryEntries,
+  suppressHistoryPushes,
+  MAX_HISTORY_BYTES_DESKTOP,
 } from '../historyStore';
+import { createTypedHistory } from '../typedHistory';
 import type { HistoryChange } from '../types';
 
 const ACTION = { type: 'test:action', payload: { value: 1 }, description: { id: 'test:action' } } as const;
@@ -147,5 +152,79 @@ describe('historyStore', () => {
       { kind: 'undo', actionType: ACTION.type },
       { kind: 'redo', actionType: ACTION.type },
     ]);
+  });
+
+  it('discards the oldest entries past the byte budget through onDiscard, keeping one', () => {
+    const discarded: number[] = [];
+    const history = createTypedHistory<{ 'test:budget': number }>(
+      { 'test:budget': { id: 'test:budget' } },
+      { onDiscard: (_type, payload) => discarded.push(payload) },
+    );
+    // Over either budget on its own, so the store keeps only the newest entry.
+    const bytes = MAX_HISTORY_BYTES_DESKTOP / 2 + 1;
+
+    history.push({ type: 'test:budget', payload: 1 }, { bytes });
+    history.push({ type: 'test:budget', payload: 2 }, { bytes });
+    history.push({ type: 'test:budget', payload: 3 }, { bytes });
+
+    assert.deepEqual(discarded, [1, 2]);
+    assert.equal(getUndoCount(), 1);
+  });
+
+  it('discards the redo entries a push clears', () => {
+    register(ACTION.type, () => true);
+    const discarded: unknown[] = [];
+    cleanups.push(registerHistoryDiscard(ACTION.type, (action) => discarded.push(action.payload)));
+    pushHistory({ ...ACTION, payload: { value: 1 } });
+    pushHistory({ ...ACTION, payload: { value: 2 } });
+    undo();
+    undo();
+
+    pushHistory({ ...ACTION, payload: { value: 3 } });
+
+    assert.deepEqual(
+      discarded.map((p) => (p as { value: number }).value).sort(),
+      [1, 2],
+    );
+    assert.equal(getRedoCount(), 0);
+    assert.equal(getUndoCount(), 1);
+  });
+
+  it('discardHistoryEntries removes matching entries from both stacks', () => {
+    register(ACTION.type, () => true);
+    const discarded: unknown[] = [];
+    cleanups.push(registerHistoryDiscard(ACTION.type, (action) => discarded.push(action.payload)));
+    pushHistory({ ...ACTION, payload: { value: 1, drop: true } });
+    pushHistory({ ...ACTION, payload: { value: 2, drop: false } });
+    pushHistory({ ...ACTION, payload: { value: 3, drop: true } });
+    undo();
+
+    const count = discardHistoryEntries((action) => (action.payload as { drop: boolean }).drop);
+
+    assert.equal(count, 2);
+    assert.equal(getUndoCount(), 1);
+    assert.equal(getRedoCount(), 0);
+    assert.deepEqual(discarded.map((p) => (p as { value: number }).value).sort(), [1, 3]);
+  });
+
+  it('a suppressed push neither lands nor survives undo', () => {
+    const applied: number[] = [];
+    register(ACTION.type, (action) => {
+      applied.push((action.payload as { value: number }).value);
+    });
+    const discarded: unknown[] = [];
+    cleanups.push(registerHistoryDiscard(ACTION.type, (action) => discarded.push(action.payload)));
+    pushHistory({ ...ACTION, payload: { value: 1 } });
+
+    const release = suppressHistoryPushes();
+    pushHistory({ ...ACTION, payload: { value: 2 } });
+    release();
+
+    assert.equal(getUndoCount(), 1);
+    assert.deepEqual(discarded, [{ value: 2 }]);
+    undo();
+    undo();
+    assert.deepEqual(applied, [1]);
+    assert.equal(getRedoCount(), 1);
   });
 });

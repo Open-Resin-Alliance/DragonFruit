@@ -435,11 +435,14 @@ under Microsoft's terms. DragonFruit's AGPL license is unchanged; see the
 and [Microsoft redistribution rules](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
 Build-tool licensing remains the release owner's responsibility.
 
-`scripts/prepare-windows-runtime.ps1` pins the minimum to `14.52.37029.0` and checks
-it against the selected Visual Studio installation's newest x64 CRT using direct
-`vswhere` discovery. It never updates the pin automatically. It generates the
-NSIS include and downloads only checksum-pinned
-InetC, the free HTTPS plugin described in `scripts/windows-runtime-download-plugin.json`.
+`scripts/prepare-windows-runtime.ps1` pins the minimum to `14.51.36247.0`. The
+Windows build jobs use `.github/actions/windows-msvc` to install Microsoft's
+fixed Visual Studio Build Tools `18.6.0` bootstrapper and select MSVC
+`14.51.36231`, independently of what the runner image ships. Preparation checks
+both active tools in a Visual Studio developer environment, or the newest x64 CRT
+from `vswhere` on an unconfigured local shell. It generates the NSIS include
+without automatically raising the pin and downloads only checksum-pinned InetC,
+the free HTTPS plugin described in `scripts/windows-runtime-download-plugin.json`.
 Its zlib notice, `scripts/inetc-license.txt`, ships as `licenses/InetC.txt`.
 Preparation writes the generated notice as `windows-resources/nsis-plugins/InetC.txt`,
 with the same basename as its destination. The NSIS prerequisite hook reads that same generated file and embeds it as
@@ -470,8 +473,9 @@ Preparation accepts `-OutputDirectory` and a higher `-MinimumVersion`; it cannot
 lower the pinned floor. A toolset requiring a newer runtime fails the build rather
 than changing the pin. Output defaults resolve relative to the script after
 parameter binding, including Windows PowerShell `-File` invocations from another
-directory. One Windows validation job checks the current Microsoft
-download. `scripts/verify-windows-bundles.ps1` rejects bundled Microsoft runtime
+directory. The Windows prerequisite workflow checks the selected toolset, the
+generated NSIS minimum and the current Microsoft download.
+`scripts/verify-windows-bundles.ps1` rejects bundled Microsoft runtime
 payloads and checks the NSIS helpers and plugin notice before publication.
 Windows install/upgrade smoke must still cover missing/old/current runtimes,
 consent/UAC cancellation, failed downloads/signatures, and reboot-required results.

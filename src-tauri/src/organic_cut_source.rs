@@ -10,34 +10,63 @@
 //! No Tauri types here, so `cargo test` drives it directly.
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use dragonfruit_mesh_repair::IndexedMesh;
+use dragonfruit_mesh_core::mesh_ops::{scale_axes, unscale_axes};
+use dragonfruit_mesh_repair::{IndexedMesh, Vec3};
 use dragonfruit_organic_cut::GeodesicSolver;
 
-/// The source mesh an organic cut session was opened on, and the geodesic solver built from it.
+/// The source mesh an organic cut session was opened on, at the model's scale, and the geodesic
+/// solver built from it.
 ///
-/// The session keeps its own parsed copy of the source, so the stored mesh it was opened from
-/// can be dropped as soon as it is open.
+/// At scale 1 the session shares the stored mesh it was opened from, so that entry can be
+/// dropped as soon as the session is open without copying the mesh.
 pub struct OrganicCutSource {
-    mesh: IndexedMesh,
+    mesh: Arc<IndexedMesh>,
+    scale: [f64; 3],
     solver: OnceLock<GeodesicSolver>,
 }
 
 impl OrganicCutSource {
-    pub fn new(mesh: IndexedMesh) -> Self {
+    /// A session on `mesh` scaled by `scale` per axis, so the cut works in printed millimetres.
+    pub fn new(mesh: Arc<IndexedMesh>, scale: [f64; 3]) -> Self {
+        let mesh = if is_identity(scale) {
+            mesh
+        } else {
+            Arc::new(scale_axes(&mesh, scale))
+        };
         Self {
             mesh,
+            scale,
             solver: OnceLock::new(),
         }
     }
 
-    /// The parsed source, for the previews that read it.
+    /// The source mesh, for the previews that read it.
     pub fn mesh(&self) -> &IndexedMesh {
         &self.mesh
     }
 
-    /// What the store counts for this entry: the parsed source. The solver is not counted yet;
+    /// A mesh built on the session's mesh, back at the model's own scale.
+    pub fn unscaled_mesh(&self, mesh: IndexedMesh) -> IndexedMesh {
+        if is_identity(self.scale) {
+            mesh
+        } else {
+            unscale_axes(&mesh, self.scale)
+        }
+    }
+
+    /// A point on the session's mesh, back at the model's own scale.
+    pub fn unscaled_point(&self, p: Vec3) -> Vec3 {
+        let s = self.scale;
+        Vec3::new(
+            (p.x as f64 / s[0]) as f32,
+            (p.y as f64 / s[1]) as f32,
+            (p.z as f64 / s[2]) as f32,
+        )
+    }
+
+    /// What the store counts for this entry: the source mesh. The solver is not counted yet;
     /// it is built on the first seam and holds a refined copy whose size depends on the mesh.
     pub fn byte_len(&self) -> usize {
         self.mesh.positions.len() * 12 + self.mesh.triangles.len() * 12
@@ -48,8 +77,13 @@ impl OrganicCutSource {
     /// build the same solver twice.
     pub fn solver(&self) -> &GeodesicSolver {
         self.solver
-            .get_or_init(|| GeodesicSolver::build(self.mesh.clone()))
+            .get_or_init(|| GeodesicSolver::build((*self.mesh).clone()))
     }
+}
+
+/// Scale 1 on every axis (`isIdentityCutScale`).
+fn is_identity(scale: [f64; 3]) -> bool {
+    scale == [1.0; 3]
 }
 
 impl fmt::Debug for OrganicCutSource {

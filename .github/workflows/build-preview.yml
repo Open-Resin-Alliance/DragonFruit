@@ -498,6 +498,22 @@ jobs:
         with:
           toolchain: ${{ steps.rust_toolchain.outputs.channel }}
 
+      # Use the workflow's actions even when the branch predates them.
+      - name: Check out the shared CI actions
+        if: matrix.build_kind == 'tauri'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-actions
+          # Non-cone avoids bringing root-level config into the build.
+          sparse-checkout: .github/actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up pinned Windows MSVC
+        if: runner.os == 'Windows'
+        uses: ./.ci-actions/.github/actions/windows-msvc
+
       # `swatinem/rust-cache` hashes every toolchain `rustup` lists, not only the
       # one the build uses, and the runner image ships its own `stable` (1.98.1
       # when this was written). Pinning the channel alone left the key to move
@@ -525,7 +541,7 @@ jobs:
             ./src-tauri -> target
             ./rust/dragonfruit-voxl-thumbnail -> target
           shared-key: tauri
-          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES
+          env-vars: CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS DF_BUILD_TARGET_TRIPLE CMAKE_OSX_ARCHITECTURES DF_MSVC_COMPILER_VERSION CMAKE_GENERATOR
 
       - name: Install frontend dependencies
         run: npm ci
@@ -561,21 +577,6 @@ jobs:
             fi
           done
 
-      # The actions come from this workflow's own commit, not from the branch
-      # being built: that branch may predate them, and a local action would then
-      # be missing before anything compiled. Only `.github/actions` is fetched.
-      - name: Check out the shared CI actions
-        if: matrix.build_kind == 'tauri'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .ci-actions
-          # Non-cone: cone mode also brings every file at the repository root
-          # (tsconfig.json, next.config.ts…), which the build would then see.
-          sparse-checkout: .github/actions/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       # Azure login, the Artifact Signing module, the signing environment for
       # the bundler, and a probe signature that fails fast with a reason. Shared
       # with the other signing workflows; see the action for the details.
@@ -610,7 +611,11 @@ jobs:
 
       - name: Install Flatpak build tooling
         if: matrix.build_kind == 'flatpak'
-        run: sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+        run: |
+          # Ubuntu 22.04's Flatpak 1.12 rejects --device=input (needs >= 1.15.6).
+          sudo add-apt-repository -y ppa:flatpak/stable
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
 
       - name: Prepare XDG runtime directory
         if: matrix.build_kind == 'flatpak'
