@@ -55,14 +55,19 @@ const TANGENT_AZIMUTH_STEPS = 8;
 const TANGENT_AZIMUTH_COS = Array.from({ length: TANGENT_AZIMUTH_STEPS }, (_, i) => Math.cos((i * Math.PI) / TANGENT_AZIMUTH_STEPS));
 const TANGENT_AZIMUTH_SIN = Array.from({ length: TANGENT_AZIMUTH_STEPS }, (_, i) => Math.sin((i * Math.PI) / TANGENT_AZIMUTH_STEPS));
 
-/** Local free width (mm) at a contact, from the shared distance field. */
+/** Local free width (mm) at a contact, from the shared distance field.
+ *  When `curvatureDepthMm` is set, a tangent probe that exits a convex face is
+ *  re-checked that distance behind the tangent plane (along `-normal`) so
+ *  surface curvature is not mistaken for a narrow silhouette edge. */
 export function localFreeWidthMm(
     sdf: SDFCache,
     x: number,
     y: number,
     z: number,
     normal: { x: number; y: number; z: number },
+    options?: { curvatureDepthMm?: number },
 ): number {
+    const curvatureDepthMm = options?.curvatureDepthMm ?? 0;
     _normal.set(normal.x, normal.y, normal.z);
     if (_normal.lengthSq() < 1e-12) _normal.set(0, 0, -1);
     _normal.normalize();
@@ -113,16 +118,21 @@ export function localFreeWidthMm(
                 }
             }
             const d = sdf.exactSignedDistanceAt(px, py, pz, bound);
-            // d ≤ 0 → the probe is still on (or inside) the feature: that side
-            // reaches at least the full probe. d > 0 → the probe has cleared
-            // the silhouette, so the feature's edge sits `reach - d` from the
-            // contact on this side. A side can never exceed the probe nor go
-            // negative: past the reach the nearest geometry is no longer the
-            // silhouette (a probe off a face reads the part below it, farther
-            // than the reach), and the honest answer there is the narrowest
-            // one, not a negative contribution that would shrink the *other*
-            // side's span too.
-            spanMm += Number.isFinite(d) && d > 0 ? Math.max(0, reach - d) : reach;
+            if (Number.isFinite(d) && d > 0) {
+                if (curvatureDepthMm > 0) {
+                    const ix = px - _normal.x * curvatureDepthMm;
+                    const iy = py - _normal.y * curvatureDepthMm;
+                    const iz = pz - _normal.z * curvatureDepthMm;
+                    const dIn = sdf.exactSignedDistanceAt(ix, iy, iz, d + curvatureDepthMm + 1e-3);
+                    if (Number.isFinite(dIn) && dIn <= 0) {
+                        spanMm += reach;
+                        continue;
+                    }
+                }
+                spanMm += Math.max(0, reach - d);
+            } else {
+                spanMm += reach;
+            }
         }
         if (spanMm < minSpanMm) minSpanMm = spanMm;
     }

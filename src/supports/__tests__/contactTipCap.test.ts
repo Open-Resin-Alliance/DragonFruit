@@ -403,3 +403,31 @@ test('applyContactTipCaps uses native only for batches with at least 8 eligible 
         clearSDFCacheForMesh(mesh.uuid);
     }
 });
+
+test('curvature-aware localFreeWidthMm clears curved spheres without widening narrow ribs', () => {
+    initializeBVH();
+    const sphereGeom = new THREE.SphereGeometry(0.8, 32, 16);
+    sphereGeom.translate(0, 0, 5.8); // bottom pole at (0, 0, 5.0)
+    sphereGeom.computeVertexNormals();
+    accelerateGeometry(sphereGeom);
+    const sphereMesh = new THREE.Mesh(sphereGeom, new THREE.MeshBasicMaterial());
+    sphereMesh.updateMatrixWorld(true);
+
+    const rib = ribMesh(0.4);
+    try {
+        const sphereSdf = sdfFor(sphereMesh);
+        const flatWidth = localFreeWidthMm(sphereSdf, 0, 0, 5.0, { x: 0, y: 0, z: -1 });
+        const curvedWidth = localFreeWidthMm(sphereSdf, 0, 0, 5.0, { x: 0, y: 0, z: -1 }, { curvatureDepthMm: 0.25 });
+        assert.ok(flatWidth < 0.9, `flat tangent probe shrinks on curved R=0.8 sphere (got ${flatWidth})`);
+        assert.ok(curvedWidth > flatWidth + 0.15, `curvature-aware probe recovers width on curved face (flat=${flatWidth}, curved=${curvedWidth})`);
+
+        const ribSdf = sdfFor(rib);
+        const ribFlat = localFreeWidthMm(ribSdf, 0, 0, 10, { x: 0, y: 0, z: -1 });
+        const ribCurved = localFreeWidthMm(ribSdf, 0, 0, 10, { x: 0, y: 0, z: -1 }, { curvatureDepthMm: 0.25 });
+        assert.ok(Math.abs(ribCurved - ribFlat) < 0.05, `narrow vertical rib stays capped (flat=${ribFlat}, curved=${ribCurved})`);
+    } finally {
+        clearSDFCacheForMesh(sphereMesh.uuid);
+        clearSDFCacheForMesh(rib.uuid);
+        sphereGeom.dispose();
+    }
+});

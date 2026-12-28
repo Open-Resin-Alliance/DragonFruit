@@ -104,6 +104,10 @@ export function computeMinimaReinforcementPoints(
             const isMinima = island.source === 'minima';
             if (!isStart && !isMinima) continue;
 
+            const isPrimaryInitial = isStart
+                && Number.isFinite(lowestStartZ)
+                && (island.contact.z - lowestStartZ <= INITIAL_ISLAND_LOWEST_BAND_MM);
+
             if (!isStart) {
                 if (island.coveredByOverhangId != null) continue;
                 if (
@@ -120,13 +124,9 @@ export function computeMinimaReinforcementPoints(
                 ) {
                     continue;
                 }
-            } else if (!shouldReinforceStartRoot(island)) {
+            } else if (!isPrimaryInitial && !shouldReinforceStartRoot(island)) {
                 continue;
             }
-
-            const isPrimaryInitial = isStart
-                && Number.isFinite(lowestStartZ)
-                && (island.contact.z - lowestStartZ <= INITIAL_ISLAND_LOWEST_BAND_MM);
             const ringCount = isStart ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT;
             const radii = isPrimaryInitial
                 ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]

@@ -116,15 +116,20 @@ test('non-detached voxel islands and non-expanding starts are skipped while expa
         startIsland: true,
         areaMm2: 0.5,
     };
+    const upperFlatStart: DetectedIsland = {
+        ...primaryStart,
+        id: 's-upper',
+        contact: new THREE.Vector3(0, 0, 25),
+        baseZ: 25,
+    };
     assert.deepEqual(
-        computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 }),
+        computeMinimaReinforcementPoints([upperFlatStart], box, settings, { lowestZMm: 20 }),
         [],
-        'a tiny flat start is served by its recipe contacts, not a crown',
+        'a non-primary tiny flat start is served by its recipe contacts, not a crown',
     );
 
-    const expandingStart: DetectedIsland = { ...primaryStart, peakAreaMm2: 12 };
-    const primaryPts = computeMinimaReinforcementPoints([expandingStart], box, settings, { lowestZMm: 20 });
-    assert.equal(primaryPts.length, INITIAL_ISLAND_RING_COUNT, 'an expanding root gets one crown ring');
+    const primaryPts = computeMinimaReinforcementPoints([primaryStart], box, settings, { lowestZMm: 20 });
+    assert.equal(primaryPts.length, INITIAL_ISLAND_RING_COUNT, 'a primary lowest-band start gets one crown ring');
     for (const p of primaryPts) {
         const dist = Math.hypot(p.x, p.y);
         assert.ok(
@@ -133,9 +138,18 @@ test('non-detached voxel islands and non-expanding starts are skipped while expa
         );
     }
 
-    const blockedPts = computeMinimaReinforcementPoints([expandingStart], box, settings, {
+    const upperBoxGeometry = new THREE.BoxGeometry(20, 20, 10);
+    upperBoxGeometry.translate(0, 0, 30);
+    const upperBox = new THREE.Mesh(upperBoxGeometry);
+    upperBox.updateMatrixWorld();
+
+    const expandingStart: DetectedIsland = { ...upperFlatStart, id: 's-exp', peakAreaMm2: 12 };
+    const expandingPts = computeMinimaReinforcementPoints([expandingStart], upperBox, settings, { lowestZMm: 20 });
+    assert.equal(expandingPts.length, INITIAL_ISLAND_RING_COUNT, 'an expanding non-primary root gets one crown ring');
+
+    const blockedPts = computeMinimaReinforcementPoints([expandingStart], upperBox, settings, {
         lowestZMm: 20,
-        existingContacts: [{ x: INITIAL_ISLAND_RING_RADIUS_MM, y: 0, z: 20 }],
+        existingContacts: [{ x: INITIAL_ISLAND_RING_RADIUS_MM, y: 0, z: 25 }],
     });
     assert.equal(
         blockedPts.length,

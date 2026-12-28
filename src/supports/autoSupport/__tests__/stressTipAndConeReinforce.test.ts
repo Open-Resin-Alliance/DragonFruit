@@ -8,7 +8,7 @@ import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootpr
 import { clearSDFCacheForMesh } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { getSettings, updateGridSettings } from '../../Settings/state';
 import { resetKickstandsInState, resetStore } from '../../state';
-import { computeAutoSupportPlan } from '../autoPlace';
+import { computeAutoSupportPlan, reinforcePostClosureStressTips } from '../autoPlace';
 import { setModelMesh } from '../meshStore';
 import { runSupportAnalysis } from '../supportAnalysis';
 
@@ -282,6 +282,67 @@ test('O9.4: solid 30 mm sphere has 0 Phase 5 exceptions and <= 85% peak tip & me
                 console.warn = origWarn;
             }
         }
+    } finally {
+        updateGridSettings(prevGrid);
+        clearSDFCacheForMesh(mesh.uuid);
+        mesh.geometry.dispose();
+    }
+});
+
+test('reinforcePostClosureStressTips upsizes an overloaded 0.26 mm tip left by closure', () => {
+    const prevGrid = getSettings().grid;
+    updateGridSettings({ enabled: false });
+    resetStore();
+    resetKickstandsInState();
+    const modelId = 'post-closure-upsize-test';
+    const { mesh, islands } = buildLiftedPureDiscreteFixture();
+    setModelMesh(modelId, mesh);
+
+    try {
+        const plan = computeAutoSupportPlan(
+            islands,
+            modelId,
+            { stabilizationEnabled: false },
+            undefined,
+            mesh,
+            undefined,
+            undefined,
+            0.05,
+        );
+        assert.ok(plan, 'plan should be created');
+        const trunk = Object.values(plan.support.trunks)[0];
+        assert.ok(trunk?.contactCone?.profile, 'expected at least one trunk contact cone');
+
+        // Simulate a residual closure tip placed at the 0.26 mm detail floor.
+        const shrunkPlan = {
+            ...plan,
+            support: {
+                ...plan.support,
+                trunks: {
+                    ...plan.support.trunks,
+                    [trunk.id]: {
+                        ...trunk,
+                        contactCone: {
+                            ...trunk.contactCone,
+                            profile: {
+                                ...trunk.contactCone.profile,
+                                contactDiameterMm: 0.26,
+                                maxContactDiameterMm: 0.26,
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        const reinforced = reinforcePostClosureStressTips(shrunkPlan, modelId, mesh, {
+            layerHeightMm: 0.05,
+        });
+        const finalTipMm = reinforced.support.trunks[trunk.id]?.contactCone?.profile?.contactDiameterMm ?? 0;
+        assert.ok(
+            finalTipMm > 0.26 + 1e-6,
+            `expected post-closure stress check to grow 0.26 mm tip, got ${finalTipMm}`,
+        );
     } finally {
         updateGridSettings(prevGrid);
         clearSDFCacheForMesh(mesh.uuid);

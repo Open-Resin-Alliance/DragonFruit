@@ -67,6 +67,7 @@ export interface SliceVerificationOptions {
     supportBufferMm?: number;
     maxPasses?: number;
     settingsOverride?: Partial<AutoSupportSettings>;
+    resinTensileMpa?: number;
 }
 
 export interface SliceVerificationGrid {
