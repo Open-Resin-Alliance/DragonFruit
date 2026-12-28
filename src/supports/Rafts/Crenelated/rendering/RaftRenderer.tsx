@@ -231,7 +231,8 @@ export default function RaftRenderer({
   const raftTransparent = raftOpacity < 0.999;
 
   const raftMeshes = React.useMemo(
-    () => buildSolidViewportRaftMeshes(supportState, {
+    // Read raftRevision inside the callback so React Compiler tracks it as a dependency.
+    () => (raftRevision < 0 ? [] : buildSolidViewportRaftMeshes(supportState, {
       modelFilterId,
       excludeModelId,
       excludedModelIds: excludedModelIdSet,
@@ -240,7 +241,7 @@ export default function RaftRenderer({
       raftTransparent,
       ghostRenderOrder,
       clippingPlanes,
-    }),
+    })),
     [excludeModelId, excludedModelIdSet, modelFilterId, plateClearanceTargets, supportState, raftRevision, raftOpacity, raftTransparent, ghostRenderOrder, clippingPlanes],
   );
 

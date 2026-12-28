@@ -375,6 +375,8 @@ export function RaftProxyMeshLayer({
 
   const hasSelectedModels = selectedModelIdSet.size > 0;
   const raftSignature = React.useMemo(() => {
+    // Read raftRevision inside the callback so React Compiler tracks it as a dependency.
+    if (raftRevision < 0) return '';
     const globalSig = buildRaftSignature(getRaftSettings());
     const perModelSigs = Array.from(getAllPerModelRaftSettings().entries())
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
