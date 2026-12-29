@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { assignFields } from '@/utils/compilerControlFlow';
 import { buildPeelTexture, writePeelOverlaySliceAtZ } from '@/features/shaders/mesh/stressForceHeatmap';
@@ -789,6 +789,7 @@ function CrossSectionStencilCapInner({
     );
   }, [planeHeightMm, planeWidthMm]);
 
+  const invalidate = useThree((state) => state.invalidate);
   const peelTexture = React.useMemo(
     () => (peelOverlay ? buildPeelTexture(peelOverlay) : null),
     [peelOverlay],
@@ -797,7 +798,8 @@ function CrossSectionStencilCapInner({
     if (peelTexture && peelTexture.enabled > 0 && peelOverlay) {
       writePeelOverlaySliceAtZ(peelTexture.tex, peelOverlay, y);
     }
-  }, [peelTexture, peelOverlay, y]);
+    invalidate();
+  }, [peelTexture, peelOverlay, y, invalidate]);
   React.useEffect(() => () => {
     if (peelTexture && peelTexture.enabled > 0) peelTexture.tex.dispose();
   }, [peelTexture]);
@@ -1117,6 +1119,7 @@ const areCrossSectionStencilCapPropsEqual = (
     && prev.glowColor === next.glowColor
     && prev.direction === next.direction
     && prev.renderOrderOffset === next.renderOrderOffset
+    && prev.peelOverlay === next.peelOverlay
     && prev.debugOverrides?.side === next.debugOverrides?.side
     && prev.debugOverrides?.offsetMm === next.debugOverrides?.offsetMm
     && prev.debugOverrides?.rotationXDeg === next.debugOverrides?.rotationXDeg
