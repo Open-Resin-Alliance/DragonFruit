@@ -1510,12 +1510,12 @@ pub(crate) fn generate_grid_candidates(
                         })
                 });
                 let min_dist = if is_bottom_root {
-                    0.95_f64.max(0.45 * spacing)
+                    1.60_f64.max(0.65 * spacing)
                 } else {
-                    1.15_f64.max(0.55 * spacing)
+                    1.80_f64.max(0.72 * spacing)
                 };
                 let min_dist_sq = min_dist * min_dist;
-                let max_contour = if is_bottom_root { 12usize } else { 8usize };
+                let max_contour = if is_bottom_root { 8usize } else { 6usize };
                 let mut contour_emitted = 0usize;
                 for p in contour_pool {
                     if contour_emitted >= max_contour {

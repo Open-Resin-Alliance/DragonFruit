@@ -615,8 +615,8 @@ export function sampleBoundary2D(
                 const meanDz = (zSum / zWeight) - options.birthZoneBaseZ;
                 if (meanDz <= 1.40) {
                     const t = Math.max(0, Math.min(1, (meanDz - 0.15) / 1.25));
-                    const birthScale = 0.68 + 0.32 * t;
-                    const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, spacing * birthScale);
+                    const birthScale = 0.85 + 0.15 * t;
+                    const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * birthScale);
                     if (birthSpacing < localSpacing) {
                         localSpacing = birthSpacing;
                     }
@@ -1971,10 +1971,10 @@ export function generateGridCandidates(
                     || (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y),
                 );
                 const minDistMm = isBottomRoot
-                    ? Math.max(0.95, 0.45 * spacing)
-                    : Math.max(1.15, 0.55 * spacing);
+                    ? Math.max(1.60, 0.65 * spacing)
+                    : Math.max(1.80, 0.72 * spacing);
                 const minDistSq = minDistMm * minDistMm;
-                const maxContour = isBottomRoot ? 12 : 8;
+                const maxContour = isBottomRoot ? 8 : 6;
                 let contourEmitted = 0;
                 for (const p of contourPool) {
                     if (contourEmitted >= maxContour) break;

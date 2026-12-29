@@ -441,9 +441,9 @@ pub(crate) fn sample_boundary_2d(
                     let mean_dz = (z_sum / z_weight) - base_z;
                     if mean_dz <= 1.40 {
                         let t = ((mean_dz - 0.15) / 1.25).clamp(0.0, 1.0);
-                        let birth_scale = 0.68 + 0.32 * t;
+                        let birth_scale = 0.85 + 0.15 * t;
                         let birth_spacing =
-                            (PERIMETER_SPACING_FLOOR_MM * 0.68).max(spacing * birth_scale);
+                            (PERIMETER_SPACING_FLOOR_MM * 0.85).max(spacing * birth_scale);
                         if birth_spacing < local_spacing {
                             local_spacing = birth_spacing;
                         }
