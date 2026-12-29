@@ -253,7 +253,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                         const existing = nodes[idx];
                         // Keep contact tips distinct from adjacent joints unless very close,
                         // and keep fixed plate roots fixed.
-                        if (kind === 'tip' && existing.kind === 'tip') continue;
+                        if (kind === 'tip' && (existing.kind === 'tip' || existing.fixed)) continue;
                         const d2 = (existing.pos.x - pos.x) ** 2
                             + (existing.pos.y - pos.y) ** 2
                             + (existing.pos.z - pos.z) ** 2;
@@ -365,7 +365,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
     ): { lastNodeIdx: number | null; lastDiameterMm: number } => {
         let lastNodeIdx: number | null = null;
         let lastDiameterMm = clampDiameterMm(entity.segments[0]?.diameter, 1.0);
-        const typedEntity = entity.typeId ? entity : { ...entity, typeId: kind };
+        const typedEntity = entity.typeId === kind ? entity : { ...entity, typeId: kind };
 
         for (let i = 0; i < entity.segments.length; i++) {
             const seg = entity.segments[i];
@@ -543,11 +543,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
     // a secondary load path: model the member and pin the model end. That is
     // what lets a capped shaft with no brace host take a twig/strut to the
     // part instead of staying over its limit.
-    const contactNodeCache = new Map<string, number>();
-    const contactNode = (pos: Vec3): number => {
-        const key = `${pos.x.toFixed(3)}:${pos.y.toFixed(3)}:${pos.z.toFixed(3)}`;
-        const cached = contactNodeCache.get(key);
-        if (cached !== undefined) return cached;
+    const findSupportNode = (pos: Vec3): number => {
         const cx = Math.floor(pos.x / cellSize);
         const cy = Math.floor(pos.y / cellSize);
         const cz = Math.floor(pos.z / cellSize);
@@ -579,6 +575,14 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                 }
             }
         }
+        return bestIdx;
+    };
+    const contactNodeCache = new Map<string, number>();
+    const contactNode = (pos: Vec3): number => {
+        const key = `${pos.x.toFixed(3)}:${pos.y.toFixed(3)}:${pos.z.toFixed(3)}`;
+        const cached = contactNodeCache.get(key);
+        if (cached !== undefined) return cached;
+        const bestIdx = findSupportNode(pos);
         const index = bestIdx >= 0 ? bestIdx : internNode(pos, 'model', true, undefined, NODE_MERGE_TOL_MM);
         contactNodeCache.set(key, index);
         return index;
@@ -596,8 +600,6 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                 if (pos) points.push(pos);
             }
             if (points.length < 2) continue;
-            const nodeA = contactNode(points[0]);
-            const nodeB = contactNode(points[1]);
             const diameter = clampDiameterMm(entity.segments?.[0]?.diameter, 0.8);
             const hostedKnots: Knot[] = [];
             if (kind === 'stick') {
@@ -612,9 +614,31 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                 }
             }
             if (hostedKnots.length === 0) {
-                if (nodes[nodeA].fixed && nodes[nodeB].fixed) continue;
+                const existingA = findSupportNode(points[0]);
+                const existingB = findSupportNode(points[1]);
+                if (existingA < 0 && existingB < 0) {
+                    const upperIdx = points[0].z >= points[1].z ? 0 : 1;
+                    const lowerNode = contactNode(points[1 - upperIdx]);
+                    const upperPos = points[upperIdx];
+                    const upperField = contactEndpointsFor(kind)[upperIdx]?.field;
+                    const upperCone = upperField
+                        ? (entity as unknown as Record<string, { profile?: { contactDiameterMm?: number }; contactDiameterMm?: number } | undefined>)[upperField]
+                        : undefined;
+                    const tipDia = clampDiameterMm(upperCone?.profile?.contactDiameterMm ?? upperCone?.contactDiameterMm, diameter);
+                    const tipNode = internNode(upperPos, 'tip', false, {
+                        entityId: entity.id,
+                        entityKind: kind,
+                        tipContactDiameterMm: tipDia,
+                    });
+                    addBeamMember(entity.id, kind, lowerNode, tipNode, diameter);
+                    continue;
+                }
+                const nodeA = existingA >= 0 ? existingA : contactNode(points[0]);
+                const nodeB = existingB >= 0 ? existingB : contactNode(points[1]);
                 addBeamMember(entity.id, kind, nodeA, nodeB, diameter);
             } else {
+                const nodeA = contactNode(points[0]);
+                const nodeB = contactNode(points[1]);
                 const dirX = points[1].x - points[0].x;
                 const dirY = points[1].y - points[0].y;
                 const dirZ = points[1].z - points[0].z;
@@ -3377,6 +3401,8 @@ export function reinforceOverloadedFrameMembers(
     const peakUtilByBranchId = new Map<string, number>();
     const peakUtilByLeafId = new Map<string, number>();
     const peakUtilByBraceId = new Map<string, number>();
+    const peakUtilByStickId = new Map<string, number>();
+    const peakUtilByTwigId = new Map<string, number>();
     const threshold = Math.max(1, targetUtilPct);
     if (report.memberEvaluation !== 'evaluated') {
         return {
@@ -3405,6 +3431,12 @@ export function reinforceOverloadedFrameMembers(
         } else if (seg.entityKind === 'brace') {
             const prev = peakUtilByBraceId.get(seg.entityId) ?? 0;
             if (seg.utilizationPct > prev) peakUtilByBraceId.set(seg.entityId, seg.utilizationPct);
+        } else if (seg.entityKind === 'stick') {
+            const prev = peakUtilByStickId.get(seg.entityId) ?? 0;
+            if (seg.utilizationPct > prev) peakUtilByStickId.set(seg.entityId, seg.utilizationPct);
+        } else if (seg.entityKind === 'twig') {
+            const prev = peakUtilByTwigId.get(seg.entityId) ?? 0;
+            if (seg.utilizationPct > prev) peakUtilByTwigId.set(seg.entityId, seg.utilizationPct);
         }
     }
 
@@ -3413,6 +3445,8 @@ export function reinforceOverloadedFrameMembers(
         && peakUtilByBranchId.size === 0
         && peakUtilByLeafId.size === 0
         && peakUtilByBraceId.size === 0
+        && peakUtilByStickId.size === 0
+        && peakUtilByTwigId.size === 0
     ) {
         return {
             snapshot,
@@ -3430,6 +3464,8 @@ export function reinforceOverloadedFrameMembers(
     let nextBranches: SupportState['branches'] | null = null;
     let nextLeaves: SupportState['leaves'] | null = null;
     let nextBraces: SupportState['braces'] | null = null;
+    let nextSticks: SupportState['sticks'] | null = null;
+    let nextTwigs: SupportState['twigs'] | null = null;
     let nextKnots: SupportState['knots'] | null = null;
     const upgradedSegmentDia = new Map<string, number>();
     const minKnotDia = new Map<string, number>();
@@ -3437,6 +3473,7 @@ export function reinforceOverloadedFrameMembers(
     let reinforcedBranches = 0;
     let reinforcedLeaves = 0;
     let reinforcedBraces = 0;
+    let reinforcedBridges = 0;
     let skippedCount = 0;
 
     const bumpKnotMinDia = (knotId: string | undefined, targetDia: number) => {
@@ -3718,6 +3755,61 @@ export function reinforceOverloadedFrameMembers(
         reinforcedBraces++;
     }
 
+    const reinforceBridgeCollection = (
+        kind: 'stick' | 'twig',
+        utilMap: Map<string, number>,
+    ) => {
+        for (const [id, utilPct] of utilMap.entries()) {
+            if (skipEntityIds?.has(id)) continue;
+            const entity = kind === 'stick' ? snapshot.sticks?.[id] : snapshot.twigs?.[id];
+            if (!entity || !entity.segments || entity.segments.length === 0) continue;
+            if (modelId && entity.modelId !== modelId) continue;
+
+            const startPos = kind === 'stick'
+                ? snapshot.sticks?.[id]?.contactConeA?.pos
+                : snapshot.twigs?.[id]?.contactDiskA?.pos;
+            const endPos = kind === 'stick'
+                ? snapshot.sticks?.[id]?.contactConeB?.pos
+                : snapshot.twigs?.[id]?.contactDiskB?.pos;
+            const cap = capOverrides?.get(id) ?? MAX_REINFORCED_BRANCH_DIA_MM;
+            const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
+            const computeTargetDias = (scale: number) => entity.segments.map((seg) =>
+                Math.min(cap, Math.max(seg.diameter, Number((seg.diameter * scale).toFixed(2)))));
+
+            const acceptedScale = tryClearedScale(idealScale, (scale) => {
+                const targetDias = computeTargetDias(scale);
+                if (targetDias.every((d, i) => d <= entity.segments[i].diameter + 1e-4)) return false;
+                if (!mesh || !startPos || !endPos) return true;
+                const checkA = insetSegmentEnd(endPos, startPos);
+                const checkB = insetSegmentEnd(startPos, endPos);
+                const maxDia = Math.max(...targetDias);
+                return !isShaftBlocked(checkA, checkB, Math.max(0.15, maxDia * 0.5), mesh);
+            });
+
+            if (acceptedScale === null) {
+                skippedCount++;
+                continue;
+            }
+            const targetDias = computeTargetDias(acceptedScale);
+            const updatedSegments = entity.segments.map((seg, i) => {
+                const newDia = targetDias[i];
+                if (newDia <= seg.diameter + 1e-4) return seg;
+                if (kind === 'stick') upgradedSegmentDia.set(seg.id, newDia);
+                return { ...seg, diameter: newDia };
+            });
+            if (kind === 'stick') {
+                if (!nextSticks) nextSticks = { ...snapshot.sticks };
+                nextSticks[id] = { ...(entity as Stick), segments: updatedSegments };
+            } else {
+                if (!nextTwigs) nextTwigs = { ...snapshot.twigs };
+                nextTwigs[id] = { ...(entity as Twig), segments: updatedSegments };
+            }
+            reinforcedBridges++;
+        }
+    };
+    reinforceBridgeCollection('stick', peakUtilByStickId);
+    reinforceBridgeCollection('twig', peakUtilByTwigId);
+
     if (upgradedSegmentDia.size > 0 || minKnotDia.size > 0) {
         for (const [knotId, knot] of Object.entries(snapshot.knots ?? {})) {
             const hostDia = upgradedSegmentDia.get(knot.parentShaftId);
@@ -3730,7 +3822,7 @@ export function reinforceOverloadedFrameMembers(
         }
     }
 
-    const totalReinforced = reinforcedTrunks + reinforcedBranches + reinforcedLeaves + reinforcedBraces;
+    const totalReinforced = reinforcedTrunks + reinforcedBranches + reinforcedLeaves + reinforcedBraces + reinforcedBridges;
     if (totalReinforced === 0) {
         return {
             snapshot,
@@ -3751,6 +3843,8 @@ export function reinforceOverloadedFrameMembers(
             ...(nextBranches ? { branches: nextBranches } : {}),
             ...(nextLeaves ? { leaves: nextLeaves } : {}),
             ...(nextBraces ? { braces: nextBraces } : {}),
+            ...(nextSticks ? { sticks: nextSticks } : {}),
+            ...(nextTwigs ? { twigs: nextTwigs } : {}),
             ...(nextKnots ? { knots: nextKnots } : {}),
         },
         reinforcedTrunks,

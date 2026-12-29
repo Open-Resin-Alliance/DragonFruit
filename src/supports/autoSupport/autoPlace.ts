@@ -5550,7 +5550,9 @@ function placeOneCandidate(
             logPlacement(`Deferred ${candidate.id}: routed trunk diagonal exceeds cantilever stability envelope`);
             return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
         }
-        const bridgeOutcome = tryCavityBridgeRescue('unstable-diagonal-bridge');
+        const fanRescue = tryFanLeafRescue('cavity-fan');
+        if (fanRescue.outcome) return fanRescue.outcome;
+        const bridgeOutcome = tryCavityBridgeRescue('unstable-diagonal-bridge', fanRescue.fanRefusalDetail);
         if (bridgeOutcome) return bridgeOutcome;
     }
 
@@ -5676,7 +5678,9 @@ function placeOneCandidate(
                     if (deferUnstableRoutedTrunk && decision.reason === 'COLLISION_WITH_MODEL') {
                         return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
                     }
-                    const bridgeOutcome = tryCavityBridgeRescue('near-plate-bridge');
+                    const fanRescue = tryFanLeafRescue('cavity-fan');
+                    if (fanRescue.outcome) return fanRescue.outcome;
+                    const bridgeOutcome = tryCavityBridgeRescue('near-plate-bridge', fanRescue.fanRefusalDetail);
                     if (bridgeOutcome) return bridgeOutcome;
                     if (!trunkResult.error && !trunkCrossesCavity && !trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id)) {
                         const lastResortDecision = decideGridPlacement({
@@ -10633,6 +10637,7 @@ export function forkNearbyTrunkRoots(
         delete (restVictim as { baseDiameterMm?: number }).baseDiameterMm;
         const branch: Branch = {
             ...restVictim,
+            typeId: 'branch',
             parentKnotId: knotId,
             segments: nextSegments,
         };
@@ -22996,26 +23001,42 @@ function upsizeOverloadedTipCones(params: {
             ?? draft.branches[eid]
             ?? draft.leaves[eid]
             ?? draft.stumps?.[eid];
-        const cone = entity?.contactCone;
-        if (!entity || !cone?.pos || !cone.profile) continue;
+        const stick = !entity ? draft.sticks?.[eid] : undefined;
+        const twig = !entity && !stick ? draft.twigs?.[eid] : undefined;
+        const stickCone = stick
+            ? (stick.contactConeA && stick.contactConeB
+                ? (stick.contactConeA.pos.z >= stick.contactConeB.pos.z ? stick.contactConeA : stick.contactConeB)
+                : (stick.contactConeA ?? stick.contactConeB))
+            : undefined;
+        const twigDisk = twig
+            ? (twig.contactDiskA && twig.contactDiskB
+                ? (twig.contactDiskA.pos.z >= twig.contactDiskB.pos.z ? twig.contactDiskA : twig.contactDiskB)
+                : (twig.contactDiskA ?? twig.contactDiskB))
+            : undefined;
+        const activeEntity = entity ?? stick ?? twig;
+        const cone = entity?.contactCone ?? stickCone;
+        const contactPos = cone?.pos ?? twigDisk?.pos;
+        if (!activeEntity || !contactPos || (!cone?.profile && !twigDisk)) continue;
         const autoOwned = isAutoOwned(eid);
 
         const tipU = tipUtilByEntity.get(eid) ?? 0;
         const coneU = coneUtilByEntity.get(eid) ?? 0;
         const peakU = Math.max(tipU, coneU);
-        const shaftDia = 'segments' in entity && entity.segments.length > 0
-            ? entity.segments[entity.segments.length - 1]?.diameter
+        const shaftDia = 'segments' in activeEntity && activeEntity.segments.length > 0
+            ? activeEntity.segments[activeEntity.segments.length - 1]?.diameter
             : undefined;
         // `maxContactDiameterMm` may be an initial sizing cap (small-island detail
         // or root/reinforcement tips), not a fit limit. With a mesh, stress growth
         // re-measures free width so a 0.26 mm floor contact on a wide feature can thicken.
-        const storedTipCapMm = cone.profile.maxContactDiameterMm;
-        const curTipDia = cone.profile.contactDiameterMm ?? bandTipMm;
+        const storedTipCapMm = cone?.profile?.maxContactDiameterMm;
+        const curTipDia = cone?.profile?.contactDiameterMm ?? twigDisk?.contactDiameterMm ?? bandTipMm;
         let freeWidthCapMm: number;
         let measuredTipCapMm: number | undefined;
         if (sdf) {
-            const contactNormal = cone.capAnchor?.baseNormal ?? cone.surfaceNormal ?? cone.normal;
-            const widthMm = localFreeWidthMm(sdf, cone.pos.x, cone.pos.y, cone.pos.z, contactNormal, {
+            const contactNormal = cone
+                ? (cone.capAnchor?.baseNormal ?? cone.surfaceNormal ?? cone.normal)
+                : twigDisk!.surfaceNormal;
+            const widthMm = localFreeWidthMm(sdf, contactPos.x, contactPos.y, contactPos.z, contactNormal, {
                 curvatureDepthMm: CONTACT_WIDTH_PROBE_MM * 0.5,
             });
             if (widthMm > 0) {
@@ -23031,17 +23052,23 @@ function upsizeOverloadedTipCones(params: {
         // A tip above 100% will break during peel; drop the free-width fit cap
         // so it can size to its load inside body, shaft, and auto ceiling bounds.
         const effectiveFreeWidthCapMm = tipU > 100 ? Number.POSITIVE_INFINITY : freeWidthCapMm;
-        const bodyCapMm = cone.profile.maxBodyDiameterMm ?? 1.35;
-        const shaftCapMm = typeof shaftDia === 'number' && shaftDia > 0 ? shaftDia : Number.POSITIVE_INFINITY;
+        const isBridge = Boolean(stick || twig);
+        const bodyCapMm = isBridge
+            ? Math.max(cone?.profile?.maxBodyDiameterMm ?? 1.35, autoTipCeilingMm)
+            : (cone?.profile?.maxBodyDiameterMm ?? 1.35);
+        const shaftCapMm = isBridge
+            ? autoTipCeilingMm
+            : (typeof shaftDia === 'number' && shaftDia > 0 ? shaftDia : Number.POSITIVE_INFINITY);
         const rawCapMm = Math.min(effectiveFreeWidthCapMm, bodyCapMm, autoTipCeilingMm, shaftCapMm);
         const targetCapMm = Math.max(curTipDia, rawCapMm);
-        const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
+        const curBodyDia = cone?.profile?.bodyDiameterMm ?? shaftDia ?? activeBand.shaftDiameterMm;
 
         const rawDesiredTipDia = scaleAllowed
             ? Math.min(targetCapMm, Math.max(curTipDia, Number((curTipDia * Math.sqrt(peakU / 78)).toFixed(2))))
             : curTipDia;
         const canPreferSplit = Boolean(
-            splitAttemptedIds
+            !isBridge
+            && splitAttemptedIds
             && autoOwned
             && scaleAllowed
             && sdf
@@ -23058,7 +23085,7 @@ function upsizeOverloadedTipCones(params: {
         if (canPreferSplit) {
             splitAttemptedIds!.add(eid);
         }
-        const maxBodyCapMm = Math.min(cone.profile.maxBodyDiameterMm ?? 1.35, 1.35, shaftCapMm);
+        const maxBodyCapMm = Math.min(cone?.profile?.maxBodyDiameterMm ?? 1.35, 1.35, shaftCapMm);
         const desiredBodyDia = scaleAllowed
             ? Math.min(
                 maxBodyCapMm,
@@ -23070,11 +23097,21 @@ function upsizeOverloadedTipCones(params: {
             )
             : curBodyDia;
 
-        if (autoOwned && (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005)) {
-            cone.profile.contactDiameterMm = desiredTipDia;
-            cone.profile.bodyDiameterMm = desiredBodyDia;
-            if (desiredTipDia > curTipDia + 0.005 && measuredTipCapMm !== undefined) {
-                cone.profile.maxContactDiameterMm = Math.max(desiredTipDia, measuredTipCapMm);
+        if (autoOwned && (desiredTipDia > curTipDia + 0.005 || (cone && desiredBodyDia > curBodyDia + 0.005))) {
+            if (cone?.profile) {
+                cone.profile.contactDiameterMm = desiredTipDia;
+                cone.profile.bodyDiameterMm = desiredBodyDia;
+                if (desiredTipDia > curTipDia + 0.005 && measuredTipCapMm !== undefined) {
+                    cone.profile.maxContactDiameterMm = Math.max(desiredTipDia, measuredTipCapMm);
+                }
+            }
+            if (twigDisk) {
+                twigDisk.contactDiameterMm = desiredTipDia;
+                if (twigDisk.profile) twigDisk.profile.contactDiameterMm = desiredTipDia;
+            }
+            const bridge = stick ?? twig;
+            if (bridge && bridge.segments?.length > 0 && desiredTipDia > (bridge.segments[0].diameter ?? 0) + 0.005) {
+                bridge.segments[0].diameter = Math.max(desiredTipDia, bridge.segments[0].diameter ?? 0);
             }
             upsizedCount++;
         }
@@ -23087,8 +23124,8 @@ function upsizeOverloadedTipCones(params: {
         if (canPreferSplit) {
             flankTargets.push({
                 entityId: eid,
-                pos: { ...cone.pos },
-                origin: entity.origin,
+                pos: { ...contactPos },
+                origin: activeEntity.origin,
                 peakUtilPct: Math.max(estTipU, estConeU),
                 maxSpawns: 1,
                 splitTipDiameterMm: bandTipMm,
@@ -23097,8 +23134,8 @@ function upsizeOverloadedTipCones(params: {
         } else if (estTipU > stressTargetUtilPct || estConeU > stressTargetUtilPct) {
             flankTargets.push({
                 entityId: eid,
-                pos: { ...cone.pos },
-                origin: entity.origin,
+                pos: { ...contactPos },
+                origin: activeEntity.origin,
                 peakUtilPct: Math.max(estTipU, estConeU),
             });
             let capBy: TipCapDiagnostic['capBy'] = 'ceiling';
@@ -23157,45 +23194,72 @@ export function reinforcePostClosureStressTips(
     const poseStability = getCachedPoseStability(mesh, hasRaft);
     const plateContacts = plateContactsFromStability(poseStability);
 
-    let frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
+    const solveOpts = {
         areaPerSupportMm2: autoSettings.areaPerSupportMm2,
         supportStrengthMpa,
         memberStrengthMpa,
         ...(plateContacts ? { plateContacts } : {}),
         taperedConeStress: true,
-    });
+    };
+    let frameStress = solveSupportFrameStress(supportGraph, tractionProfile, solveOpts);
 
     if (frameStress.memberEvaluation === 'not-converged') {
         console.warn(LOG_PREFIX, 'Post-closure stress check skipped: solver hit iteration limit.');
         return plan;
     }
 
-    if (frameStress.overloadedTips > 0 && autoSettings.modelScaleEnabled !== false) {
-        const upsize = upsizeOverloadedTipCones({
-            draft,
-            frameStress,
-            mesh,
-            activeBand,
-            autoSettings,
-            stressTargetUtilPct: 85,
-            isAutoOwned: (eid) => isAutoGeneratedEntity(draft, eid),
-        });
-        if (upsize.upsizedCount > 0) {
-            bumpDraftVersion(draft);
-            supportGraph = buildSupportGraph(draft, modelId);
-            const verifiedStress = solveSupportFrameStress(supportGraph, tractionProfile, {
-                areaPerSupportMm2: autoSettings.areaPerSupportMm2,
-                supportStrengthMpa,
-                memberStrengthMpa,
-                ...(plateContacts ? { plateContacts } : {}),
-                taperedConeStress: true,
-            });
+    console.log(LOG_PREFIX,
+        `Post-closure stress check: ${supportGraph.nodes.length} nodes (${supportGraph.rootCount} roots, ${supportGraph.tipCount} tips) · `
+        + `${supportGraph.members.length} beams → ${frameStress.overloadedTips} over, tip max ${frameStress.maxTipUtilizationPct.toFixed(0)}%, `
+        + `member max ${frameStress.maxMemberUtilizationPct.toFixed(0)}%`);
+
+    if ((frameStress.overloadedTips > 0 || frameStress.overloadedMembers > 0) && autoSettings.modelScaleEnabled !== false) {
+        const upsize = frameStress.overloadedTips > 0
+            ? upsizeOverloadedTipCones({
+                draft,
+                frameStress,
+                mesh,
+                activeBand,
+                autoSettings,
+                stressTargetUtilPct: 85,
+                isAutoOwned: (eid) => isAutoGeneratedEntity(draft, eid),
+            })
+            : { upsizedCount: 0, flankTargets: [], capDiagnostics: [] };
+        let nextDraft = draft;
+        let reinforcedMembers = 0;
+        if (frameStress.overloadedMembers > 0) {
+            const reinf = reinforceOverloadedFrameMembers(draft, frameStress, mesh, modelId, undefined, undefined, 85);
+            if (reinf.changed) {
+                nextDraft = reinf.snapshot;
+                reinforcedMembers = reinf.totalReinforced;
+            }
+        }
+        if (upsize.upsizedCount > 0 || reinforcedMembers > 0) {
+            bumpDraftVersion(nextDraft);
+            supportGraph = buildSupportGraph(nextDraft, modelId);
+            const verifiedStress = solveSupportFrameStress(supportGraph, tractionProfile, solveOpts);
             if (verifiedStress.memberEvaluation !== 'not-converged') {
                 frameStress = verifiedStress;
             }
             console.log(LOG_PREFIX,
-                `Post-closure stress check: upsized ${upsize.upsizedCount} tip(s) → `
-                + `${frameStress.overloadedTips} over, tip max ${frameStress.maxTipUtilizationPct.toFixed(0)}%`);
+                `Post-closure stress check: upsized ${upsize.upsizedCount} tip(s), reinforced ${reinforcedMembers} member(s) → `
+                + `${frameStress.overloadedTips} over, tip max ${frameStress.maxTipUtilizationPct.toFixed(0)}%, `
+                + `member max ${frameStress.maxMemberUtilizationPct.toFixed(0)}%`);
+            if (nextDraft !== draft) {
+                return {
+                    ...plan,
+                    support: nextDraft,
+                    analytics: plan.analytics.forestReport
+                        ? { ...plan.analytics, forestReport: { ...plan.analytics.forestReport, frameStress } }
+                        : plan.analytics,
+                    result: {
+                        ...plan.result,
+                        ...(plan.result.analytics?.forestReport
+                            ? { analytics: { ...plan.result.analytics, forestReport: { ...plan.result.analytics.forestReport, frameStress } } }
+                            : {}),
+                    },
+                };
+            }
         }
     }
 
