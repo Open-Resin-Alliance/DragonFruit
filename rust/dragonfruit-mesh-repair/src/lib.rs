@@ -14,20 +14,20 @@ pub use dragonfruit_mesh_core as core;
 pub mod decimation_config;
 pub mod evaluate;
 pub mod holes;
-pub mod tet_wrap;
-pub mod topology_passes;
 pub mod hollowing;
 pub mod io;
+mod memo;
 pub mod repair;
-pub mod solid_remesh;
 pub mod report;
 pub mod shells;
-mod memo;
-pub(crate) mod smoothing;
 pub mod shrink_wrap;
+pub(crate) mod smoothing;
+pub mod solid_remesh;
 pub mod stl_budget;
 #[cfg(test)]
 mod test_fixtures;
+pub mod tet_wrap;
+pub mod topology_passes;
 
 pub use crate::analysis::{analyze, minimal_analysis, MeshAnalysis};
 pub use crate::core::mesh::{IndexedMesh, Vec3};
@@ -56,6 +56,10 @@ pub use crate::solid_remesh::{
 };
 
 use std::path::Path;
+
+/// A phase callback: it receives the phase's name and its 1-based position among the phases
+/// announced so far, and returns `false` to stop the run at the next phase boundary.
+pub type PhaseProgress<'a> = Option<&'a mut dyn FnMut(&str, usize) -> bool>;
 
 /// High-level entry point: load a mesh from disk, analyze it, and return
 /// the analysis without mutating the file.

@@ -100,6 +100,12 @@ pub fn refine_coarse_faces(mesh: IndexedMesh) -> IndexedMesh {
 /// faster because they have less to repair.
 pub const DEFAULT_MERGE_EPSILON: f32 = 1e-6;
 
+/// Write `mesh` to `path` as DFIM.
+pub fn write_dfim_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
+    std::fs::write(path, dragonfruit_mesh_core::dfim::encode(mesh))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +149,8 @@ mod tests {
     fn a_coarse_file_is_read_as_written() {
         let mesh = box_mesh([0.0; 3], [120.0, 120.0, 40.0]);
         let triangles = mesh.triangles.len();
-        let path = std::env::temp_dir().join(format!("df-coarse-as-written-{}.stl", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("df-coarse-as-written-{}.stl", std::process::id()));
         stl::write_binary(&mesh, &path).unwrap();
 
         let single = load_mesh_from_path(&path).unwrap();
@@ -193,10 +200,4 @@ mod tests {
             "subdividing planar faces must not change the shape: {volume_before} -> {volume_after}",
         );
     }
-}
-
-/// Write `mesh` to `path` as DFIM.
-pub fn write_dfim_file(mesh: &IndexedMesh, path: &Path) -> Result<(), MeshRepairError> {
-    std::fs::write(path, dragonfruit_mesh_core::dfim::encode(mesh))?;
-    Ok(())
 }
