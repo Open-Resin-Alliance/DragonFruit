@@ -866,7 +866,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     if (physicsKey) {
       writeMappedIslandScanForPhysics(
         physicsKey,
-        { x: transform.position.x, y: transform.position.y, yawRad: transform.rotation.z },
+        { x: transform.position.x, y: transform.position.y, z: transform.position.z, yawRad: transform.rotation.z },
         {
           kind: 'client',
           voxel: voxelMapped,
@@ -1587,6 +1587,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     const cached = readOrTransformCachedIslandScan(cacheKey, physicsKey, {
       x: transform.position.x,
       y: transform.position.y,
+      z: transform.position.z,
       yawRad: transform.rotation.z,
     });
     if (prev === undefined) {
@@ -1606,7 +1607,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     }
 
     if (cached) applyCachedScan(cached);
-  }, [cacheKey, physicsKey, cacheVersion, applyCachedScan, clear, transform.position.x, transform.position.y, transform.rotation.z]);
+  }, [cacheKey, physicsKey, cacheVersion, applyCachedScan, clear, transform.position.x, transform.position.y, transform.position.z, transform.rotation.z]);
 
   // Auto scan. The scan is cheap enough to run unprompted, but not on every
   // frame of a drag: the pose signature changes continuously, so wait for it to
@@ -1621,6 +1622,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       readOrTransformCachedIslandScan(cacheKey, physicsKey, {
         x: transform.position.x,
         y: transform.position.y,
+        z: transform.position.z,
         yawRad: transform.rotation.z,
       })
       || isIslandScanPending(cacheKey)

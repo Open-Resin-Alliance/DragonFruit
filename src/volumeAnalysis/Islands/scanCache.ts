@@ -42,6 +42,7 @@ export const ISLAND_SCAN_PREFETCH_MAX_TRIANGLES = 1_000_000;
 export type RigidHorizontalTransform = {
   x: number;
   y: number;
+  z?: number;
   yawRad: number;
 };
 
@@ -103,14 +104,15 @@ function transformSignature(transform: {
   ].map((v) => v.toFixed(3)).join(',');
 }
 
-/** Physics-only pose signature excluding horizontal XY translation and world-Z yaw. */
+const PLATE_CONTACT_TOLERANCE_MM = 0.05;
+
+/** Physics-only pose signature excluding rigid translation (XYZ) and world-Z yaw. */
 function physicsTransformSignature(transform: {
   position: { x: number; y: number; z: number };
   rotation: { x: number; y: number; z: number };
   scale: { x: number; y: number; z: number };
 }): string {
   return [
-    transform.position.z,
     transform.rotation.x, transform.rotation.y,
     transform.scale.x, transform.scale.y, transform.scale.z,
   ].map((v) => v.toFixed(3)).join(',');
@@ -142,12 +144,15 @@ function transformSubVolumeBranches(
   branches: SubVolumeBranch[] | undefined,
   xformPt: (x: number, y: number) => [number, number],
   xformDir: (nx: number, ny: number) => [number, number],
+  dz: number,
 ): SubVolumeBranch[] | undefined {
   if (!branches) return undefined;
   return branches.map((b) => {
     const [ax, ay] = xformDir(b.axisUnit[0], b.axisUnit[1]);
     return {
       ...b,
+      zBirthMm: b.zBirthMm + dz,
+      zMergeMm: b.zMergeMm + dz,
       cBirthXy: xformPt(b.cBirthXy[0], b.cBirthXy[1]),
       cMergeXy: xformPt(b.cMergeXy[0], b.cMergeXy[1]),
       axisUnit: [ax, ay, b.axisUnit[2]],
@@ -165,6 +170,7 @@ function transformSubVolumeBranches(
         }
         return {
           ...s,
+          zMm: s.zMm + dz,
           cXy: xformPt(s.cXy[0], s.cXy[1]),
           weakAxisXy: xformDir(s.weakAxisXy[0], s.weakAxisXy[1]),
           ...(contourXy ? { contourXy } : {}),
@@ -174,11 +180,27 @@ function transformSubVolumeBranches(
   });
 }
 
+function lowestScanZ(scan: CachedIslandScan): number {
+  let minZ = Infinity;
+  if (scan.kind === 'client') {
+    for (const i of scan.voxel) if (i.baseZ < minZ) minZ = i.baseZ;
+    for (const i of scan.minima) if (i.baseZ < minZ) minZ = i.baseZ;
+    for (const i of scan.overhang) if (i.baseZ < minZ) minZ = i.baseZ;
+    return minZ;
+  }
+  const c = scan.combined;
+  for (const v of c.voxelIslands) if (v.baseZ < minZ) minZ = v.baseZ;
+  for (const m of c.minimaIslands) if (m.position.z < minZ) minZ = m.position.z;
+  for (const o of c.overhangIslands ?? []) if (o.minZ < minZ) minZ = o.minZ;
+  return minZ;
+}
+
 function transformDetectedIsland(
   island: DetectedIsland,
   xformPt: (x: number, y: number) => [number, number],
   xformDir: (nx: number, ny: number) => [number, number],
   dYawDeg: number,
+  dz: number,
 ): DetectedIsland {
   const [cx, cy] = xformPt(island.contact.x, island.contact.y);
   let contactVoxels = island.contactVoxels;
@@ -189,12 +211,15 @@ function transformDetectedIsland(
       xy[i] = px;
       xy[i + 1] = py;
     }
-    contactVoxels = { xy, z: contactVoxels.z, count: contactVoxels.count };
+    const z = contactVoxels.z && dz !== 0
+      ? Float32Array.from(contactVoxels.z, (v) => v + dz)
+      : contactVoxels.z;
+    contactVoxels = { xy, z, count: contactVoxels.count };
   }
   const perimeterLoops = island.perimeterLoops?.map((loop) =>
     loop.map(([px, py, pz]): [number, number, number] => {
       const [tx, ty] = xformPt(px, py);
-      return [tx, ty, pz];
+      return [tx, ty, pz + dz];
     }),
   );
   const surfaceNormal = island.surfaceNormal
@@ -205,14 +230,17 @@ function transformDetectedIsland(
     : undefined;
   const subApexes = island.subApexes?.map((p) => {
     const [sx, sy] = xformPt(p.x, p.y);
-    return { x: sx, y: sy, z: p.z };
+    return { x: sx, y: sy, z: p.z + dz };
   });
   const dragDirDeg = island.dragDirDeg !== undefined && Number.isFinite(island.dragDirDeg)
     ? ((((island.dragDirDeg + dYawDeg) % 360) + 360) % 360)
     : island.dragDirDeg;
   return {
     ...island,
-    contact: new THREE.Vector3(cx, cy, island.contact.z),
+    contact: new THREE.Vector3(cx, cy, island.contact.z + dz),
+    baseZ: island.baseZ + dz,
+    ...(island.rawBaseZ !== undefined ? { rawBaseZ: island.rawBaseZ + dz } : {}),
+    ...(island.maxZ !== undefined ? { maxZ: island.maxZ + dz } : {}),
     ...(contactVoxels ? { contactVoxels } : {}),
     ...(perimeterLoops ? { perimeterLoops } : {}),
     ...(surfaceNormal ? { surfaceNormal } : {}),
@@ -222,9 +250,10 @@ function transformDetectedIsland(
 }
 
 /**
- * Rigidly transform a cached scan across a horizontal XY shift and/or world-Z yaw.
+ * Rigidly transform a cached scan across an XYZ shift and/or world-Z yaw.
  * Returns `null` when asked to yaw-rotate a raw `native` entry (use the mapped
- * `client` entry so raster footprints are never resampled).
+ * `client` entry so raster footprints are never resampled), or when a Z shift
+ * crosses the build-plate boundary (plate contact changes require a re-scan).
  */
 export function rigidTransformCachedIslandScan(
   scan: CachedIslandScan,
@@ -233,9 +262,16 @@ export function rigidTransformCachedIslandScan(
 ): CachedIslandScan | null {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
+  const dz = (from.z !== undefined && to.z !== undefined) ? (to.z - from.z) : 0;
   const dYaw = to.yawRad - from.yawRad;
-  if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6 && Math.abs(dYaw) <= 1e-6) {
+  if (Math.abs(dx) <= 1e-6 && Math.abs(dy) <= 1e-6 && Math.abs(dz) <= 1e-6 && Math.abs(dYaw) <= 1e-6) {
     return scan;
+  }
+  if (Math.abs(dz) > 1e-6) {
+    const minZ = lowestScanZ(scan);
+    if (Number.isFinite(minZ) && (minZ <= PLATE_CONTACT_TOLERANCE_MM || minZ + dz <= PLATE_CONTACT_TOLERANCE_MM)) {
+      return null;
+    }
   }
   const cos = Math.cos(dYaw);
   const sin = Math.sin(dYaw);
@@ -253,13 +289,13 @@ export function rigidTransformCachedIslandScan(
   if (scan.kind === 'client') {
     return {
       kind: 'client',
-      voxel: scan.voxel.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
-      minima: scan.minima.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
-      overhang: scan.overhang.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg)),
+      voxel: scan.voxel.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg, dz)),
+      minima: scan.minima.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg, dz)),
+      overhang: scan.overhang.map((i) => transformDetectedIsland(i, xformPt, xformDir, dYawDeg, dz)),
       toppleCoverage: scan.toppleCoverage,
       dragTotalMm3: scan.dragTotalMm3,
       ...(scan.subVolumeBranches !== undefined
-        ? { subVolumeBranches: transformSubVolumeBranches(scan.subVolumeBranches, xformPt, xformDir) }
+        ? { subVolumeBranches: transformSubVolumeBranches(scan.subVolumeBranches, xformPt, xformDir, dz) }
         : {}),
       ...(scan.subVolumeScanned !== undefined ? { subVolumeScanned: scan.subVolumeScanned } : {}),
     };
@@ -285,22 +321,29 @@ export function rigidTransformCachedIslandScan(
         }
         return {
           ...v,
-          contact: { x: v.contact.x + dx, y: v.contact.y + dy, z: v.contact.z },
+          contact: { x: v.contact.x + dx, y: v.contact.y + dy, z: v.contact.z + dz },
+          baseZ: v.baseZ + dz,
+          ...(v.rawBaseZ !== undefined ? { rawBaseZ: v.rawBaseZ + dz } : {}),
           ...(contactVoxels ? { contactVoxels } : {}),
         };
       }),
       minimaIslands: c.minimaIslands.map((m) => ({
         ...m,
-        position: { x: m.position.x + dx, y: m.position.y + dy, z: m.position.z },
+        position: { x: m.position.x + dx, y: m.position.y + dy, z: m.position.z + dz },
       })),
       overhangIslands: (c.overhangIslands ?? []).map((o) => ({
         ...o,
         xyMin: [o.xyMin[0] + dx, o.xyMin[1] + dy],
         xyMax: [o.xyMax[0] + dx, o.xyMax[1] + dy],
+        minZ: o.minZ + dz,
+        maxZ: o.maxZ + dz,
         footprint: {
           ...o.footprint,
           originX: o.footprint.originX + dx,
           originY: o.footprint.originY + dy,
+          ...(o.footprint.surfaceZ && dz !== 0
+            ? { surfaceZ: o.footprint.surfaceZ.map((v) => v + dz) }
+            : {}),
           ...(o.footprint.sparseXyz && o.footprint.sparseXyz.length >= 3
             ? {
                 sparseXyz: (() => {
@@ -309,7 +352,7 @@ export function rigidTransformCachedIslandScan(
                   for (let i = 0; i + 2 < src.length; i += 3) {
                     out[i] = src[i] + dx;
                     out[i + 1] = src[i + 1] + dy;
-                    out[i + 2] = src[i + 2];
+                    out[i + 2] = src[i + 2] + dz;
                   }
                   return out;
                 })(),
@@ -319,13 +362,13 @@ export function rigidTransformCachedIslandScan(
         ...(o.perimeterLoops
           ? {
               perimeterLoops: o.perimeterLoops.map((loop) =>
-                loop.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz]),
+                loop.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz + dz]),
               ),
             }
           : {}),
         ...(o.triangleCentroids
           ? {
-              triangleCentroids: o.triangleCentroids.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz]),
+              triangleCentroids: o.triangleCentroids.map(([px, py, pz]): [number, number, number] => [px + dx, py + dy, pz + dz]),
             }
           : {}),
       })),
@@ -340,7 +383,7 @@ export function rigidTransformCachedIslandScan(
           }
         : {}),
       ...(c.subVolumeBranches !== undefined
-        ? { subVolumeBranches: transformSubVolumeBranches(c.subVolumeBranches, xformPt, xformDir) }
+        ? { subVolumeBranches: transformSubVolumeBranches(c.subVolumeBranches, xformPt, xformDir, dz) }
         : {}),
     },
   };
