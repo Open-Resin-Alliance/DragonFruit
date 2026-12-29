@@ -640,6 +640,15 @@ function PeelProfileGraph({
           </>
         )}
       </div>
+
+      <div className="flex items-center gap-1.5 pt-1 text-[9px]" style={{ color: 'var(--text-muted)' }}>
+        <span>{_(msg`Low peel`)}</span>
+        <div
+          className="h-1.5 flex-1 rounded-full"
+          style={{ background: 'linear-gradient(90deg, #2e7d9b 0%, #2eb67d 38%, #f59e0b 74%, #e45454 100%)' }}
+        />
+        <span>{_(msg`Peak peel`)}</span>
+      </div>
     </div>
   );
 }

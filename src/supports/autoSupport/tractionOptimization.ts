@@ -101,6 +101,8 @@ export interface RepresentativeLayerProfile {
      * hand-built profiles, which fall back to `layers`.
      */
     samples?: LayerAreaSample[];
+    /** Dense (~1 mm) Stefan fields for the cross-section peel cap overlay. */
+    overlayLayers?: Array<{ zMm: number; stefanField: StefanPressureField }>;
     /** Layers that added area over the layer below, largest first-capped. */
     growth?: LayerGrowth[];
     /** The plan grid `growth[].addedCells` index into. */
@@ -1188,6 +1190,27 @@ export function extractRepresentativeLayers(
     }
     flushCluster(planeCount - 1);
 
+    // Dense ~1 mm Stefan stack for the cross-section peel cap overlay (leaves
+    // the clustered `layers` solver input untouched).
+    const OVERLAY_SLICE_STEP_MM = 1.0;
+    const MAX_OVERLAY_LAYERS = 160;
+    const fieldByZ = new Map<number, StefanPressureField>();
+    for (const l of layers) {
+        if (l.stefanField) fieldByZ.set(Math.round(l.zMm * 1000), l.stefanField);
+    }
+    const overlayLayers: Array<{ zMm: number; stefanField: StefanPressureField }> = [];
+    let lastOverlayZ = -Infinity;
+    for (let k = 0; k < planeCount && overlayLayers.length < MAX_OVERLAY_LAYERS; k++) {
+        if (areas[k] <= 0.05) continue;
+        const z = planeZ[k];
+        if (z - lastOverlayZ < OVERLAY_SLICE_STEP_MM - 1e-3 && k !== planeCount - 1) continue;
+        const existing = fieldByZ.get(Math.round(z * 1000));
+        const field = existing ?? solveStefanFieldFromSegments(sliceSegments[k]);
+        if (!field) continue;
+        overlayLayers.push({ zMm: z, stefanField: field });
+        lastOverlayZ = z;
+    }
+
     // Partition representative layers into plate-grounded solid core vs floating/fringe.
     // When the model sits on the build plate (minZ <= 0.15 mm), propagate the grounded
     // core mask upward via overlap with Dilate(prevMask, 0.45 mm).
@@ -1240,20 +1263,22 @@ export function extractRepresentativeLayers(
     }
 
     const includeGrowth = options?.includeGrowth ?? true;
+    const overlayPart = overlayLayers.length > 0 ? { overlayLayers } : {};
     if (!includeGrowth) {
-        return { layers, samples, peakAreaMm2, sampledPlaneCount: planeCount };
+        return { layers, samples, ...overlayPart, peakAreaMm2, sampledPlaneCount: planeCount };
     }
     const growthResult = buildLayerGrowth(planeZ, areas, sliceSegments, { minX, minY, maxX, maxY });
     return growthResult.growth.length > 0
         ? {
             layers,
             samples,
+            ...overlayPart,
             growth: growthResult.growth,
             growthGrid: growthResult.grid,
             peakAreaMm2,
             sampledPlaneCount: planeCount,
         }
-        : { layers, samples, peakAreaMm2, sampledPlaneCount: planeCount };
+        : { layers, samples, ...overlayPart, peakAreaMm2, sampledPlaneCount: planeCount };
 }
 
 /**

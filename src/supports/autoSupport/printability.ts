@@ -225,9 +225,15 @@ export interface PrintabilityRegion {
     severity: PrintabilitySeverity;
 }
 
+export interface PeelOverlayLayer {
+    zMm: number;
+    peel: Uint8Array;
+}
+
 /**
  * Plan-resolution paint target for the model shader: the Screened Stefan
- * adhesion pressure, max-projected over the representative layers.
+ * adhesion pressure, max-projected over the representative layers, plus the
+ * individual sampled layers so the cross-section cap can show pressure at Z.
  */
 export interface PeelOverlay {
     minX: number;
@@ -237,6 +243,8 @@ export interface PeelOverlay {
     ny: number;
     /** Peak peel pressure over the representative layers, 0–255. */
     peel: Uint8Array;
+    /** Individual sampled layers on the same grid, sorted ascending by `zMm`. */
+    layers?: PeelOverlayLayer[];
 }
 
 export interface PrintabilityReport {
@@ -459,6 +467,7 @@ const peelOverlayCache = new WeakMap<
         nx: number;
         ny: number;
         peel: Uint8Array;
+        layers: PeelOverlayLayer[];
     }
 >();
 
@@ -468,7 +477,9 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
     let maxX = -Infinity;
     let maxY = -Infinity;
     let peelPeak = 0;
-    const layersWithFields = (profile?.layers ?? []).filter((layer) => layer.stefanField);
+    const layersWithFields = (profile?.overlayLayers && profile.overlayLayers.length > 0
+        ? profile.overlayLayers
+        : (profile?.layers ?? [])).filter((layer) => layer.stefanField);
     if (layersWithFields.length === 0) return undefined;
     for (const layer of layersWithFields) {
         const field = layer.stefanField!;
@@ -484,13 +495,25 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
     const lastPressure = layersWithFields[layersWithFields.length - 1].stefanField!.pressure;
     const cached = peelOverlayCache.get(firstPressure);
     if (cached && cached.layerCount === layersWithFields.length && cached.lastPressure === lastPressure) {
-        return { minX, minY, cellMm: cached.cellMm, nx: cached.nx, ny: cached.ny, peel: cached.peel };
+        return {
+            minX,
+            minY,
+            cellMm: cached.cellMm,
+            nx: cached.nx,
+            ny: cached.ny,
+            peel: cached.peel,
+            layers: cached.layers,
+        };
     }
 
     const cellMm = Math.max(OVERLAY_MIN_CELL_MM, Math.max(maxX - minX, maxY - minY) / OVERLAY_MAX_SIDE);
     const nx = Math.floor((maxX - minX) / cellMm) + 1;
     const ny = Math.floor((maxY - minY) / cellMm) + 1;
     const peel = new Uint8Array(nx * ny);
+    const overlayLayers: PeelOverlayLayer[] = layersWithFields.map((layer) => ({
+        zMm: layer.zMm,
+        peel: new Uint8Array(nx * ny),
+    }));
     let painted = false;
 
     // Sample the solved field at every texel instead of stamping one texel per
@@ -502,9 +525,10 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
         const y = minY + iy * cellMm;
         for (let ix = 0; ix < nx; ix++) {
             const x = minX + ix * cellMm;
+            const outIdx = iy * nx + ix;
             let best = 0;
-            for (const layer of layersWithFields) {
-                const field = layer.stefanField!;
+            for (let li = 0; li < layersWithFields.length; li++) {
+                const field = layersWithFields[li].stefanField!;
                 const fx = (x - field.minX) / field.cellMm - 0.5;
                 const fy = (y - field.minY) / field.cellMm - 0.5;
                 if (fx < -1 || fy < -1 || fx > field.nx || fy > field.ny) continue;
@@ -521,18 +545,22 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
                 const p01 = field.pressure[y1 * field.nx + cx0];
                 const p11 = field.pressure[y1 * field.nx + x1];
                 const value = (p00 * (1 - tx) + p10 * tx) * (1 - ty) + (p01 * (1 - tx) + p11 * tx) * ty;
+                if (value > 0) {
+                    overlayLayers[li].peel[outIdx] = Math.min(PEEL_FULL, Math.round(value * scale));
+                }
                 if (value > best) best = value;
             }
             if (best <= 0) continue;
             const value = Math.min(PEEL_FULL, Math.round(best * scale));
             if (value > 0) {
-                peel[iy * nx + ix] = value;
+                peel[outIdx] = value;
                 painted = true;
             }
         }
     }
 
     if (!painted) return undefined;
+    overlayLayers.sort((a, b) => a.zMm - b.zMm);
     peelOverlayCache.set(firstPressure, {
         layerCount: layersWithFields.length,
         lastPressure,
@@ -540,8 +568,9 @@ function buildPeelOverlay(profile: RepresentativeLayerProfile | undefined): Peel
         nx,
         ny,
         peel,
+        layers: overlayLayers,
     });
-    return { minX, minY, cellMm, nx, ny, peel };
+    return { minX, minY, cellMm, nx, ny, peel, layers: overlayLayers };
 }
 
 /**

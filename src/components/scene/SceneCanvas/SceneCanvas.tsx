@@ -7586,6 +7586,7 @@ export function SceneCanvas({
                   glowThicknessMm={clipUpper != null ? 0 : 0.11}
                   glowOpacity={clipUpper != null ? 0 : 0.44}
                   glowColor={clipUpper != null ? undefined : (indicatorPlaneColor ?? '#ec2a77')}
+                  peelOverlay={clipUpper != null ? activePrintabilityReport?.peelOverlay : undefined}
                   visible={!hideCrossSectionCap && (clipUpper != null || indicatorPlaneZ != null)}
                   debugOverrides={topCapDebugOverrides}
                 />

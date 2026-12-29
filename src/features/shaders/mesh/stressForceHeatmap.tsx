@@ -138,13 +138,57 @@ function buildOverloadSpots(report: SupportFrameStressReport): {
  * `cellMm` of world XY, so the shader samples it in world space and the paint
  * survives the model's transform. No sampled fields → disabled uniform.
  */
-function buildPeelTexture(printability: PrintabilityReport | null | undefined): {
+export function writePeelOverlaySliceAtZ(
+  tex: THREE.DataTexture,
+  overlay: NonNullable<PrintabilityReport['peelOverlay']>,
+  zMm: number,
+): void {
+  const data = tex.image.data as Uint8Array;
+  const layers = overlay.layers;
+  if (!layers || layers.length === 0) {
+    for (let i = 0; i < overlay.peel.length; i++) data[i * 4] = overlay.peel[i];
+    tex.needsUpdate = true;
+    return;
+  }
+  if (layers.length === 1 || zMm <= layers[0].zMm) {
+    const src = layers[0].peel;
+    for (let i = 0; i < src.length; i++) data[i * 4] = src[i];
+    tex.needsUpdate = true;
+    return;
+  }
+  const last = layers[layers.length - 1];
+  if (zMm >= last.zMm) {
+    const src = last.peel;
+    for (let i = 0; i < src.length; i++) data[i * 4] = src[i];
+    tex.needsUpdate = true;
+    return;
+  }
+  let lo = 0;
+  for (let i = 0; i + 1 < layers.length; i++) {
+    if (layers[i + 1].zMm >= zMm) {
+      lo = i;
+      break;
+    }
+  }
+  const a = layers[lo];
+  const b = layers[lo + 1];
+  const span = Math.max(1e-6, b.zMm - a.zMm);
+  const t = Math.max(0, Math.min(1, (zMm - a.zMm) / span));
+  const invT = 1 - t;
+  const srcA = a.peel;
+  const srcB = b.peel;
+  for (let i = 0; i < srcA.length; i++) {
+    data[i * 4] = Math.round(srcA[i] * invT + srcB[i] * t);
+  }
+  tex.needsUpdate = true;
+}
+
+export function buildPeelTexture(overlay: PrintabilityReport['peelOverlay'] | null | undefined): {
   tex: THREE.DataTexture;
   min: THREE.Vector2;
   invSize: THREE.Vector2;
   enabled: number;
 } {
-  const overlay = printability?.peelOverlay;
   if (!overlay || overlay.nx <= 0 || overlay.ny <= 0) {
     return {
       tex: FALLBACK_MASK_TEX,
@@ -242,7 +286,7 @@ export function StressForceHeatmapMaterial({
 
   React.useEffect(() => {
     const u = uniformsRef.current;
-    const { tex, min, invSize, enabled } = buildPeelTexture(printability);
+    const { tex, min, invSize, enabled } = buildPeelTexture(printability?.peelOverlay);
     u.uPeelTex.value = tex;
     u.uPeelMin.value = min;
     u.uPeelInvSize.value = invSize;
@@ -383,21 +427,35 @@ export function StressForceHeatmapMaterial({
               diffuseColor.rgb = mix(diffuseColor.rgb, cCrit, clamp(maxOverCover * 0.75, 0.0, 0.75));
             }
 
-            // Stefan adhesion overlay: the plan-space peel pressure, max-projected
-            // over the sampled layers, on the faces the vat actually pulls on.
+            // Stefan adhesion overlay: the plan-space peel pressure focused on
+            // downward peel faces, with iso-pressure contour steps and hover-Z
+            // spotlighting when inspecting a layer on the Peel Profile graph.
             if (uPeelEnabled > 0.5) {
               vec2 peelUv = (vWorldPosStress.xy - uPeelMin) * uPeelInvSize;
               float inside = step(0.0, peelUv.x) * step(peelUv.x, 1.0)
                 * step(0.0, peelUv.y) * step(peelUv.y, 1.0);
-              float peel = texture2D(uPeelTex, peelUv).r * inside;
-              float underside = 1.0 - smoothstep(-0.65, 0.15, vWorldNormalStress.z);
+              float peel = sqrt(clamp(texture2D(uPeelTex, peelUv).r * inside, 0.0, 1.0));
+              float underside = 1.0 - smoothstep(-0.55, 0.12, vWorldNormalStress.z);
 
-              vec3 adhesion = mix(cCool, cTeal, smoothstep(0.10, 0.55, peel));
-              adhesion = mix(adhesion, cAmber, smoothstep(0.55, 0.92, peel));
-              // Readable from the working view (top faces get a lighter wash) and
-              // strongest on the peel face (downward normals).
-              float weight = clamp(peel * mix(0.40, 1.0, underside), 0.0, 1.0);
-              diffuseColor.rgb = mix(diffuseColor.rgb, adhesion, weight * 0.80);
+              vec3 adhesion = mix(cCool, cTeal, smoothstep(0.08, 0.42, peel));
+              adhesion = mix(adhesion, cAmber, smoothstep(0.42, 0.76, peel));
+              adhesion = mix(adhesion, cCrit, smoothstep(0.76, 0.98, peel));
+
+              // Subtle contour rings at 25 / 50 / 75% peel so peaks read clearly.
+              float peelScaled = peel * 4.0;
+              float peelDeriv = max(fwidth(peelScaled), 1e-4);
+              float isoDist = abs(fract(peelScaled - 0.5) - 0.5) / peelDeriv;
+              float isoLine = (1.0 - smoothstep(0.0, 1.25, isoDist)) * step(0.08, peel) * step(peel, 0.95);
+              adhesion = mix(adhesion, vec3(1.0), isoLine * 0.28);
+
+              float hoverFocus = 1.0;
+              if (uHoverZ > -1e5) {
+                float dz = abs(vWorldPosStress.z - uHoverZ);
+                hoverFocus = mix(1.0, 0.30, smoothstep(0.8, 3.0, dz));
+              }
+              float faceMask = mix(0.08, 1.0, underside);
+              float weight = clamp(smoothstep(0.03, 0.14, peel) * mix(0.35, 1.0, peel) * faceMask * hoverFocus, 0.0, 1.0);
+              diffuseColor.rgb = mix(diffuseColor.rgb, adhesion, weight * 0.86);
             }
           `,
         );

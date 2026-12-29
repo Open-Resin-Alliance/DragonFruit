@@ -4,6 +4,8 @@ import React from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { assignFields } from '@/utils/compilerControlFlow';
+import { buildPeelTexture, writePeelOverlaySliceAtZ } from '@/features/shaders/mesh/stressForceHeatmap';
+import type { PeelOverlay } from '@/supports/autoSupport';
 import type { ModelTransform } from '@/hooks/useModelTransform';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 
@@ -64,6 +66,7 @@ type CrossSectionStencilCapProps = {
   glowColor?: string;
   direction?: 'top' | 'bottom';
   renderOrderOffset?: number;
+  peelOverlay?: PeelOverlay | null;
   debugOverrides?: CrossSectionCapDebugOverrides;
 };
 
@@ -674,6 +677,7 @@ function CrossSectionStencilCapInner({
   glowColor,
   direction = 'top',
   renderOrderOffset = 0,
+  peelOverlay,
   debugOverrides,
 }: CrossSectionStencilCapProps) {
   const isBottom = direction === 'bottom';
@@ -785,6 +789,19 @@ function CrossSectionStencilCapInner({
     );
   }, [planeHeightMm, planeWidthMm]);
 
+  const peelTexture = React.useMemo(
+    () => (peelOverlay ? buildPeelTexture(peelOverlay) : null),
+    [peelOverlay],
+  );
+  React.useEffect(() => {
+    if (peelTexture && peelTexture.enabled > 0 && peelOverlay) {
+      writePeelOverlaySliceAtZ(peelTexture.tex, peelOverlay, y);
+    }
+  }, [peelTexture, peelOverlay, y]);
+  React.useEffect(() => () => {
+    if (peelTexture && peelTexture.enabled > 0) peelTexture.tex.dispose();
+  }, [peelTexture]);
+
   const capPlaneMaterial = React.useMemo(() => {
     const resolvedOpacity = Math.max(0, Math.min(1, capOpacity));
     const isOpaqueCap = resolvedOpacity >= 0.999;
@@ -793,6 +810,73 @@ function CrossSectionStencilCapInner({
       : effectiveSide === 'double'
         ? THREE.DoubleSide
         : THREE.FrontSide;
+    if (peelTexture && peelTexture.enabled > 0) {
+      return new THREE.ShaderMaterial({
+        uniforms: {
+          uPeelTex: { value: peelTexture.tex },
+          uPeelMin: { value: peelTexture.min },
+          uPeelInvSize: { value: peelTexture.invSize },
+          uOpacity: { value: resolvedOpacity },
+        },
+        vertexShader: `
+          varying vec3 vCapWorldPos;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vCapWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uPeelTex;
+          uniform vec2 uPeelMin;
+          uniform vec2 uPeelInvSize;
+          uniform float uOpacity;
+          varying vec3 vCapWorldPos;
+          void main() {
+            vec2 uv = (vCapWorldPos.xy - uPeelMin) * uPeelInvSize;
+            float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+            float peelRaw = texture2D(uPeelTex, uv).r * inside;
+            // Stefan pressure scales as width^2; sqrt restores linear contrast so
+            // thin disconnected islands (hands, blades, cape rims) stay readable
+            // alongside the widest torso core.
+            float peel = sqrt(clamp(peelRaw, 0.0, 1.0));
+
+            vec3 cBase  = vec3(0.271, 0.294, 0.349);  // #454b59
+            vec3 cCool  = vec3(0.180, 0.490, 0.608);  // #2e7d9b
+            vec3 cTeal  = vec3(0.180, 0.714, 0.490);  // #2eb67d
+            vec3 cAmber = vec3(0.961, 0.620, 0.043);  // #f59e0b
+            vec3 cCrit  = vec3(0.894, 0.329, 0.329);  // #e45454
+
+            vec3 col = mix(cCool, cTeal, smoothstep(0.08, 0.42, peel));
+            col = mix(col, cAmber, smoothstep(0.42, 0.76, peel));
+            col = mix(col, cCrit, smoothstep(0.76, 0.98, peel));
+
+            float peelScaled = peel * 4.0;
+            float peelDeriv = max(fwidth(peelScaled), 1e-4);
+            float isoDist = abs(fract(peelScaled - 0.5) - 0.5) / peelDeriv;
+            float isoLine = (1.0 - smoothstep(0.0, 1.25, isoDist)) * step(0.08, peel) * step(peel, 0.95);
+            col = mix(col, vec3(1.0), isoLine * 0.28);
+
+            vec3 outCol = mix(cBase, col, clamp(smoothstep(0.01, 0.10, peel) * 0.95, 0.0, 1.0));
+            gl_FragColor = vec4(outCol, uOpacity);
+          }
+        `,
+        side: resolvedSide,
+        clippingPlanes: capClipPlanes,
+        transparent: !isOpaqueCap,
+        depthWrite: isOpaqueCap,
+        depthTest: debugOverrides?.depthTest ?? capDepthTest,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ReplaceStencilOp,
+        stencilZFail: THREE.ReplaceStencilOp,
+        stencilZPass: THREE.ReplaceStencilOp,
+      });
+    }
     const material = new THREE.MeshBasicMaterial({
       color,
       side: resolvedSide,
@@ -815,7 +899,7 @@ function CrossSectionStencilCapInner({
       stencilZPass: THREE.ReplaceStencilOp,
     });
     return material;
-  }, [capClipPlanes, capDepthTest, capOpacity, color, debugOverrides?.depthTest, effectiveSide]);
+  }, [capClipPlanes, capDepthTest, capOpacity, color, debugOverrides?.depthTest, effectiveSide, peelTexture]);
 
   const glowPlaneMaterial = React.useMemo(() => {
     if (glowThicknessMm <= 0 || glowOpacity <= 0) return null;
