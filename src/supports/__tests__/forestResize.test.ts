@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { computeForestDiameterProfile } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
 import { syncContactConeDiameters } from '../autoSupport/autoPlace';
-import { TIP_CONTACT_MIN_SHAFT_RATIO, applySizingOverridesToSettings } from '../autoSupport/parameterSizing';
+import { applySizingOverridesToSettings } from '../autoSupport/parameterSizing';
 import { encodeSupportSettingsHex, decodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import { createDefaultSettings } from '../Settings/types';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
@@ -180,8 +180,8 @@ test('syncContactConeDiameters scales lagging cone bodies up to resized shafts',
 
     const synced = syncContactConeDiameters(s);
     assert.equal(synced.trunks['t1'].contactCone?.profile?.bodyDiameterMm, 1.6, 'cone body matches the resized shaft');
-    assert.ok(Math.abs(synced.trunks['t1'].contactCone!.profile!.contactDiameterMm! - 1.6 * TIP_CONTACT_MIN_SHAFT_RATIO) < 1e-9,
-        'contact rises with the resized shaft to the 20% floor');
+    assert.equal(synced.trunks['t1'].contactCone!.profile!.contactDiameterMm, 0.28,
+        'contact stays at its placed diameter when the host shaft widens');
 });
 
 test('syncContactConeDiameters still clamps oversized cone bodies down', () => {
@@ -208,8 +208,8 @@ test('syncContactConeDiameters still clamps oversized cone bodies down', () => {
 
     const synced = syncContactConeDiameters(s);
     assert.equal(synced.trunks['t1'].contactCone?.profile?.bodyDiameterMm, 1.5, 'oversized cone clamped to the shaft');
-    assert.ok(Math.abs(synced.trunks['t1'].contactCone!.profile!.contactDiameterMm! - 1.5 * TIP_CONTACT_MIN_SHAFT_RATIO) < 1e-9,
-        'contact also meets the 20% floor of the clamped shaft');
+    assert.equal(synced.trunks['t1'].contactCone!.profile!.contactDiameterMm, 0.28,
+        'contact stays at its placed diameter when the shaft clamps');
 });
 
 test('syncContactConeDiameters lifts leaf cones to thickened hosts', () => {
@@ -241,8 +241,8 @@ test('syncContactConeDiameters lifts leaf cones to thickened hosts', () => {
     const synced = syncContactConeDiameters(s);
     assert.equal(synced.leaves['l1'].contactCone?.profile?.bodyDiameterMm, 1.12,
         'leaf cone body stays member-proportioned (0.7× host shaft) instead of bloating to full trunk width');
-    assert.ok(Math.abs(synced.leaves['l1'].contactCone!.profile!.contactDiameterMm! - 1.12 * TIP_CONTACT_MIN_SHAFT_RATIO) < 1e-9,
-        'leaf contact rises to the floor of its member-proportioned body');
+    assert.equal(synced.leaves['l1'].contactCone!.profile!.contactDiameterMm, 0.28,
+        'leaf contact stays at its placed diameter when its body thickens');
 });
 
 test('syncContactConeDiameters refuses a cone widening that would hit a neighbor', () => {
@@ -411,9 +411,8 @@ test('syncContactConeDiameters respects maxContactDiameterMm ceiling while allow
     };
 
     const synced = syncContactConeDiameters(s);
-    const expectedFloor = 1.6 * TIP_CONTACT_MIN_SHAFT_RATIO;
-    assert.ok(Math.abs(synced.trunks['t-room'].contactCone!.profile.contactDiameterMm - expectedFloor) < 1e-6,
-        `grows to ${expectedFloor}mm when maxContactDiameterMm=0.45mm allows it (${synced.trunks['t-room'].contactCone!.profile.contactDiameterMm})`);
+    assert.equal(synced.trunks['t-room'].contactCone!.profile.contactDiameterMm, 0.26,
+        'stays at placed 0.26mm even when maxContactDiameterMm=0.45mm allows wider');
     assert.equal(synced.trunks['t-room'].contactCone!.profile.maxContactDiameterMm, 0.45);
     assert.ok(Math.abs(synced.trunks['t-tight'].contactCone!.profile.contactDiameterMm - 0.26) < 1e-6,
         `clamps at maxContactDiameterMm=0.26mm (${synced.trunks['t-tight'].contactCone!.profile.contactDiameterMm})`);
@@ -509,21 +508,19 @@ test('computeForestDiameterProfile and syncContactConeDiameters re-encode settin
     assert.equal(decodedTrunkAfterProfile.shaft.diameterMm, 1.6, 'trunk hex shaft updated after forest resize');
 
     const synced = syncContactConeDiameters(afterProfile);
-    const expectedFloor = 1.6 * TIP_CONTACT_MIN_SHAFT_RATIO;
     const decodedTrunk = decodeSupportSettingsHex(synced.trunks['t1'].settingsCodeHex!, base)!;
     assert.equal(decodedTrunk.shaft.diameterMm, 1.6);
     assert.equal(decodedTrunk.tip.bodyDiameterMm, 1.6);
-    assert.equal(decodedTrunk.tip.contactDiameterMm, expectedFloor);
+    assert.equal(decodedTrunk.tip.contactDiameterMm, 0.26);
 
     const decodedBranch = decodeSupportSettingsHex(synced.branches['b1'].settingsCodeHex!, base)!;
     assert.equal(decodedBranch.shaft.diameterMm, 1.6);
     assert.equal(decodedBranch.tip.bodyDiameterMm, 1.6);
-    assert.equal(decodedBranch.tip.contactDiameterMm, expectedFloor);
+    assert.equal(decodedBranch.tip.contactDiameterMm, 0.26);
 
     const decodedLeaf = decodeSupportSettingsHex(synced.leaves['l1'].settingsCodeHex!, base)!;
     const expectedLeafBody = 1.12; // member-proportioned (0.7× host 1.6mm)
-    const expectedLeafFloor = expectedLeafBody * TIP_CONTACT_MIN_SHAFT_RATIO;
     assert.equal(decodedLeaf.tip.bodyDiameterMm, expectedLeafBody);
-    assert.equal(decodedLeaf.tip.contactDiameterMm, expectedLeafFloor);
+    assert.equal(decodedLeaf.tip.contactDiameterMm, 0.26);
 });
 

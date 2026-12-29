@@ -46,7 +46,7 @@ import {
     type ResolvedIslandPlacementPolicy,
     type SizingBand,
 } from './settings';
-import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount, TIP_CONTACT_MIN_SHAFT_RATIO } from './parameterSizing';
+import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount } from './parameterSizing';
 import { attachModelSupportsToLattice, createLatticeScaffoldForModel, type LatticeStructureMode } from './lattice';
 import {
     candidateFromIsland,
@@ -7281,8 +7281,7 @@ export function syncContactConeDiameters(
             : hostDia;
         const contact = cone.profile.contactDiameterMm ?? 0;
         const cap = cone.profile.maxContactDiameterMm;
-        const minContact = Math.max(cappedHostDia * TIP_CONTACT_MIN_SHAFT_RATIO, MIN_CONTACT_TIP_DIAMETER_MM);
-        const uncapped = Math.max(contact, minContact);
+        const uncapped = Math.max(contact, MIN_CONTACT_TIP_DIAMETER_MM);
         const nextContact = cap !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, Math.min(cap, uncapped))
             : uncapped;
@@ -17027,65 +17026,18 @@ export function computeAutoSupportPlan(
                 supportStrengthMpa,
             );
 
-            // Step 1: Upsize existing overhang tip diameters (up to min(localFreeWidthCap, maxForceBudgetTipDiaMm))
-            // on under-capacity cured components before spawning additional contacts.
-            const upsizedIds = new Set<string>();
-            for (const def of initialDeficits) {
-                if (!(def.deficitN > 1e-4) || def.tipEntityIds.length === 0) continue;
-                const scale = Math.sqrt(def.targetCapacityN / Math.max(1e-4, def.capacityN));
-                if (!(scale > 1.01)) continue;
-                for (const eid of def.tipEntityIds) {
-                    if (upsizedIds.has(eid)) continue;
-                    const entity = draft.trunks[eid]
-                        ?? draft.branches[eid]
-                        ?? draft.leaves[eid]
-                        ?? draft.stumps?.[eid];
-                    if (!entity?.contactCone?.profile) continue;
-                    if (entity.origin && entity.origin !== 'overhang' && entity.origin !== 'standalone') continue;
-                    const profile = entity.contactCone.profile;
-                    const shaftDia = 'segments' in entity && entity.segments.length > 0
-                        ? entity.segments[entity.segments.length - 1]?.diameter
-                        : undefined;
-                    const curDia = profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
-                    const localCap = Math.min(
-                        profile.maxContactDiameterMm ?? maxForceBudgetTipDiaMm,
-                        maxForceBudgetTipDiaMm,
-                        ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
-                    );
-                    if (curDia >= localCap - 0.005) continue;
-                    const newDia = Math.min(localCap, Math.max(curDia, Number((curDia * scale).toFixed(2))));
-                    if (newDia <= curDia + 0.005) continue;
-                    profile.contactDiameterMm = newDia;
-                    const bodyCap = typeof shaftDia === 'number' && shaftDia > 0 ? Math.min(1.35, shaftDia) : 1.35;
-                    const targetBody = Math.min(bodyCap, Math.max(profile.bodyDiameterMm, Number((newDia * 1.8).toFixed(2))));
-                    if (targetBody > profile.bodyDiameterMm) {
-                        profile.bodyDiameterMm = targetBody;
-                    }
-                    upsizedIds.add(eid);
-                    forceBudgetTipUpsizes++;
-                }
-            }
-            if (forceBudgetTipUpsizes > 0) {
-                budgetGraph = buildSupportGraph(draft, modelId);
-            }
-
-            // Step 2: Add bounded interior/perimeter contacts on under-capacity
-            // component ancestor surfaces where capacity deficit remains.
-            const remainingDeficits = forceBudgetTipUpsizes > 0
-                ? computeCausalComponentDeficits(
-                    budgetGraph,
-                    tractionProfile,
-                    causalForceBudgetSurfaces,
-                    supportStrengthMpa,
-                )
-                : initialDeficits;
-
+            // Step 1: Add bounded interior/perimeter contacts at the band default
+            // tip diameter first so capacity grows through smaller scars where
+            // the surface has room, before fattening existing tips.
             const existingTips = collectSupportTips(draft, modelId, spikeTwigExclude);
             const fbCandidates: CandidatePoint[] = [];
-            const addTipDiaMm = Math.min(maxForceBudgetTipDiaMm, Math.max(activeBand.tipContactDiameterMm, 0.38));
+            const addTipDiaMm = Math.min(
+                maxForceBudgetTipDiaMm,
+                Math.max(MIN_CONTACT_TIP_DIAMETER_MM, activeBand.tipContactDiameterMm),
+            );
             const perNewTipCapN = (supportStrengthMpa * Math.PI * 0.25 * addTipDiaMm * addTipDiaMm) / VON_MISES_SHEAR_FACTOR;
 
-            for (const def of remainingDeficits) {
+            for (const def of initialDeficits) {
                 if (fbCandidates.length >= forceBudgetAddCap) break;
                 if (!(def.deficitN > 1e-4) || def.ancestorSurfaces.length === 0) continue;
                 let needed = Math.min(
@@ -17238,6 +17190,7 @@ export function computeAutoSupportPlan(
                             zHeight: point.z,
                             priority: augmented ? -1 : 0,
                             gridPoint: preserveGridColumns && !augmented,
+                            tipDiameterMm: addTipDiaMm,
                         };
                         if (augmented) {
                             preResolvedCandidates.add(candidate);
@@ -17258,6 +17211,56 @@ export function computeAutoSupportPlan(
                     stampForceBudgetGeneratedBy(ledgerBefore);
                     forceBudgetAdds++;
                     if (preResolvedCandidates.has(candidate)) forceBudgetAugmentedPlaced++;
+                }
+            }
+            if (forceBudgetAdds > 0) {
+                budgetGraph = buildSupportGraph(draft, modelId);
+            }
+
+            // Step 2: Upsize existing overhang tip diameters only for capacity
+            // deficit that remains after adding band-sized contacts.
+            const remainingDeficits = forceBudgetAdds > 0
+                ? computeCausalComponentDeficits(
+                    budgetGraph,
+                    tractionProfile,
+                    causalForceBudgetSurfaces,
+                    supportStrengthMpa,
+                )
+                : initialDeficits;
+            const upsizedIds = new Set<string>();
+            for (const def of remainingDeficits) {
+                if (!(def.deficitN > 1e-4) || def.tipEntityIds.length === 0) continue;
+                const scale = Math.sqrt(def.targetCapacityN / Math.max(1e-4, def.capacityN));
+                if (!(scale > 1.01)) continue;
+                for (const eid of def.tipEntityIds) {
+                    if (upsizedIds.has(eid)) continue;
+                    const entity = draft.trunks[eid]
+                        ?? draft.branches[eid]
+                        ?? draft.leaves[eid]
+                        ?? draft.stumps?.[eid];
+                    if (!entity?.contactCone?.profile) continue;
+                    if (entity.origin && entity.origin !== 'overhang' && entity.origin !== 'standalone') continue;
+                    const profile = entity.contactCone.profile;
+                    const shaftDia = 'segments' in entity && entity.segments.length > 0
+                        ? entity.segments[entity.segments.length - 1]?.diameter
+                        : undefined;
+                    const curDia = profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
+                    const localCap = Math.min(
+                        profile.maxContactDiameterMm ?? maxForceBudgetTipDiaMm,
+                        maxForceBudgetTipDiaMm,
+                        ...(typeof shaftDia === 'number' && shaftDia > 0 ? [shaftDia] : []),
+                    );
+                    if (curDia >= localCap - 0.005) continue;
+                    const newDia = Math.min(localCap, Math.max(curDia, Number((curDia * scale).toFixed(2))));
+                    if (newDia <= curDia + 0.005) continue;
+                    profile.contactDiameterMm = newDia;
+                    const bodyCap = typeof shaftDia === 'number' && shaftDia > 0 ? Math.min(1.35, shaftDia) : 1.35;
+                    const targetBody = Math.min(bodyCap, Math.max(profile.bodyDiameterMm, Number((newDia * 1.8).toFixed(2))));
+                    if (targetBody > profile.bodyDiameterMm) {
+                        profile.bodyDiameterMm = targetBody;
+                    }
+                    upsizedIds.add(eid);
+                    forceBudgetTipUpsizes++;
                 }
             }
         }
@@ -20734,6 +20737,7 @@ export function computeAutoSupportPlan(
                 }
                 let usedFilteredSolve = false;
                 const struttedEntityIds = new Set<string>();
+                const splitAttemptedIds = new Set<string>();
                 const stressTouchedEntityIds = new Set<string>();
                 const autoBracingSettings = effectiveAutoBracing;
                 for (let pass = 0; pass < MAX_STRESS_REINFORCE_PASSES; pass++) {
@@ -21177,6 +21181,8 @@ export function computeAutoSupportPlan(
                         momentBaselineDot?: number;
                         momentLayerZMm?: number;
                         maxSpawns?: number;
+                        splitTipDiameterMm?: number;
+                        preferSplit?: boolean;
                     }
                     const upsizeResult = upsizeOverloadedTipCones({
                         draft,
@@ -21186,6 +21192,7 @@ export function computeAutoSupportPlan(
                         autoSettings,
                         stressTargetUtilPct: STRESS_TARGET_UTIL_PCT,
                         isAutoOwned: (eid) => isAutoGeneratedEntity(draft, eid),
+                        ...(pass < MAX_STRESS_REINFORCE_PASSES - 1 ? { splitAttemptedIds } : {}),
                     });
                     if (upsizeResult.upsizedCount > 0) {
                         stressTipUpsizes += upsizeResult.upsizedCount;
@@ -21197,6 +21204,9 @@ export function computeAutoSupportPlan(
                         pos: ft.pos,
                         origin: ft.origin,
                         peakUtilPct: ft.peakUtilPct,
+                        ...(ft.maxSpawns !== undefined ? { maxSpawns: ft.maxSpawns } : {}),
+                        ...(ft.splitTipDiameterMm !== undefined ? { splitTipDiameterMm: ft.splitTipDiameterMm } : {}),
+                        ...(ft.preferSplit ? { preferSplit: true } : {}),
                     }));
 
                     if (resolvedMesh && !frameStress.peelMomentsBalanced) {
@@ -21258,7 +21268,8 @@ export function computeAutoSupportPlan(
                                 activeBand.shaftDiameterMm,
                                 typeof targetShaftDia === 'number' && targetShaftDia > 0 ? targetShaftDia : 0,
                             );
-                            const minSpacing = Math.max(0.85, 1.35 * spawnTipTargetMm);
+                            const targetSpawnTipMm = target.splitTipDiameterMm ?? spawnTipTargetMm;
+                            const minSpacing = Math.max(0.85, 1.35 * targetSpawnTipMm);
                             const minSpacingSq = minSpacing * minSpacing;
 
                             const ringCandidates: Array<{ pos: Vec3; minDistSq: number }> = [];
@@ -21334,7 +21345,7 @@ export function computeAutoSupportPlan(
                                         spawnShaftDia,
                                         spawnTipCeilingMm,
                                         rcFreeCapMm,
-                                        spawnTipTargetMm,
+                                        targetSpawnTipMm,
                                     ),
                                 );
                                 const spawnBodyDia = Math.min(
@@ -21498,6 +21509,9 @@ export function computeAutoSupportPlan(
                                     stressFlankSpawns++;
                                     changedThisPass = true;
                                 }
+                            }
+                            if (target.preferSplit && spawnedForTarget === 0) {
+                                changedThisPass = true;
                             }
                         }
                         perfMeasure('bracing:stress:flanks', 'bracing:stress:flanks');
@@ -22694,7 +22708,15 @@ interface TipCapDiagnostic {
 
 interface TipConeUpsizeResult {
     upsizedCount: number;
-    flankTargets: Array<{ entityId: string; pos: Vec3; origin?: SupportOrigin; peakUtilPct: number }>;
+    flankTargets: Array<{
+        entityId: string;
+        pos: Vec3;
+        origin?: SupportOrigin;
+        peakUtilPct: number;
+        maxSpawns?: number;
+        splitTipDiameterMm?: number;
+        preferSplit?: boolean;
+    }>;
     capDiagnostics: TipCapDiagnostic[];
 }
 
@@ -22706,8 +22728,9 @@ function upsizeOverloadedTipCones(params: {
     autoSettings: AutoSupportSettings;
     stressTargetUtilPct: number;
     isAutoOwned: (entityId: string) => boolean;
+    splitAttemptedIds?: Set<string>;
 }): TipConeUpsizeResult {
-    const { draft, frameStress, mesh, activeBand, autoSettings, stressTargetUtilPct, isAutoOwned } = params;
+    const { draft, frameStress, mesh, activeBand, autoSettings, stressTargetUtilPct, isAutoOwned, splitAttemptedIds } = params;
     const tipUtilByEntity = new Map<string, number>();
     for (const tp of frameStress.tipPoints) {
         if (tp.utilizationPct > stressTargetUtilPct) {
@@ -22785,9 +22808,27 @@ function upsizeOverloadedTipCones(params: {
         const targetCapMm = Math.max(curTipDia, rawCapMm);
         const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
 
-        const desiredTipDia = scaleAllowed
+        const rawDesiredTipDia = scaleAllowed
             ? Math.min(targetCapMm, Math.max(curTipDia, Number((curTipDia * Math.sqrt(peakU / 78)).toFixed(2))))
             : curTipDia;
+        const canPreferSplit = Boolean(
+            splitAttemptedIds
+            && autoOwned
+            && scaleAllowed
+            && sdf
+            && !splitAttemptedIds.has(eid)
+            && tipU > stressTargetUtilPct
+            && tipU <= stressTargetUtilPct * 1.6
+            && curTipDia <= bandTipMm + 0.01
+            && rawDesiredTipDia > bandTipMm + 0.01
+            && freeWidthCapMm >= Math.max(bandTipMm * 2.2, 0.85),
+        );
+        const desiredTipDia = canPreferSplit
+            ? Math.min(rawDesiredTipDia, Math.max(curTipDia, bandTipMm))
+            : rawDesiredTipDia;
+        if (canPreferSplit) {
+            splitAttemptedIds!.add(eid);
+        }
         const maxBodyCapMm = Math.min(cone.profile.maxBodyDiameterMm ?? 1.35, 1.35, shaftCapMm);
         const desiredBodyDia = scaleAllowed
             ? Math.min(
@@ -22814,7 +22855,17 @@ function upsizeOverloadedTipCones(params: {
         const estConeU = autoOwned
             ? coneU / Math.max(areaGain, (desiredBodyDia / Math.max(0.2, curBodyDia)) ** 3)
             : coneU;
-        if (estTipU > stressTargetUtilPct || estConeU > stressTargetUtilPct) {
+        if (canPreferSplit) {
+            flankTargets.push({
+                entityId: eid,
+                pos: { ...cone.pos },
+                origin: entity.origin,
+                peakUtilPct: Math.max(estTipU, estConeU),
+                maxSpawns: 1,
+                splitTipDiameterMm: bandTipMm,
+                preferSplit: true,
+            });
+        } else if (estTipU > stressTargetUtilPct || estConeU > stressTargetUtilPct) {
             flankTargets.push({
                 entityId: eid,
                 pos: { ...cone.pos },

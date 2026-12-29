@@ -11,7 +11,6 @@ import {
     resolvedSizingBandsForRun,
     setResolvedSizingBands,
     HEIGHT_REFERENCE_MM,
-    TIP_CONTACT_MIN_SHAFT_RATIO,
     STRUCTURE_SHAFT_HEADROOM_MM,
     estimateHostCount,
 } from '../autoSupport/parameterSizing';
@@ -199,7 +198,7 @@ test('a bigger print gets thicker trunks than a small one', () => {
     assert.ok(large.shaftDiameterMm! <= activeSizingBand().shaftDiameterMm + STRUCTURE_SHAFT_HEADROOM_MM + 1e-9,
         'the structure shaft cap holds');
     assert.ok(large.rootsDiameterMm! > mini.rootsDiameterMm!, 'the pad scales with the trunk');
-    assert.ok(large.tipContactDiameterMm! > mini.tipContactDiameterMm!, 'the tip floor rides the shaft');
+    assert.equal(large.tipContactDiameterMm, mini.tipContactDiameterMm, 'the tip stays at the band contact instead of riding the shaft');
 });
 
 test('a heavy share per support thickens, an easy one does not', () => {
@@ -221,24 +220,22 @@ test('sizing without a model context is exactly the band', () => {
     assert.equal(s.rootsDiameterMm, activeSizingBand().rootDiameterMm, 'roots too');
 });
 
-test('tip contact never drops below TIP_CONTACT_MIN_SHAFT_RATIO (25%) of the shaft', () => {
+test('tip contact stays at band × angle without being inflated by shaft diameter', () => {
     const heavyShaftBand: SizingBand = {
         ...SIZING_BANDS.structure,
         shaftDiameterMm: 1.6,
         tipContactDiameterMm: 0.28,
     };
     withBand(heavyShaftBand, () => {
-        const expectedFloor = 1.6 * TIP_CONTACT_MIN_SHAFT_RATIO;
         const flat = sizeParameters(makeCandidate({ islandAreaMm2: 8, tipNormal: { x: 0, y: 0, z: -1 } }))!;
         const slope = sizeParameters(makeCandidate({
             islandAreaMm2: 8,
             tipNormal: { x: 0, y: -0.5, z: -0.866 }, // 30° from straight-down
         }))!;
-        assert.ok(Math.abs(flat.tipContactDiameterMm! - expectedFloor) < 1e-9,
-            `flat contact at the 25% floor (${flat.tipContactDiameterMm})`);
-        assert.ok(Math.abs(slope.tipContactDiameterMm! - expectedFloor) < 1e-9,
-            `slope contact floored identically (${slope.tipContactDiameterMm})`);
-        assert.ok(slope.tipContactDiameterMm! >= expectedFloor - 1e-9, 'floor = 25% of shaft');
+        assert.ok(Math.abs(flat.tipContactDiameterMm! - 0.28) < 1e-9,
+            `flat contact stays at band tip (${flat.tipContactDiameterMm})`);
+        assert.ok(Math.abs(slope.tipContactDiameterMm! - 0.265) < 1e-9,
+            `slope contact scales by angle down to the printable floor (${slope.tipContactDiameterMm})`);
     });
 });
 
@@ -267,9 +264,9 @@ test('per-point tip override stays inside the auto-scale bounds', () => {
     assert.equal(mid.tipBodyDiameterMm, mid.shaftDiameterMm, 'shaft untouched by the tip override');
 });
 
-test('absent override keeps band × angle with floor', () => {
+test('absent override keeps band × angle', () => {
     const s = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }));
-    assert.ok(s.tipContactDiameterMm! >= s.shaftDiameterMm! * TIP_CONTACT_MIN_SHAFT_RATIO - 1e-9, 'floor holds without override');
+    assert.ok(s.tipContactDiameterMm! <= activeSizingBand().tipContactDiameterMm + 1e-9, 'band tip is not inflated by shaft');
 });
 
 // ---------------------------------------------------------------------------
