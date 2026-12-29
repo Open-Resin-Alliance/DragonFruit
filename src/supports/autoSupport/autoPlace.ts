@@ -7827,7 +7827,7 @@ function memberKnotId(member: ShaftHostedMemberEntity, knotField: string): strin
     return typeof value === 'string' ? value : undefined;
 }
 
-const HOST_SHAFT_CLEARANCE_MARGIN_MM = 0.15;
+const HOST_SHAFT_CLEARANCE_MARGIN_MM = 0.30;
 const HOST_TIP_PULLBACK_MM = 0.35;
 const HOST_SWEEP_CLEARANCE_PROBE_MM = 0.75;
 

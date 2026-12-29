@@ -5,7 +5,7 @@ import { SDFCache } from './Pathfinding/SDFCache';
 import { getOrCreateSDFCache } from './Pathfinding/SDFCachePool';
 const DEFAULT_FRUSTUM_SEGMENT_COUNT = 5;
 /** Safety margin used only for contact-cone body sampling. */
-const CONTACT_CONE_COLLISION_SAFETY_MM = 0.05;
+const CONTACT_CONE_COLLISION_SAFETY_MM = 0.15;
 /** Ignore the first tip-adjacent region so contact attachment is still allowed. */
 const CONTACT_CONE_TIP_IGNORE_MM = 0.25;
 /**
