@@ -860,23 +860,24 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setSubVolumeScanned(scanned);
     setHasScanned(true);
 
-    if (cacheKey && !readCachedIslandScan(cacheKey)) {
-      writeCachedIslandScan(cacheKey, { kind: 'native', combined });
+    const mappedClient: Extract<CachedIslandScan, { kind: 'client' }> = {
+      kind: 'client',
+      voxel: voxelMapped,
+      minima: minimaMapped,
+      overhang: overhangMapped,
+      toppleCoverage: topple,
+      dragTotalMm3: drag,
+      subVolumeBranches: branches,
+      subVolumeScanned: scanned,
+    };
+    if (cacheKey && readCachedIslandScan(cacheKey)?.kind !== 'client') {
+      writeCachedIslandScan(cacheKey, mappedClient);
     }
     if (physicsKey) {
       writeMappedIslandScanForPhysics(
         physicsKey,
         { x: transform.position.x, y: transform.position.y, z: transform.position.z, yawRad: transform.rotation.z },
-        {
-          kind: 'client',
-          voxel: voxelMapped,
-          minima: minimaMapped,
-          overhang: overhangMapped,
-          toppleCoverage: topple,
-          dragTotalMm3: drag,
-          subVolumeBranches: branches,
-          subVolumeScanned: scanned,
-        },
+        mappedClient,
       );
     }
   }, [cacheKey, physicsKey, geom, transform]);
