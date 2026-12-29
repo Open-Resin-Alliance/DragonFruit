@@ -10433,6 +10433,221 @@ export interface RootMergeResult {
     refusals: Partial<Record<FanLeafRefusal | 'noTips' | 'manualOwned' | 'hostedDependency', number>>;
 }
 
+export interface RootForkOptions {
+    mesh?: THREE.Mesh | null;
+    maxRootDistanceMm?: number;
+    maxForkAngleDeg?: number;
+    maxForksPerSurvivor?: number;
+}
+
+/**
+ * Y-trunk fork fallback for co-located trunks that full `root-merge` could not
+ * dissolve (e.g. cross/capacity refusals when re-fanning every member).
+ * Keeps the victim's upper shaft, knots, leaves, and tip fixed while replacing
+ * its plate root and lower shaft with one steep branch leg into a taller host.
+ */
+export function forkNearbyTrunkRoots(
+    draftIn: SupportState,
+    modelId: string,
+    options: RootForkOptions = {},
+): { draft: SupportState; forked: number } {
+    const maxRootDistMm = options.maxRootDistanceMm ?? ROOT_MERGE_RADIUS_MM;
+    const maxForkTan = Math.tan(((options.maxForkAngleDeg ?? 32) * Math.PI) / 180);
+    const maxForksPerSurvivor = options.maxForksPerSurvivor ?? 4;
+    const mesh = options.mesh ?? null;
+
+    let draft = draftIn;
+    const forkedBySurvivor = new Map<string, number>();
+
+    const knotsByShaftId = new Map<string, Array<{ pos: Vec3 }>>();
+    for (const knot of Object.values(draft.knots)) {
+        if (!knot.parentShaftId) continue;
+        const list = knotsByShaftId.get(knot.parentShaftId);
+        if (list) list.push(knot);
+        else knotsByShaftId.set(knot.parentShaftId, [knot]);
+    }
+
+    const attachmentCountOf = (trunkId: string): number => countAttachmentsOnHost('trunk', trunkId, draft);
+
+    const trunks = Object.values(draft.trunks)
+        .filter((t) => t.modelId === modelId && hasToolProvenance(t) && Boolean(t.rootId && draft.roots[t.rootId]))
+        .map((t) => {
+            const root = draft.roots[t.rootId!];
+            const seg0 = t.segments?.[0];
+            const span0 = seg0 ? hostSegmentSpan(draft, t, seg0) : null;
+            const topZ = t.segments.reduce((max, seg) => {
+                const sp = hostSegmentSpan(draft, t, seg);
+                return sp ? Math.max(max, sp.end.z) : max;
+            }, span0?.end.z ?? 0);
+            return { id: t.id, trunk: t, root, topZ, attachCount: attachmentCountOf(t.id) };
+        });
+
+    interface ForkPair {
+        survivorId: string;
+        victimId: string;
+        distXY: number;
+    }
+    const pairs: ForkPair[] = [];
+    for (let i = 0; i < trunks.length; i++) {
+        for (let j = i + 1; j < trunks.length; j++) {
+            const a = trunks[i];
+            const b = trunks[j];
+            const distXY = Math.hypot(
+                a.root.transform.pos.x - b.root.transform.pos.x,
+                a.root.transform.pos.y - b.root.transform.pos.y,
+            );
+            if (distXY > maxRootDistMm || distXY < 1e-4) continue;
+            const aSurvives =
+                a.topZ > b.topZ + 0.05
+                || (Math.abs(a.topZ - b.topZ) <= 0.05 && a.attachCount > b.attachCount)
+                || (Math.abs(a.topZ - b.topZ) <= 0.05 && a.attachCount === b.attachCount && a.id < b.id);
+            pairs.push({
+                survivorId: aSurvives ? a.id : b.id,
+                victimId: aSurvives ? b.id : a.id,
+                distXY,
+            });
+        }
+    }
+    pairs.sort((a, b) => a.distXY - b.distXY || a.survivorId.localeCompare(b.survivorId) || a.victimId.localeCompare(b.victimId));
+
+    const dissolved = new Set<string>();
+    let forked = 0;
+
+    for (const pair of pairs) {
+        if (dissolved.has(pair.victimId) || dissolved.has(pair.survivorId)) continue;
+        const forkCount = forkedBySurvivor.get(pair.survivorId) ?? 0;
+        if (forkCount >= maxForksPerSurvivor) continue;
+
+        const survivor = draft.trunks[pair.survivorId];
+        const victim = draft.trunks[pair.victimId];
+        if (!survivor || !victim || !victim.rootId) continue;
+        const victimRoot = draft.roots[victim.rootId];
+        const victimSeg0 = victim.segments?.[0];
+        if (!victimRoot || !victimSeg0) continue;
+        const victimSpan0 = hostSegmentSpan(draft, victim, victimSeg0);
+        if (!victimSpan0) continue;
+
+        const segKnots = knotsByShaftId.get(victimSeg0.id);
+        const hasSeg0Knots = Boolean(segKnots && segKnots.length > 0);
+        let forkTargetPos = victimSpan0.end;
+        if (hasSeg0Knots) {
+            let lowestKnotZ = Infinity;
+            for (const k of segKnots!) {
+                if (k.pos.z < lowestKnotZ) lowestKnotZ = k.pos.z;
+            }
+            const dz = victimSpan0.end.z - victimSpan0.start.z;
+            const bendZ = lowestKnotZ - 0.5;
+            if (bendZ - victimSpan0.start.z < 2.0 || dz < 1e-4) continue;
+            const t = Math.max(0, Math.min(1, (bendZ - victimSpan0.start.z) / dz));
+            forkTargetPos = {
+                x: victimSpan0.start.x + (victimSpan0.end.x - victimSpan0.start.x) * t,
+                y: victimSpan0.start.y + (victimSpan0.end.y - victimSpan0.start.y) * t,
+                z: bendZ,
+            };
+        }
+
+        const riseNeededMm = Math.max(1.2, pair.distXY / maxForkTan);
+        const desiredAttachZ = forkTargetPos.z - riseNeededMm;
+        if (desiredAttachZ < 1.5) continue;
+
+        // Pick the survivor segment spanning desiredAttachZ (or nearest lower point).
+        let bestAttach: { seg: Segment; pos: Vec3; t: number; score: number } | null = null;
+        for (const seg of survivor.segments ?? []) {
+            const sp = hostSegmentSpan(draft, survivor, seg);
+            if (!sp) continue;
+            const dz = sp.end.z - sp.start.z;
+            if (dz < 1e-4) continue;
+            const minZ = sp.start.z + 0.3;
+            const maxZ = Math.min(sp.end.z - 0.2, forkTargetPos.z - 1.0);
+            if (maxZ < minZ) continue;
+            const attachZ = Math.max(minZ, Math.min(maxZ, desiredAttachZ));
+            const t = (attachZ - sp.start.z) / dz;
+            const pos: Vec3 = {
+                x: sp.start.x + (sp.end.x - sp.start.x) * t,
+                y: sp.start.y + (sp.end.y - sp.start.y) * t,
+                z: attachZ,
+            };
+            const dXY = Math.hypot(forkTargetPos.x - pos.x, forkTargetPos.y - pos.y);
+            const rise = forkTargetPos.z - pos.z;
+            if (rise < 0.8 || dXY / rise > maxForkTan + 1e-4) continue;
+            const score = Math.abs(attachZ - desiredAttachZ);
+            if (!bestAttach || score < bestAttach.score) {
+                bestAttach = { seg, pos, t, score };
+            }
+        }
+        if (!bestAttach) continue;
+
+        if (mesh) {
+            const probeSeg: Segment = {
+                id: `${victimSeg0.id}-fork-probe`,
+                diameter: victimSeg0.diameter,
+                bottomJoint: { id: `${victimSeg0.id}-fork-p0`, diameter: victimSeg0.diameter, pos: bestAttach.pos },
+                topJoint: { id: `${victimSeg0.id}-fork-p1`, diameter: victimSeg0.diameter, pos: forkTargetPos },
+            };
+            const probeTrunk: Trunk = { ...victim, segments: [probeSeg] };
+            if (isHostShaftBlocked(probeTrunk, mesh)) continue;
+        }
+
+        if (!isOwnedDraft(draft)) {
+            draft = {
+                ...draft,
+                roots: { ...draft.roots },
+                trunks: { ...draft.trunks },
+                branches: { ...draft.branches },
+                knots: { ...draft.knots },
+            };
+        }
+
+        const knotId = `yfork-knot-${victim.id}`;
+        draft.knots[knotId] = {
+            id: knotId,
+            parentShaftId: bestAttach.seg.id,
+            t: bestAttach.t,
+            pos: bestAttach.pos,
+            diameter: (bestAttach.seg.diameter ?? 1.0) + 0.1,
+        };
+
+        let nextSegments: Segment[];
+        if (hasSeg0Knots) {
+            const bendJoint = {
+                id: `${victimSeg0.id}-yfork-bend`,
+                diameter: victimSeg0.diameter,
+                pos: forkTargetPos,
+            };
+            const forkLeg: Segment = {
+                id: `${victimSeg0.id}-yfork-leg`,
+                diameter: victimSeg0.diameter,
+                topJoint: bendJoint,
+            };
+            const upperSeg: Segment = {
+                ...victimSeg0,
+                bottomJoint: bendJoint,
+            };
+            nextSegments = [forkLeg, upperSeg, ...victim.segments.slice(1)];
+        } else {
+            nextSegments = victim.segments.map((s, idx) =>
+                idx === 0 ? { ...s, bottomJoint: undefined } : s);
+        }
+
+        const { rootId: removedRootId, ...restVictim } = victim;
+        delete (restVictim as { baseDiameterMm?: number }).baseDiameterMm;
+        const branch: Branch = {
+            ...restVictim,
+            parentKnotId: knotId,
+            segments: nextSegments,
+        };
+        delete draft.roots[removedRootId];
+        delete draft.trunks[victim.id];
+        draft.branches[victim.id] = branch;
+
+        dissolved.add(victim.id);
+        forkedBySurvivor.set(pair.survivorId, forkCount + 1);
+        forked++;
+    }
+
+    return { draft, forked };
+}
+
 /**
  * Co-located and mid-shaft crossing trunks share existing hosts.
  *
@@ -18370,6 +18585,20 @@ export function computeAutoSupportPlan(
                 `Root merge failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
         }
         perfMeasure('root-merge', 'root-merge');
+
+        try {
+            const forkResult = forkNearbyTrunkRoots(draft, modelId, {
+                mesh: resolvedMesh,
+            });
+            if (forkResult.forked > 0) {
+                draft = forkResult.draft;
+                if (!isOwnedDraft(draft)) bumpDraftVersion(draft);
+                console.log(LOG_PREFIX, `Root Y-fork: merged ${forkResult.forked} co-located trunk(s) into shared hosts`);
+            }
+        } catch (e) {
+            console.warn(LOG_PREFIX,
+                `Root Y-fork failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
+        }
     }
 
     reportPhase('Resizing supports', 0, 1);

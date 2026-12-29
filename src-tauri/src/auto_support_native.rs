@@ -398,30 +398,7 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let rhs_all = reader.read_f64_vec(total_rhs)?;
         let system = if has_system {
             let parsed = parse_frame_system(&mut reader, free_count, element_count, skip_inv_diag)?;
-            let build_started = std::time::Instant::now();
             let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
-            let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
-            if let Some(s) = system.faer_build_stats {
-                log::info!(
-                    "[auto-support-frame] build free={} elements={} direct={} total={:.1}ms (triplets={:.1} sym={:.1} reused={} num={:.1})",
-                    free_count,
-                    element_count,
-                    system.has_direct_factor(),
-                    build_ms,
-                    s.triplets_ms,
-                    s.symbolic_ms,
-                    s.reused_symbolic,
-                    s.numeric_ms,
-                );
-            } else {
-                log::info!(
-                    "[auto-support-frame] build free={} elements={} direct={} {:.1}ms",
-                    free_count,
-                    element_count,
-                    system.has_direct_factor(),
-                    build_ms,
-                );
-            }
             let mut cache = FRAME_CACHE.lock().unwrap();
             cache.tick += 1;
             let tick = cache.tick;
@@ -465,16 +442,6 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
             system.solve_batch(&rhs_all, rhs_count, max_iter)
         };
         let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let conv_count = converged.iter().filter(|&&c| c).count();
-        log::info!(
-            "[auto-support-frame] batch free={} elements={} rhs={} converged={}/{} {:.1}ms",
-            free_count,
-            element_count,
-            rhs_count,
-            conv_count,
-            rhs_count,
-            solve_ms,
-        );
         return Ok(frame_batch_response(0, dof, rhs_count, &converged, &u, solve_ms));
     }
     if magic != FRAME_SOLVE_MAGIC {
@@ -498,16 +465,7 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let system = if has_system {
         let parsed = parse_frame_system(&mut reader, free_count, element_count, false)?;
-        let build_started = std::time::Instant::now();
         let system = std::sync::Arc::new(PreparedFrameSystem::build(parsed));
-        let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
-        log::info!(
-            "[auto-support-frame] build free={} elements={} direct={} {:.1}ms",
-            free_count,
-            element_count,
-            system.has_direct_factor(),
-            build_ms,
-        );
         let mut cache = FRAME_CACHE.lock().unwrap();
         cache.tick += 1;
         let tick = cache.tick;
@@ -548,14 +506,6 @@ fn frame_solve_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
     let (converged, u) = system.solve(&rhs, max_iter);
     let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
-    log::info!(
-        "[auto-support-frame] free={} elements={} iter_cap={} converged={} {:.1}ms",
-        free_count,
-        element_count,
-        max_iter,
-        converged,
-        solve_ms,
-    );
     let status = if converged { 0 } else { 1 };
     Ok(frame_response(status, dof, &u, solve_ms))
 }
