@@ -112,12 +112,9 @@ High-level layout of key project areas:
 
 ## Contributing
 
-We welcome and appreciate contributions to DragonFruit! If you'd like to contribute:
+We welcome and appreciate contributions to DragonFruit!
 
-1. **Fork the Repository:** Create a personal fork and branch for your feature/fix.
-2. **Implement Changes:** Keep changes focused and aligned with project conventions.
-3. **Run Checks:** Validate with `npm run lint` and `npm run test` where applicable.
-4. **Submit a Pull Request:** Open a PR with a clear summary, rationale, and validation notes.
+Please see our [Contributing Guide](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) for more information!
 
 ## License
 
