@@ -23,7 +23,11 @@ import {
     peelMomentResidual,
     type SupportFrameStressReport,
 } from '../autoSupport/supportGraphStress';
-import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from '../autoSupport/greenMaterialCalibration';
+import {
+    DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
+    greenSectionStrengthMpa,
+    peelLiftSpeedFactor,
+} from '../autoSupport/greenMaterialCalibration';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from '../autoSupport/treeSynthesis';
 import { referenceStefanMeanPressureMm2, type RepresentativeLayerProfile } from '../autoSupport/tractionOptimization';
 
@@ -1487,4 +1491,186 @@ test('tip activation uses slice step instead of allowing unconnected tips 0.5 mm
 
     assert.ok(connected.loadN > 0.1, `connected tip carries the layer load (${connected.loadN.toFixed(4)} N)`);
     assert.equal(unconnected.loadN, 0, 'tip at 10.73 mm must not carry load at layer 10.25 mm');
+});
+
+
+test('resinModulusMpa stiffens the frame, liftSpeedMmMin scales peel, and thin-section tips change break strength', () => {
+    const cone = {
+        id: 'c1',
+        pos: { x: 0, y: 0, z: 10 },
+        normal: { x: 0, y: 0, z: -1 },
+        profile: { type: 'disk' as const, contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2.5, penetrationMm: 0 },
+    };
+    const snapshot: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            r1: { id: 'r1', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            t1: {
+                id: 't1', modelId: 'm', rootId: 'r1',
+                segments: [{ id: 's1', diameter: 1.0, bottomJoint: { id: 'j0', pos: { x: 0, y: 0, z: 1 }, diameter: 1.0 }, topJoint: { id: 'j1', pos: { x: 0, y: 0, z: 9.5 }, diameter: 1.0 } }],
+                contactCone: cone,
+            } as never,
+        },
+    };
+    const profile: RepresentativeLayerProfile = {
+        layers: [{ zMm: 12, areaMm2: 20, areaJumpRatio: 1, clusterSpanCount: 1 }],
+        samples: [{ zMm: 12, areaMm2: 20 }],
+        peakAreaMm2: 20,
+        sampledPlaneCount: 1,
+    };
+    const graph = buildSupportGraph(snapshot, 'm');
+    const baseOpts = {
+        areaPerSupportMm2: 10,
+        supportStrengthMpa: DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
+        memberStrengthMpa: 24,
+    };
+    const baseline = solveSupportFrameStress(graph, profile, baseOpts);
+    const stiff = solveSupportFrameStress(graph, profile, { ...baseOpts, resinModulusMpa: 1700 });
+    assert.ok(baseline.maxTipDeflectionMm > 0, `baseline deflection (${baseline.maxTipDeflectionMm})`);
+    assert.ok(stiff.maxTipDeflectionMm < baseline.maxTipDeflectionMm,
+        `stiffer resin lowers deflection (${stiff.maxTipDeflectionMm} < ${baseline.maxTipDeflectionMm})`);
+
+    const fast = solveSupportFrameStress(graph, profile, { ...baseOpts, liftSpeedMmMin: 120 });
+    const expectedFactor = peelLiftSpeedFactor(120);
+    assert.ok(expectedFactor > 1, 'fast lift raises peel');
+    assert.ok(Math.abs(fast.peakLayerPeelForceN / baseline.peakLayerPeelForceN - expectedFactor) < 1e-6,
+        `peel force scales by lift speed factor (${fast.peakLayerPeelForceN} vs ${baseline.peakLayerPeelForceN})`);
+    const at60 = solveSupportFrameStress(graph, profile, { ...baseOpts, liftSpeedMmMin: 60 });
+    assert.ok(Math.abs(at60.peakLayerPeelForceN - baseline.peakLayerPeelForceN) < 1e-9, '60 mm/min is the neutral factor');
+
+    const thin = solveSupportFrameStress(graph, profile, { ...baseOpts, useThinSectionTipStrength: true });
+    const thinStrength = greenSectionStrengthMpa(0.28, 24);
+    const expectedRatio = baseOpts.supportStrengthMpa / thinStrength;
+    assert.ok(Math.abs(thin.maxTipUtilizationPct / baseline.maxTipUtilizationPct - expectedRatio) < 1e-6,
+        `thin-section strength ratio (${thin.maxTipUtilizationPct / baseline.maxTipUtilizationPct} vs ${expectedRatio})`);
+});
+
+test('per-entity category capOverrides bound trunk, branch, leaf, and brace reinforcement', () => {
+    const draft: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            rA: { id: 'rA', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2, diskHeight: 0.5, coneHeight: 0.5 } as never,
+            rB: { id: 'rB', modelId: 'm', transform: { pos: { x: 5, y: 0, z: 0 } }, diameter: 2, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            tA: {
+                id: 'tA', modelId: 'm', rootId: 'rA',
+                segments: [{ id: 'sA', diameter: 0.8, bottomJoint: { id: 'jA0', pos: { x: 0, y: 0, z: 1 }, diameter: 0.8 }, topJoint: { id: 'jA1', pos: { x: 0, y: 0, z: 16 }, diameter: 0.8 } }],
+            } as never,
+            tB: {
+                id: 'tB', modelId: 'm', rootId: 'rB',
+                segments: [{ id: 'sB', diameter: 0.8, bottomJoint: { id: 'jB0', pos: { x: 5, y: 0, z: 1 }, diameter: 0.8 }, topJoint: { id: 'jB1', pos: { x: 5, y: 0, z: 16 }, diameter: 0.8 } }],
+            } as never,
+        },
+        knots: {
+            kV1: { id: 'kV1', parentShaftId: 'sA', t: 0.4, pos: { x: 0, y: 0, z: 7 }, diameter: 0.8 } as never,
+            kV2: { id: 'kV2', parentShaftId: 'sB', t: 0.8, pos: { x: 5, y: 0, z: 13 }, diameter: 0.8 } as never,
+            kLeaf: { id: 'kLeaf', parentShaftId: 'sA', t: 0.85, pos: { x: 0, y: 0, z: 14 }, diameter: 0.7 } as never,
+            kBranch: { id: 'kBranch', parentShaftId: 'sB', t: 0.85, pos: { x: 5, y: 0, z: 14 }, diameter: 0.7 } as never,
+        },
+        braces: {
+            br1: { id: 'br1', modelId: 'm', startKnotId: 'kV1', endKnotId: 'kV2', profile: { diameter: 0.5 } } as never,
+        },
+        leaves: {
+            lf1: {
+                id: 'lf1', modelId: 'm', parentKnotId: 'kLeaf',
+                contactCone: { id: 'cLeaf', pos: { x: -2.4, y: 0, z: 17.5 }, normal: { x: 0, y: 0, z: -1 }, profile: { type: 'disk', contactDiameterMm: 0.24, bodyDiameterMm: 0.6, lengthMm: 2.0, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 } },
+            } as never,
+        },
+        branches: {
+            bn1: {
+                id: 'bn1', modelId: 'm', parentKnotId: 'kBranch',
+                segments: [{ id: 'sBn1', diameter: 0.65, bottomJoint: { id: 'jBn0', pos: { x: 5, y: 0, z: 14 }, diameter: 0.65 }, topJoint: { id: 'jBn1', pos: { x: 7.5, y: 0, z: 17.5 }, diameter: 0.65 } }],
+            } as never,
+        },
+    };
+    const overloadedReport: SupportFrameStressReport = {
+        nodeCount: 6, rootCount: 2, tipCount: 1, memberCount: 4, braceCount: 1,
+        layersEvaluated: 1, peakLayerZMm: 14, peakLayerPeelForceN: 1,
+        maxTipUtilizationPct: 50, overloadedTips: 0,
+        maxMemberUtilizationPct: 220, overloadedMembers: 4,
+        memberEvaluation: 'evaluated',
+        maxPeelMomentResidualNmm: 0, worstPeelMomentResidualZMm: 0, peelMomentsBalanced: true,
+        maxTipDeflectionMm: 0.2, maxTipRockingMm: 0.08, solverMode: 'frame3d',
+        hotspots: [], layerProfile: [],
+        memberSegments: [
+            { entityId: 'tA', entityKind: 'trunk', a: { x: 0, y: 0, z: 1 }, b: { x: 0, y: 0, z: 16 }, diameterMm: 0.8, utilizationPct: 220 },
+            { entityId: 'bn1', entityKind: 'branch', a: { x: 5, y: 0, z: 14 }, b: { x: 7.5, y: 0, z: 17.5 }, diameterMm: 0.65, utilizationPct: 220 },
+            { entityId: 'lf1', entityKind: 'leaf', a: { x: 0, y: 0, z: 14 }, b: { x: -2.4, y: 0, z: 17.5 }, diameterMm: 0.6, utilizationPct: 220 },
+            { entityId: 'br1', entityKind: 'brace', a: { x: 0, y: 0, z: 7 }, b: { x: 5, y: 0, z: 13 }, diameterMm: 0.5, utilizationPct: 220 },
+        ],
+        tipPoints: [],
+    };
+    const caps = new Map<string, number>([
+        ['tA', 0.85],
+        ['bn1', 0.7],
+        ['lf1', 0.65],
+        ['br1', 0.55],
+    ]);
+    const reinforced = reinforceOverloadedFrameMembers(draft, overloadedReport, undefined, 'm', undefined, caps);
+    assert.equal(reinforced.reinforcedTrunks, 1);
+    assert.equal(reinforced.reinforcedBranches, 1);
+    assert.equal(reinforced.reinforcedLeaves, 1);
+    assert.equal(reinforced.reinforcedBraces, 1);
+    assert.equal(reinforced.snapshot.trunks.tA.segments[0].diameter, 0.85, 'trunk capped at its category ceiling');
+    assert.equal(reinforced.snapshot.branches.bn1.segments[0].diameter, 0.7, 'branch capped at its category ceiling');
+    assert.equal(reinforced.snapshot.leaves.lf1.contactCone.profile.bodyDiameterMm, 0.65, 'leaf capped at its category ceiling');
+    assert.equal(reinforced.snapshot.braces.br1.profile.diameter, 0.55, 'brace capped at its category ceiling');
+});
+
+test('reinforceOverloadedFrameMembers never thickens a slim-spike leaf past its profile cap under a cap override', () => {
+    const draft: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            rS: { id: 'rS', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            tS: {
+                id: 'tS', modelId: 'm', rootId: 'rS',
+                segments: [{ id: 'sS', diameter: 0.8, bottomJoint: { id: 'jS0', pos: { x: 0, y: 0, z: 1 }, diameter: 0.8 }, topJoint: { id: 'jS1', pos: { x: 0, y: 0, z: 16 }, diameter: 0.8 } }],
+            } as never,
+        },
+        knots: {
+            kS: { id: 'kS', parentShaftId: 'sS', t: 0.85, pos: { x: 0, y: 0, z: 14 }, diameter: 0.7 } as never,
+        },
+        leaves: {
+            lfSlim: {
+                id: 'lfSlim', modelId: 'm', parentKnotId: 'kS',
+                contactCone: { id: 'cSlim', pos: { x: -1.2, y: 0, z: 16.5 }, normal: { x: 0, y: 0, z: -1 }, profile: { type: 'disk', contactDiameterMm: 0.26, bodyDiameterMm: 0.5, maxBodyDiameterMm: 0.5, lengthMm: 1.6, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 } },
+            } as never,
+        },
+    };
+    const overloadedReport: SupportFrameStressReport = {
+        nodeCount: 2, rootCount: 1, tipCount: 1, memberCount: 1, braceCount: 0,
+        layersEvaluated: 1, peakLayerZMm: 14, peakLayerPeelForceN: 1,
+        maxTipUtilizationPct: 50, overloadedTips: 0,
+        maxMemberUtilizationPct: 220, overloadedMembers: 1,
+        memberEvaluation: 'evaluated',
+        maxPeelMomentResidualNmm: 0, worstPeelMomentResidualZMm: 0, peelMomentsBalanced: true,
+        maxTipDeflectionMm: 0.2, maxTipRockingMm: 0.08, solverMode: 'frame3d',
+        hotspots: [], layerProfile: [],
+        memberSegments: [
+            { entityId: 'lfSlim', entityKind: 'leaf', a: { x: 0, y: 0, z: 14 }, b: { x: -1.2, y: 0, z: 16.5 }, diameterMm: 0.5, utilizationPct: 220 },
+        ],
+        tipPoints: [],
+    };
+    const reinforced = reinforceOverloadedFrameMembers(
+        draft,
+        overloadedReport,
+        undefined,
+        'm',
+        undefined,
+        new Map([['lfSlim', 1.3]]),
+    );
+    assert.equal(reinforced.reinforcedLeaves, 0, 'the profile cap leaves no room for a step');
+    assert.equal(reinforced.snapshot.leaves.lfSlim.contactCone.profile.bodyDiameterMm, 0.5,
+        'slim-spike body stays at its 0.50 mm profile cap');
 });

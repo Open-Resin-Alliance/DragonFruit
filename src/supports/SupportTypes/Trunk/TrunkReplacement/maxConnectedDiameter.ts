@@ -322,7 +322,7 @@ function collectKnotsByParentShaftId(snapshot: SupportState): Map<string, Knot[]
 export function computeAndApplySupportDiameterProfile(
     snapshot: SupportState,
     trunkId: string,
-    options?: { baseShaftDiameterMm?: number },
+    options?: { baseShaftDiameterMm?: number; maxShaftDiameterMm?: number },
     context?: DiameterProfileContext,
 ): { trunk: Trunk; knotUpdates: TrunkKnotUpdate[] } | null {
     const trunk = snapshot.trunks[trunkId];
@@ -492,12 +492,28 @@ export function computeAndApplySupportDiameterProfile(
     }
 
     // Apply stepwise diameters top -> bottom.
+    const maxShaftDiameterMm = options?.maxShaftDiameterMm;
+    const cappedMaxDiameterMm = typeof maxShaftDiameterMm === 'number'
+        && Number.isFinite(maxShaftDiameterMm) && maxShaftDiameterMm > 0
+        ? maxShaftDiameterMm
+        : null;
+    let highestAttachmentIndex = -1;
+    for (let i = 0; i < nextTrunk.segments.length; i++) {
+        if (demandAtTopBySegId.has(nextTrunk.segments[i].id)) highestAttachmentIndex = i;
+    }
     const segDiameters: number[] = new Array(nextTrunk.segments.length);
     let runningMax = trunkContactDemandDiameterMm(nextTrunk, options?.baseShaftDiameterMm);
     for (let i = nextTrunk.segments.length - 1; i >= 0; i--) {
         const seg = nextTrunk.segments[i];
         const localDemand = demandAtTopBySegId.get(seg.id) ?? 0;
         runningMax = Math.max(runningMax, localDemand);
+        if (cappedMaxDiameterMm !== null) {
+            if (i > highestAttachmentIndex) {
+                segDiameters[i] = seg.diameter;
+                continue;
+            }
+            runningMax = Math.min(runningMax, Math.max(seg.diameter, cappedMaxDiameterMm));
+        }
         segDiameters[i] = runningMax;
     }
 
@@ -591,7 +607,7 @@ export function computeAndApplySupportDiameterProfile(
 export function computeForestDiameterProfile(
     snapshot: SupportState,
     modelId?: string,
-    options?: { preserveManual?: boolean },
+    options?: { preserveManual?: boolean; maxDiameterByTrunkId?: ReadonlyMap<string, number> },
 ): SupportState {
     const ownedSnapshot = isOwnedDraft(snapshot);
     const knotsByParentShaftId = collectKnotsByParentShaftId(snapshot);
@@ -620,7 +636,13 @@ export function computeForestDiameterProfile(
                 + (context.leavesByParentKnotId.get(k.id)?.length ?? 0) > 0));
         if (!carriesMembers) continue;
 
-        const applied = computeAndApplySupportDiameterProfile(working, trunkId, undefined, context);
+        const maxShaftDiameterMm = options?.maxDiameterByTrunkId?.get(trunkId);
+        const applied = computeAndApplySupportDiameterProfile(
+            working,
+            trunkId,
+            maxShaftDiameterMm !== undefined ? { maxShaftDiameterMm } : undefined,
+            context,
+        );
         if (!applied) continue;
 
         // A lone trunk whose profile is already the contact demand needs no

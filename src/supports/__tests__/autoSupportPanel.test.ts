@@ -55,7 +55,7 @@ let autoSupportPresetOptions: (
   presets: readonly AutoSupportPreset[],
   activeId: string | null,
   translate: (descriptor: MessageDescriptor) => string,
-) => Array<{ value: string; label: string; disabled?: boolean; rightContent: string }>;
+) => Array<{ value: string; label: string; disabled?: boolean; icon?: React.ReactNode; rightContent: string }>;
 let AutoSupportPresetSelect: React.ComponentType<{
   presets: readonly AutoSupportPreset[];
   activeId: string | null;
@@ -865,4 +865,270 @@ test('hybrid and full lattice are parked: disabled, marked Coming Soon, and thei
   }
 });
 
+test('category preset controls allow clearing geometry back to global band, enforce min/max bounds, highlight overridden fields, and ignore no-op blurs', async () => {
+  const categoryMod = await import('@/components/controls/autoSupport/AutoSupportCategoryPresetsSection') as Record<string, any>;
+  assert.equal(typeof categoryMod.categoryGeometryOptions, 'function', 'categoryGeometryOptions helper exported');
+  assert.equal(typeof categoryMod.updateCategoryGeometry, 'function', 'updateCategoryGeometry helper exported');
+  assert.equal(typeof categoryMod.updateCategorySizingBandField, 'function', 'updateCategorySizingBandField helper exported');
+  assert.equal(typeof categoryMod.copyCategorySizingBand, 'function', 'copyCategorySizingBand helper exported');
+  assert.equal(typeof categoryMod.updateCategoryDensity, 'function', 'updateCategoryDensity helper exported');
 
+  const options = categoryMod.categoryGeometryOptions(
+    [{ id: 'detail', name: 'Detail' }, { id: 'custom', name: 'My Custom' }],
+    'detail',
+    (d: MessageDescriptor) => (d.message === 'Detail' ? 'Detalle' : i18n._(d)),
+  );
+  const globalOpt = options.find((opt: { value: string; disabled?: boolean }) => opt.value === '');
+  assert.ok(globalOpt, 'Use global sizing band option exists');
+  assert.notEqual(globalOpt.disabled, true, 'Use global sizing band must be selectable so geometry override can be cleared');
+  const detailOpt = options.find((opt: { value: string }) => opt.value === 'detail');
+  assert.equal(detailOpt?.label, 'Detalle', 'built-in preset names translate through the translator');
+  const customOpt = options.find((opt: { value: string }) => opt.value === 'custom');
+  assert.equal(customOpt?.label, 'My Custom', 'custom preset names stay verbatim');
+
+  // Clearing geometry back to '' preserves existing density overrides on the same category.
+  const withBoth: AutoSupportSettings = {
+    ...getSettings().autoSupport,
+    categoryPresets: {
+      island: { sizingPreset: 'detail', islandCoverageSlider: 0.85 },
+    },
+  };
+  const clearedGeom = categoryMod.updateCategoryGeometry(withBoth, 'island', '');
+  assert.deepEqual(clearedGeom.categoryPresets, {
+    island: { islandCoverageSlider: 0.85 },
+  });
+
+  // A blur on an untouched category density field passes the inherited global value;
+  // it must NOT materialize a categoryPresets entry or dirty the active preset.
+  const cleanBase: AutoSupportSettings = {
+    ...getSettings().autoSupport,
+    areaPerSupportMm2: 10,
+    categoryPresets: {},
+  };
+  const afterNoopBlur = categoryMod.updateCategoryDensity(
+    cleanBase,
+    'overhang',
+    'areaPerSupportMm2',
+    10,
+    { min: 1, max: 30, step: 0.5, defaultValue: 10 },
+  );
+  assert.equal(afterNoopBlur, cleanBase, 'untouched blur with inherited value leaves draft reference unchanged');
+  assert.deepEqual(afterNoopBlur.categoryPresets, {}, 'no phantom category override written');
+
+  // LabeledNumberInput receives min/max bounds and highlights overridden fields only.
+  const overhangMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportCategoryPresetsSection, {
+        draft: {
+          ...cleanBase,
+          // Out-of-bounds raw draft value proves LabeledNumberInput received min=20.
+          overhangSelfSupportAngleDeg: 5,
+          categoryPresets: {
+            overhang: { areaPerSupportMm2: 16 },
+          },
+        },
+        setDraft: (() => {}) as React.Dispatch<React.SetStateAction<AutoSupportSettings>>,
+        initialCategory: 'overhang',
+      }),
+    ),
+  );
+  assert.ok(overhangMarkup.includes('value="20"'), 'LabeledNumberInput clamps below-min angle to constraint.min=20');
+  const highlightedInputs = overhangMarkup.match(/#f59e0b/g) ?? [];
+  assert.ok(highlightedInputs.length > 0, 'overridden category density field renders amber highlight');
+
+  const cleanMarkup = renderCategory('overhang');
+  assert.ok(!cleanMarkup.includes('#f59e0b'), 'inherited category density fields render without override highlight');
+
+  const geometryBase: AutoSupportSettings = {
+    ...cleanBase,
+    sizingBand: { ...cleanBase.sizingBand, shaftDiameterMm: 1.1 },
+    categoryPresets: {
+      overhang: {
+        sizingPreset: 'detail',
+        areaPerSupportMm2: 16,
+        sizingBand: { tipLengthMm: 4 },
+      },
+    },
+  };
+  const afterField = categoryMod.updateCategorySizingBandField(geometryBase, 'overhang', 'shaftDiameterMm', 0.7);
+  assert.deepEqual(afterField.categoryPresets.overhang, {
+    sizingPreset: 'detail',
+    areaPerSupportMm2: 16,
+    sizingBand: { tipLengthMm: 4, shaftDiameterMm: 0.7 },
+  }, 'field edit patches only the category band and preserves its other overrides');
+  assert.deepEqual(afterField.sizingBand, geometryBase.sizingBand, 'field edit leaves the global band unchanged');
+  assert.equal(afterField.categoryPresets.island, undefined, 'field edit leaves other categories unchanged');
+
+  const copiedBand = { ...geometryBase.sizingBand, shaftDiameterMm: 0.9 };
+  const afterCopy = categoryMod.copyCategorySizingBand(afterField, 'overhang', copiedBand);
+  assert.deepEqual(afterCopy.categoryPresets.overhang?.sizingBand, copiedBand, 'copy replaces the category band');
+  assert.equal(afterCopy.categoryPresets.overhang?.sizingPreset, 'detail', 'copy preserves the geometry preset reference');
+  assert.equal(afterCopy.categoryPresets.overhang?.areaPerSupportMm2, 16, 'copy preserves density overrides');
+  assert.deepEqual(afterCopy.sizingBand, geometryBase.sizingBand, 'copy leaves the global band unchanged');
+});
+
+test('Support Geometry separates category sizing overrides from the fallback band', () => {
+  const base = getSettings().autoSupport;
+  const draft: AutoSupportSettings = {
+    ...base,
+    sizingBand: { ...base.sizingBand, shaftDiameterMm: 1.1 },
+    categoryPresets: {
+      island: { sizingBand: { shaftDiameterMm: 0.55, tipLengthMm: 4 } },
+    },
+  };
+  const html = renderBody(draft, { initialTab: 'structure' as never });
+  assert.ok(html.includes('Category sizing overrides'), 'category sizing override section is labeled');
+  assert.ok(html.includes('These tip, shaft, and root values apply only to the selected support category'), 'category scope hint is explicit');
+  assert.ok(html.includes('Fallback sizing'), 'global fallback section is labeled');
+  assert.ok(html.includes('Used by any category without a geometry preset or category sizing override'), 'fallback scope hint is explicit');
+  assert.ok(html.includes('Copy into category'), 'category copy action is scoped');
+  assert.ok(html.includes('Copy into fallback'), 'fallback copy action is scoped');
+  assert.ok(html.includes('value="0.55"'), 'category fields display effective override values');
+  assert.ok(html.includes('value="1.1"'), 'fallback fields display the global band');
+  assert.ok(html.includes('#f59e0b'), 'overridden category geometry fields are highlighted');
+});
+
+test('category and global sizing bounds edits stay scoped, adjust min/max pairs, and clear together with category overrides', async () => {
+  const categoryMod = await import('@/components/controls/autoSupport/AutoSupportCategoryPresetsSection') as Record<string, any>;
+  const bodyMod = await import('@/components/controls/autoSupport/AutoSupportSettingsBody') as Record<string, any>;
+  const geometryMod = await import('@/components/controls/autoSupport/AutoSupportGeometrySection') as Record<string, any>;
+  const { resolveEffectiveSizingBounds } = await import('@/supports/autoSupport');
+  assert.equal(typeof categoryMod.updateCategorySizingBoundsField, 'function', 'updateCategorySizingBoundsField helper exported');
+  assert.equal(typeof bodyMod.updateGlobalSizingBoundsField, 'function', 'updateGlobalSizingBoundsField helper exported');
+  assert.equal(typeof categoryMod.clearCategory, 'function', 'clearCategory helper exported');
+
+  const base: AutoSupportSettings = {
+    ...getSettings().autoSupport,
+    sizingBounds: {},
+    categoryPresets: {},
+  };
+
+  const catEdit = categoryMod.updateCategorySizingBoundsField(base, 'island', 'minShaftDiameterMm', 0.6);
+  assert.deepEqual(catEdit.categoryPresets.island?.sizingBounds, { minShaftDiameterMm: 0.6 });
+  assert.deepEqual(catEdit.sizingBounds, {}, 'category bounds edit leaves global bounds unchanged');
+
+  const globalEdit = bodyMod.updateGlobalSizingBoundsField(base, 'maxShaftDiameterMm', 2.2);
+  assert.deepEqual(globalEdit.sizingBounds, { maxShaftDiameterMm: 2.2 });
+  assert.deepEqual(globalEdit.categoryPresets, {}, 'global bounds edit leaves category presets unchanged');
+  assert.equal(
+    resolveEffectiveSizingBounds('island', globalEdit).maxShaftDiameterMm,
+    2.2,
+    'category inherits global size bounds when it leaves them unset',
+  );
+
+  const clampedGlobal = bodyMod.updateGlobalSizingBoundsField(base, 'minShaftDiameterMm', 99);
+  assert.deepEqual(
+    clampedGlobal.sizingBounds,
+    { minShaftDiameterMm: 3, maxShaftDiameterMm: 3 },
+    'bounds clamp to the field constraint and carry the pair with them',
+  );
+
+  const raisedMin = categoryMod.updateCategorySizingBoundsField(base, 'island', 'minShaftDiameterMm', 2.5);
+  assert.deepEqual(
+    raisedMin.categoryPresets.island?.sizingBounds,
+    { minShaftDiameterMm: 2.5, maxShaftDiameterMm: 2.5 },
+    'raising min above the effective max raises max with it',
+  );
+  const loweredMax = categoryMod.updateCategorySizingBoundsField(raisedMin, 'island', 'maxShaftDiameterMm', 0.5);
+  assert.deepEqual(
+    loweredMax.categoryPresets.island?.sizingBounds,
+    { minShaftDiameterMm: 0.5, maxShaftDiameterMm: 0.5 },
+    'lowering max below the effective min lowers min with it',
+  );
+
+  const tipMin = categoryMod.updateCategorySizingBoundsField(base, 'island', 'minTipContactDiameterMm', 1.2);
+  assert.deepEqual(
+    tipMin.categoryPresets.island?.sizingBounds,
+    { minTipContactDiameterMm: 1.2, maxTipContactDiameterMm: 1.2 },
+    'raising min tip raises max tip with it',
+  );
+  const tipMax = categoryMod.updateCategorySizingBoundsField(tipMin, 'island', 'maxTipContactDiameterMm', 0.4);
+  assert.deepEqual(
+    tipMax.categoryPresets.island?.sizingBounds,
+    { minTipContactDiameterMm: 0.4, maxTipContactDiameterMm: 0.4 },
+    'lowering max tip lowers min tip with it',
+  );
+
+  const globalMin = bodyMod.updateGlobalSizingBoundsField(base, 'minShaftDiameterMm', 2.9);
+  assert.deepEqual(globalMin.sizingBounds, { minShaftDiameterMm: 2.9, maxShaftDiameterMm: 2.9 });
+  const globalMax = bodyMod.updateGlobalSizingBoundsField(globalMin, 'maxShaftDiameterMm', 0.6);
+  assert.deepEqual(globalMax.sizingBounds, { minShaftDiameterMm: 0.6, maxShaftDiameterMm: 0.6 });
+
+  const cleared = categoryMod.clearCategory(tipMin, 'island');
+  assert.equal(cleared.categoryPresets.island, undefined, 'clearing category overrides drops its sizing bounds');
+});
+
+test('category bounds render min/max controls and highlight explicit bounds only', () => {
+  const base = getSettings().autoSupport;
+  const withBounds = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportCategoryPresetsSection, {
+        draft: {
+          ...base,
+          categoryPresets: {
+            overhang: { sizingBounds: { minShaftDiameterMm: 0.55 } },
+          },
+        },
+        setDraft: (() => {}) as React.Dispatch<React.SetStateAction<AutoSupportSettings>>,
+        initialCategory: 'overhang',
+      }),
+    ),
+  );
+  assert.ok(withBounds.includes('Min Tip Contact'), 'min tip bound control renders');
+  assert.ok(withBounds.includes('Max Tip Contact'), 'max tip bound control renders');
+  assert.ok(withBounds.includes('Min Shaft Diameter'), 'min shaft bound control renders');
+  assert.ok(withBounds.includes('Max Shaft Diameter'), 'max shaft bound control renders');
+  assert.ok(withBounds.includes('value="0.55"'), 'explicit category bound renders its value');
+  assert.ok(withBounds.includes('#f59e0b'), 'explicit category bound field is highlighted');
+
+  const cleanBounds = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportCategoryPresetsSection, {
+        draft: { ...base, categoryPresets: {} },
+        setDraft: (() => {}) as React.Dispatch<React.SetStateAction<AutoSupportSettings>>,
+        initialCategory: 'overhang',
+      }),
+    ),
+  );
+  assert.ok(!cleanBounds.includes('#f59e0b'), 'unset category bounds render without override highlight');
+});
+
+
+test('auto-support dropdowns carry category, preset, and tier colour swatches', async () => {
+  const categoryMod = await import('@/components/controls/autoSupport/AutoSupportCategoryPresetsSection');
+  const options = categoryMod.categoryGeometryOptions(
+    [{ id: 'detail', name: 'Detail' }, { id: 'custom', name: 'My Custom' }],
+    'detail',
+    (descriptor: MessageDescriptor) => i18n._(descriptor),
+  );
+  for (const option of options) {
+    assert.ok(option.icon, `${option.value} option carries an icon`);
+  }
+  const iconHtml = (value: string) => renderToStaticMarkup(options.find((opt) => opt.value === value)?.icon);
+  assert.ok(iconHtml('').includes('var(--text-muted)'), 'fallback option uses a hollow muted swatch');
+  assert.ok(iconHtml('detail').includes('#38bdf8'), 'manual preset option uses its preset colour');
+  assert.ok(iconHtml('custom').includes('var(--accent)'), 'unknown preset falls back to the accent colour');
+
+  assert.ok(renderCategory('island').includes('#0a84ff'), 'island category trigger shows its swatch colour');
+  assert.ok(renderCategory('overhang').includes('#ff9f0a'), 'overhang category trigger shows its swatch colour');
+
+  assert.ok(renderPresetSelect('light').includes('#38bdf8'), 'light tier swatch renders in the trigger');
+  assert.ok(renderPresetSelect('medium').includes('#f59e0b'), 'medium tier swatch renders in the trigger');
+  assert.ok(renderPresetSelect('heavy').includes('#fb7185'), 'heavy tier swatch renders in the trigger');
+
+  const rows = autoSupportPresetOptions(
+    getAutoSupportPresets(),
+    getActiveAutoSupportPresetId(),
+    (descriptor) => i18n._(descriptor),
+  );
+  for (const id of ['light', 'medium', 'heavy']) {
+    const row = rows.find((option) => option.value === id);
+    assert.ok(row?.icon, `${id} menu row carries a swatch icon`);
+  }
+});

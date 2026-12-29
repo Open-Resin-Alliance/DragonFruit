@@ -165,6 +165,7 @@ interface TwigRendererProps {
   baseColor?: string;
   hoverColor?: string;
   selectedColor?: string;
+  tipColor?: string;
 }
 
 export const TwigRenderer = React.memo(function TwigRenderer({
@@ -181,6 +182,7 @@ export const TwigRenderer = React.memo(function TwigRenderer({
   baseColor = '#ff8800',
   hoverColor,
   selectedColor = '#80fffd',
+  tipColor,
 }: TwigRendererProps) {
   const { camera, scene, gl } = useThree();
   const highDetailPrimitiveSegments = 24;
@@ -431,7 +433,7 @@ export const TwigRenderer = React.memo(function TwigRenderer({
       overrideThickness={effectiveTwig.contactDiskA.diskLengthOverride}
       radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}
       sphereSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}
-      color={visuals.color}
+      color={tipColor ?? visuals.color}
       isInteractable={isInteractable}
       isParentSelected={!!isSelected}
       isContactDiskSelected={isDiskASelected}
@@ -451,7 +453,7 @@ export const TwigRenderer = React.memo(function TwigRenderer({
       overrideThickness={effectiveTwig.contactDiskB.diskLengthOverride}
       radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}
       sphereSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}
-      color={visuals.color}
+      color={tipColor ?? visuals.color}
       isInteractable={isInteractable}
       isParentSelected={!!isSelected}
       isContactDiskSelected={isDiskBSelected}

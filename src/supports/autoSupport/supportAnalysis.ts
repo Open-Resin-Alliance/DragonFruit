@@ -12,7 +12,7 @@ import { buildSupportGraph, solveSupportFrameStress, type SupportFrameStressRepo
 import { evaluateToppleRisk, toppleRiskNeedsCoverage, type TopplePlacedTip, type ToppleRiskReport } from './toppleRisk';
 import { FLOATING_Z_THRESHOLD_MM } from './supportStressReport';
 import { normalizeAutoSupportSettings, resolveIslandPlacementPolicy } from './settings';
-import { activeSizingBand } from './parameterSizing';
+import { activeSizingBand, setActiveHardwareSizingContext } from './parameterSizing';
 
 export interface SupportAnalysisProgress {
     phase: string;
@@ -123,6 +123,7 @@ export function runSupportAnalysis(
 ): SupportAnalysisResult {
     const layerHeightMm = payload.layerHeightMm;
     const tensileStrengthMpa = payload.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA;
+    setActiveHardwareSizingContext(payload.hardwareContext ?? null);
 
     onProgress?.({ phase: 'Sampling layers', done: 0, total: 1 });
     const profile = mesh

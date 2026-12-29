@@ -22,6 +22,7 @@ interface StumpRendererProps {
     suppressHover?: boolean;
     isInteractable?: boolean;
     baseColor?: string;
+    tipColor?: string;
     deferContactConesToSceneBatch?: boolean;
     onContactDiskHudHoverChange?: (hovered: boolean) => void;
 }
@@ -35,6 +36,7 @@ export const StumpRenderer = React.memo(function StumpRenderer({
     suppressHover,
     isInteractable = true,
     baseColor = '#ff8800',
+    tipColor,
     deferContactConesToSceneBatch = false,
     onContactDiskHudHoverChange,
 }: StumpRendererProps) {
@@ -121,7 +123,7 @@ export const StumpRenderer = React.memo(function StumpRenderer({
                 surfaceNormal={effectiveCone.surfaceNormal}
                 diskLengthOverride={effectiveCone.diskLengthOverride}
                 profile={effectiveCone.profile}
-                color={visuals.color}
+                color={tipColor ?? visuals.color}
                 emissive={visuals.emissive}
                 emissiveIntensity={visuals.emissiveIntensity}
                 socketJointId={effectiveCone.socketJointId}

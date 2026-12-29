@@ -52,6 +52,14 @@ import {
   summarizeSupportStress,
   summarizeUnsupportedIslands,
   supportStressReportToText,
+  AUTO_SUPPORT_CATEGORY_COLORS,
+  AUTO_SUPPORT_SIZING_CATEGORIES,
+  countSupportsByCategory,
+  getCategoryTipColorsEnabled,
+  getCategoryTipColorsServerSnapshot,
+  setCategoryTipColorsEnabled,
+  subscribeCategoryTipColors,
+  type AutoSupportSizingCategory,
   type LayerPeelPoint,
   type PrintabilityReport,
   type SupportFrameStressReport,
@@ -653,6 +661,78 @@ function PeelProfileGraph({
   );
 }
 
+const TIP_LEGEND_LABELS: Record<AutoSupportSizingCategory, MessageDescriptor> = {
+  island: msg`Islands`,
+  reinforcement: msg`Reinforcements`,
+  overhang: msg`Overhangs`,
+  stabilization: msg`Stabilization`,
+};
+
+export type SupportTipCategoryLegendProps = {
+  counts: Record<AutoSupportSizingCategory, number>;
+  tipColorsEnabled: boolean;
+  onToggleTipColors: () => void;
+};
+
+export function SupportTipCategoryLegend({
+  counts,
+  tipColorsEnabled,
+  onToggleTipColors,
+}: SupportTipCategoryLegendProps) {
+  const { _ } = useLingui();
+  const fmt = useLocaleFormat();
+  const totalCategorized = counts.island + counts.reinforcement + counts.overhang + counts.stabilization;
+
+  return (
+    <div className="rounded-md border px-2.5 py-2 space-y-1.5" style={AUTO_SUPPORT_SECTION_CARD}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+          {_(msg`Tip categories`)}
+        </span>
+        <button
+          type="button"
+          onClick={onToggleTipColors}
+          aria-pressed={tipColorsEnabled}
+          title={tipColorsEnabled ? _(msg`Hide category colors on support tips`) : _(msg`Color support tips by category`)}
+          className="rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors"
+          style={tipColorsEnabled
+            ? {
+                background: 'color-mix(in srgb, var(--accent), var(--surface-1) 86%)',
+                color: 'var(--accent)',
+              }
+            : { color: 'var(--text-muted)' }}
+        >
+          {tipColorsEnabled ? _(msg`Colors on`) : _(msg`Colors off`)}
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+        {AUTO_SUPPORT_SIZING_CATEGORIES.map((cat) => (
+          <div key={cat} className="flex items-center justify-between gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                aria-hidden="true"
+                className="inline-block h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: AUTO_SUPPORT_CATEGORY_COLORS[cat], opacity: tipColorsEnabled ? 1 : 0.35 }}
+              />
+              <span className="truncate" style={{ color: counts[cat] > 0 ? 'var(--text-strong)' : 'var(--text-muted)' }}>
+                {_(TIP_LEGEND_LABELS[cat])}
+              </span>
+            </div>
+            {totalCategorized > 0 && (
+              <span
+                className="tabular-nums text-[10px] font-medium shrink-0"
+                style={{ color: counts[cat] > 0 ? 'var(--text-strong)' : 'var(--text-muted)' }}
+              >
+                {fmt.fixed(counts[cat], 0)}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export interface SupportStressPanelProps {
   activeModelId?: string;
   /** True after an island/overhang scan has completed for the current model pose. */
@@ -738,6 +818,32 @@ function SupportStressPanelImpl({
     subscribeSupportState,
     getHomeSupportCollectionsSnapshot,
     getHomeSupportCollectionsSnapshot,
+  );
+  const tipColorsEnabled = React.useSyncExternalStore(
+    subscribeCategoryTipColors,
+    getCategoryTipColorsEnabled,
+    getCategoryTipColorsServerSnapshot,
+  );
+  const categoryCounts = React.useMemo(
+    () => countSupportsByCategory({
+      roots: supportSnap.roots,
+      trunks: supportSnap.trunks,
+      branches: supportSnap.branches,
+      leaves: supportSnap.leaves,
+      stumps: supportSnap.stumps,
+      sticks: supportSnap.sticks,
+      twigs: supportSnap.twigs,
+    }, activeModelId),
+    [
+      supportSnap.roots,
+      supportSnap.trunks,
+      supportSnap.branches,
+      supportSnap.leaves,
+      supportSnap.stumps,
+      supportSnap.sticks,
+      supportSnap.twigs,
+      activeModelId,
+    ],
   );
   const hasModelContacts = React.useMemo(() => {
     if (!activeModelId) return false;
@@ -1541,6 +1647,12 @@ function SupportStressPanelImpl({
                 )}
               </div>
             )}
+
+            <SupportTipCategoryLegend
+              counts={categoryCounts}
+              tipColorsEnabled={tipColorsEnabled}
+              onToggleTipColors={() => setCategoryTipColorsEnabled(!tipColorsEnabled)}
+            />
 
             {(canReinforce || reinforceFeedback) && (
               <>

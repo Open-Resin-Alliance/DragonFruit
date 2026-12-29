@@ -6,6 +6,15 @@ import type { ThreeEvent } from '@react-three/fiber';
 import { useThree } from '@react-three/fiber';
 import { usePicking } from '@/components/picking';
 import { supportAnswersPointer, SCENERY_DIM } from '@/features/scene/plates/plateInteractivity';
+import { getSettings, subscribeToSettings } from './Settings/state';
+import {
+    AUTO_SUPPORT_CATEGORY_COLORS,
+    getCategoryTipColorsEnabled,
+    getCategoryTipColorsServerSnapshot,
+    subscribeCategoryTipColors,
+    tipCategoryForOrigin,
+} from './autoSupport/categoryColors';
+import { AUTO_SUPPORT_SIZING_CATEGORIES, type AutoSupportSizingCategory } from './autoSupport/settings';
 import { isCurvedBatchedShaft } from './Curves/batchedBezierTubeGeometry';
 import { subscribe, getSnapshot } from './state';
 // Loading the generated barrel runs every type's proxy geometry registration.
@@ -19,7 +28,7 @@ import { InstancedJointGroup, type InstancedJoint } from './SupportPrimitives/Jo
 import { InstancedContactConeGroup, type InstancedContactCone } from './SupportPrimitives/ContactCone/InstancedContactConeGroup';
 import { emitSupportModelPointerHover } from './interaction/clickHandlers';
 import { bezierSegmentToBatchedShaft } from './Curves/batchedBezierShaft';
-import type { Segment, SupportState, Vec3 } from './types';
+import type { Segment, SupportOrigin, SupportState, Vec3 } from './types';
 import { MARQUEE_CANDIDATE_TINT_FACTOR } from '@/utils/marqueeCandidateTint';
 import { SUPPORT_COLLECTION_KEYS, SUPPORT_TYPES, type SupportTypeId } from './supportTypeRegistry';
 import { changedSupportModels, getSupportModelIndex, type SupportModelIndex } from './supportModelIndex';
@@ -93,6 +102,19 @@ const PROXY_JOINT_DIAMETER_BLEND_MM = JOINT_DIAMETER_OFFSET_MM * 0.75;
  */
 const PROXY_JOINT_WIDTH_SEGMENTS = 8;
 const PROXY_JOINT_HEIGHT_SEGMENTS = 6;
+
+const CATEGORY_CONE_COLORS = Object.fromEntries(
+    AUTO_SUPPORT_SIZING_CATEGORIES.map((category) => [
+        category,
+        new THREE.Color(AUTO_SUPPORT_CATEGORY_COLORS[category]),
+    ]),
+) as Record<AutoSupportSizingCategory, THREE.Color>;
+const DIMMED_CATEGORY_CONE_COLORS = Object.fromEntries(
+    AUTO_SUPPORT_SIZING_CATEGORIES.map((category) => [
+        category,
+        new THREE.Color(AUTO_SUPPORT_CATEGORY_COLORS[category]).multiplyScalar(SCENERY_DIM),
+    ]),
+) as Record<AutoSupportSizingCategory, THREE.Color>;
 
 export type ProxyModelGeometry = {
   modelId?: string;
@@ -441,6 +463,39 @@ export function SupportProxyMeshLayer({
   });
   const supportState = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const raftSettings = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
+  const categoryTipColors = useSyncExternalStore(
+    subscribeCategoryTipColors,
+    getCategoryTipColorsEnabled,
+    getCategoryTipColorsServerSnapshot,
+  );
+  const debugOriginColors = useSyncExternalStore(
+    subscribeToSettings,
+    () => !!getSettings().autoSupport?.debugSupportOriginColors,
+    () => false,
+  );
+  const originBySupportId = React.useMemo(() => {
+    const map = new Map<string, SupportOrigin>();
+    for (const collection of [
+      supportState.trunks,
+      supportState.branches,
+      supportState.leaves,
+      supportState.stumps,
+      supportState.sticks,
+      supportState.twigs,
+    ] as ReadonlyArray<Record<string, { id: string; origin?: SupportOrigin }>>) {
+      for (const entity of Object.values(collection)) {
+        if (entity.origin) map.set(entity.id, entity.origin);
+      }
+    }
+    return map;
+  }, [
+    supportState.trunks,
+    supportState.branches,
+    supportState.leaves,
+    supportState.stumps,
+    supportState.sticks,
+    supportState.twigs,
+  ]);
 
   // The walk reads the state itself, so the snapshot is the only identity needed.
   const hasSolidBottom = raftSettings.bottomMode === 'solid';
@@ -827,6 +882,24 @@ export function SupportProxyMeshLayer({
     [supportColorFor],
   );
 
+  const coneColorFor = React.useCallback((cone: InstancedContactCone) => {
+    if (categoryTipColors && !debugOriginColors && cone.supportId) {
+      const category = tipCategoryForOrigin(originBySupportId.get(cone.supportId));
+      if (category) {
+        return cone.modelId && pointerSceneryModelIds?.has(cone.modelId)
+          ? DIMMED_CATEGORY_CONE_COLORS[category]
+          : CATEGORY_CONE_COLORS[category];
+      }
+    }
+    return selectionColorFor(cone);
+  }, [
+    categoryTipColors,
+    debugOriginColors,
+    originBySupportId,
+    pointerSceneryModelIds,
+    selectionColorFor,
+  ]);
+
   // Every visible model's primitives in one set of batches, so the whole scene
   // draws with a constant number of draw calls regardless of model count. This
   // restores the "singular mesh" performance characteristic that was lost when
@@ -1101,7 +1174,7 @@ export function SupportProxyMeshLayer({
               outOfBoundsMaterial={outOfBoundsMaterial}
               grabRadiusAt={grabRadiusAt}
               color={DEFAULT_SUPPORT_COLOR}
-              instanceColor={selectionColorFor}
+              instanceColor={coneColorFor}
               isHidden={isHiddenPrimitive}
               transparent={proxyTransparent}
               opacity={proxyOpacity}

@@ -1051,3 +1051,67 @@ test('changing overhangSelfSupportAngleDeg invalidates the scan cache and rescan
     tauri.uninstall();
   }
 });
+
+test('categoryPresets.overhang.overhangSelfSupportAngleDeg drives overhang scan angle and invalidates scan cache', async () => {
+  updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 45, categoryPresets: {} });
+  let scanCount = 0;
+  const angles: unknown[] = [];
+  const tauri = installTauriMock({
+    onScanStaged: (args) => {
+      scanCount += 1;
+      angles.push(args.overhangSelfSupportAngleDeg);
+      return makeMockScanResult(`v-cat-angle-${scanCount}`, 10);
+    },
+  });
+
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: MountedTree | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: false,
+          plateZ: 0,
+          modelId: 'cat-angle-model',
+          sourcePath: 'C:\\models\\cat-angle.stl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    await act(async () => {
+      await latest!.onRunScan();
+    });
+    assert.equal(scanCount, 1);
+    assert.deepEqual(angles, [45]);
+    const keyAt45 = latest!.poseKey;
+
+    await act(async () => {
+      updateAutoSupportSettings({
+        categoryPresets: { overhang: { overhangSelfSupportAngleDeg: 30 } },
+      });
+    });
+    assert.notEqual(latest!.poseKey, keyAt45, 'overhang category angle override must update scan cache key');
+
+    await act(async () => {
+      await latest!.onRunScan();
+    });
+    assert.equal(scanCount, 2);
+    assert.deepEqual(angles, [45, 30], 'scan must pass overhang category angle override');
+  } finally {
+    await act(async () => {
+      updateAutoSupportSettings({ overhangSelfSupportAngleDeg: 45, categoryPresets: {} });
+      await tree?.unmount();
+    });
+    geom.geometry.dispose();
+    tauri.uninstall();
+  }
+});

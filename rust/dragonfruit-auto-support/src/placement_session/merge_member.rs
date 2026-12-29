@@ -787,7 +787,8 @@ pub const REFUSAL_NO_STEEP_ATTACHMENT: &str = "noSteepAttachment";
 /// on its entity for each candidate source.
 pub fn hosted_origin_for_source(source: &str) -> Option<&'static str> {
     match source {
-        "voxel" | "minima" | "intersection" | "stabilization" => Some("island"),
+        "voxel" | "minima" | "intersection" => Some("island"),
+        "stabilization" => Some("stabilizer"),
         "overhang" => Some("overhang"),
         "reinforcement" => Some("reinforcement"),
         _ => None,

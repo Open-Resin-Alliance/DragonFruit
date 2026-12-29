@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import * as THREE from 'three';
 
+import * as autoSupportSettingsMod from '../autoSupport/settings';
 import {
     createDefaultAutoSupportSettings,
     normalizeAutoSupportSettings,
@@ -10,12 +11,17 @@ import {
     AUTO_SUPPORT_CONSTRAINTS,
     AUTO_SUPPORT_CATEGORY_CONSTRAINTS,
     SIZING_BANDS,
+    SIZING_BAND_CONSTRAINTS,
+    SIZING_BOUNDS_CONSTRAINTS,
+    normalizeSizingBounds,
     applyAutoSupportSettingsPatch,
     settingsForSizingCategory,
     resolveIslandPlacementPolicy,
 } from '../autoSupport/settings';
 import { computeAutoSupportPlan, forestReportToText } from '../autoSupport/autoPlace';
 import { getSettings, updateAutoSupportSettings } from '../Settings/state';
+import { createPreset, deletePreset } from '../Settings/presets';
+import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 
@@ -212,6 +218,70 @@ test('category presets normalize density overrides, merge patches and clear only
     assert.equal(islandPolicy.s, 0.8, 'the island density override reaches the placement policy');
 });
 
+test('category sizingBand overrides normalize per field, deep merge, and stay out of the global band', () => {
+    const normalized = normalizeAutoSupportSettings({
+        sizingBand: { ...SIZING_BANDS.structure, shaftDiameterMm: 1.1 },
+        categoryPresets: {
+            overhang: {
+                sizingPreset: 'detail',
+                sizingBand: {
+                    shaftDiameterMm: 99,
+                    tipContactDiameterMm: 0.01,
+                    tipLengthMm: 4,
+                },
+            },
+            island: {
+                areaPerSupportMm2: 18,
+                sizingBand: { rootDiameterMm: 1.5 },
+            },
+            reinforcement: {
+                sizingBand: { shaftDiameterMm: Number.NaN },
+            },
+        },
+    });
+
+    assert.equal(normalized.sizingBand.shaftDiameterMm, 1.1, 'global band keeps its own value');
+    assert.equal(normalized.categoryPresets.overhang?.sizingPreset, 'detail', 'geometry preset reference survives');
+    assert.equal(
+        normalized.categoryPresets.overhang?.sizingBand?.shaftDiameterMm,
+        SIZING_BAND_CONSTRAINTS.shaftDiameterMm.max,
+        'present override fields clamp',
+    );
+    assert.equal(
+        normalized.categoryPresets.overhang?.sizingBand?.tipContactDiameterMm,
+        SIZING_BAND_CONSTRAINTS.tipContactDiameterMm.min,
+        'tip contact override clamps to the floor',
+    );
+    assert.equal(normalized.categoryPresets.overhang?.sizingBand?.tipLengthMm, 4);
+    assert.equal(normalized.categoryPresets.island?.sizingBand?.rootDiameterMm, 1.5);
+    assert.equal(normalized.categoryPresets.island?.areaPerSupportMm2, 18, 'density overrides coexist');
+    assert.equal(normalized.categoryPresets.reinforcement, undefined, 'empty or invalid bands drop');
+
+    const patched = applyAutoSupportSettingsPatch(normalized, {
+        categoryPresets: { overhang: { sizingBand: { tipLengthMm: 5 } } },
+    });
+    assert.equal(patched.categoryPresets.overhang?.sizingBand?.tipLengthMm, 5, 'nested patch applies');
+    assert.equal(
+        patched.categoryPresets.overhang?.sizingBand?.shaftDiameterMm,
+        SIZING_BAND_CONSTRAINTS.shaftDiameterMm.max,
+        'nested patch preserves other override fields',
+    );
+    assert.equal(
+        patched.categoryPresets.overhang?.sizingBand?.tipContactDiameterMm,
+        SIZING_BAND_CONSTRAINTS.tipContactDiameterMm.min,
+        'nested patch preserves untouched overrides',
+    );
+    assert.equal(patched.sizingBand.shaftDiameterMm, 1.1, 'nested patch leaves the global band alone');
+
+    const density = settingsForSizingCategory('overhang', patched);
+    assert.equal(density.sizingBand.shaftDiameterMm, 1.1, 'category density patch does not overwrite the global band');
+    assert.equal(
+        density.categoryPresets.overhang?.sizingBand?.shaftDiameterMm,
+        SIZING_BAND_CONSTRAINTS.shaftDiameterMm.max,
+        'category band override survives the density patch',
+    );
+});
+
 test('computeAutoSupportPlan merges settingsOverride undefined-safely over live store and threads overrides without store mutation', () => {
     initializeBVH();
     // Large (300mm long) narrow (0.52mm wide) rib at z=30:
@@ -372,4 +442,343 @@ test('computeAutoSupportPlan merges settingsOverride undefined-safely over live 
     } finally {
         updateAutoSupportSettings({ ...prevAuto });
     }
+});
+
+test('reinforcementRingRadiusMm default matches INITIAL_ISLAND_RING_RADIUS_MM (1.25 mm) and effectiveOverhangSelfSupportAngleDeg honors category override', () => {
+    assert.equal(
+        AUTO_SUPPORT_CATEGORY_CONSTRAINTS.reinforcementRingRadiusMm.defaultValue,
+        1.25,
+        'reinforcement ring radius UI/constraint default must match INITIAL_ISLAND_RING_RADIUS_MM (1.25 mm)',
+    );
+    const effectiveAngle = (autoSupportSettingsMod as Record<string, any>).effectiveOverhangSelfSupportAngleDeg;
+    assert.equal(typeof effectiveAngle, 'function', 'effectiveOverhangSelfSupportAngleDeg exported');
+    const defaults = createDefaultAutoSupportSettings();
+    assert.equal(effectiveAngle(defaults), 45);
+    assert.equal(
+        effectiveAngle({
+            ...defaults,
+            overhangSelfSupportAngleDeg: 45,
+            categoryPresets: { overhang: { overhangSelfSupportAngleDeg: 30 } },
+        }),
+        30,
+    );
+});
+
+test('computeAutoSupportPlan preserves exact default output for empty categoryPresets and propagates category sizing, density, and angle overrides end-to-end', () => {
+    initializeBVH();
+    const plateGeo = new THREE.BoxGeometry(36, 20, 0.5).translate(0, 0, 10.25);
+    plateGeo.computeVertexNormals();
+    accelerateGeometry(plateGeo);
+    const plateMesh = new THREE.Mesh(plateGeo, new THREE.MeshBasicMaterial());
+    plateMesh.updateMatrixWorld(true);
+
+    // Build overhang voxel footprint spanning x in [2, 16], y in [-7, 7] (14 x 14 = 196 mm²).
+    const ovPts: { x: number; y: number; z: number }[] = [];
+    for (let x = 2; x <= 16; x += 0.5) {
+        for (let y = -7; y <= 7; y += 0.5) {
+            ovPts.push({ x, y, z: 10 });
+        }
+    }
+
+    // Two nearby voxel islands on the left (-12, 0) and (-10.2, 0) so the second fans onto the first as a hosted leaf,
+    // plus the 196 mm² overhang ceiling on the right.
+    const mixedIslands: DetectedIsland[] = [
+        {
+            id: 'isl-host',
+            source: 'voxel',
+            contact: new THREE.Vector3(-12, 0, 10),
+            baseZ: 10,
+            areaMm2: 1.5,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+        },
+        {
+            id: 'isl-leaf',
+            source: 'voxel',
+            contact: new THREE.Vector3(-10.2, 0, 10),
+            baseZ: 10,
+            areaMm2: 1.2,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+        },
+        {
+            id: 'ov-ceiling',
+            source: 'overhang',
+            contact: new THREE.Vector3(9, 0, 10),
+            baseZ: 10,
+            areaMm2: 196,
+            overhangAngleDeg: 0,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            contactVoxels: footprintFromPoints(ovPts),
+        },
+    ];
+
+    const thickIslandPreset = createPreset('Thick Island Category');
+    thickIslandPreset.settings.shaft.diameterMm = 1.4;
+    thickIslandPreset.settings.tip.contactDiameterMm = 0.44;
+    thickIslandPreset.settings.tip.penetrationMm = 0.2;
+    thickIslandPreset.settings.roots.diameterMm = 2.4;
+
+    const thinOverhangPreset = createPreset('Thin Overhang Category');
+    thinOverhangPreset.settings.shaft.diameterMm = 0.5;
+    thinOverhangPreset.settings.tip.contactDiameterMm = 0.26;
+    thinOverhangPreset.settings.tip.penetrationMm = 0.15;
+    thinOverhangPreset.settings.roots.diameterMm = 1.3;
+
+    try {
+        const baseOverrides = {
+            modelScaleEnabled: false,
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+            supportAllIslands: true,
+        };
+
+        // 1. Exact default invariance when categoryPresets is {}
+        const planImplicit = computeAutoSupportPlan(mixedIslands, 'm-default', baseOverrides, undefined, plateMesh);
+        const planExplicitEmpty = computeAutoSupportPlan(
+            mixedIslands,
+            'm-default',
+            { ...baseOverrides, categoryPresets: {} },
+            undefined,
+            plateMesh,
+        );
+        assert.ok(planImplicit && planExplicitEmpty);
+        assert.equal(
+            Object.keys(planExplicitEmpty.support.trunks).length,
+            Object.keys(planImplicit.support.trunks).length,
+        );
+        assert.equal(
+            Object.keys(planExplicitEmpty.support.leaves).length,
+            Object.keys(planImplicit.support.leaves).length,
+        );
+        assert.equal(
+            Object.keys(planExplicitEmpty.support.branches).length,
+            Object.keys(planImplicit.support.branches).length,
+        );
+
+        // 2. Per-category sizing applies to BOTH standalone trunks AND fanned/consolidated leaves
+        const planCategorized = computeAutoSupportPlan(
+            mixedIslands,
+            'm-cat-size',
+            {
+                ...baseOverrides,
+                sizingBand: { ...SIZING_BANDS.structure },
+                categoryPresets: {
+                    island: { sizingPreset: thickIslandPreset.id },
+                    overhang: { sizingPreset: thinOverhangPreset.id },
+                },
+            },
+            undefined,
+            plateMesh,
+        );
+        assert.ok(planCategorized);
+
+        const trunks = Object.values(planCategorized.support.trunks).filter((t) => t.modelId === 'm-cat-size');
+        const leaves = Object.values(planCategorized.support.leaves).filter((l) => l.modelId === 'm-cat-size');
+
+        const islandTrunks = trunks.filter((t) => t.origin === 'island');
+        const overhangTrunks = trunks.filter((t) => t.origin === 'overhang' || t.origin === 'standalone');
+        const islandLeaves = leaves.filter((l) => l.origin === 'island');
+        const overhangLeaves = leaves.filter((l) => l.origin === 'overhang');
+        assert.ok(islandTrunks.length >= 1, 'placed island trunk');
+        assert.ok(overhangTrunks.length >= 1, 'placed overhang trunk');
+        assert.ok(islandLeaves.length >= 1, 'placed fanned island leaf');
+        assert.ok(overhangLeaves.length >= 1, 'placed fanned/consolidated overhang leaf');
+
+        for (const t of islandTrunks) {
+            assert.equal(t.segments[0].diameter, 1.4, 'island trunk uses thick category shaft');
+        }
+        for (const t of overhangTrunks) {
+            assert.ok(
+                t.segments[0].diameter >= 0.5 && t.segments[0].diameter <= 0.75,
+                `overhang trunk uses thin category shaft with area tail (got ${t.segments[0].diameter})`,
+            );
+        }
+        for (const l of islandLeaves) {
+            assert.ok(
+                Math.abs(l.contactCone.profile.bodyDiameterMm - 1.4) < 0.02,
+                `fanned island leaf body uses thick island category band (got ${l.contactCone.profile.bodyDiameterMm})`,
+            );
+            assert.ok(
+                l.contactCone.profile.contactDiameterMm >= 0.43,
+                `fanned island leaf contact uses thick island category band (got ${l.contactCone.profile.contactDiameterMm})`,
+            );
+            assert.equal(l.contactCone.profile.penetrationMm, 0.2, 'fanned island leaf uses island category penetration');
+        }
+        for (const l of overhangLeaves) {
+            assert.ok(
+                l.contactCone.profile.bodyDiameterMm <= 0.5 + 0.02,
+                `fanned/consolidated overhang leaf body uses thin overhang category band, not global 1.0 mm shaft (got ${l.contactCone.profile.bodyDiameterMm})`,
+            );
+            assert.equal(l.contactCone.profile.penetrationMm, 0.15, 'fanned overhang leaf uses overhang category penetration');
+        }
+
+        // 3. Overhang category areaPerSupportMm2 survives traction optimization and surplus culling
+        const countOverhangContacts = (plan: NonNullable<ReturnType<typeof computeAutoSupportPlan>>, modelId: string) => (
+            Object.values(plan.support.trunks).filter((t) => t.modelId === modelId && (t.origin === 'overhang' || t.origin === 'standalone')).length
+            + Object.values(plan.support.leaves).filter((l) => l.modelId === modelId && l.origin === 'overhang').length
+            + Object.values(plan.support.branches).filter((b) => b.modelId === modelId && b.origin === 'overhang').length
+        );
+        const sparseGlobalPlan = computeAutoSupportPlan(
+            [mixedIslands[2]],
+            'm-ov-sparse',
+            { ...baseOverrides, areaPerSupportMm2: 25 },
+            undefined,
+            plateMesh,
+        );
+        const denseCategoryPlan = computeAutoSupportPlan(
+            [mixedIslands[2]],
+            'm-ov-dense',
+            {
+                ...baseOverrides,
+                areaPerSupportMm2: 25,
+                categoryPresets: { overhang: { areaPerSupportMm2: 4 } },
+            },
+            undefined,
+            plateMesh,
+        );
+        assert.ok(sparseGlobalPlan && denseCategoryPlan);
+        const sparseContacts = countOverhangContacts(sparseGlobalPlan, 'm-ov-sparse');
+        const denseContacts = countOverhangContacts(denseCategoryPlan, 'm-ov-dense');
+        assert.ok(
+            denseContacts > sparseContacts,
+            `dense overhang category override (4 mm² -> ${denseContacts}) must place more contacts than global 25 mm² (${sparseContacts})`,
+        );
+        const sparseTraction = sparseGlobalPlan.analytics.forestReport?.diagnostics?.tractionOptimization;
+        const denseTraction = denseCategoryPlan.analytics.forestReport?.diagnostics?.tractionOptimization;
+        assert.ok(sparseTraction && denseTraction, 'traction diagnostics recorded');
+        assert.equal(sparseTraction.pruned, 0, 'sparse global contacts must not be pruned');
+        assert.equal(denseTraction.pruned, 0, 'dense category contacts must not be pruned');
+        assert.ok(
+            denseTraction.added < sparseTraction.added,
+            `dense overhang category layout needs fewer traction top-ups (${denseTraction.added} vs ${sparseTraction.added})`,
+        );
+
+        // 4. Overhang category overhangSelfSupportAngleDeg filters steeper overhangs in computeAutoSupportPlan
+        const slopedOverhang: DetectedIsland = {
+            id: 'ov-38deg',
+            source: 'overhang',
+            contact: new THREE.Vector3(0, 0, 10),
+            baseZ: 10,
+            areaMm2: 12,
+            overhangAngleDeg: 38,
+            surfaceNormal: { x: 0.6157, y: 0, z: -0.788 },
+        };
+        const default45Plan = computeAutoSupportPlan(
+            [slopedOverhang],
+            'm-angle-45',
+            { ...baseOverrides, overhangSelfSupportAngleDeg: 45 },
+            undefined,
+            plateMesh,
+        );
+        const tighter30Plan = computeAutoSupportPlan(
+            [slopedOverhang],
+            'm-angle-30',
+            {
+                ...baseOverrides,
+                overhangSelfSupportAngleDeg: 45,
+                categoryPresets: { overhang: { overhangSelfSupportAngleDeg: 30 } },
+            },
+            undefined,
+            plateMesh,
+        );
+        assert.ok(default45Plan && tighter30Plan);
+        assert.ok(countOverhangContacts(default45Plan, 'm-angle-45') >= 1, '38° overhang supported under global 45° threshold');
+        assert.equal(countOverhangContacts(tighter30Plan, 'm-angle-30'), 0, '38° overhang self-supporting under 30° category override');
+    } finally {
+        deletePreset(thickIslandPreset.id);
+        deletePreset(thinOverhangPreset.id);
+    }
+});
+
+test('sizingBounds defaults to empty and normalizes per field with min <= max', () => {
+    const defaults = createDefaultAutoSupportSettings();
+    assert.deepEqual(defaults.sizingBounds, {}, 'no bounds by default');
+    assert.equal(normalizeAutoSupportSettings({}).sizingBounds && Object.keys(normalizeAutoSupportSettings({}).sizingBounds).length, 0);
+
+    const normalized = normalizeAutoSupportSettings({
+        sizingBounds: {
+            minShaftDiameterMm: 0.8,
+            maxTipContactDiameterMm: 0.5,
+            minTipContactDiameterMm: Number.NaN,
+            maxShaftDiameterMm: 9,
+        },
+    });
+    assert.equal(normalized.sizingBounds.minShaftDiameterMm, 0.8);
+    assert.equal(normalized.sizingBounds.maxTipContactDiameterMm, 0.5);
+    assert.equal(normalized.sizingBounds.minTipContactDiameterMm, undefined, 'invalid fields drop');
+    assert.equal(
+        normalized.sizingBounds.maxShaftDiameterMm,
+        SIZING_BOUNDS_CONSTRAINTS.maxShaftDiameterMm.max,
+        'out-of-range max clamps to the constraint ceiling',
+    );
+
+    // An inverted pair keeps the minimum and lifts the maximum to match it.
+    const inverted = normalizeSizingBounds({ minShaftDiameterMm: 3.0, maxShaftDiameterMm: 0.4 });
+    assert.deepEqual(inverted, { minShaftDiameterMm: 3.0, maxShaftDiameterMm: 3.0 });
+    const invertedTip = normalizeSizingBounds({ minTipContactDiameterMm: 1.5, maxTipContactDiameterMm: 0.26 });
+    assert.deepEqual(invertedTip, { minTipContactDiameterMm: 1.5, maxTipContactDiameterMm: 1.5 });
+    assert.equal(normalizeSizingBounds({ minShaftDiameterMm: Number.NaN }), undefined, 'no valid fields returns undefined');
+    assert.equal(normalizeSizingBounds(null), undefined);
+});
+
+test('sizingBounds deep-merge globally and per category, and clear with an empty object', () => {
+    const current = createDefaultAutoSupportSettings();
+    const patched = applyAutoSupportSettingsPatch(current, {
+        sizingBounds: { minShaftDiameterMm: 0.7, maxTipContactDiameterMm: 0.7 },
+        categoryPresets: {
+            overhang: { sizingBounds: { minTipContactDiameterMm: 0.3 } },
+            island: { sizingBounds: { maxShaftDiameterMm: 1.1 } },
+        },
+    });
+    assert.deepEqual(patched.sizingBounds, { minShaftDiameterMm: 0.7, maxTipContactDiameterMm: 0.7 });
+
+    const patchedAgain = applyAutoSupportSettingsPatch(patched, {
+        sizingBounds: { maxShaftDiameterMm: 1.5 },
+        categoryPresets: {
+            overhang: { sizingBounds: { maxTipContactDiameterMm: 0.8 } },
+        },
+    });
+    assert.deepEqual(patchedAgain.sizingBounds, {
+        minShaftDiameterMm: 0.7,
+        maxTipContactDiameterMm: 0.7,
+        maxShaftDiameterMm: 1.5,
+    }, 'global patch merges into existing bounds');
+    assert.deepEqual(patchedAgain.categoryPresets.overhang?.sizingBounds, {
+        minTipContactDiameterMm: 0.3,
+        maxTipContactDiameterMm: 0.8,
+    }, 'category patch merges into existing category bounds');
+    assert.deepEqual(patchedAgain.categoryPresets.island?.sizingBounds, { maxShaftDiameterMm: 1.1 }, 'other categories untouched');
+
+    const clearedGlobal = applyAutoSupportSettingsPatch(patchedAgain, { sizingBounds: {} });
+    assert.deepEqual(clearedGlobal.sizingBounds, {}, 'empty global patch clears bounds');
+    const clearedCategory = applyAutoSupportSettingsPatch(patchedAgain, {
+        categoryPresets: { overhang: { sizingBounds: {} } },
+    });
+    assert.equal(clearedCategory.categoryPresets.overhang?.sizingBounds, undefined, 'empty category patch clears category bounds');
+});
+
+test('category sizingBounds normalize and stay isolated from the global block in settingsForSizingCategory', () => {
+    const normalized = normalizeAutoSupportSettings({
+        sizingBounds: { minShaftDiameterMm: 0.65 },
+        categoryPresets: {
+            overhang: {
+                sizingBounds: { minShaftDiameterMm: 0.9, maxTipContactDiameterMm: 0.6 },
+                overhangSelfSupportAngleDeg: 30,
+            },
+        },
+    });
+    assert.deepEqual(normalized.sizingBounds, { minShaftDiameterMm: 0.65 });
+    assert.deepEqual(normalized.categoryPresets.overhang?.sizingBounds, {
+        minShaftDiameterMm: 0.9,
+        maxTipContactDiameterMm: 0.6,
+    });
+
+    const density = settingsForSizingCategory('overhang', normalized);
+    assert.deepEqual(density.sizingBounds, { minShaftDiameterMm: 0.65 }, 'category bounds do not overwrite global bounds');
+    assert.equal(density.overhangSelfSupportAngleDeg, 30, 'density override still applies');
+    assert.deepEqual(
+        density.categoryPresets.overhang?.sizingBounds,
+        { minShaftDiameterMm: 0.9, maxTipContactDiameterMm: 0.6 },
+        'category bounds survive on the categoryPresets record',
+    );
 });

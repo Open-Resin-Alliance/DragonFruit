@@ -7,6 +7,8 @@ import {
 } from './constants';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { snapToGridIndex } from '../PlacementLogic/Grid/gridMath';
+import { effectiveBulkGreenModulusMpa } from './greenMaterialCalibration';
+import { getActiveHardwareSizingContext } from './parameterSizing';
 
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const _raycaster = new THREE.Raycaster();
@@ -64,9 +66,14 @@ const MAX_UNBRACED_BRANCH_CEILING_MM = 14.5;
  * low foot stubs); at `d = 0.8 mm` it tightens to `~7.5 mm`; at `d = 1.2 mm` it
  * scales up to `~14.5 mm` (capped).
  */
-export function maxEulerBucklingSpanMm(shaftDiameterMm: number = 1.0): number {
+export function maxEulerBucklingSpanMm(
+    shaftDiameterMm: number = 1.0,
+    greenModulusMpa?: number,
+): number {
     const d = Math.max(0.4, shaftDiameterMm);
-    const coeff = Math.sqrt((Math.PI ** 3 * GREEN_RESIN_MODULUS_MPA) / (64 * BUCKLING_DESIGN_LOAD_N))
+    const modulusMPa = greenModulusMpa
+        ?? effectiveBulkGreenModulusMpa(getActiveHardwareSizingContext());
+    const coeff = Math.sqrt((Math.PI ** 3 * modulusMPa) / (64 * BUCKLING_DESIGN_LOAD_N))
         / EULER_EFFECTIVE_LENGTH_FACTOR;
     return Math.min(MAX_UNBRACED_BRANCH_CEILING_MM, d * d * coeff);
 }
@@ -95,10 +102,13 @@ export function maxStableAngleForSpanDeg(
     spanMm: number,
     baseMaxAngleDeg: number,
     shaftDiameterMm: number = 1.0,
+    greenModulusMpa?: number,
 ): number {
     const L = Math.max(0.5, spanMm);
     const d = Math.max(0.4, shaftDiameterMm);
-    const sinMax = (12 * Math.PI * GREEN_RESIN_MODULUS_MPA * MAX_TIP_DEFLECTION_MM * (d ** 4))
+    const modulusMPa = greenModulusMpa
+        ?? effectiveBulkGreenModulusMpa(getActiveHardwareSizingContext());
+    const sinMax = (12 * Math.PI * modulusMPa * MAX_TIP_DEFLECTION_MM * (d ** 4))
         / (64 * MEMBER_LEAN_DESIGN_LOAD_N * (L ** 3));
     if (sinMax >= 1.0) return baseMaxAngleDeg;
     const beamAngleDeg = (Math.asin(Math.max(0, sinMax)) * 180) / Math.PI;

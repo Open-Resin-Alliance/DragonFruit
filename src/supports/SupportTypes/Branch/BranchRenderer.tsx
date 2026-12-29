@@ -36,6 +36,7 @@ interface BranchRendererProps {
   baseColor?: string;
   hoverColor?: string;
   selectedColor?: string;
+  tipColor?: string;
   onContactDiskHudHoverChange?: (hovered: boolean) => void;
   /** A frozen dependent of a drag: draw translucent, but still pickable. */
   ghosted?: boolean;
@@ -57,6 +58,7 @@ export const BranchRenderer = React.memo(function BranchRenderer({
   baseColor = '#ff8800',
   hoverColor,
   selectedColor = '#80fffd',
+  tipColor,
   onContactDiskHudHoverChange,
   ghosted = false,
 }: BranchRendererProps) {
@@ -201,7 +203,7 @@ export const BranchRenderer = React.memo(function BranchRenderer({
         surfaceNormal={effectiveCone.surfaceNormal}
         diskLengthOverride={effectiveCone.diskLengthOverride}
         profile={effectiveCone.profile}
-        color={visuals.color}
+        color={tipColor ?? visuals.color}
         emissive={visuals.emissive}
         emissiveIntensity={visuals.emissiveIntensity}
         radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}

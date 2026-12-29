@@ -8,7 +8,12 @@ import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { generateGridCandidates } from '../autoSupport/gridPlacement';
 import { applyContactTipCap, applyContactTipCaps, localFreeWidthMm } from '../autoSupport/contactTipCap';
-import { sizeParameters, smallIslandTipDiameterMm, activeSizingBand } from '../autoSupport/parameterSizing';
+import {
+    sizeParameters,
+    smallIslandTipDiameterMm,
+    activeSizingBand,
+    setActiveHardwareSizingContext,
+} from '../autoSupport/parameterSizing';
 import { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { setNativeRpcTransport, setNativeSolverEnabled } from '../autoSupport/nativeRpcClient';
@@ -430,4 +435,142 @@ test('curvature-aware localFreeWidthMm clears curved spheres without widening na
         clearSDFCacheForMesh(rib.uuid);
         sphereGeom.dispose();
     }
+});
+
+test('applyContactTipCap and applyContactTipCaps resolve free-width ceilings per candidate category preset', () => {
+    const mesh = ribMesh(0.4);
+    const sdf = sdfFor(mesh);
+    const detailPreset = createPreset('Detail Cap Tier');
+    detailPreset.settings.shaft.diameterMm = 0.8;
+    detailPreset.settings.tip.contactDiameterMm = 0.26;
+    const anchorPreset = createPreset('Anchor Cap Tier');
+    anchorPreset.settings.shaft.diameterMm = 1.4;
+    anchorPreset.settings.tip.contactDiameterMm = 0.4;
+
+    try {
+        // Global band is 0.40 mm anchor, while island category uses 0.26 mm detail:
+        // on a 0.40 mm rib (0.9 * 0.40 = 0.36 mm), the 0.26 mm island tip already fits
+        // and must NOT be enlarged to 0.36 mm.
+        const globalAnchorIslandDetail = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBand: { ...SIZING_BANDS.anchor },
+            categoryPresets: {
+                island: { sizingPreset: detailPreset.id },
+            },
+        };
+        const singleIsland = makeCandidate({ source: 'voxel' });
+        applyContactTipCap(singleIsland, sdf, undefined, globalAnchorIslandDetail);
+        assert.equal(singleIsland.tipDiameterMm, undefined, 'finer category tip must not be stamped up to rib free-width');
+        assert.equal(sizeParameters(singleIsland, 1, undefined, globalAnchorIslandDetail).tipContactDiameterMm, 0.26);
+
+        const batchIslands = Array.from({ length: 8 }, (_, idx) => makeCandidate({ id: `isl-${idx}`, source: 'voxel' }));
+        applyContactTipCaps(batchIslands, mesh, undefined, globalAnchorIslandDetail);
+        for (const c of batchIslands) {
+            assert.equal(c.tipDiameterMm, undefined, 'batch cap must not enlarge finer category tip');
+        }
+
+        // Global band is 0.26 mm detail, while overhang category uses 0.40 mm anchor:
+        // on a 0.40 mm rib (0.9 * 0.40 = 0.36 mm), the 0.40 mm overhang tip overflows
+        // and MUST be capped even though the global band is at the 0.26 mm floor.
+        const globalDetailOverhangAnchor = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBand: { ...SIZING_BANDS.detail },
+            categoryPresets: {
+                overhang: { sizingPreset: anchorPreset.id },
+            },
+        };
+        const singleOverhang = makeCandidate({ source: 'overhang' });
+        applyContactTipCap(singleOverhang, sdf, undefined, globalDetailOverhangAnchor);
+        assert.ok(singleOverhang.tipDiameterMm !== undefined && singleOverhang.tipDiameterMm <= 0.37,
+            `wider category tip must be capped on 0.40 mm rib (got ${singleOverhang.tipDiameterMm})`);
+
+        const batchOverhangs = Array.from({ length: 8 }, (_, idx) => makeCandidate({ id: `ov-${idx}`, source: 'overhang' }));
+        applyContactTipCaps(batchOverhangs, mesh, undefined, globalDetailOverhangAnchor);
+        for (const c of batchOverhangs) {
+            assert.ok(c.tipDiameterMm !== undefined && c.tipDiameterMm <= 0.37,
+                `batch wider category tip must be capped on 0.40 mm rib (got ${c.tipDiameterMm})`);
+        }
+    } finally {
+        deletePreset(detailPreset.id);
+        deletePreset(anchorPreset.id);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+
+test('measured free width is stamped on candidates even when the cap does not bind', () => {
+    const mesh = ribMesh(8);
+    const single = makeCandidate({ id: 'wide-single' });
+    applyContactTipCap(single, sdfFor(mesh));
+    assert.equal(single.tipDiameterMm, undefined, 'wide rib leaves the band tip untouched');
+    assert.ok(single.freeWidthMm !== undefined && single.freeWidthMm >= 0.9,
+        `wide feature still records its measured span (got ${single.freeWidthMm})`);
+
+    const batch = Array.from({ length: 8 }, (_, idx) => makeCandidate({ id: `wide-${idx}` }));
+    applyContactTipCaps(batch, mesh);
+    for (const candidate of batch) {
+        assert.equal(candidate.tipDiameterMm, undefined, `${candidate.id} keeps band sizing`);
+        assert.ok(candidate.freeWidthMm !== undefined && candidate.freeWidthMm >= 0.9,
+            `${candidate.id} records free width on the batch path (got ${candidate.freeWidthMm})`);
+    }
+});
+
+test('sizing bounds and the hardware optical floor are honored by contact tip capping', () => {
+    try {
+        const narrowMesh = ribMesh(0.3);
+        const narrowSdf = sdfFor(narrowMesh);
+        const raisedFloor = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBounds: { minTipContactDiameterMm: 0.34 },
+        };
+        const floored = makeCandidate({ tipDiameterMm: 1.0 });
+        applyContactTipCap(floored, narrowSdf, undefined, raisedFloor);
+        assert.equal(floored.tipDiameterMm, 0.34, '0.27 mm fit is raised to the configured 0.34 mm floor');
+
+        const cappedMax = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBounds: { maxTipContactDiameterMm: 0.6 },
+        };
+        const overMax = makeCandidate({ tipDiameterMm: 1.0 });
+        applyContactTipCap(overMax, sdfFor(ribMesh(8)), undefined, cappedMax);
+        assert.equal(overMax.tipDiameterMm, 0.6, 'a requested tip above maxTipContactDiameterMm is capped to it');
+
+        const categoryMax = {
+            ...createDefaultAutoSupportSettings(),
+            categoryPresets: { overhang: { sizingBounds: { maxTipContactDiameterMm: 0.5 } } },
+        };
+        const categoryCapped = makeCandidate({ tipDiameterMm: 1.0 });
+        applyContactTipCaps([categoryCapped], ribMesh(8), undefined, categoryMax);
+        assert.equal(categoryCapped.tipDiameterMm, 0.5, 'category sizing bounds override the global ceiling');
+
+        setActiveHardwareSizingContext({ pixelPitchMm: 0.06 });
+        const anchorBand = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBand: { ...SIZING_BANDS.anchor },
+        };
+        const optical = makeCandidate({ tipDiameterMm: 1.0 });
+        applyContactTipCap(optical, narrowSdf, undefined, anchorBand);
+        assert.equal(optical.tipDiameterMm, 0.3, '5 x 0.06 mm pixel pitch floors the contact at 0.30 mm');
+    } finally {
+        setActiveHardwareSizingContext(null);
+    }
+});
+
+test('dynamic probe reach widens with larger contact ceilings', () => {
+    const mesh = ribMesh(8);
+    const sdf = sdfFor(mesh);
+    const defaultWidth = localFreeWidthMm(sdf, 0, 0, 18, { x: 0, y: 0, z: -1 });
+    const wideWidth = localFreeWidthMm(sdf, 0, 0, 18, { x: 0, y: 0, z: -1 }, { reachMm: 0.733 });
+    assert.ok(wideWidth > defaultWidth + 0.3,
+        `a wider reach reads a wider full span (default=${defaultWidth}, wide=${wideWidth})`);
+
+    const wideBounds = {
+        ...createDefaultAutoSupportSettings(),
+        sizingBounds: { maxTipContactDiameterMm: 1.2 },
+    };
+    const candidate = makeCandidate({ tipDiameterMm: 1.2 });
+    applyContactTipCap(candidate, sdf, undefined, wideBounds);
+    assert.equal(candidate.tipDiameterMm, 1.2, 'wide rib still fits the 1.2 mm ceiling');
+    assert.ok(candidate.freeWidthMm !== undefined && candidate.freeWidthMm > 1.05,
+        `the wider probe cleared the default 1.0 mm span (got ${candidate.freeWidthMm})`);
 });

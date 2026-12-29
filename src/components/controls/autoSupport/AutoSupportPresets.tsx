@@ -56,6 +56,7 @@ import { Button } from '@/components/atoms';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import type { AutoSupportSettings } from '@/supports/autoSupport';
+import { colorForAutoSupportPresetId } from '@/supports/autoSupport/categoryColors';
 import { withAvailableStructureStyle } from '@/supports/autoSupport/settings';
 import {
   commitAutoSupportSettings,
@@ -278,7 +279,13 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
     label: `${translateAutoSupportPresetName(preset, _)}${preset.id === activeId && modified ? ' *' : ''}`,
     // The active preset is the one the trigger is showing; the dropdown tints the
     // selected row, and the check names it in a list of same-shaped rows.
-    icon: preset.id === activeId ? <Check className="h-3.5 w-3.5" /> : undefined,
+    icon: (
+      <span
+        aria-hidden="true"
+        className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+        style={{ backgroundColor: colorForAutoSupportPresetId(preset.id, preset.isBuiltIn), boxShadow: '0 0 0 1px rgba(255,255,255,0.16) inset' }}
+      />
+    ),
     // The references label the type on the right (`Built-in` / `Custom`); the tier
     // the preset sizes with is the other fact a user picks by, so both ride there.
     rightContent: `${fmt.fixed((preset.settings.sizingBand ?? SIZING_BANDS.structure).tipContactDiameterMm, 2)}/${fmt.quantity((preset.settings.sizingBand ?? SIZING_BANDS.structure).shaftDiameterMm, 2, 'mm')} · ${preset.isBuiltIn ? _(msg`Built-in`) : _(msg`Custom`)}`,

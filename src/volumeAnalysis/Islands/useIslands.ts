@@ -27,7 +27,7 @@ import {
 } from './islandInstances';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import { scanMeshMinima } from './meshMinima';
-import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM, OVERHANG_SELF_SUPPORT_ANGLE_DEG, OVERHANG_FOOTPRINT_PX_MM } from './types';
+import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM, OVERHANG_FOOTPRINT_PX_MM } from './types';
 import {
   ISLAND_SCAN_DEFAULTS,
   isIslandScanPending,
@@ -43,7 +43,7 @@ import {
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
 import { getSnapshot } from '@/supports/state';
 import { getSettingsSnapshot, subscribeToSettings } from '@/supports/Settings/state';
-import { selectIslandsForPlacement } from '@/supports/autoSupport/settings';
+import { effectiveOverhangSelfSupportAngleDeg, selectIslandsForPlacement } from '@/supports/autoSupport/settings';
 import { extractSlenderProtrusionPaintTriangles } from '@/supports/autoSupport/slenderStabilizer';
 import { cellKey } from './spatialHashGrid2D';
 import { attempt, attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
@@ -783,8 +783,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     () => getSettingsSnapshot().autoSupport,
     () => getSettingsSnapshot().autoSupport,
   );
-  const overhangSelfSupportAngleDeg = autoSupportSettings.overhangSelfSupportAngleDeg
-    ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
+  const overhangSelfSupportAngleDeg = effectiveOverhangSelfSupportAngleDeg(autoSupportSettings);
 
   // The scan result is world-space and produced under these settings, so the
   // key carries the pose and every input that changes the answer. The import
@@ -1757,7 +1756,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   }, []);
 
   const showSlenderOverlay = Boolean(autoSupportSettings.debugSlenderProtrusionOverlay);
-  const slenderSelfSupportAngleDeg = autoSupportSettings.overhangSelfSupportAngleDeg ?? 45;
+  const slenderSelfSupportAngleDeg = effectiveOverhangSelfSupportAngleDeg(autoSupportSettings);
   const slenderPaintTriangleIds = useMemo<Uint32Array>(() => {
     if (!showSlenderOverlay || !geom || !subVolumeBranches || subVolumeBranches.length === 0) {
       return new Uint32Array(0);

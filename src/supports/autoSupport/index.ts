@@ -16,6 +16,8 @@ export {
   AUTO_SUPPORT_CONSTRAINTS,
   SIZING_BANDS,
   SIZING_BAND_CONSTRAINTS,
+  SIZING_BOUNDS_CONSTRAINTS,
+  SIZING_BOUNDS_KEYS,
   MIN_CONTACT_TIP_DIAMETER_MM,
   DIAGNOSTIC_AUTO_SUPPORT_KEYS,
   createDefaultAutoSupportSettings,
@@ -23,10 +25,12 @@ export {
   normalizeAutoSupportSettings,
   normalizeAutoSupportBracingSettings,
   normalizeSizingBand,
+  normalizeSizingBounds,
   normalizeStructureStyle,
   AUTO_SUPPORT_CATEGORY_CONSTRAINTS,
   AUTO_SUPPORT_SIZING_CATEGORIES,
   settingsForSizingCategory,
+  effectiveOverhangSelfSupportAngleDeg,
   toAutoBracingSettings,
   applyAutoSupportSettingsPatch,
   migrateLegacySizingPreset,
@@ -41,6 +45,8 @@ export type {
   NumericAutoSupportSettingKey,
   SizingBand,
   SizingBandFieldKey,
+  SizingBounds,
+  SizingBoundsFieldKey,
   SizingPreset,
   AutoSupportSizingCategory,
   AutoSupportCategoryPreset,
@@ -57,11 +63,34 @@ export {
   sizeParameters,
   sizingBandFromSupportSettings,
   activeSizingBandForCandidate,
+  activeSizingBandForCategory,
   sizingCategoryForCandidate,
+  sizingCategoryForOrigin,
+  effectiveSettingsForCategory,
+  resolveEffectiveSizingBounds,
+  resolveEffectiveSizingBoundsForCandidate,
+  setActiveHardwareSizingContext,
+  getActiveHardwareSizingContext,
 } from "./parameterSizing";
-export type { SizeOverrides } from "./parameterSizing";
+export type { ResolvedSizingBounds, SizeOverrides } from "./parameterSizing";
 
 export { runAutoPlace, commitAutoPlacePlan, forestReportToText, syncContactConeDiameters } from "./autoPlace";
+export {
+  AUTO_SUPPORT_CATEGORY_COLORS,
+  DIMMED_AUTO_SUPPORT_CATEGORY_COLORS,
+  MANUAL_SUPPORT_PRESET_COLORS,
+  AUTO_SUPPORT_TIER_COLORS,
+  colorForManualSupportPresetId,
+  colorForAutoSupportPresetId,
+  tipCategoryForOrigin,
+  resolveTipCategoryColor,
+  countSupportsByCategory,
+  getCategoryTipColorsEnabled,
+  getCategoryTipColorsServerSnapshot,
+  setCategoryTipColorsEnabled,
+  subscribeCategoryTipColors,
+  type CategorizableSupportCollections,
+} from "./categoryColors";
 export { runAutoPlaceInWorker } from "./autoPlaceWorkerClient";
 export { setModelMesh, getModelMesh, subscribeModelMesh } from "./meshStore";
 export { extractRepresentativeLayers } from "./tractionOptimization";
@@ -121,6 +150,8 @@ export {
   type CantileverDeflectionMeasurement,
   type ContactPullOffMeasurement,
   type PullOffMeasurement,
+  type HardwareMaterialSizingContext,
+  type ResinFamilyKind,
 } from "./greenMaterialCalibration";
 export {
   evaluateToppleRisk,

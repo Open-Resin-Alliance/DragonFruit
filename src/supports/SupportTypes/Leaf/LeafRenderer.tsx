@@ -66,6 +66,7 @@ interface LeafRendererProps {
     baseColor?: string;
     hoverColor?: string;
     selectedColor?: string;
+    tipColor?: string;
     onContactDiskHudHoverChange?: (hovered: boolean) => void;
     ghosted?: boolean;
 }
@@ -106,6 +107,7 @@ export const LeafRenderer = React.memo(function LeafRenderer({
     baseColor = '#ff8800',
     hoverColor,
     selectedColor = '#80fffd',
+    tipColor,
     onContactDiskHudHoverChange,
     ghosted = false,
 }: LeafRendererProps) {
@@ -225,7 +227,7 @@ export const LeafRenderer = React.memo(function LeafRenderer({
                             surfaceNormal={effectiveCone.surfaceNormal}
                             diskLengthOverride={effectiveCone.diskLengthOverride}
                             profile={effectiveCone.profile}
-                            color={visuals.color}
+                            color={tipColor ?? visuals.color}
                             emissive={visuals.emissive}
                             emissiveIntensity={visuals.emissiveIntensity}
                             radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}

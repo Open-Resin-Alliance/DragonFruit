@@ -37,10 +37,11 @@ interface TrunkRendererProps {
     baseColor?: string;
     hoverColor?: string;
     selectedColor?: string;
+    tipColor?: string;
     onContactDiskHudHoverChange?: (hovered: boolean) => void;
 }
 
-export const TrunkRenderer = React.memo(function TrunkRenderer({ trunk: baseTrunk, root, isSelected, selectedId, dimNonSelected, isHovered: propHovered, suppressHover, isInteractable = true, deferStraightShaftsToSceneBatch = false, deferInteractionToSceneBatch = false, deferRootsToSceneBatch = false, deferContactConesToSceneBatch = false, hidePlateContactPrimitives = false, baseColor = '#ff8800', hoverColor, selectedColor = '#80fffd', onContactDiskHudHoverChange }: TrunkRendererProps) {
+export const TrunkRenderer = React.memo(function TrunkRenderer({ trunk: baseTrunk, root, isSelected, selectedId, dimNonSelected, isHovered: propHovered, suppressHover, isInteractable = true, deferStraightShaftsToSceneBatch = false, deferInteractionToSceneBatch = false, deferRootsToSceneBatch = false, deferContactConesToSceneBatch = false, hidePlateContactPrimitives = false, baseColor = '#ff8800', hoverColor, selectedColor = '#80fffd', tipColor, onContactDiskHudHoverChange }: TrunkRendererProps) {
     const { camera, scene, gl } = useThree();
     const highDetailPrimitiveSegments = 24;
     const lowDetailPrimitiveSegments = 8;
@@ -257,7 +258,7 @@ export const TrunkRenderer = React.memo(function TrunkRenderer({ trunk: baseTrun
                 surfaceNormal={effectiveCone.surfaceNormal}
                 diskLengthOverride={effectiveCone.diskLengthOverride}
                 profile={effectiveCone.profile}
-                color={visuals.color}
+                color={tipColor ?? visuals.color}
                 emissive={visuals.emissive}
                 emissiveIntensity={visuals.emissiveIntensity}
                 radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}

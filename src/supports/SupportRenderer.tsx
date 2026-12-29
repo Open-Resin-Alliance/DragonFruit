@@ -98,6 +98,12 @@ import { isCurvedBatchedShaft } from './Curves/batchedBezierTubeGeometry';
 import { EMPTY_PLACEMENT_PREVIEWS, type SupportData, type SupportPlacementPreviews } from './rendering';
 import { useJointCreationState } from './SupportPrimitives/Joint/jointCreationState';
 import { subscribeToSettings, getSettingsSnapshot } from './Settings/state';
+import {
+    subscribeCategoryTipColors,
+    getCategoryTipColorsEnabled,
+    getCategoryTipColorsServerSnapshot,
+    resolveTipCategoryColor,
+} from './autoSupport/categoryColors';
 import { emitSupportModelPointerHover, emitSupportModelPointerSelect, handleSupportClick } from './interaction/clickHandlers';
 import { useResolvedSelectionState } from './interaction/shared/selection/resolvedSelectionStore';
 import { getFinalSocketPosition } from './SupportPrimitives/ContactCone/contactConeUtils';
@@ -721,6 +727,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const discsOnly = useSyncExternalStore(subscribeToSettings, () => getSettingsSnapshot().navigationDiscsOnly, () => getSettingsSnapshot().navigationDiscsOnly);
     const debugSimple = useSyncExternalStore(subscribeToSettings, () => getSettingsSnapshot().debugSimpleSupportRender, () => getSettingsSnapshot().debugSimpleSupportRender);
     const debugOriginColors = useSyncExternalStore(subscribeToSettings, () => !!getSettingsSnapshot().autoSupport?.debugSupportOriginColors, () => !!getSettingsSnapshot().autoSupport?.debugSupportOriginColors);
+    const categoryTipColors = useSyncExternalStore(subscribeCategoryTipColors, getCategoryTipColorsEnabled, getCategoryTipColorsServerSnapshot);
     const debugSectionColors = useSyncExternalStore(subscribeToSettings, () => getSettingsSnapshot().autoBracing.debugSectionColorsEnabled, () => getSettingsSnapshot().autoBracing.debugSectionColorsEnabled);
     const debugVoronoiSeeds = useSyncExternalStore(subscribeToSettings, () => getSettingsSnapshot().autoBracing.debugVoronoiSeedsEnabled, () => getSettingsSnapshot().autoBracing.debugVoronoiSeedsEnabled);
     // The simple views size their pick tubes in screen pixels, so they need the
@@ -1440,6 +1447,22 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
 
         return dimNonSelected ? '#666666' : resolveBaseColor(modelId);
     }, [isBulkSelected, dimNonSelected, resolveBaseColor, debugOriginColors, originColorFor]);
+
+    const resolveSceneTipColor = React.useCallback((
+        modelId: string | undefined,
+        supportId: string,
+        typeId?: SupportTypeId,
+    ) => {
+        if (isBulkSelected(supportId)) return BULK_MULTI_SELECTED_COLOR;
+        if (debugOriginColors) {
+            return resolveSceneSupportColor(modelId, supportId, typeId);
+        }
+        if (categoryTipColors) {
+            const tipColor = resolveTipCategoryColor(originById.get(supportId), dimNonSelected);
+            if (tipColor) return tipColor;
+        }
+        return resolveSceneSupportColor(modelId, supportId, typeId);
+    }, [isBulkSelected, debugOriginColors, resolveSceneSupportColor, categoryTipColors, originById, dimNonSelected]);
 
     const resolveModelDropOffsetZ = React.useCallback((modelId?: string) => {
         if (!modelId) return 0;
@@ -2788,7 +2811,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 const coneSet = contactConesBySupport.get(entity.id);
                 if (!coneSet) continue;
 
-                const color = resolveSceneSupportColor(coneSet.modelId, entity.id, typeId);
+                const color = resolveSceneTipColor(coneSet.modelId, entity.id, typeId);
                 const existing = grouped.get(color)
                     ?? { color, cones: [] as InstancedContactCone[] };
 
@@ -2814,7 +2837,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return Array.from(grouped.values());
     }, [
         renderListByType, selectedOf,
-        contactConesBySupport, resolveSceneSupportColor, applyDropToVec3Like,
+        contactConesBySupport, resolveSceneTipColor, applyDropToVec3Like,
         ghostedDependentSupportIdSet,
     ]);
 
@@ -3389,6 +3412,9 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             bulkSelected,
             marqueePreview,
         });
+        const tipColor = (!bulkSelected && !marqueePreview && !debugOriginColors && categoryTipColors)
+            ? (resolveTipCategoryColor(originById.get(entity.id), !drawnSelected && dimNonSelected) ?? undefined)
+            : undefined;
 
         return {
             isSelected: drawnSelected,
@@ -3399,6 +3425,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             isHovered: hoveredSupportIdForVisual === entity.id
                 || marqueeHoveredSupportIdSet.has(entity.id),
             baseColor: resolveDetailSupportColor(typeId, entity.id, entity.modelId),
+            tipColor,
             suppressHover,
             isInteractable,
         };
@@ -3412,6 +3439,9 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         suppressHover,
         isInteractable,
         simpleRender,
+        debugOriginColors,
+        categoryTipColors,
+        originById,
     ]);
 
     /** Draws one type's batched shaft groups. Six identical blocks became this. */
@@ -4029,7 +4059,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                     <InstancedContactConeGroup
                         cones={group.cones}
                         discsOnly={discsOnly}
-                        discColor={discsOnly ? NAVIGATION_CONTACT_COLOR : undefined}
+                        discColor={discsOnly && !categoryTipColors && !debugOriginColors ? NAVIGATION_CONTACT_COLOR : undefined}
                         color={group.color}
                         transparent={ghostTransparent}
                         opacity={ghostOpacityClamped}
@@ -4184,7 +4214,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 <InstancedContactConeGroup
                     key={`scene-cone-hover-overlay:${hoveredSupportConeSet.supportId}:${hoveredSupportOverlayCones.length}`}
                     cones={hoveredSupportOverlayCones}
-                    color={dimNonSelected ? '#666666' : resolveBaseColor(hoveredSupportConeSet.modelId)}
+                    color={resolveSceneTipColor(hoveredSupportConeSet.modelId, hoveredSupportConeSet.supportId)}
                     emissive="#ffffff"
                     emissiveIntensity={0.12}
                     transparent={ghostTransparent}

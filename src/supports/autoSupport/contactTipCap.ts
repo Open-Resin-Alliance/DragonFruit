@@ -7,9 +7,14 @@ import { callNativeSyncRpc, canUseNativeRpc } from './nativeRpcClient';
 import type { CandidatePoint } from './types';
 import { CONTACT_WIDTH_PROBE_MM } from './constants';
 import { getSettings } from '../Settings/state';
-import { AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
-import type { AutoSupportSettings } from './settings';
-import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
+import { AUTO_SUPPORT_CONSTRAINTS } from './settings';
+import type { AutoSupportSettings, AutoSupportSizingCategory } from './settings';
+import {
+    activeSizingBandForCandidate,
+    resolveEffectiveSizingBoundsForCandidate,
+    sizingCategoryForCandidate,
+    type ResolvedSizingBounds,
+} from './parameterSizing';
 
 /**
  * Tip contact cap by local free width.
@@ -65,7 +70,7 @@ export function localFreeWidthMm(
     y: number,
     z: number,
     normal: { x: number; y: number; z: number },
-    options?: { curvatureDepthMm?: number },
+    options?: { curvatureDepthMm?: number; reachMm?: number },
 ): number {
     const curvatureDepthMm = options?.curvatureDepthMm ?? 0;
     _normal.set(normal.x, normal.y, normal.z);
@@ -81,7 +86,8 @@ export function localFreeWidthMm(
     _tangent1.crossVectors(_normal, _reference).normalize();
     _tangent2.crossVectors(_normal, _tangent1).normalize();
 
-    const reach = CONTACT_WIDTH_PROBE_MM;
+    const reachMm = options?.reachMm;
+    const reach = reachMm !== undefined && reachMm > 0 ? reachMm : CONTACT_WIDTH_PROBE_MM;
     let minSpanMm = 2 * reach;
     const cs = sdf.cellSize;
     const useGridPrune = cs > 0 && isUniformPositiveScaleSdf(sdf);
@@ -139,12 +145,38 @@ export function localFreeWidthMm(
     return Math.max(0, minSpanMm);
 }
 
+/** Probe reach that can measure a feature wide enough to keep `ceilingMm` at
+ *  `marginScale`: a feature that fits reads at least `ceilingMm / marginScale`,
+ *  so the reach widens with larger contact ceilings and stays at
+ *  {@link CONTACT_WIDTH_PROBE_MM} for the default band. */
+function contactWidthProbeReachMm(ceilingMm: number, marginScale: number): number {
+    const fitWidthMm = ceilingMm / Math.max(0.4, marginScale);
+    return fitWidthMm > 2 * CONTACT_WIDTH_PROBE_MM
+        ? Math.min(1.2, fitWidthMm * 0.55)
+        : CONTACT_WIDTH_PROBE_MM;
+}
+
+function resolveMarginScale(
+    tipContactMarginScaleOverride: number | undefined,
+    autoSettings?: Partial<AutoSupportSettings>,
+): number {
+    return tipContactMarginScaleOverride !== undefined
+        ? tipContactMarginScaleOverride
+        : (autoSettings?.tipContactMarginScale
+            ?? getSettings().autoSupport?.tipContactMarginScale
+            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue);
+}
+
 /**
  * Clamp a candidate's tip contact by the local free width. Shrinks only:
  * `tipDiameterMm` stays unset when the cap is not binding, so a candidate with
  * room keeps the band sizing it had (shaft floor, angle factor and all) and
- * the change is a no-op wherever the tip already fits. Floored at
- * {@link smallIslandTipDiameterMm} so a capped tip stays a printable contact.
+ * the change is a no-op wherever the tip already fits. Floored at the category's
+ * resolved `minTipContactDiameterMm` (the hardware optical floor when it is
+ * higher) so a capped tip stays a printable contact, and capped at its
+ * `maxTipContactDiameterMm`. The measured span is stamped onto
+ * `freeWidthMm` even when the cap does not bind, because sizing lifts a
+ * demand-loaded contact only as far as the feature it lands on.
  *
  * A `localFreeWidthMm` of 0 is the probe finding no clearance in EITHER tangent
  * direction — a ridge, a crease or a rim read edge-on — which is inconclusive
@@ -159,8 +191,13 @@ export function applyContactTipCap(
     mesh?: THREE.Mesh,
 ): void {
     void mesh; // Kept in the signature for callers; the single-item path stays on JS.
-    const ceilingMm = candidate.tipDiameterMm ?? activeSizingBand(autoSettings).tipContactDiameterMm;
-    if (ceilingMm <= smallIslandTipDiameterMm()) return;
+    const bounds = resolveEffectiveSizingBoundsForCandidate(candidate, autoSettings);
+    const floorMm = bounds.minTipContactDiameterMm;
+    const requestedCeilingMm = candidate.tipDiameterMm
+        ?? activeSizingBandForCandidate(candidate, autoSettings).tipContactDiameterMm;
+    const ceilingMm = Math.min(requestedCeilingMm, bounds.maxTipContactDiameterMm);
+    if (ceilingMm <= floorMm) return;
+    const marginScale = resolveMarginScale(tipContactMarginScaleOverride, autoSettings);
     // Always probe the JS distance field: a single-item native round-trip costs
     // more than the local probe on the placement hot path.
     const freeWidthMm = localFreeWidthMm(
@@ -169,16 +206,12 @@ export function applyContactTipCap(
         candidate.tipPos.y,
         candidate.tipPos.z,
         candidate.tipNormal,
+        { reachMm: contactWidthProbeReachMm(ceilingMm, marginScale) },
     );
     if (freeWidthMm <= 0) return;
-    const marginScale = tipContactMarginScaleOverride !== undefined
-        ? tipContactMarginScaleOverride
-        : (autoSettings?.tipContactMarginScale
-            ?? getSettings().autoSupport?.tipContactMarginScale
-            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue);
-    const floorMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+    candidate.freeWidthMm = round(freeWidthMm, 3);
     const targetMm = round(Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), floorMm), 3);
-    if (targetMm >= ceilingMm) return;
+    if (targetMm >= ceilingMm && requestedCeilingMm <= bounds.maxTipContactDiameterMm) return;
     candidate.tipDiameterMm = targetMm;
 }
 
@@ -250,28 +283,48 @@ export function applyContactTipCaps(
     if (!mesh || !geometry?.boundsTree || candidates.length === 0) return;
     const sdf = getOrCreateSDFCache(mesh);
     sdf.refreshMatrix();
-    const bandTipMm = activeSizingBand(autoSettings).tipContactDiameterMm;
-    const smallTipMm = smallIslandTipDiameterMm();
-    const marginScale = tipContactMarginScaleOverride !== undefined
-        ? tipContactMarginScaleOverride
-        : (autoSettings?.tipContactMarginScale
-            ?? getSettings().autoSupport?.tipContactMarginScale
-            ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue);
-    const floorMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallTipMm);
+    const marginScale = resolveMarginScale(tipContactMarginScaleOverride, autoSettings);
+    const boundsByCategory = new Map<AutoSupportSizingCategory, ResolvedSizingBounds>();
+    const boundsFor = (candidate: CandidatePoint): ResolvedSizingBounds => {
+        const category = sizingCategoryForCandidate(candidate);
+        let bounds = boundsByCategory.get(category);
+        if (!bounds) {
+            bounds = resolveEffectiveSizingBoundsForCandidate(candidate, autoSettings);
+            boundsByCategory.set(category, bounds);
+        }
+        return bounds;
+    };
 
     const eligible: CandidatePoint[] = [];
+    const ceilingsMm: number[] = [];
+    const floorsMm: number[] = [];
+    const reachesMm: number[] = [];
+    const mustStamp: boolean[] = [];
+    let uniformReach = -1;
     for (const candidate of candidates) {
-        const ceilingMm = candidate.tipDiameterMm ?? bandTipMm;
-        if (ceilingMm > smallTipMm) eligible.push(candidate);
+        const bounds = boundsFor(candidate);
+        const floorMm = bounds.minTipContactDiameterMm;
+        const requestedCeilingMm = candidate.tipDiameterMm
+            ?? activeSizingBandForCandidate(candidate, autoSettings).tipContactDiameterMm;
+        const ceilingMm = Math.min(requestedCeilingMm, bounds.maxTipContactDiameterMm);
+        if (ceilingMm <= floorMm) continue;
+        const reachMm = contactWidthProbeReachMm(ceilingMm, marginScale);
+        if (uniformReach < 0) uniformReach = reachMm;
+        else if (reachMm !== uniformReach) uniformReach = Number.NaN;
+        eligible.push(candidate);
+        ceilingsMm.push(ceilingMm);
+        floorsMm.push(floorMm);
+        reachesMm.push(reachMm);
+        mustStamp.push(requestedCeilingMm > bounds.maxTipContactDiameterMm);
     }
     if (eligible.length === 0) return;
 
-    const nativeWidths = eligible.length >= 8
-        ? computeNativeLocalFreeWidthsBatch(mesh, eligible, CONTACT_WIDTH_PROBE_MM)
+    const nativeWidths = eligible.length >= 8 && Number.isFinite(uniformReach)
+        ? computeNativeLocalFreeWidthsBatch(mesh, eligible, uniformReach)
         : null;
     for (let i = 0; i < eligible.length; i += 1) {
         const candidate = eligible[i];
-        const ceilingMm = candidate.tipDiameterMm ?? bandTipMm;
+        const ceilingMm = ceilingsMm[i];
         const freeWidthMm = nativeWidths
             ? nativeWidths[i]
             : localFreeWidthMm(
@@ -280,10 +333,12 @@ export function applyContactTipCaps(
                 candidate.tipPos.y,
                 candidate.tipPos.z,
                 candidate.tipNormal,
+                { reachMm: reachesMm[i] },
             );
         if (freeWidthMm <= 0) continue;
-        const targetMm = round(Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), floorMm), 3);
-        if (targetMm >= ceilingMm) continue;
+        candidate.freeWidthMm = round(freeWidthMm, 3);
+        const targetMm = round(Math.max(Math.min(ceilingMm, freeWidthMm * marginScale), floorsMm[i]), 3);
+        if (targetMm >= ceilingMm && !mustStamp[i]) continue;
         candidate.tipDiameterMm = targetMm;
     }
 }

@@ -16,15 +16,28 @@ list the user can extend, rename, duplicate and share as a file.
 density overrides to the existing auto-support preset. The map is keyed by
 `AutoSupportSizingCategory` (`island`, `reinforcement`, `overhang` or
 `stabilization`); each value is an `AutoSupportCategoryPreset`. Missing fields
-inherit the global `autoSupport` block, and an empty map preserves today's
-behavior.
+inherit the selected category geometry preset, then the global `autoSupport`
+block, and an empty map preserves today's behavior.
 
-| Category | Geometry preset | Density override |
-| --- | --- | --- |
-| `island` | Support Studio preset id for island/first-layer supports | `islandCoverageSlider` |
-| `reinforcement` | Support Studio preset id for reinforcement contacts | `reinforcementRingRadiusMm`, `reinforcementRingCount` |
-| `overhang` | Support Studio preset id for overhang supports | `areaPerSupportMm2`, `overhangSelfSupportAngleDeg` |
-| `stabilization` | Support Studio preset id for stabilization teeth | `stabilizationSpacingMm`, `stabilizationButtressSpacingMm` |
+| Category | Geometry preset | Sizing override | Density override |
+| --- | --- | --- | --- |
+| `island` | Support Studio preset id for island/first-layer supports | `sizingBand`, `sizingBounds` | `islandCoverageSlider` |
+| `reinforcement` | Support Studio preset id for reinforcement contacts | `sizingBand`, `sizingBounds` | `reinforcementRingRadiusMm`, `reinforcementRingCount` |
+| `overhang` | Support Studio preset id for overhang supports | `sizingBand`, `sizingBounds` | `areaPerSupportMm2`, `overhangSelfSupportAngleDeg` |
+| `stabilization` | Support Studio preset id for stabilization teeth | `sizingBand`, `sizingBounds` | `stabilizationSpacingMm`, `stabilizationButtressSpacingMm` |
+
+`sizingBounds` sits beside `sizingBand` at both levels: `AutoSupportSettings.sizingBounds`
+(default `{}`) for the global fallback, and `AutoSupportCategoryPreset.sizingBounds` for one
+category. Each is a partial `SizingBounds` (`minShaftDiameterMm`, `maxShaftDiameterMm`,
+`minTipContactDiameterMm`, `maxTipContactDiameterMm`); `normalizeSizingBounds` drops absent
+or non-finite fields, clamps each present field with `SIZING_BOUNDS_CONSTRAINTS`, and keeps
+`min <= max`. `applyAutoSupportSettingsPatch` merges a patch's `sizingBounds` per field and
+clears the block with an empty object. `settingsForSizingCategory()` leaves both
+`sizingBand` and `sizingBounds` from the category entry out of its density block, so a
+category bound stays isolated from the global fallback; `effectiveSettingsForCategory()`
+combines them for category-scoped sizing, and `resolveEffectiveSizingBounds` resolves
+category `sizingBounds` over global `sizingBounds` over the monotone band-derived envelope.
+Absent fields inherit those band-derived bounds.
 
 The public surface is:
 
@@ -32,14 +45,22 @@ The public surface is:
   `AutoSupportSizingCategory`, `categoryPresets`,
   `settingsForSizingCategory()` and `applyAutoSupportSettingsPatch()`.
 - `src/components/controls/autoSupport/AutoSupportCategoryPresetsSection.tsx`:
-  the category selector, Support Studio geometry dropdown and density fields.
-  It is registered in `autoSupportPanelTabs.ts` and rendered by
-  `AutoSupportSettingsBody.tsx` in **Support Geometry**.
+  the category selector, Support Studio geometry dropdown, per-field sizing
+  overrides and density fields. It exports `updateCategorySizingBandField()` and
+  `copyCategorySizingBand()` for those scoped edits. It is registered in
+  `autoSupportPanelTabs.ts` and rendered by `AutoSupportSettingsBody.tsx` in
+  **Support Geometry**.
 - `src/supports/autoSupport/parameterSizing.ts`:
   `sizingCategoryForCandidate()` maps `CandidatePoint.source` to a category,
-  `activeSizingBandForCandidate()` resolves that category's Support Studio
-  band, and `sizeParameters()` uses the resolved band. A missing or deleted
-  preset falls back to the run's `sizingBand`; it never fails the run.
+  `activeSizingBandForCategory()` and `activeSizingBandForCandidate()` resolve
+  that category's Support Studio band and merge its partial `sizingBand`
+  overrides, and `sizeParameters()` uses the resolved band.
+  `effectiveSettingsForCategory()` combines the category's density and
+  angle overrides with that band, so candidate generation, deduplication,
+  traction optimization, force-budget additions, gap fill and placement all see
+  one effective block per support kind. `effectiveOverhangSelfSupportAngleDeg()`
+  exposes the overhang angle the island scan uses. A missing or deleted preset
+  falls back to the run's `sizingBand`; it never fails the run.
 - `src/supports/autoSupport/autoPlaceWorkerClient.ts` and
   `autoPlace.worker.shared.ts`: `resolvedSizingBandsForRun()` resolves every
   referenced custom band on the main thread and sends it as
@@ -55,6 +76,14 @@ const settings = normalizeAutoSupportSettings({
     reinforcement: { reinforcementRingRadiusMm: 2.5, reinforcementRingCount: 3 },
     overhang: {
       sizingPreset: 'anchor',
+      sizingBand: {
+        shaftDiameterMm: 0.72,
+        tipLengthMm: 4.5,
+      },
+      sizingBounds: {
+        minShaftDiameterMm: 0.72,
+        maxTipContactDiameterMm: 0.6,
+      },
       areaPerSupportMm2: 5,
       overhangSelfSupportAngleDeg: 35,
     },
@@ -72,14 +101,27 @@ Constraints:
   optional numeric values are clamped with `AUTO_SUPPORT_CONSTRAINTS` or
   `AUTO_SUPPORT_CATEGORY_CONSTRAINTS`.
 - `sizingPreset` is an open Support Studio id, not an auto-support preset id.
-  The global `sizingBand` is still required and remains the fallback when a
-  category has no resolvable preset.
+  The global `sizingBand` is still required and remains the fallback for any
+  category field left unset and for a category with no resolvable preset.
+- `categoryPresets[category].sizingBand` is a partial `SizingBand`: only the
+  fields present are overridden, and each present field is clamped with
+  `SIZING_BAND_CONSTRAINTS`. Resolution is per field:
+  category `sizingBand` > the category's Support Studio preset band > the
+  global `sizingBand`. A category can carry a geometry-only override with no
+  `sizingPreset`; it inherits the remaining global fields.
+- `sizingBounds` is a partial `SizingBounds` normalized by `normalizeSizingBounds`
+  with `min <= max`. Resolution per bound is category `sizingBounds` > global
+  `autoSupport.sizingBounds` > the band-derived envelope (`resolveEffectiveSizingBounds`);
+  absent fields inherit the envelope.
 - First-layer/start islands stay in the `island` category. `CandidatePoint.isStart`
   does not create a fifth preset category.
 - Density inheritance is per field: an absent category entry or absent field
-  uses the global value/engine constant. **Clear category overrides** in the
-  category selector removes the whole entry; Reset in the dialog restores the
-  selected preset.
+  uses the global value/engine constant. The resolved overhang block drives
+  grid candidate density, traction optimization, surplus culling and
+  force-budget additions; the resolved island, reinforcement and stabilization
+  blocks drive their own candidates' geometry and spacing. **Clear category
+  overrides** in the category selector removes the whole entry; Reset in the
+  dialog restores the selected preset.
 
 Related pages: [Auto-Support Preset Format](../reference/auto-support-preset-format.md),
 [Auto-Supports](auto-supports.md), [Support System](support-system.md).
@@ -97,8 +139,9 @@ These are **two systems**, and neither store knows the other exists:
 | UX | pinned slots, hotkeys, reordering, one selection driving the whole settings panel | pick per run, save / revert, import / export |
 
 They have no shared storage, state or files. The optional `categoryPresets` map is
-the one coupling: a category can name a Support Studio preset id for geometry,
-while the global `sizingBand` remains the fallback. See [Category presets](#category-presets).
+the one coupling: a category can name a Support Studio preset id for geometry
+and/or override individual sizing fields, while the global `sizingBand` remains
+the fallback. See [Category presets](#category-presets).
 A payload written by the band-as-data build carries a `sizingBand` object; the store
 runs `migrateLegacySizingPreset` (from `src/supports/autoSupport/settings.ts`) as it
 adopts or imports a payload, migrating a legacy global `sizingPreset` to that band.

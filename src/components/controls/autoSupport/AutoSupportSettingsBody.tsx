@@ -7,11 +7,20 @@ import { msg } from '@lingui/core/macro';
 import type { CSSProperties } from 'react';
 import { LabeledNumberInput, LabeledToggleInput } from '@/components/settings/profileFormAtoms';
 import type { AutoSupportSettings, AutoSupportDiagnosticKey } from '@/supports/autoSupport';
+import {
+  SIZING_BOUNDS_CONSTRAINTS,
+  normalizeSizingBounds,
+  type SizingBoundsFieldKey,
+} from '@/supports/autoSupport/settings';
+import { resolveEffectiveSizingBounds } from '@/supports/autoSupport/parameterSizing';
 import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './AutoSupportPresets';
 import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
 import { AutoSupportStructureStyleField } from './AutoSupportStructureStyleField';
 import { AutoSupportGeometrySection, CopyFromManualPresetControl } from './AutoSupportGeometrySection';
-import { AutoSupportCategoryPresetsSection } from './AutoSupportCategoryPresetsSection';
+import {
+  AutoSupportCategoryPresetsSection,
+  adjustSizingBoundsPair,
+} from './AutoSupportCategoryPresetsSection';
 import { AutoSupportBracingSection } from './AutoSupportBracingSection';
 import {
   BranchingLoadSvg,
@@ -59,6 +68,25 @@ const decimalsForStep = (step: number) => (step < 0.1 ? 2 : step < 1 ? 1 : 0);
 function normalizeFieldValue(min: number, max: number, step: number, raw: number): number {
   const clamped = Math.min(max, Math.max(min, raw));
   return Number(clamped.toFixed(decimalsForStep(step)));
+}
+
+export function updateGlobalSizingBoundsField(
+  current: AutoSupportSettings,
+  key: SizingBoundsFieldKey,
+  value: number,
+): AutoSupportSettings {
+  const constraint = SIZING_BOUNDS_CONSTRAINTS[key];
+  const clamped = normalizeFieldValue(constraint.min, constraint.max, constraint.step, value);
+  const nextBounds = adjustSizingBoundsPair(
+    current.sizingBounds,
+    key,
+    clamped,
+    resolveEffectiveSizingBounds(null, current),
+  );
+  return {
+    ...current,
+    sizingBounds: normalizeSizingBounds(nextBounds) ?? {},
+  };
 }
 
 function NumberField({
@@ -356,18 +384,54 @@ export function AutoSupportSettingsBody({
             disabled={presetLocked}
           />
         );
-      case 'sizingGeometry':
+      case 'sizingGeometry': {
+        const fallbackBounds = resolveEffectiveSizingBounds(null, draft);
+        const fallbackBoundsOverrides = {
+          minShaftDiameterMm: draft.sizingBounds.minShaftDiameterMm !== undefined,
+          maxShaftDiameterMm: draft.sizingBounds.maxShaftDiameterMm !== undefined,
+          minTipContactDiameterMm: draft.sizingBounds.minTipContactDiameterMm !== undefined,
+          maxTipContactDiameterMm: draft.sizingBounds.maxTipContactDiameterMm !== undefined,
+        };
         return (
-          <AutoSupportGeometrySection
+          <div
             key="sizingGeometry"
-            draft={draft}
-            setDraft={setDraft}
-            disabled={presetLocked}
-            sizeScaleControl={sizeScaleKnob ? (
-              <NumberField knob={sizeScaleKnob} draft={draft} setDraft={setDraft} locked={presetLocked} />
-            ) : undefined}
-          />
+            className="space-y-2 border-t pt-3"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  {_(msg`Fallback sizing`)}
+                </div>
+                <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {_(msg`Used by any category without a geometry preset or category sizing override. Support Size applies to every category.`)}
+                </p>
+              </div>
+              <CopyFromManualPresetControl
+                onCopy={(band) => setDraft((current) => ({ ...current, sizingBand: band }))}
+                disabled={presetLocked}
+                label={msg`Copy into fallback`}
+                ariaLabel={msg`Copy a manual preset into the fallback band`}
+              />
+            </div>
+            <AutoSupportGeometrySection
+              band={draft.sizingBand}
+              sizeScale={draft.sizeScale}
+              onFieldChange={(key, value) => setDraft((current) => ({
+                ...current,
+                sizingBand: { ...current.sizingBand, [key]: value },
+              }))}
+              disabled={presetLocked}
+              sizeScaleControl={sizeScaleKnob ? (
+                <NumberField knob={sizeScaleKnob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+              ) : undefined}
+              bounds={fallbackBounds}
+              onBoundsFieldChange={(key, value) => setDraft((current) => updateGlobalSizingBoundsField(current, key, value))}
+              overriddenBoundsFields={fallbackBoundsOverrides}
+            />
+          </div>
         );
+      }
       case 'bracingSection':
         return (
           <AutoSupportBracingSection
@@ -406,7 +470,6 @@ export function AutoSupportSettingsBody({
         <FieldCard
           key={section.key}
           section={section}
-          headerAction={<CopyFromManualPresetControl setDraft={setDraft} disabled={presetLocked} />}
         >
           <div className="space-y-3">
             {renderField({ kind: 'categoryPresets' })}

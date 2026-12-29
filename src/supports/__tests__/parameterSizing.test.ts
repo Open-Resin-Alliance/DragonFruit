@@ -7,12 +7,20 @@ import {
     sizeParameters,
     presetForArea,
     activeSizingBand,
+    activeSizingBandForCategory,
+    effectiveSettingsForCategory,
     modelSizingFactors,
     resolvedSizingBandsForRun,
     setResolvedSizingBands,
+    smallIslandTipDiameterMm,
     HEIGHT_REFERENCE_MM,
     STRUCTURE_SHAFT_HEADROOM_MM,
     estimateHostCount,
+    resolveEffectiveSizingBounds,
+    resolveEffectiveSizingBoundsForCandidate,
+    setActiveHardwareSizingContext,
+    getActiveHardwareSizingContext,
+    sizingCategoryForOrigin,
 } from '../autoSupport/parameterSizing';
 import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
 import type { ModelSizingContext } from '../autoSupport/parameterSizing';
@@ -69,6 +77,14 @@ function withAutoSupport<T>(patch: Partial<AutoSupportSettings>, fn: () => T): T
         updateAutoSupportSettings({ ...prev });
     }
 }
+
+test('sizingCategoryForOrigin maps placed origins to their category', () => {
+    assert.equal(sizingCategoryForOrigin('stabilizer'), 'stabilization');
+    assert.equal(sizingCategoryForOrigin('reinforcement'), 'reinforcement');
+    assert.equal(sizingCategoryForOrigin('overhang'), 'overhang');
+    assert.equal(sizingCategoryForOrigin('standalone'), 'overhang');
+    assert.equal(sizingCategoryForOrigin('island'), 'island');
+});
 
 test('presetForArea maps the empirical bands', () => {
     assert.equal(presetForArea(0.1), 'detail');
@@ -471,6 +487,105 @@ test('MINOR-03: estimateHostCount is deterministic and order-invariant across ca
     assert.equal(estimateHostCount(shuffled, { enabled: true, spacingMm: 1.0 }), gridCount);
 });
 
+test('category sizingBand overrides merge per field over the category preset, then the global fallback', () => {
+    const baseline = createDefaultAutoSupportSettings();
+    const preset = createPreset('Category override base');
+    preset.settings.shaft.diameterMm = 0.6;
+    preset.settings.tip.contactDiameterMm = 0.3;
+    preset.settings.tip.lengthMm = 3.2;
+    preset.settings.roots.diameterMm = 1.5;
+    const settings: AutoSupportSettings = {
+        ...baseline,
+        sizingBand: { ...SIZING_BANDS.anchor },
+        categoryPresets: {
+            overhang: {
+                sizingPreset: preset.id,
+                sizingBand: { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+            },
+            island: {
+                sizingBand: { shaftDiameterMm: 0.55 },
+            },
+        },
+    };
+    try {
+        const overhang = activeSizingBandForCategory('overhang', settings);
+        assert.equal(overhang.shaftDiameterMm, 0.75, 'category field override wins');
+        assert.equal(overhang.tipContactDiameterMm, 0.3, 'unoverridden field inherits the category preset');
+        assert.equal(overhang.tipLengthMm, 4.5, 'other category field override applies');
+        assert.equal(overhang.rootDiameterMm, 1.5, 'remaining fields inherit the category preset');
+
+        const explicitPresetList = [{
+            ...preset,
+            settings: {
+                ...preset.settings,
+                tip: { ...preset.settings.tip, contactDiameterMm: 0.32 },
+            },
+        }];
+        const livePreset = activeSizingBandForCategory('overhang', settings, explicitPresetList);
+        assert.equal(livePreset.tipContactDiameterMm, 0.32, 'the supplied preset snapshot resolves without the store');
+
+        const island = activeSizingBandForCategory('island', settings);
+        assert.equal(island.shaftDiameterMm, 0.55, 'geometry-only category override resolves without a preset');
+        assert.equal(island.rootDiameterMm, SIZING_BANDS.anchor.rootDiameterMm, 'unoverridden fields inherit the global band');
+
+        const reinforcement = activeSizingBandForCategory('reinforcement', settings);
+        assert.equal(reinforcement.shaftDiameterMm, SIZING_BANDS.anchor.shaftDiameterMm, 'untouched category stays global');
+
+        const sizedOverhang = sizeParameters(
+            makeCandidate({ source: 'overhang', islandAreaMm2: 8, zHeight: 10 }),
+            1,
+            undefined,
+            settings,
+        );
+        assert.equal(sizedOverhang.shaftDiameterMm, 0.75, 'placement sizing uses the category override');
+        assert.equal(sizedOverhang.tipLengthMm, 4.5, 'placement tip length uses the override');
+
+        const sizedIsland = sizeParameters(
+            makeCandidate({ source: 'voxel', islandAreaMm2: 8, zHeight: 10 }),
+            1,
+            undefined,
+            settings,
+        );
+        assert.equal(sizedIsland.shaftDiameterMm, 0.55, 'other categories stay isolated');
+
+        const effective = effectiveSettingsForCategory('island', settings);
+        assert.equal(effective.sizingBand.shaftDiameterMm, 0.55, 'effective settings carry the category band');
+        assert.equal(settings.sizingBand.shaftDiameterMm, SIZING_BANDS.anchor.shaftDiameterMm, 'global band untouched');
+    } finally {
+        deletePreset(preset.id);
+    }
+});
+
+test('worker resolved bands preserve category overrides over preset bands', () => {
+    const preset = createPreset('Worker category override base');
+    preset.settings.shaft.diameterMm = 0.62;
+    preset.settings.tip.contactDiameterMm = 0.32;
+    const settings: AutoSupportSettings = {
+        ...createDefaultAutoSupportSettings(),
+        sizingBand: { ...SIZING_BANDS.anchor },
+        categoryPresets: {
+            overhang: {
+                sizingPreset: preset.id,
+                sizingBand: { shaftDiameterMm: 0.75, rootDiameterMm: 1.8 },
+            },
+        },
+    };
+    try {
+        const expected = activeSizingBandForCategory('overhang', settings);
+        const bands = resolvedSizingBandsForRun(settings);
+        deletePreset(preset.id);
+        setResolvedSizingBands(bands);
+        const workerBand = activeSizingBandForCategory('overhang', settings);
+        assert.deepEqual(workerBand, expected, 'worker resolves the same merged category band');
+        assert.equal(workerBand.shaftDiameterMm, 0.75);
+        assert.equal(workerBand.tipContactDiameterMm, 0.32, 'worker keeps the preset base for unoverridden fields');
+        assert.equal(workerBand.rootDiameterMm, 1.8);
+    } finally {
+        setResolvedSizingBands(null);
+        deletePreset(preset.id);
+    }
+});
+
 test('category Support Studio presets size matching candidates and leave other categories on the global band', () => {
     const baseline = createDefaultAutoSupportSettings();
     const preset = createPreset('Category geometry');
@@ -551,3 +666,194 @@ test('HIGH-05: computeAutoSupportPlan computes world-scaled volume minus hollowe
     }
 });
 
+test('resolvedSizingBandsForRun matches live Support Studio built-in preset edits in worker mode while smallIslandTipDiameterMm stays at factory detail', () => {
+    const structurePreset = getPresetById('structure');
+    const detailPreset = getPresetById('detail');
+    assert.ok(structurePreset && detailPreset, 'built-in Support Studio presets exist');
+    const savedStructure = structuredClone(structurePreset.settings);
+    const savedDetail = structuredClone(detailPreset.settings);
+
+    try {
+        structurePreset.settings.shaft.diameterMm = 0.65;
+        structurePreset.settings.tip.penetrationMm = 0.15;
+        structurePreset.settings.roots.diameterMm = 1.7;
+        detailPreset.settings.tip.contactDiameterMm = 0.55;
+
+        const settings: AutoSupportSettings = {
+            ...createDefaultAutoSupportSettings(),
+            sizingBand: { ...SIZING_BANDS.anchor },
+            categoryPresets: {
+                overhang: { sizingPreset: 'structure' },
+            },
+        };
+
+        const mainSized = sizeParameters(makeCandidate({ source: 'overhang' }), 1, undefined, settings);
+        assert.equal(mainSized.shaftDiameterMm, 0.65);
+        assert.equal(mainSized.tipPenetrationMm, 0.15);
+        assert.equal(mainSized.rootsDiameterMm, 1.7);
+
+        const handedBands = resolvedSizingBandsForRun(settings);
+        assert.equal(handedBands.structure?.shaftDiameterMm, 0.65, 'worker payload captures live structure preset shaft');
+        assert.equal(handedBands.structure?.tipPenetrationMm, 0.15, 'worker payload captures live structure preset penetration');
+        assert.equal(handedBands.structure?.rootDiameterMm, 1.7, 'worker payload captures live structure preset roots');
+
+        // Reset live preset back to factory before running worker simulation so the
+        // worker relies strictly on handedBands, just like an isolated Web Worker.
+        structurePreset.settings = structuredClone(savedStructure);
+        setResolvedSizingBands(handedBands);
+        const workerSized = sizeParameters(makeCandidate({ source: 'overhang' }), 1, undefined, settings);
+        assert.deepEqual(workerSized, mainSized, 'worker and main thread resolve identical category band');
+        assert.equal(smallIslandTipDiameterMm(), 0.26, 'smallIslandTipDiameterMm stays at invariant factory 0.26 mm');
+    } finally {
+        setResolvedSizingBands(null);
+        structurePreset.settings = savedStructure;
+        detailPreset.settings = savedDetail;
+    }
+});
+
+
+test('resolveEffectiveSizingBounds derives band floors and ceilings with category over global precedence', () => {
+    const structure = { sizingBand: { ...SIZING_BANDS.structure } };
+    const derived = resolveEffectiveSizingBounds(null, structure);
+    assert.equal(derived.minShaftDiameterMm, 0.72, '72% of the structure band');
+    assert.equal(derived.maxShaftDiameterMm, 1.3, 'band + headroom');
+    assert.equal(derived.minTipContactDiameterMm, 0.26, 'default contact floor');
+    assert.equal(derived.maxTipContactDiameterMm, 0.9, 'auto contact ceiling');
+
+    const withBounds = {
+        ...structure,
+        sizingBounds: { minShaftDiameterMm: 0.8, maxShaftDiameterMm: 1.4, maxTipContactDiameterMm: 0.7 },
+        categoryPresets: {
+            overhang: { sizingBounds: { minShaftDiameterMm: 0.9, maxTipContactDiameterMm: 0.6 } },
+        },
+    };
+    const global = resolveEffectiveSizingBounds(null, withBounds);
+    assert.equal(global.minShaftDiameterMm, 0.8, 'global min overrides the derived floor');
+    assert.equal(global.maxShaftDiameterMm, 1.4, 'global max overrides the derived ceiling');
+    assert.equal(global.maxTipContactDiameterMm, 0.7);
+
+    const category = resolveEffectiveSizingBounds('overhang', withBounds);
+    assert.equal(category.minShaftDiameterMm, 0.9, 'category beats global');
+    assert.equal(category.maxShaftDiameterMm, 1.4, 'missing category field falls back to global');
+    assert.equal(category.maxTipContactDiameterMm, 0.6, 'category tightens the tip ceiling');
+    assert.equal(category.minTipContactDiameterMm, 0.26, 'missing min tip falls back to derived');
+
+    const candidateBounds = resolveEffectiveSizingBoundsForCandidate({ source: 'overhang' }, withBounds);
+    assert.deepEqual(candidateBounds, category, 'candidate bounds resolve through its category');
+});
+
+test('ADR-0038 monotonicity holds: detail < structure < anchor for derived shaft bounds', () => {
+    const boundsFor = (band: SizingBand) => resolveEffectiveSizingBounds(null, { sizingBand: { ...band } });
+    const detail = boundsFor(SIZING_BANDS.detail);
+    const structure = boundsFor(SIZING_BANDS.structure);
+    const anchor = boundsFor(SIZING_BANDS.anchor);
+    assert.ok(detail.minShaftDiameterMm < structure.minShaftDiameterMm, 'min shaft rises with the tier');
+    assert.ok(structure.minShaftDiameterMm < anchor.minShaftDiameterMm, 'anchor min is widest');
+    assert.ok(detail.maxShaftDiameterMm < structure.maxShaftDiameterMm, 'max shaft rises with the tier');
+    assert.ok(structure.maxShaftDiameterMm < anchor.maxShaftDiameterMm, 'anchor max is widest');
+    assert.ok(detail.minTipContactDiameterMm <= structure.minTipContactDiameterMm, 'tip floor never falls');
+    assert.ok(structure.minTipContactDiameterMm <= anchor.minTipContactDiameterMm, 'tip floor never falls');
+    assert.ok(detail.maxTipContactDiameterMm <= anchor.maxTipContactDiameterMm, 'tip ceiling never falls');
+});
+
+test('hardware pixel pitch floors explicit contact minimums, and the worker context is read when no context is passed', () => {
+    const settings = { sizingBounds: { minTipContactDiameterMm: 0.2 }, sizingBand: { ...SIZING_BANDS.structure } };
+    const software = resolveEffectiveSizingBounds(null, settings);
+    assert.equal(software.minTipContactDiameterMm, 0.2, 'no hardware context keeps the explicit minimum');
+
+    const optical = resolveEffectiveSizingBounds(null, settings, undefined, { pixelPitchMm: 0.05 });
+    assert.equal(optical.minTipContactDiameterMm, 0.25, '50 µm pixel pitch floors the explicit minimum at 0.25');
+
+    setActiveHardwareSizingContext({ pixelPitchMm: 0.035 });
+    try {
+        assert.deepEqual(getActiveHardwareSizingContext(), { pixelPitchMm: 0.035 });
+        const fromWorker = resolveEffectiveSizingBounds(null, settings);
+        assert.equal(fromWorker.minTipContactDiameterMm, 0.2, '35 µm floor is 0.18, so 0.2 stands');
+    } finally {
+        setActiveHardwareSizingContext(null);
+    }
+    assert.equal(getActiveHardwareSizingContext(), null, 'context clears');
+});
+
+test('sizeParameters lifts contact tips for peel demand, capped by free width and the max tip bound', () => {
+    const base = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }))!;
+    const heavy = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, peelDemandN: 5 }))!;
+    assert.ok(heavy.tipContactDiameterMm! > base.tipContactDiameterMm!, 'heavy peel demand grows the contact');
+    assert.equal(heavy.tipContactDiameterMm, 0.9, 'demand saturates at the auto contact ceiling');
+
+    const fitted = sizeParameters(makeCandidate({
+        islandAreaMm2: 8,
+        zHeight: 10,
+        peelDemandN: 5,
+        freeWidthMm: 0.5,
+    }))!;
+    assert.ok(Math.abs(fitted.tipContactDiameterMm! - 0.45) < 1e-9,
+        `free width 0.5 × 0.9 margin caps the contact (${fitted.tipContactDiameterMm})`);
+    assert.equal(fitted.shaftDiameterMm, heavy.shaftDiameterMm, 'contact demand leaves the shaft alone');
+
+    const tooNarrow = sizeParameters(makeCandidate({
+        islandAreaMm2: 8,
+        zHeight: 10,
+        peelDemandN: 5,
+        freeWidthMm: 0.1,
+    }))!;
+    assert.equal(tooNarrow.tipContactDiameterMm, base.tipContactDiameterMm, 'a too-narrow fit does not lift the contact');
+});
+
+test('a very light peel demand slims a steep-slope contact toward the explicit minimum', () => {
+    const autoSettings = {
+        sizingBand: { ...SIZING_BANDS.structure },
+        sizingBounds: { minTipContactDiameterMm: 0.18 },
+    };
+    const steep = (peelDemandN: number) => sizeParameters(makeCandidate({
+        islandAreaMm2: 8,
+        zHeight: 10,
+        tipNormal: { x: 0, y: 0, z: -0.5 },
+        peelDemandN,
+    }), 1, undefined, autoSettings)!;
+
+    const light = steep(0.01);
+    const heavy = steep(2);
+    assert.ok(light.tipContactDiameterMm! >= 0.18, 'slim contact respects the explicit minimum');
+    assert.ok(light.tipContactDiameterMm! < 0.25, `light demand slims the 25%-of-shaft floor (${light.tipContactDiameterMm})`);
+    assert.ok(heavy.tipContactDiameterMm! > light.tipContactDiameterMm!, 'heavier demand reverses the slim');
+});
+
+test('explicit min/max shaft and tip bounds clamp sizeParameters', () => {
+    const bounded = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }), 1, undefined, {
+        sizingBand: { ...SIZING_BANDS.structure },
+        sizingBounds: {
+            minShaftDiameterMm: 1.2,
+            maxShaftDiameterMm: 1.25,
+            minTipContactDiameterMm: 0.4,
+            maxTipContactDiameterMm: 0.5,
+        },
+    })!;
+    assert.equal(bounded.shaftDiameterMm, 1.2, 'min shaft floors the band shaft');
+    assert.equal(bounded.tipContactDiameterMm, 0.4, 'min tip raises the band contact');
+
+    const cappedTip = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10, tipDiameterMm: 0.9 }), 1, undefined, {
+        sizingBand: { ...SIZING_BANDS.structure },
+        sizingBounds: { maxTipContactDiameterMm: 0.5 },
+    })!;
+    assert.equal(cappedTip.tipContactDiameterMm, 0.5, 'explicit max tip caps a per-point override');
+
+    const cappedShaft = sizeParameters(makeCandidate({ islandAreaMm2: 8, zHeight: 10 }), 1, undefined, {
+        sizingBand: { ...SIZING_BANDS.anchor },
+        sizingBounds: { maxShaftDiameterMm: 1.2 },
+    })!;
+    assert.equal(cappedShaft.shaftDiameterMm, 1.2, 'explicit max shaft caps the anchor band');
+});
+
+test('effectiveSettingsForCategory merges category bounds over the global block without mutating either', () => {
+    const settings: AutoSupportSettings = {
+        ...createDefaultAutoSupportSettings(),
+        sizingBand: { ...SIZING_BANDS.structure },
+        sizingBounds: { minShaftDiameterMm: 0.7 },
+        categoryPresets: { overhang: { sizingBounds: { maxTipContactDiameterMm: 0.6 } } },
+    };
+    const effective = effectiveSettingsForCategory('overhang', settings);
+    assert.deepEqual(effective.sizingBounds, { minShaftDiameterMm: 0.7, maxTipContactDiameterMm: 0.6 });
+    assert.deepEqual(settings.sizingBounds, { minShaftDiameterMm: 0.7 }, 'global bounds untouched');
+    assert.deepEqual(settings.categoryPresets.overhang?.sizingBounds, { maxTipContactDiameterMm: 0.6 });
+});

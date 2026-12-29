@@ -72,8 +72,7 @@ While the brace pass runs they attach to a host within the normal merge radius
 one plate contact instead of one per tooth, and the brace carries the load the
 extra roots used to. With `debugSkipAutoBracing` on they stay standalone
 buttresses — nothing else would hold the moment, so the base they widen is the
-whole point. They are still stamped `origin: 'island'`, so the consolidation
-pass cannot convert them into trees.
+whole point. They are stamped `origin: 'stabilizer'`, so the consolidation pass cannot convert them into trees and category sizing and tip coloring classify them under Stabilization.
 
 
 ## Minima reinforcement
@@ -859,17 +858,64 @@ const frameStress = solveSupportFrameStress(graph, tractionProfile, {
 ## Sizing is empirical, not physics
 
 > [!WARNING]
-> **Physics-based sizing was tried and removed — do not reintroduce it.** An area-derived shaft curve **inverted the profiles**: a light 16 mm² cell sized *thicker* (1.28 mm) than a heavy 5 mm² cell (1.12 mm), because the curve rose with cell area. Sizing reads the run's `sizingBand` baseline or the category-resolved band from `activeSizingBandForCandidate()` — the seven numbers (shaft, tip contact/length/penetration, root diameter/disk/cone) of the Support Studio preset named by `autoSupport.categoryPresets[category].sizingPreset` — and never the cell's area. `SIZING_BANDS` (detail ≈ 0.8, structure ≈ 1.0, anchor ≈ 1.4 shafts) mirrors what the three factory presets carry and is the *fallback* table, not the source of truth. See the header comment in `parameterSizing.ts`.
+> **Physics-based sizing was tried and removed — do not reintroduce it.** An area-derived shaft curve **inverted the profiles**: a light 16 mm² cell sized *thicker* (1.28 mm) than a heavy 5 mm² cell (1.12 mm), because the curve rose with cell area. Sizing reads the run's `sizingBand` baseline or the category-resolved band from `activeSizingBandForCandidate()` — the seven numbers (shaft, tip contact/length/penetration, root diameter/disk/cone) resolved per field from `autoSupport.categoryPresets[category].sizingBand`, then the Support Studio preset named by `autoSupport.categoryPresets[category].sizingPreset`, then the global `sizingBand` — and never the cell's area. `SIZING_BANDS` (detail ≈ 0.8, structure ≈ 1.0, anchor ≈ 1.4 shafts) mirrors what the three factory presets carry and is the *fallback* table, not the source of truth. See the header comment in `parameterSizing.ts`.
 
 **Category presets are additive.** `autoSupport.categoryPresets[category].sizingPreset`
-is an open Support Studio preset id. `activeSizingBandForCandidate()` resolves that
-category's band through the main-thread preset table or the worker's resolved band
-map, falling back to the run's `sizingBand` when the id is missing or deleted.
-`settingsForSizingCategory()` applies the category's density overrides; absent fields
-inherit the global block. The worker has no storage, so `resolvedSizingBandsForRun()`
-resolves every referenced custom band on the main thread and hands the numbers over
-in `AutoPlaceWorkerPayload.sizingBands`. The legacy global `sizingPreset` is still
-migrated by `migrateLegacySizingPreset`; category preset ids are not migrated.
+is an open Support Studio preset id, and `categoryPresets[category].sizingBand` is a
+partial per-field override. `activeSizingBandForCategory()` resolves the category's
+base band through the main-thread preset table or the worker's resolved band map,
+then merges the present override fields and clamps them, falling back to the run's
+`sizingBand` when the id is missing, deleted or unset. Resolution is per field:
+category override > category preset band > global band. `settingsForSizingCategory()`
+applies the category's density overrides and leaves both the geometry preset and
+the partial band in place; absent density fields inherit the global block. The
+worker has no storage, so `resolvedSizingBandsForRun()` resolves every referenced
+custom band on the main thread and hands the numbers over in
+`AutoPlaceWorkerPayload.sizingBands`; the override itself travels in the normalized
+settings. The legacy global `sizingPreset` is still migrated by
+`migrateLegacySizingPreset`; category preset ids are not migrated.
+
+### Dynamic `[min, max]` sizing bounds
+
+Sizing works inside four diameter bounds rather than a single band value. `SizingBounds`
+(`minShaftDiameterMm`, `maxShaftDiameterMm`, `minTipContactDiameterMm`,
+`maxTipContactDiameterMm`) is the persisted partial override; `SIZING_BOUNDS_CONSTRAINTS`
+clamps each present field and `normalizeSizingBounds` drops absent or non-finite fields,
+keeps `min <= max`, and returns `undefined` when nothing is valid.
+`resolveEffectiveSizingBounds` resolves the four finite limits in a `ResolvedSizingBounds`,
+and `resolveEffectiveSizingBoundsForCandidate` does the same for the category a candidate
+maps to. Precedence per bound is `categoryPresets[category].sizingBounds` > global
+`autoSupport.sizingBounds` > the monotone band-derived envelope: shaft floor `0.72 × band`
+up to the band ceiling (`curveShaftCapMm`), tip floor the band tip toward
+`MIN_CONTACT_TIP_DIAMETER_MM` up to `MAX_AUTO_CONTACT_TIP_DIAMETER_MM`. The envelope stays
+monotone in the band, so sizing never reintroduces the cell-area inversion the warning
+above rejects.
+
+Within `[minTipContactDiameterMm, maxTipContactDiameterMm]`, `sizeParameters` grows the
+contact proactively from demand: Phase 1c's Voronoi Screened-Stefan peel load
+(`CandidatePoint.peelDemandN`) and the measured SDF feature span
+(`CandidatePoint.freeWidthMm`) feed `requiredTipDiameterForLoadMm`, which bisects
+`contactBreakLoadN` over the thin-section `greenSectionStrengthMpa` (multiplied by the
+target utilization). The contact is capped by the local free width
+(`freeWidthMm × tipContactMarginScale`) and the effective max; steep, low-demand slopes
+slim toward `minTipContactDiameterMm`, while a narrow ridge stays capped by
+`localFreeWidthMm`.
+
+Shafts and branches slim toward `minShaftDiameterMm` when blocked and when Euler
+buckling (`maxEulerBucklingSpanMm`) and cantilever stability (`maxStableAngleForSpanDeg`)
+permit; the height/load curve is capped by `maxShaftDiameterMm` when an explicit override
+exists. Attachment resize (`computeForestDiameterProfile`) and frame stress reinforcement
+(`reinforceOverloadedFrameMembers`) respect each category's `maxShaftDiameterMm` before
+escalating to braces, kickstands, or flank supports.
+
+Hardware and material terms couple into the same sizing:
+`HardwareMaterialSizingContext`, `setActiveHardwareSizingContext`,
+`getActiveHardwareSizingContext`. The active printer's XY `pixelPitchMm` and AA shrink /
+halo (`supportTipShrinkPercent`, `supportHaloRadiusMm`, `aaOnSupports`) set the optical
+floors via `opticalMinTipDiameterMm` on `minTipContactDiameterMm`; `resinFamily` scales
+the bulk green modulus through `RESIN_FAMILY_MODULUS_SCALE` and
+`effectiveBulkGreenModulusMpa`; and `liftSpeedMmMin` scales squeeze-film peel demand via
+`peelLiftSpeedFactor`.
 
 Tip contact is the band scaled by underside angle — flat ceilings get the full contact, steeper slopes less — floored at 30% of the shaft so a thick shaft keeps a proportional tip (the forest resize applies the same floor when it later thickens that shaft), and at **0.26 mm overall**: a run never produces a contact below that, whether the band, a preset or the 30% floor asked for one (`MIN_CONTACT_TIP_DIAMETER_MM` in `settings.ts`; `resolveSizingBand` and `sizeParameters` both clamp). The effort is also bounded above: `MAX_AUTO_CONTACT_TIP_DIAMETER_MM` (0.9 mm, or the active band tip when a user band is larger) caps angle, free-width, root and stress scaling in `sizeParameters` and the stress feedback loop, so automatic scaling cannot turn a contact into a club; overloaded tips still grow up to 0.9 mm before flank spawning takes over. Candidates from sub-0.15mm² islands carry a per-point `tipDiameterMm` (detail band, 0.26 mm) that still passes through the same floor/ceiling clamp, so fine detail gets a shrunk tip without dragging the shaft down. Tip length and penetration take the band flat.
 
@@ -1404,7 +1450,7 @@ Every control is a field of the same shape, the one the material editor's cards 
 - a **label + ⓘ row** — the ⓘ is `FieldHelpTooltip`, and the same help text is also the field's own `title`;
 - a **field grid of full-width controls** — one to four columns by dialog width — so a section's controls read as a block and use the width the tab strip gives them; the old row-stretched 2-column card grid is gone. Fields are clustered into subject runs (`AUTO_SUPPORT_FIELD_GROUPS`), each run its own grid and a hairline divider between runs, so a card never reads as "every switch, then every number";
 - **no sliders anywhere**. A numeric knob is `LabeledNumberInput` (the material editor's stepper field, up/down carets), with its **unit inside the field** — right-aligned in the space the carets leave, the Support Studio convention — so the label is the name alone: `Min Island Size` reads as the field's label and the field itself shows `mm²`. A unitless knob passes none; the carets' accessible names still carry the unit. A boolean is `LabeledToggleInput` (the pill switch);
-- support geometry is a self-contained `sizingBand` edited directly beside a live SVG profile (`AutoSupportGeometrySection`), with a one-click **Copy from manual preset…** action that snapshots a Support Studio preset's tip, shaft, and root values without keeping an ongoing link;
+- **Support Geometry** shows per-category sizing overrides and a separate **Fallback sizing** section. The category fields render the selected category's effective band beside a live SVG profile (`AutoSupportGeometrySection`) and edit only `categoryPresets[category].sizingBand`; overridden fields are highlighted and unset fields inherit the category geometry preset, then the global band. The fallback section edits the global `sizingBand` and `sizeScale`. Each section carries its own **Copy into category** / **Copy into fallback** action that snapshots a Support Studio preset's tip, shaft, and root values without keeping an ongoing link;
 - structure style (`structureStyle`: `'tree' | 'hybrid' | 'lattice'`) is selected via three live SVG cards (`AutoSupportStructureStyleField`), with `latticeSpacingMm` controlling the scaffold's plate-anchored column grid. Auto-supports ignore Support Studio's manual `grid.enabled` toggle; contact discovery runs with the grid disabled (`computeAutoSupportPlan` inside `withScopedGridSettings`):
   - `'tree'` keeps organic contour-hugging candidates, 2-level crowns, and auto-bracing;
   - `'hybrid'` and `'lattice'` build a real generated scaffold (`src/supports/autoSupport/lattice/`) from the supported footprint rather than snapping trees to a grid. The scaffold is emitted as ordinary support entities: plate `roots` and vertical `trunks` on the plate-anchored XY grid, with tier `knots` on those shafts. The scaffold fills 70% of clear headroom in hybrid and 92% in full lattice. Each qualified contact becomes an ordinary `branch` leader hung from the nearest tier knot, preserving its contact cone. **Bracing is not generated by the scaffold**: the shared auto-bracing engine runs afterward on the lattice posts and leaders using the same `initialPattern`/`repeatingPattern`, heights, interval, diameter, and removal rules as every other style (only the max span is widened to at least `latticeSpacingMm * 1.05` so adjacent posts qualify). Renderers, raft footprint bases, export, selection, stress analysis, transforms and deletion all use the normal support collections. Lattice-free organic placement remains the fallback for interior/cavity or unsupported graphs;
@@ -1728,6 +1774,17 @@ live deflection on every structural support edit via `setModelToppleRisk` and
   strut is far weaker than bulk.
 
 All three return `null` for a measurement that cannot be physical.
+
+**Hardware and material coupling.** Sizing reads a `HardwareMaterialSizingContext` when the
+run provides one, so printer and material properties move the bounds without per-model
+tuning. `opticalMinTipDiameterMm` derives the optical contact floor from XY
+`pixelPitchMm` (five pixels of polymerized core, widened by AA tip shrink and narrowed by
+halo light bleed, clamped to a printable band) and feeds `minTipContactDiameterMm`.
+`resinFamily` selects a `RESIN_FAMILY_MODULUS_SCALE` factor for
+`effectiveBulkGreenModulusMpa`. `liftSpeedMmMin` scales peel demand through
+`peelLiftSpeedFactor`. `requiredTipDiameterForLoadMm` and `contactBreakLoadN` size tips
+against the thin-section `greenSectionStrengthMpa`, keeping the material's datasheet
+tensile as their input.
 
 **Tensile strength is a material field now.** `MaterialProfile.tensileStrengthMpa`
 (Meta tab of the material dialog, next to resin family and bottle fields; default

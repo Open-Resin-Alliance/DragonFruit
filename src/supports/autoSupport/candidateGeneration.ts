@@ -10,7 +10,7 @@ import {
 } from './settings';
 import { SMALL_ISLAND_TIP_AREA_MM2, SUPPORT_RESTSTACK_DELTA_MM, influenceRadiusMm, ISLAND_SUB_HEAD_MM, ISLAND_TWO_POINT_MIN_MM, ISLAND_TWO_POINT_MAX_MM, ISLAND_TWO_POINT_MAX_WIDTH_MM } from './constants';
 import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
-import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
+import { activeSizingBandForCandidate, sizingCategoryForCandidate, smallIslandTipDiameterMm } from './parameterSizing';
 import { TIP_COVERAGE_RADIUS_MM, coverageRadiusForRegion, hasSolidSurfaceBridge } from './coverage';
 import { baseOverhangWindowMm, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { getSupportBlockedTriangles, isSupportBlockedContact } from './supportBlockers';
@@ -1113,7 +1113,15 @@ export function deduplicateCandidates(
 
     const baseRadius = settings.tipInfluenceRadiusMm;
     if (baseRadius <= 0) return [...candidates].sort((a, b) => b.priority - a.priority);
-    const gridPillarSpacingSq = Math.max(1.2, activeSizingBand(settings).shaftDiameterMm + 0.6) ** 2;
+    const gridPillarSpacingSqByCategory = new Map<string, number>();
+    const gridPillarSpacingSqFor = (candidate: CandidatePoint): number => {
+        const category = sizingCategoryForCandidate(candidate);
+        const cached = gridPillarSpacingSqByCategory.get(category);
+        if (cached !== undefined) return cached;
+        const spacing = Math.max(1.2, activeSizingBandForCandidate(candidate, settings).shaftDiameterMm + 0.6) ** 2;
+        gridPillarSpacingSqByCategory.set(category, spacing);
+        return spacing;
+    };
     // The suppression disc widens with vertical separation (support influence
     // curve) — but never across the restack allowance, so staircase shelves
     // keep their own supports. Neighbor search spans the max grown radius.
@@ -1192,7 +1200,7 @@ export function deduplicateCandidates(
                         }
                         if (r.isStart) continue;
                         const xySq = ddx * ddx + ddy * ddy;
-                        if (c.gridPoint && r.gridPoint && dz <= 1.0 && xySq < gridPillarSpacingSq) {
+                        if (c.gridPoint && r.gridPoint && dz <= 1.0 && xySq < gridPillarSpacingSqFor(c)) {
                             duplicate = true;
                             break;
                         }

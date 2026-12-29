@@ -8,16 +8,23 @@ import type { MessageDescriptor } from '@lingui/core';
 import {
   MIN_CONTACT_TIP_DIAMETER_MM,
   SIZING_BAND_CONSTRAINTS,
-  type AutoSupportSettings,
+  SIZING_BOUNDS_CONSTRAINTS,
+  type SizingBand,
   type SizingBandFieldKey,
+  type SizingBoundsFieldKey,
 } from '@/supports/autoSupport/settings';
-import { sizingBandFromSupportSettings } from '@/supports/autoSupport/parameterSizing';
+import {
+  sizingBandFromSupportSettings,
+  type ResolvedSizingBounds,
+} from '@/supports/autoSupport/parameterSizing';
+import { colorForManualSupportPresetId } from '@/supports/autoSupport/categoryColors';
 import {
   getPresetById,
   getPresetListServerSnapshot,
   getPresetListSnapshot,
   subscribeToPresets,
 } from '@/supports/Settings/presets';
+import { translatePresetName } from '@/supports/Settings/presetMessages';
 import { LabeledNumberInput } from '@/components/settings/profileFormAtoms';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { Tooltip } from '@/components/ui/Tooltip';
@@ -75,6 +82,43 @@ const ROOT_FIELDS: ReadonlyArray<BandFieldDef> = [
   },
 ];
 
+type BoundsFieldDef = {
+  key: SizingBoundsFieldKey;
+  label: MessageDescriptor;
+  hint: MessageDescriptor;
+  bandKey: SizingBandFieldKey;
+};
+
+const TIP_BOUND_FIELDS: ReadonlyArray<BoundsFieldDef> = [
+  {
+    key: 'minTipContactDiameterMm',
+    label: msg`Min Tip Contact`,
+    hint: msg`Smallest contact tip diameter adaptive sizing may use before optical and feature-width limits.`,
+    bandKey: 'tipContactDiameterMm',
+  },
+  {
+    key: 'maxTipContactDiameterMm',
+    label: msg`Max Tip Contact`,
+    hint: msg`Largest contact tip diameter peel-demand and stress reinforcement may grow to.`,
+    bandKey: 'tipContactDiameterMm',
+  },
+];
+
+const SHAFT_BOUND_FIELDS: ReadonlyArray<BoundsFieldDef> = [
+  {
+    key: 'minShaftDiameterMm',
+    label: msg`Min Shaft Diameter`,
+    hint: msg`Slimmest shaft diameter allowed when threading tight model clearances.`,
+    bandKey: 'shaftDiameterMm',
+  },
+  {
+    key: 'maxShaftDiameterMm',
+    label: msg`Max Shaft Diameter`,
+    hint: msg`Thickest shaft diameter allowed before load is routed into braces or buttresses.`,
+    bandKey: 'shaftDiameterMm',
+  },
+];
+
 function decimalsForStep(step: number): number {
   return step < 0.1 ? 2 : step < 1 ? 1 : 0;
 }
@@ -85,12 +129,22 @@ function clampFieldValue(key: SizingBandFieldKey, raw: number): number {
   return Number(clamped.toFixed(decimalsForStep(c.step)));
 }
 
+function clampBoundsValue(key: SizingBoundsFieldKey, raw: number): number {
+  const c = SIZING_BOUNDS_CONSTRAINTS[key];
+  const clamped = Math.min(c.max, Math.max(c.min, raw));
+  return Number(clamped.toFixed(decimalsForStep(c.step)));
+}
+
 export function CopyFromManualPresetControl({
-  setDraft,
+  onCopy,
   disabled,
+  label,
+  ariaLabel,
 }: {
-  setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
+  onCopy: (band: SizingBand) => void;
   disabled?: boolean;
+  label?: MessageDescriptor;
+  ariaLabel?: MessageDescriptor;
 }) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -108,24 +162,31 @@ export function CopyFromManualPresetControl({
     return () => window.clearTimeout(id);
   }, [copied]);
 
-  const triggerLabel = copied ? _(msg`Copied!`) : _(msg`Copy manual preset`);
+  const triggerLabel = copied ? _(msg`Copied!`) : _(label ?? msg`Copy manual preset`);
   const options = React.useMemo(
     () => [
       { value: '', label: triggerLabel, disabled: true },
       ...manualPresets.map((preset) => ({
         value: preset.id,
-        label: preset.name,
+        label: translatePresetName(preset, _),
         action: true,
+        icon: (
+          <span
+            aria-hidden="true"
+            className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+            style={{ backgroundColor: colorForManualSupportPresetId(preset.id), boxShadow: '0 0 0 1px rgba(255,255,255,0.16) inset' }}
+          />
+        ),
         rightContent: `${fmt.fixed(preset.settings.tip.contactDiameterMm, 2)}/${fmt.quantity(preset.settings.shaft.diameterMm, 2, 'mm')}`,
       })),
     ],
-    [manualPresets, triggerLabel, fmt],
+    [manualPresets, triggerLabel, fmt, _],
   );
 
   const control = (
     <SelectDropdown
       value=""
-      ariaLabel={_(msg`Copy from manual preset`)}
+      ariaLabel={_(ariaLabel ?? msg`Copy from manual preset`)}
       leadingDisplay={copied
         ? <Check className="h-3.5 w-3.5" style={{ color: 'var(--success)' }} />
         : <Copy className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />}
@@ -139,8 +200,7 @@ export function CopyFromManualPresetControl({
         if (!presetId) return;
         const preset = getPresetById(presetId);
         if (!preset) return;
-        const band = sizingBandFromSupportSettings(preset.settings);
-        setDraft((current) => ({ ...current, sizingBand: band }));
+        onCopy(sizingBandFromSupportSettings(preset.settings));
         setCopied(true);
       }}
     />
@@ -155,23 +215,33 @@ export function CopyFromManualPresetControl({
 }
 
 export function AutoSupportGeometrySection({
-  draft,
-  setDraft,
+  band,
+  sizeScale,
+  onFieldChange,
+  overriddenFields,
   disabled,
   sizeScaleControl,
+  bounds,
+  onBoundsFieldChange,
+  overriddenBoundsFields,
 }: {
-  draft: AutoSupportSettings;
-  setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
+  band: SizingBand;
+  sizeScale: number;
+  onFieldChange: (key: SizingBandFieldKey, value: number) => void;
+  overriddenFields?: Partial<Record<SizingBandFieldKey, boolean>>;
   disabled?: boolean;
   sizeScaleControl?: React.ReactNode;
+  bounds?: ResolvedSizingBounds;
+  onBoundsFieldChange?: (key: SizingBoundsFieldKey, value: number) => void;
+  overriddenBoundsFields?: Partial<Record<SizingBoundsFieldKey, boolean>>;
 }) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const [activeField, setActiveField] = React.useState<SizingBandFieldKey | 'sizeScale' | null>(null);
 
-  const effTip = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, draft.sizingBand.tipContactDiameterMm * draft.sizeScale);
-  const effShaft = draft.sizingBand.shaftDiameterMm * draft.sizeScale;
-  const effRoot = draft.sizingBand.rootDiameterMm * draft.sizeScale;
+  const effTip = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, band.tipContactDiameterMm * sizeScale);
+  const effShaft = band.shaftDiameterMm * sizeScale;
+  const effRoot = band.rootDiameterMm * sizeScale;
 
   const renderBandField = (field: BandFieldDef) => {
     const c = SIZING_BAND_CONSTRAINTS[field.key];
@@ -190,19 +260,46 @@ export function AutoSupportGeometrySection({
           helpText={help}
           title={disabled ? undefined : _(field.hint)}
           disabled={disabled}
-          value={draft.sizingBand[field.key]}
+          value={band[field.key]}
           step={c.step}
-          onChange={(value) => setDraft((current) => ({
-            ...current,
-            sizingBand: {
-              ...current.sizingBand,
-              [field.key]: clampFieldValue(field.key, value),
-            },
-          }))}
+          min={c.min}
+          max={c.max}
+          highlight={overriddenFields?.[field.key] === true}
+          onChange={(value) => onFieldChange(field.key, clampFieldValue(field.key, value))}
         />
       </div>
     );
   };
+
+  const renderBoundsField = (field: BoundsFieldDef) => {
+    if (!bounds || !onBoundsFieldChange) return null;
+    const c = SIZING_BOUNDS_CONSTRAINTS[field.key];
+    const help = disabled ? _(LOCKED_PROFILE_HINT) : _(field.hint);
+    return (
+      <div
+        key={field.key}
+        onMouseEnter={() => setActiveField(field.bandKey)}
+        onMouseLeave={() => setActiveField((curr) => (curr === field.bandKey ? null : curr))}
+        onFocusCapture={() => setActiveField(field.bandKey)}
+        onBlurCapture={() => setActiveField((curr) => (curr === field.bandKey ? null : curr))}
+      >
+        <LabeledNumberInput
+          label={_(field.label)}
+          unit="mm"
+          helpText={help}
+          title={disabled ? undefined : _(field.hint)}
+          disabled={disabled}
+          value={bounds[field.key]}
+          step={c.step}
+          min={c.min}
+          max={c.max}
+          highlight={overriddenBoundsFields?.[field.key] === true}
+          onChange={(value) => onBoundsFieldChange(field.key, clampBoundsValue(field.key, value))}
+        />
+      </div>
+    );
+  };
+  const showBounds = bounds !== undefined && onBoundsFieldChange !== undefined;
 
   const content = (
     <div className="col-span-full grid grid-cols-1 gap-4 md:grid-cols-[204px_1fr] items-stretch">
@@ -213,8 +310,8 @@ export function AutoSupportGeometrySection({
         <div className="relative flex-1 min-h-[200px] md:min-h-0">
           <div className="md:absolute md:inset-0 h-full w-full">
             <SupportGeometrySvg
-              band={draft.sizingBand}
-              sizeScale={draft.sizeScale}
+              band={band}
+              sizeScale={sizeScale}
               activeField={activeField}
             />
           </div>
@@ -258,6 +355,11 @@ export function AutoSupportGeometrySection({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {TIP_FIELDS.map(renderBandField)}
           </div>
+          {showBounds && (
+            <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+              {TIP_BOUND_FIELDS.map(renderBoundsField)}
+            </div>
+          )}
         </div>
 
         <div className="space-y-1 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -277,6 +379,11 @@ export function AutoSupportGeometrySection({
               </div>
             )}
           </div>
+          {showBounds && (
+            <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+              {SHAFT_BOUND_FIELDS.map(renderBoundsField)}
+            </div>
+          )}
         </div>
 
         <div className="space-y-1 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>

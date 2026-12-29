@@ -19,11 +19,31 @@ switch to, and the whole policy fits without one. Every field has a unitless lab
 a ⓘ with its help text, and its own tooltip on hover. Numbers are typed or stepped
 with `LabeledNumberInput`'s own carets rather than dragged on a slider, with each
 unit rendered inside the input field (`mm²`, `°`, `%`) and bounds matching
-`AUTO_SUPPORT_CONSTRAINTS`. A switch is a pill. **Category Presets** at the top of **Support Geometry** selects the support category
-and a Support Studio geometry preset (`categoryPresets[category].sizingPreset`).
-The global `sizingBand` remains the fallback for categories without a resolvable
-preset. Each category can also override its density fields; absent fields inherit
-the global value. See [Category presets](../dev/auto-support-presets.md#category-presets).
+`AUTO_SUPPORT_CONSTRAINTS`. A switch is a pill. **Support Geometry** has two
+scoped parts:
+
+- **Category sizing overrides** selects the support category and its optional
+  Support Studio geometry preset (`categoryPresets[category].sizingPreset`).
+  The tip, shaft, and root fields below it display the selected category's
+  effective values and edit only `categoryPresets[category].sizingBand`. An
+  overridden field is highlighted; unset fields inherit the category geometry
+  preset, then the fallback band. **Min Tip Contact**, **Max Tip Contact**,
+  **Min Shaft Diameter**, and **Max Shaft Diameter** set the category's
+  `sizingBounds`: unset fields display the inherited band-derived bound, an
+  overridden field is highlighted, and each shows the effective limit. These four
+  fields are available in both **Category sizing overrides** and **Fallback sizing**;
+  **Clear category overrides** clears the selected category's bounds along with its
+  other overrides. Each category can also override its density
+  fields, including the overhang self-support angle; absent fields inherit the
+  global value. The selected category's geometry and density apply where that
+  support kind is generated and optimized. **Copy into category** snapshots a
+  manual Support Studio preset into the selected category's sizing band.
+- **Fallback sizing** edits the global `sizingBand` and `sizeScale` used by any
+  category without a geometry preset or sizing override, and by fields a
+  category leaves unset. `sizeScale` applies to every category. **Copy into
+  fallback** snapshots a manual Support Studio preset into the global band.
+
+See [Category presets](../dev/auto-support-presets.md#category-presets).
 
 **Edits are staged.** Changing a policy field in the dialog does nothing until you
 press **Save** (which keeps the dialog open and flashes `Saved!` for two seconds;
@@ -89,9 +109,11 @@ placing supports by hand — are a **different system**. They describe the geome
 of a *manually placed* support (tip, shaft, roots) and do not carry auto-support
 settings; these auto-support presets describe how an automatic run is policed and
 carry no geometry of their own. They do not share storage or files — **except** that
-`categoryPresets[category].sizingPreset` can reference a Support Studio preset for
-that category's tip, shaft and root sizing. Editing the referenced Studio preset
-changes what auto-support prints; other categories keep the global `sizingBand`.
+the `categoryPresets` entry for a category can reference a Support Studio
+`sizingPreset` for that category's tip, shaft and root sizing and override
+individual `sizingBand` fields. Editing the referenced Studio preset changes
+what auto-support prints; unoverridden fields and other categories keep the
+global `sizingBand`.
 See [Support Placement](../workflows/support-placement.md).
 
 ## Advanced (calibration)

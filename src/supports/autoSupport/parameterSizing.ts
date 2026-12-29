@@ -1,17 +1,27 @@
 import { clamp, round } from '@/utils/math';
 import type { CandidatePoint } from './types';
 import { getSettings } from '../Settings/state';
-import { getPresetById } from '../Settings/presets';
+import { getPresetById, getPresetListSnapshot } from '../Settings/presets';
 import {
     AUTO_SUPPORT_CONSTRAINTS,
     MAX_AUTO_CONTACT_TIP_DIAMETER_MM,
     MIN_CONTACT_TIP_DIAMETER_MM,
     SIZING_BANDS,
+    SIZING_BOUNDS_CONSTRAINTS,
     normalizeAutoSupportSettings,
     normalizeSizingBand,
+    settingsForSizingCategory,
 } from './settings';
 import type { AutoSupportSettings, AutoSupportSizingCategory, SizingBand, SizingPreset } from './settings';
-import type { SupportSettings } from '../Settings/types';
+import {
+    DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+    opticalMinTipDiameterMm,
+    peelLiftSpeedFactor,
+    requiredTipDiameterForLoadMm,
+    type HardwareMaterialSizingContext,
+} from './greenMaterialCalibration';
+import type { SupportPreset, SupportSettings } from '../Settings/types';
+import type { SupportOrigin } from '../types';
 import { GRIDLESS_MERGE_RADIUS_MM } from './constants';
 
 // ---------------------------------------------------------------------------
@@ -92,8 +102,15 @@ export function setResolvedSizingBands(bands: Record<string, SizingBand> | null)
 }
 
 /** Resolve a Support Studio preset on the main thread, or use the worker's resolved copy. */
-function sizingBandOfPreset(id: string | null | undefined): SizingBand | null {
-    const preset = id ? getPresetById(id) : undefined;
+function sizingBandOfPreset(
+    id: string | null | undefined,
+    presetList?: ReadonlyArray<SupportPreset>,
+): SizingBand | null {
+    const preset = id
+        ? presetList
+            ? presetList.find((candidate) => candidate.id === id)
+            : getPresetById(id)
+        : undefined;
     if (!preset) return null;
     return sizingBandFromSupportSettings(preset.settings);
 }
@@ -104,12 +121,15 @@ function withMinimumTipContact(band: SizingBand): SizingBand {
         : { ...band, tipContactDiameterMm: MIN_CONTACT_TIP_DIAMETER_MM };
 }
 
-function resolveCategoryPresetBand(id: string | null | undefined): SizingBand | null {
-    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? sizingBandOfPreset(id);
+function resolveCategoryPresetBand(
+    id: string | null | undefined,
+    presetList?: ReadonlyArray<SupportPreset>,
+): SizingBand | null {
+    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? sizingBandOfPreset(id, presetList);
     return band ? withMinimumTipContact(band) : null;
 }
 
-/** Resolve the bands a worker run may name, including custom Support Studio presets. */
+/** Resolve the bands a worker run may name, including live Support Studio presets. */
 export function resolvedSizingBandsForRun(
     settingsOverride?: Partial<AutoSupportSettings>,
 ): Record<string, SizingBand> {
@@ -119,25 +139,28 @@ export function resolvedSizingBandsForRun(
         : {};
     const effective = normalizeAutoSupportSettings({ ...(live ?? {}), ...defined });
     const ids = new Set<string>(['detail', 'structure', 'anchor']);
+    for (const preset of getPresetListSnapshot()) {
+        if (preset.id) ids.add(preset.id);
+    }
     for (const preset of Object.values(effective.categoryPresets)) {
         const id = preset?.sizingPreset;
         if (id) ids.add(id);
     }
     const bands: Record<string, SizingBand> = {};
     for (const id of ids) {
-        const band = id === 'detail' || id === 'structure' || id === 'anchor'
-            ? resolveSizingBand(id)
-            : resolveCategoryPresetBand(id);
+        const liveBand = sizingBandOfPreset(id);
+        const band = liveBand
+            ? withMinimumTipContact(liveBand)
+            : (id === 'detail' || id === 'structure' || id === 'anchor' ? resolveSizingBand(id) : resolveCategoryPresetBand(id));
         if (band) bands[id] = band;
     }
     return bands;
 }
 
-/** Resolve one of the analytic tier ids (`detail` / `structure` / `anchor`). */
+/** Resolve one of the factory analytic tier ids (`detail` / `structure` / `anchor`). */
 export function resolveSizingBand(id: string | null | undefined): SizingBand {
     const factory = id && Object.hasOwn(SIZING_BANDS, id) ? SIZING_BANDS[id as SizingPreset] : undefined;
-    const band = (id ? resolvedSizingBands?.[id] : undefined) ?? factory ?? SIZING_BANDS.structure;
-    return withMinimumTipContact(band);
+    return withMinimumTipContact(factory ?? SIZING_BANDS.structure);
 }
 
 /** The self-contained sizing band the run sizes with. */
@@ -157,19 +180,160 @@ export function sizingCategoryForCandidate(
     return 'island';
 }
 
+/** Map a placed support origin to the corresponding support category. */
+export function sizingCategoryForOrigin(
+    origin?: SupportOrigin,
+): AutoSupportSizingCategory {
+    if (origin === 'overhang' || origin === 'standalone') return 'overhang';
+    if (origin === 'reinforcement') return 'reinforcement';
+    if (origin === 'stabilizer') return 'stabilization';
+    return 'island';
+}
+
+/** Resolve one category's sizing band, falling back to the run's global sizingBand. */
+export function activeSizingBandForCategory(
+    category: AutoSupportSizingCategory,
+    autoSettings?: Partial<AutoSupportSettings>,
+    presetList?: ReadonlyArray<SupportPreset>,
+): SizingBand {
+    const settings = autoSettings ?? getSettings().autoSupport;
+    const preset = settings?.categoryPresets?.[category];
+    const presetId = preset?.sizingPreset;
+    const baseBand = presetId ? resolveCategoryPresetBand(presetId, presetList) : null;
+    const fallbackBand = baseBand ?? activeSizingBand(autoSettings);
+    if (!preset?.sizingBand) return fallbackBand;
+    return normalizeSizingBand({ ...fallbackBand, ...preset.sizingBand }, fallbackBand);
+}
+
 /** Resolve category geometry, falling back to the run's self-contained band when no preset resolves. */
 export function activeSizingBandForCandidate(
     candidate: Pick<CandidatePoint, 'source'>,
     autoSettings?: Partial<AutoSupportSettings>,
 ): SizingBand {
-    const category = sizingCategoryForCandidate(candidate);
-    const settings = autoSettings ?? getSettings().autoSupport;
-    const presetId = settings?.categoryPresets?.[category]?.sizingPreset;
-    if (presetId) {
-        const band = resolveCategoryPresetBand(presetId);
-        if (band) return band;
-    }
-    return activeSizingBand(autoSettings);
+    return activeSizingBandForCategory(sizingCategoryForCandidate(candidate), autoSettings);
+}
+
+/** Effective density + resolved sizingBand settings for one support category. */
+export function effectiveSettingsForCategory(
+    category: AutoSupportSizingCategory,
+    settings: AutoSupportSettings,
+): AutoSupportSettings {
+    const categoryPreset = settings.categoryPresets[category];
+    if (!categoryPreset) return settings;
+    const densitySettings = settingsForSizingCategory(category, settings);
+    const categoryBounds = categoryPreset.sizingBounds;
+    const effective = categoryBounds
+        ? { ...densitySettings, sizingBounds: { ...settings.sizingBounds, ...categoryBounds } }
+        : densitySettings;
+    const band = activeSizingBandForCategory(category, settings);
+    if (band === settings.sizingBand) return effective;
+    return {
+        ...effective,
+        sizingBand: { ...band },
+    };
+}
+
+/** Hardware/material terms a worker run sizes contacts against, set from its payload. */
+let activeHardwareSizingContext: HardwareMaterialSizingContext | null = null;
+
+export function setActiveHardwareSizingContext(ctx: HardwareMaterialSizingContext | null): void {
+    activeHardwareSizingContext = ctx;
+}
+
+export function getActiveHardwareSizingContext(): HardwareMaterialSizingContext | null {
+    return activeHardwareSizingContext;
+}
+
+/** The four shaft and contact diameter bounds sizing runs within (mm). */
+export interface ResolvedSizingBounds {
+    minShaftDiameterMm: number;
+    maxShaftDiameterMm: number;
+    minTipContactDiameterMm: number;
+    maxTipContactDiameterMm: number;
+}
+
+/**
+ * Merge category over global overrides over band-derived defaults. With no
+ * override and no hardware context the result is the old floor/ceiling pair:
+ * shaft `[0.72 × band, band + headroom]`, tip `[0.26, max(0.9, band tip)]`.
+ */
+export function resolveEffectiveSizingBounds(
+    category: AutoSupportSizingCategory | null,
+    autoSettings?: Partial<AutoSupportSettings>,
+    presetList?: ReadonlyArray<SupportPreset>,
+    hardwareCtx?: HardwareMaterialSizingContext | null,
+): ResolvedSizingBounds {
+    const band = category
+        ? activeSizingBandForCategory(category, autoSettings, presetList)
+        : activeSizingBand(autoSettings);
+    const storeSettings = getSettings().autoSupport;
+    const globalBounds = autoSettings?.sizingBounds ?? storeSettings?.sizingBounds;
+    const categoryBounds = category
+        ? (autoSettings ?? storeSettings)?.categoryPresets?.[category]?.sizingBounds
+        : undefined;
+    const hwCtx = hardwareCtx === undefined ? activeHardwareSizingContext : hardwareCtx;
+    const opticalFloorMm = opticalMinTipDiameterMm(hwCtx, MIN_CONTACT_TIP_DIAMETER_MM);
+
+    const derivedMinShaft = round(clamp(
+        band.shaftDiameterMm * 0.72,
+        SIZING_BOUNDS_CONSTRAINTS.minShaftDiameterMm.min,
+        band.shaftDiameterMm,
+    ), 2);
+    const derivedMaxShaft = round(
+        Math.max(band.shaftDiameterMm, curveShaftCapMm(band.shaftDiameterMm)),
+        2,
+    );
+    const derivedMinTip = round(clamp(
+        Math.max(opticalFloorMm, Math.min(band.tipContactDiameterMm, MIN_CONTACT_TIP_DIAMETER_MM)),
+        SIZING_BOUNDS_CONSTRAINTS.minTipContactDiameterMm.min,
+        band.tipContactDiameterMm,
+    ), 2);
+    const derivedMaxTip = round(
+        Math.max(band.tipContactDiameterMm, MAX_AUTO_CONTACT_TIP_DIAMETER_MM),
+        2,
+    );
+
+    const explicitMinTip = categoryBounds?.minTipContactDiameterMm ?? globalBounds?.minTipContactDiameterMm;
+    const minShaftDiameterMm = categoryBounds?.minShaftDiameterMm
+        ?? globalBounds?.minShaftDiameterMm
+        ?? derivedMinShaft;
+    const maxShaftDiameterMm = Math.max(
+        minShaftDiameterMm,
+        categoryBounds?.maxShaftDiameterMm ?? globalBounds?.maxShaftDiameterMm ?? derivedMaxShaft,
+    );
+    const minTipContactDiameterMm = explicitMinTip !== undefined
+        ? Math.max(
+            explicitMinTip,
+            hwCtx?.pixelPitchMm
+                ? opticalFloorMm
+                : SIZING_BOUNDS_CONSTRAINTS.minTipContactDiameterMm.min,
+        )
+        : derivedMinTip;
+    const maxTipContactDiameterMm = Math.max(
+        minTipContactDiameterMm,
+        categoryBounds?.maxTipContactDiameterMm ?? globalBounds?.maxTipContactDiameterMm ?? derivedMaxTip,
+    );
+
+    return {
+        minShaftDiameterMm,
+        maxShaftDiameterMm,
+        minTipContactDiameterMm,
+        maxTipContactDiameterMm,
+    };
+}
+
+/** Bounds for the support category a candidate maps to. */
+export function resolveEffectiveSizingBoundsForCandidate(
+    candidate: Pick<CandidatePoint, 'source'>,
+    autoSettings?: Partial<AutoSupportSettings>,
+    hardwareCtx?: HardwareMaterialSizingContext | null,
+): ResolvedSizingBounds {
+    return resolveEffectiveSizingBounds(
+        sizingCategoryForCandidate(candidate),
+        autoSettings,
+        undefined,
+        hardwareCtx,
+    );
 }
 
 /** Tip contact for small-island candidates: the factory `detail` tier's tip,
@@ -414,8 +578,15 @@ export function sizeParameters(
     sizeScale = 1,
     ctx?: ModelSizingContext,
     autoSettings?: Partial<AutoSupportSettings>,
+    hardwareCtx?: HardwareMaterialSizingContext | null,
 ): SizeOverrides {
     const band = activeSizingBandForCandidate(candidate, autoSettings);
+    const bounds = resolveEffectiveSizingBoundsForCandidate(candidate, autoSettings, hardwareCtx);
+    const storeSettings = getSettings().autoSupport;
+    const categoryBounds = (autoSettings ?? storeSettings)?.categoryPresets?.[sizingCategoryForCandidate(candidate)]?.sizingBounds;
+    const globalBounds = autoSettings?.sizingBounds ?? storeSettings?.sizingBounds;
+    const explicitMaxShaft = categoryBounds?.maxShaftDiameterMm !== undefined
+        || globalBounds?.maxShaftDiameterMm !== undefined;
 
     // The area that drives thickness: the candidate's own supported island.
     // No merge-radius cluster summing — dense regions would double-count
@@ -437,18 +608,24 @@ export function sizeParameters(
     // Height, load and area tail all want more girth; cap the curve at the
     // band + headroom so a tall light support cannot become a pole. The stress
     // loop braces/downgrades instead; `sizeScale` below is the explicit escape.
-    const curveCap = curveShaftCapMm(band.shaftDiameterMm);
+    const curveCap = explicitMaxShaft
+        ? bounds.maxShaftDiameterMm
+        : curveShaftCapMm(band.shaftDiameterMm);
+    const preScaleShaftMm = clamp(
+        shaftDiameterForArea(band.shaftDiameterMm, areaInput) * modelScale,
+        0.001,
+        curveCap,
+    );
+    const floorShaftMm = bounds.minShaftDiameterMm > band.shaftDiameterMm
+        ? Math.max(preScaleShaftMm, bounds.minShaftDiameterMm)
+        : preScaleShaftMm;
+    const shaftCapMm = explicitMaxShaft
+        ? Math.max(MAX_SHAFT_DIAMETER_MM, bounds.maxShaftDiameterMm * sizeScale)
+        : MAX_SHAFT_DIAMETER_MM;
     const shaftDiameterMm = round(
-        clamp(
-            clamp(
-                shaftDiameterForArea(band.shaftDiameterMm, areaInput) * modelScale,
-                0.001,
-                curveCap,
-            ) * sizeScale,
-            0.001,
-            MAX_SHAFT_DIAMETER_MM,
-        ),
-    3);
+        clamp(floorShaftMm * sizeScale, 0.001, shaftCapMm),
+        3,
+    );
     // Underside normal z = cos(angle from straight-down). Flat ceilings
     // (|nz| ≈ 1) peel hardest → full band contact; steep slopes are closer
     // to self-supporting → smaller contact. Bounded to [0.6, 1.0]× band.
@@ -461,19 +638,44 @@ export function sizeParameters(
         || candidate.source === 'reinforcement'
         || candidate.nearBase === true;
     const angleFactor = keepFullTipContact ? 1.0 : clamp(0.6 + 0.4 * nz, 0.6, 1.0);
-    // Per-point override (small-island shrunk tip) bypasses the band and
-    // its 25%-of-shaft floor — explicit means explicit.
-    const tipCeilingMm = Math.max(MAX_AUTO_CONTACT_TIP_DIAMETER_MM, band.tipContactDiameterMm);
+    // Per-point override (small-island shrunk tip) bypasses the band;
+    // explicit means explicit.
+    const baseTipMm = candidate.tipDiameterMm ?? band.tipContactDiameterMm * angleFactor;
+    let tipTargetMm = baseTipMm;
+    const demandActive = candidate.peelDemandN !== undefined
+        || (
+            candidate.isStart === true
+            && (candidate.peakAreaMm2 ?? 0) > candidate.islandAreaMm2 * 1.5
+            && candidate.tipDiameterMm === undefined
+        );
+    if (demandActive && candidate.peelDemandN !== undefined && candidate.peelDemandN > 0) {
+        const hw = hardwareCtx === undefined ? activeHardwareSizingContext : hardwareCtx;
+        const demandTipMm = requiredTipDiameterForLoadMm(
+            candidate.peelDemandN * peelLiftSpeedFactor(hw?.liftSpeedMmMin),
+            hw?.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+            0.78,
+        );
+        let fitCapMm = Number.POSITIVE_INFINITY;
+        if (candidate.freeWidthMm !== undefined && candidate.freeWidthMm > 0) {
+            const marginScale = autoSettings?.tipContactMarginScale
+                ?? storeSettings?.tipContactMarginScale
+                ?? 0.9;
+            fitCapMm = candidate.freeWidthMm * marginScale;
+        }
+        const ceilingMm = Math.min(bounds.maxTipContactDiameterMm, fitCapMm);
+        if (candidate.tipDiameterMm === undefined && demandTipMm > tipTargetMm) {
+            tipTargetMm = Math.max(tipTargetMm, Math.min(demandTipMm, ceilingMm));
+        } else if (candidate.tipDiameterMm === undefined && nz < 0.75) {
+            tipTargetMm = Math.min(
+                tipTargetMm,
+                Math.max(bounds.minTipContactDiameterMm, demandTipMm),
+            );
+        }
+    }
     const tipContactDiameterMm = round(
-        clamp(
-            Math.max(
-                MIN_CONTACT_TIP_DIAMETER_MM,
-                candidate.tipDiameterMm ?? band.tipContactDiameterMm * angleFactor,
-            ),
-            MIN_CONTACT_TIP_DIAMETER_MM,
-            tipCeilingMm,
-        ),
-    3);
+        clamp(tipTargetMm, bounds.minTipContactDiameterMm, bounds.maxTipContactDiameterMm),
+        3,
+    );
 
     return {
         shaftDiameterMm,
