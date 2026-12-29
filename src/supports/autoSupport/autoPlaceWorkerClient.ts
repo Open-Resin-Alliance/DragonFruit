@@ -894,6 +894,7 @@ async function runInProcessWithVerification(
     plannedCollections: ReturnType<typeof getSupportCollectionsSnapshot>,
     token: ActiveRunToken,
     speedContext: SpeedRunContext = beginSpeedRunContext(),
+    options?: { recordHistory?: boolean },
 ): Promise<AutoPlaceResult> {
     if (token.cancelled) return cancelledAutoPlaceResult();
     resetNativeRunDiagnostics();
@@ -952,7 +953,7 @@ async function runInProcessWithVerification(
             ),
         )
         : verifiedPlan;
-    const result = commitAutoPlacePlan(planWithSpeed, beforeOverride);
+    const result = commitAutoPlacePlan(planWithSpeed, beforeOverride, options);
     const sv = planWithSpeed?.analytics.forestReport?.sliceVerification;
     if (sv) {
         const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;
@@ -983,6 +984,7 @@ export async function runAutoPlaceInWorker(
     cavityGeometry?: THREE.BufferGeometry | null,
     beforeOverride?: SupportState,
     subVolumeBranches?: SubVolumeBranch[],
+    options?: { recordHistory?: boolean },
 ): Promise<AutoPlaceResult> {
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
@@ -1009,6 +1011,7 @@ export async function runAutoPlaceInWorker(
             plannedCollections,
             token,
             speedContext,
+            options,
         );
     }
 
@@ -1080,6 +1083,7 @@ export async function runAutoPlaceInWorker(
             plannedCollections,
             token,
             speedContext,
+            options,
         );
     }
 
@@ -1110,7 +1114,7 @@ export async function runAutoPlaceInWorker(
         );
     }
 
-    const result = commitAutoPlacePlan(plan, beforeOverride);
+    const result = commitAutoPlacePlan(plan, beforeOverride, options);
     const sv = plan?.analytics.forestReport?.sliceVerification;
     if (sv) {
         const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;

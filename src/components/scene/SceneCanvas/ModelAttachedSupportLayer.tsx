@@ -82,6 +82,8 @@ export type ModelAttachedSupportLayerProps = {
   modelWorldInverseById?: Map<string, THREE.Matrix4>;
   /** Models whose plate footprint every raft has to clear. */
   plateClearanceTargets?: readonly PlateFootprintSource[];
+  /** Support focus is off: keep the active model detailed and draw every other model's supports. */
+  showAllModelSupportsInSupportMode?: boolean;
 };
 
 export function ModelAttachedSupportLayer({
@@ -125,6 +127,7 @@ export function ModelAttachedSupportLayer({
   cavityGeometryByModelId,
   modelWorldInverseById,
   plateClearanceTargets,
+  showAllModelSupportsInSupportMode = false,
 }: ModelAttachedSupportLayerProps) {
   noteActivity(mode === 'support' ? 'support-mode:layer' : 'prepare-mode:layer');
   // Performance policy: use proxy support/raft rendering everywhere except
@@ -140,6 +143,7 @@ export function ModelAttachedSupportLayer({
    */
   const supportWorldLayer = mode === 'support' && !modelFilterId;
   const detailModelId = mode === 'support' ? (supportWorldLayer ? activeModelId : modelFilterId) : null;
+  const showAllSupportProxies = supportWorldLayer && showAllModelSupportsInSupportMode;
   const useProxy = useUltraLazySupports;
   const proxyPointerSelectionEnabled = mode === 'prepare' && !navigationLodActive && !disableSelectionAndHover && !passive;
   const proxyIncludeDetailedPrimitives = supportProxyIncludeDetailedPrimitives;
@@ -271,6 +275,36 @@ export function ModelAttachedSupportLayer({
             modelWorldInverseById={modelWorldInverseById}
           />
         ) : null}
+        {showAllSupportProxies && !hideSupports && perfLayerEnabled('proxy') && (
+          <SupportProxyMeshLayer
+            mode={mode}
+            supportColorsByModelId={supportColorsByModelId}
+            activeModelId={activeModelId}
+            selectedModelIds={selectedModelIds}
+            marqueeCandidateModelIds={marqueeCandidateModelIds}
+            hoverModelId={hoverModelId}
+            hoverTintColor={hoverTintColor}
+            hoverTintStrength={hoverTintStrength}
+            excludeModelId={detailModelId}
+            excludeModelIds={Array.from(new Set([
+              ...supportExcludeModelIdList,
+              ...(excludeModelId ? [excludeModelId] : []),
+              ...(detailModelId ? [detailModelId] : []),
+            ]))}
+            modelDropOffsetsById={modelDropOffsetsById}
+            ghostOpacity={ghostOpacity}
+            showOutOfBoundsOverlay={showOutOfBoundsOverlay}
+            outOfBoundsMin={outOfBoundsMin}
+            outOfBoundsMax={outOfBoundsMax}
+            outOfBoundsStripeColor={outOfBoundsStripeColor}
+            enablePointerSelection={false}
+            pointerSceneryModelIds={pointerSceneryModelIds}
+            includeDetailedPrimitives={proxyIncludeDetailedPrimitives}
+            interiorView={interiorView}
+            cavityGeometryByModelId={cavityGeometryByModelId}
+            modelWorldInverseById={modelWorldInverseById}
+          />
+        )}
         {detailModelId && (
           <SupportRenderer
             key={`support-detail-${supportRenderRefreshNonce}-${detailModelId}`}

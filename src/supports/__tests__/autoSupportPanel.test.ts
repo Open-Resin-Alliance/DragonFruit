@@ -23,7 +23,10 @@ import {
   handleReplaceSupportsOutcome,
   handleReplaceSupportsError,
   autoPlaceNoopMessage,
+  formatBatchReplaceSubtitle,
 } from '@/components/controls/AutoSupportPanel';
+import { SupportFocusToggleView } from '@/components/controls/SupportFocusToggle';
+import { ModelManagerPanel } from '@/components/controls/ModelManagerPanel';
 import { clearHistory, getUndoCount, undo } from '../../history/historyStore';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { commitAutoPlacePlan } from '../autoSupport/autoPlace';
@@ -1131,4 +1134,79 @@ test('auto-support dropdowns carry category, preset, and tier colour swatches', 
     const row = rows.find((option) => option.value === id);
     assert.ok(row?.icon, `${id} menu row carries a swatch icon`);
   }
+});
+
+test('SupportFocusToggle renders On/Off states and the configured keycap', () => {
+  const renderToggle = (enabled: boolean) => renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(SupportFocusToggleView, {
+        enabled,
+        keycap: 'F',
+        onToggle: () => {},
+      }),
+    ),
+  );
+
+  const onMarkup = renderToggle(true);
+  assert.ok(onMarkup.includes('Single object focus'), 'toggle names the setting');
+  assert.ok(onMarkup.includes('On'), 'enabled state reads On');
+  assert.ok(onMarkup.includes('>F<'), 'toggle shows the F keycap');
+  assert.ok(onMarkup.includes('aria-pressed="true"'), 'enabled state is pressed');
+
+  const offMarkup = renderToggle(false);
+  assert.ok(offMarkup.includes('Off'), 'disabled state reads Off');
+  assert.ok(offMarkup.includes('>F<'), 'toggle still shows the F keycap');
+  assert.ok(offMarkup.includes('aria-pressed="false"'), 'disabled state is not pressed');
+});
+
+test('batch replace subtitle reports how many selected models have supports', () => {
+  const translate = (descriptor: MessageDescriptor) => i18n._(descriptor);
+
+  assert.equal(
+    formatBatchReplaceSubtitle(translate, 1, 5),
+    '1 of 5 selected models already has supports. How would you like to proceed?',
+  );
+  assert.equal(
+    formatBatchReplaceSubtitle(translate, 2, 5),
+    '2 of 5 selected models already have supports. How would you like to proceed?',
+  );
+});
+
+test('ModelManagerPanel exposes Select All only with multiple visible models and marks all-selected', () => {
+  const model = (id: string, visible = true) => ({
+    id,
+    name: id,
+    visible,
+    polygonCount: 12,
+    fileSizeBytes: 1024,
+  }) as never;
+  const renderPanel = (models: unknown[], selectedModelIds: string[]) => renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(ModelManagerPanel, {
+        models: models as never,
+        activeModelId: 'a',
+        selectedModelIds,
+        onSelect: () => {},
+        onSelectAllModels: () => {},
+        onDelete: () => {},
+        onVisibilityChange: () => {},
+      }),
+    ),
+  );
+
+  const partial = renderPanel([model('a'), model('b')], ['a']);
+  assert.ok(partial.includes('aria-label="Select all visible models"'), 'Select All button renders for multiple visible models');
+  assert.ok(partial.includes('title="Select all visible models"'), 'unselected button describes the action');
+  assert.ok(partial.includes('aria-pressed="false"'), 'partial selection is not all-selected');
+
+  const all = renderPanel([model('a'), model('b'), model('hidden', false)], ['a', 'b']);
+  assert.ok(all.includes('title="All visible models are selected"'), 'all visible selected is reflected in the tooltip');
+  assert.ok(all.includes('aria-pressed="true"'), 'all visible selected marks the toggle pressed');
+
+  const single = renderPanel([model('a')], ['a']);
+  assert.ok(!single.includes('aria-label="Select all visible models"'), 'a single visible model has no Select All button');
 });

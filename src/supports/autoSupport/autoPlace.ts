@@ -23547,7 +23547,12 @@ export function cancelledAutoPlaceResult(): AutoPlaceResult {
  * what the in-process path does, and so a `null` plan (auto-support disabled)
  * reports the same result either way.
  */
-export function commitAutoPlacePlan(plan: AutoSupportPlan | null, beforeOverride?: SupportState): AutoPlaceResult {
+export function commitAutoPlacePlan(
+    plan: AutoSupportPlan | null,
+    beforeOverride?: SupportState,
+    options?: { recordHistory?: boolean },
+): AutoPlaceResult {
+    const recordHistory = options?.recordHistory ?? true;
     if (!plan) {
         return makeResult(emptyPlacedCounts(), 0, false, 'disabled');
     }
@@ -23558,12 +23563,14 @@ export function commitAutoPlacePlan(plan: AutoSupportPlan | null, beforeOverride
 
         // plan.support carries the kickstands now, so one write restores everything.
         setSnapshot(sealedAfter);
-        try {
-            pushSupportDelta(SUPPORT_AUTO_PLACE, beforeRaw, sealedAfter);
-            console.log(LOG_PREFIX, 'History entry pushed — undo available.');
-        } catch (e) {
-            console.warn(LOG_PREFIX,
-                `History push failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
+        if (recordHistory) {
+            try {
+                pushSupportDelta(SUPPORT_AUTO_PLACE, beforeRaw, sealedAfter);
+                console.log(LOG_PREFIX, 'History entry pushed — undo available.');
+            } catch (e) {
+                console.warn(LOG_PREFIX,
+                    `History push failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
+            }
         }
     }
 

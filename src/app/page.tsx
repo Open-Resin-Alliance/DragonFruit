@@ -52,6 +52,7 @@ import { IslandListCard } from '@/components/controls/IslandListCard';
 import { ModelManagerPanel } from '../components/controls/ModelManagerPanel';
 import { ModelsPanel } from '@/components/organisms/panels/ModelsPanel';
 import { ModelStatsCard } from '@/components/controls/ModelStatsCard';
+import { SupportFocusToggle } from '@/components/controls/SupportFocusToggle';
 import { ToolRail, TOOL_RAIL_WIDTH_PX } from '@/components/controls/ToolRail';
 import { buildPrepareToolRailEntries, buildSupportToolRailEntries, type SupportRailMode } from '@/components/controls/toolRailEntries';
 import { SnapAngleReadout } from '@/components/gizmo/rotate/SnapAngleReadout';
@@ -273,7 +274,17 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 // agents/Claude/20260613-1404-Implementation-dev-islands-islands-panel-...md.
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
-import { AutoSupportPanel, cancelAutoSupportRun, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
+import { AutoSupportPanel, cancelAutoSupportRun, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress, getAutoSupportBatchStatus, subscribeAutoSupportBatchStatus } from '@/components/controls/AutoSupportPanel';
+import {
+  getSupportSingleObjectFocus,
+  getSupportSingleObjectFocusServerSnapshot,
+  resolveSupportEntryFocus,
+  resolveSupportFocusedModelId,
+  setSupportSingleObjectFocus,
+  shouldAutoDisableSupportFocusForSelection,
+  subscribeSupportSingleObjectFocus,
+  toggleSupportSingleObjectFocus,
+} from '@/supports/Settings/supportFocusState';
 import {
   loadSupportStudioMode,
   saveSupportStudioMode,
@@ -294,6 +305,7 @@ import { useDeleteHotkey } from '@/features/delete/useDeleteHotkey';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
 import { useCameraProjectionHotkey } from '@/hotkeys/useCameraProjectionHotkey';
 import { useInteriorViewHotkey } from '@/hotkeys/useInteriorViewHotkey';
+import { useSupportFocusHotkey } from '@/hotkeys/useSupportFocusHotkey';
 import { usePrepareTransformHotkeys } from '@/hotkeys/usePrepareTransformHotkeys';
 import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
@@ -540,6 +552,10 @@ function formatCompressedModelSize(translate: (descriptor: MessageDescriptor) =>
 
 function formatElapsedLabel(translate: (descriptor: MessageDescriptor) => string, elapsed: string): string {
   return translate(msg({ message: `Elapsed: ${elapsed}`, comment: 'Time a blocking task has been running, e.g. "Elapsed: 1 min 12 s".' }));
+}
+
+function formatBatchSupportFootnote(translate: Translate, currentIndex: number, totalCount: number, modelName: string): string {
+  return translate(msg`Processing ${currentIndex} of ${totalCount}: ${modelName}`);
 }
 
 type Translate = (descriptor: MessageDescriptor) => string;
@@ -1820,6 +1836,7 @@ export default function Home() {
   const [isHistoryPreviewActive, setIsHistoryPreviewActive] = React.useState(false);
   const historyPreviewBaselineRef = React.useRef<{ undo: number; redo: number } | null>(null);
   const [isSelectAllModelsActive, setIsSelectAllModelsActive] = React.useState(false);
+  const [focusActiveModelRunId, setFocusActiveModelRunId] = React.useState(0);
   const [isTemporarilyDisablingCrossSectionForThumbnail, setIsTemporarilyDisablingCrossSectionForThumbnail] = React.useState(false);
   const [isCrossSectionEnabled, setIsCrossSectionEnabled] = React.useState(true);
   const handleToggleCrossSection = React.useCallback(() => setIsCrossSectionEnabled((prev) => !prev), []);
@@ -5338,6 +5355,15 @@ export default function Home() {
     // Selecting the model itself means the whole 3MF; a body is only ever chosen
     // explicitly, from its own row.
     setSelectedBodies([]);
+    if (
+      scene.mode === 'support'
+      && (
+        mode === 'add'
+        || (mode === 'toggle' && !scene.selectedModelIds.includes(modelId) && scene.selectedModelIds.length >= 1)
+      )
+    ) {
+      setSupportSingleObjectFocus(false);
+    }
     scene.selectModel(modelId, mode);
   }, [scene]);
 
@@ -5369,6 +5395,12 @@ export default function Home() {
   const handleModelRangeSelection = React.useCallback((ids: string[], activeId: string, mode: 'replace' | 'add' = 'replace') => {
     if (ids.length === 0) return;
     setSelectedBodies([]);
+    const nextCount = mode === 'add'
+      ? new Set([...scene.selectedModelIds, ...ids]).size
+      : ids.length;
+    if (shouldAutoDisableSupportFocusForSelection(scene.mode, nextCount)) {
+      setSupportSingleObjectFocus(false);
+    }
 
     if (mode === 'add') {
       scene.setSelectedModelIds((prev) => Array.from(new Set([...prev, ...ids])));
@@ -5379,8 +5411,39 @@ export default function Home() {
   }, [scene, setActiveModelId]);
 
   const handleGroupSelection = React.useCallback((groupId: string, mode: 'single' | 'add' = 'single') => {
+    if (scene.mode === 'support') {
+      const groupIds = scene.models
+        .filter((model) => model.groupId === groupId)
+        .map((model) => model.id);
+      const nextCount = new Set([...(mode === 'add' ? scene.selectedModelIds : []), ...groupIds]).size;
+      if (shouldAutoDisableSupportFocusForSelection(scene.mode, nextCount)) {
+        setSupportSingleObjectFocus(false);
+      }
+    }
     scene.selectGroup(groupId, mode);
   }, [scene]);
+
+  const handleSelectAllModels = React.useCallback(() => {
+    const visibleIds = scene.models
+      .filter((model) => model.visible && !isSceneModelPlateLocked(model))
+      .map((model) => model.id);
+    if (visibleIds.length === 0) return;
+    setSelectedBodies([]);
+    if (shouldAutoDisableSupportFocusForSelection(scene.mode, visibleIds.length)) {
+      setSupportSingleObjectFocus(false);
+    }
+    scene.setSelectedModelIds(visibleIds);
+    if (!scene.activeModelId || !visibleIds.includes(scene.activeModelId)) {
+      const focusedId = resolveSupportFocusedModelId(scene.models, visibleIds, scene.activeModelId);
+      if (focusedId) setActiveModelId(focusedId);
+    }
+    if (scene.mode === 'prepare') setIsSelectAllModelsActive(true);
+  }, [scene, setActiveModelId, isSceneModelPlateLocked]);
+
+  const getModelHasRaft = React.useCallback(
+    (modelId: string) => getRaftSettingsForModel(modelId).bottomMode !== 'off',
+    [],
+  );
 
   const handleGroupSelectedModels = React.useCallback((modelIds: string[]) => {
     scene.groupModels(modelIds);
@@ -7069,6 +7132,12 @@ export default function Home() {
   // a `useEffect(..., [])` closure stays bound to the dead listener set.
   const autoSupportBusy = React.useSyncExternalStore(subscribeAutoSupportBusy, getAutoSupportBusy, getAutoSupportBusy);
   const autoSupportProgress = React.useSyncExternalStore(subscribeAutoSupportProgress, getAutoSupportProgress, getAutoSupportProgress);
+  const autoSupportBatchStatus = React.useSyncExternalStore(subscribeAutoSupportBatchStatus, getAutoSupportBatchStatus, getAutoSupportBatchStatus);
+  const supportSingleObjectFocus = React.useSyncExternalStore(
+    subscribeSupportSingleObjectFocus,
+    getSupportSingleObjectFocus,
+    getSupportSingleObjectFocusServerSnapshot,
+  );
   const orientationBusy = React.useSyncExternalStore(subscribeOrientationBusy, getOrientationBusy, getOrientationBusy);
 
   const islandsPoc = useIslands({
@@ -7119,7 +7188,10 @@ export default function Home() {
   // edit starts reports through the panels and never blocks.
   const islandsScanBlocks = islandsPoc.scanning && islandsPoc.scanKind !== 'auto';
   useEscapeToClose(islandsScanBlocks && !autoSupportDrivingScan, undefined);
-  useEscapeToClose(autoSupportBusy, islandsPoc.scanning ? undefined : cancelAutoSupportRun);
+  useEscapeToClose(
+    autoSupportBusy,
+    autoSupportBatchStatus || !islandsPoc.scanning ? cancelAutoSupportRun : undefined,
+  );
   useEscapeToClose(orientationBusy, undefined);
   useEscapeToClose(isExporting, undefined);
 
@@ -7132,6 +7204,19 @@ export default function Home() {
     if (scene.models.length === 0 && nextMode !== 'prepare') {
       setMode('prepare');
       return;
+    }
+    if (scene.mode !== 'support' && nextMode === 'support') {
+      const validIds = new Set(scene.models.map((model) => model.id));
+      const nextFocus = resolveSupportEntryFocus(scene.selectedModelIds, validIds);
+      setSupportSingleObjectFocus(nextFocus);
+      if (!nextFocus) {
+        const focusedId = resolveSupportFocusedModelId(
+          scene.models,
+          scene.selectedModelIds,
+          scene.activeModelId,
+        );
+        if (focusedId && focusedId !== scene.activeModelId) setActiveModelId(focusedId);
+      }
     }
     // A sliced bed anywhere is enough to enter the printing workspace: the preview follows the
     // bed being worked on, so a bed with no slice of its own shows none rather than locking the
@@ -7148,7 +7233,23 @@ export default function Home() {
       finalizeMirrorSessionRef.current();
     }
     setMode(nextMode);
-  }, [hasSlicedPlate, isActiveSliceStale, scene, setMode, suppressTransformPersistenceCycles]);
+  }, [hasSlicedPlate, isActiveSliceStale, scene, setMode, setActiveModelId, suppressTransformPersistenceCycles]);
+
+  const handleToggleSupportSingleObjectFocus = React.useCallback(() => {
+    const next = toggleSupportSingleObjectFocus();
+    if (!next) return;
+    const focusedId = resolveSupportFocusedModelId(
+      scene.models,
+      scene.selectedModelIds,
+      scene.activeModelId,
+    );
+    if (!focusedId) return;
+    scene.setSelectedModelIds([focusedId]);
+    if (scene.activeModelId !== focusedId) {
+      setActiveModelId(focusedId);
+    }
+    setFocusActiveModelRunId((id) => id + 1);
+  }, [scene, setActiveModelId]);
 
   const handleAddPrinterFromOnboarding = React.useCallback(() => {
     openProfileSettingsModal('printer', { openPrinterLibrary: true });
@@ -7811,6 +7912,10 @@ export default function Home() {
     () => setInteriorView((prev) => !prev),
     hasCavityGeometry,
   );
+  useSupportFocusHotkey(
+    handleToggleSupportSingleObjectFocus,
+    scene.mode === 'support' && scene.models.length > 0,
+  );
   usePrepareTransformHotkeys({
     appMode: scene.mode,
     hasModels: scene.models.length > 0,
@@ -7887,6 +7992,7 @@ export default function Home() {
     if (firstPending) {
       setActiveModelId(firstPending);
     }
+    setSupportSingleObjectFocus(true);
     setMode('support');
     setTransformModeWithMirrorFinalize('hollowing');
   }, [getVisibleModelIdsWithUnappliedModifiers, setActiveModelId, setMode, setTransformModeWithMirrorFinalize]);
@@ -8148,14 +8254,15 @@ export default function Home() {
     if (scene.activeModelId) return;
     if (scene.models.length === 0) return;
 
-    const firstVisible = scene.models.find((model) => model.visible) ?? scene.models[0];
-    if (firstVisible) {
-      setActiveModelId(firstVisible.id);
+    const focusedId = resolveSupportFocusedModelId(scene.models, scene.selectedModelIds, null);
+    if (focusedId) {
+      setActiveModelId(focusedId);
     }
-  }, [scene.mode, scene.activeModelId, scene.models, setActiveModelId]);
+  }, [scene.mode, scene.activeModelId, scene.models, scene.selectedModelIds, setActiveModelId]);
 
   React.useEffect(() => {
     if (scene.mode !== 'support') return;
+    if (!supportSingleObjectFocus || !getSupportSingleObjectFocus()) return;
     if (scene.selectedModelIds.length <= 1) return;
 
     const selectedIdSet = new Set(scene.selectedModelIds);
@@ -8174,6 +8281,7 @@ export default function Home() {
     }
   }, [
     scene.mode,
+    supportSingleObjectFocus,
     scene.selectedModelIds,
     scene.models,
     scene.activeModelId,
@@ -8188,30 +8296,49 @@ export default function Home() {
 
     const modelIdSet = new Set(scene.models.map((model) => model.id));
     const activeId = scene.activeModelId;
+    const focusOn = supportSingleObjectFocus && getSupportSingleObjectFocus();
 
-    if (activeId && modelIdSet.has(activeId)) {
-      if (scene.selectedModelIds.length === 1 && scene.selectedModelIds[0] === activeId) {
+    if (focusOn) {
+      if (activeId && modelIdSet.has(activeId)) {
+        if (scene.selectedModelIds.length === 1 && scene.selectedModelIds[0] === activeId) {
+          return;
+        }
+
+        if (scene.selectedModelIds.length === 0 || !scene.selectedModelIds.includes(activeId)) {
+          scene.setSelectedModelIds([activeId]);
+          return;
+        }
+
+        if (scene.selectedModelIds.length > 1) {
+          scene.setSelectedModelIds([activeId]);
+        }
         return;
       }
 
-      if (scene.selectedModelIds.length === 0 || !scene.selectedModelIds.includes(activeId)) {
-        scene.setSelectedModelIds([activeId]);
-        return;
-      }
+      const fallback = scene.models.find((model) => model.visible) ?? scene.models[0];
+      if (!fallback) return;
 
-      if (scene.selectedModelIds.length > 1) {
-        scene.setSelectedModelIds([activeId]);
+      setActiveModelId(fallback.id);
+      scene.setSelectedModelIds([fallback.id]);
+      return;
+    }
+
+    if (scene.selectedModelIds.length === 0) {
+      const fallback = resolveSupportFocusedModelId(scene.models, [], activeId);
+      if (fallback) {
+        scene.setSelectedModelIds([fallback]);
+        if (activeId !== fallback) setActiveModelId(fallback);
       }
       return;
     }
 
-    const fallback = scene.models.find((model) => model.visible) ?? scene.models[0];
-    if (!fallback) return;
-
-    setActiveModelId(fallback.id);
-    scene.setSelectedModelIds([fallback.id]);
+    if (!activeId || !modelIdSet.has(activeId) || !scene.selectedModelIds.includes(activeId)) {
+      const focusedId = resolveSupportFocusedModelId(scene.models, scene.selectedModelIds, activeId);
+      if (focusedId && focusedId !== activeId) setActiveModelId(focusedId);
+    }
   }, [
     scene.mode,
+    supportSingleObjectFocus,
     scene.models,
     scene.activeModelId,
     scene.selectedModelIds,
@@ -10331,6 +10458,7 @@ export default function Home() {
               handleRepairModel={handleRepairModel}
               handleOpenModelSupportsInfo={handleOpenModelSupportsInfo}
               handleAddModels={() => { void handleOpenMeshDialog(); }}
+              handleSelectAllModels={handleSelectAllModels}
               showEmptySceneDialog={showEmptySceneDialog}
               importOverlayState={importOverlayState}
               modelStatsBottomClearancePx={modelStatsBottomClearancePx}
@@ -10436,6 +10564,7 @@ export default function Home() {
               handleRepairModel={handleRepairModel}
               handleOpenModelSupportsInfo={handleOpenModelSupportsInfo}
               handleAddModels={() => { void handleOpenMeshDialog(); }}
+              handleSelectAllModels={handleSelectAllModels}
               dimmed={showEmptySceneDialog || importOverlayState.active}
               hidden={!modelsPanelShown}
               collapsible={toolLayout === 'horizontal'}
@@ -10459,6 +10588,9 @@ export default function Home() {
                     islands={islandsPoc}
                     hasGeometry={!!scene.geom}
                     activeModelId={scene.activeModelId ?? undefined}
+                    models={scene.models}
+                    selectedModelIds={scene.selectedModelIds}
+                    getModelHasRaft={getModelHasRaft}
                     autoLift={selectionLifted}
                     onAutoLiftChange={handleAutoLiftChange}
                     onBeforeRun={requestModifierDecisionBeforeSupports}
@@ -10704,6 +10836,7 @@ export default function Home() {
             resolveModelPlateId={resolveModelPlateId}
             activePlateId={scene.activePlateId}
             plateViewRunId={scene.plateViewRunId}
+            focusActiveModelRunId={focusActiveModelRunId}
             onActivatePlate={scene.activatePlate}
             onAddPlate={() => { scene.addPlate(); }}
             onRenamePlate={scene.renamePlate}
@@ -10967,6 +11100,10 @@ export default function Home() {
               <SnapAngleReadout />
               <RotationHintTooltip />
             </>
+          )}
+
+          {scene.models.length > 0 && scene.mode === 'support' && (
+            <SupportFocusToggle onToggle={handleToggleSupportSingleObjectFocus} />
           )}
 
           {scene.models.length > 0 && (
@@ -11289,11 +11426,22 @@ export default function Home() {
       {autoSupportBusy && (
         <BlockingOverlay
           title={_(msg`Generating Supports`)}
-          details={[islandsPoc.scanning ? _(msg`Scanning islands & minima…`) : _(msg`Placing and bracing supports…`)]}
+          details={[autoSupportBatchStatus
+            ? (autoSupportBatchStatus.stage === 'scanning'
+              ? _(msg`Scanning islands & minima…`)
+              : _(msg`Placing and bracing supports…`))
+            : (islandsPoc.scanning ? _(msg`Scanning islands & minima…`) : _(msg`Placing and bracing supports…`))]}
           elapsed={islandsPoc.scanning ? formatElapsedLabel(_, islandsPoc.elapsedLabel) : <OrientElapsed />}
-          footnote={_(msg`Processing 1 model`)}
+          footnote={autoSupportBatchStatus
+            ? formatBatchSupportFootnote(
+              _,
+              autoSupportBatchStatus.currentIndex,
+              autoSupportBatchStatus.totalCount,
+              autoSupportBatchStatus.modelName,
+            )
+            : _(msg`Processing 1 model`)}
           zIndexClassName="z-[122]"
-          onCancel={islandsPoc.scanning ? undefined : () => { cancelAutoSupportRun(); }}
+          onCancel={autoSupportBatchStatus || !islandsPoc.scanning ? () => { cancelAutoSupportRun(); } : undefined}
           cancelLabel={_(msg`Cancel Generation`)}
           cancelIcon={<Square className="h-3 w-3 fill-current" aria-hidden="true" />}
         >

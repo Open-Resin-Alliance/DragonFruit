@@ -19,6 +19,7 @@ import {
   Info,
   Wrench,
   Scissors,
+  CheckCheck,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg, plural } from '@lingui/core/macro';
@@ -105,6 +106,8 @@ interface ModelManagerPanelProps {
   onOpenSupportsInfo?: (id: string) => void;
   /** Opens the mesh picker: the plus in the panel header. */
   onAddModels?: () => void;
+  /** Selects every visible model on the plate. */
+  onSelectAllModels?: () => void;
   onDelete: (id: string) => void;
   onVisibilityChange: (id: string, visible: boolean) => void;
 
@@ -227,6 +230,7 @@ export function ModelManagerPanel({
   onRepairModel,
   onOpenSupportsInfo,
   onAddModels,
+  onSelectAllModels,
   onDelete,
   onVisibilityChange,
   dimmed = false,
@@ -269,6 +273,11 @@ export function ModelManagerPanel({
 
   const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
   const selectedBodySet = useMemo(() => new Set(selectedBodyKeys), [selectedBodyKeys]);
+  const visibleModels = useMemo(() => models.filter((model) => model.visible), [models]);
+  const allVisibleSelected = useMemo(
+    () => visibleModels.length > 0 && visibleModels.every((model) => selectedSet.has(model.id)),
+    [visibleModels, selectedSet],
+  );
 
   const grouped = useMemo<GroupedEntry[]>(() => {
     const outsidePlateSet = new Set(outsidePlateModelIds);
@@ -446,6 +455,19 @@ export function ModelManagerPanel({
   const selectFolder = (group: GroupedEntry, mode: GroupSelectMode) => {
     if (group.models.length === 0) return;
 
+    if (group.isPlateGroup) {
+      const modelIds = group.models.map((model) => model.id);
+      if (onSelectRange) {
+        const activeId = activeModelId && modelIds.includes(activeModelId) ? activeModelId : modelIds[0];
+        onSelectRange(modelIds, activeId, mode === 'single' ? 'replace' : 'add');
+        return;
+      }
+      group.models.forEach((model, index) => {
+        onSelect(model.id, mode === 'single' ? (index === 0 ? 'single' : 'add') : 'add');
+      });
+      return;
+    }
+
     if (onSelectGroup && group.isGrouped && !group.isSystemGroup) {
       onSelectGroup(group.id, mode);
       return;
@@ -463,6 +485,14 @@ export function ModelManagerPanel({
   // Rebuilt per render: which sections exist depends on what was right-clicked —
   // a model, a folder, or a multi-selection. Dismissal belongs to ContextMenu.
   const contextMenuEntries: ContextMenuEntry[] = [];
+  if (onSelectAllModels && visibleModels.length > 1) {
+    contextMenuEntries.push({
+      id: 'select-all-models',
+      label: <Trans>Select all models</Trans>,
+      icon: CheckCheck,
+      disabled: allVisibleSelected,
+    });
+  }
   if (showGroupSection) {
     contextMenuEntries.push(
       {
@@ -520,6 +550,9 @@ export function ModelManagerPanel({
 
   const handleContextMenuSelect = (id: string) => {
     switch (id) {
+      case 'select-all-models':
+        if (onSelectAllModels && !allVisibleSelected) onSelectAllModels();
+        break;
       case 'group-selected':
         if (onGroupModels && selectedModelIds.length >= 2) onGroupModels(selectedModelIds);
         break;
@@ -839,17 +872,37 @@ export function ModelManagerPanel({
             </h3>
           </>
         )}
-        right={onAddModels ? (
-          // The count that used to sit here repeated what the list below already
-          // says, line by line. The slot earns its keep as the way to add more.
-          <IconButton
-            onClick={onAddModels}
-            size="sm"
-            className="!text-[var(--text-muted)] hover:!text-[var(--text-strong)] hover:!bg-[var(--surface-2)]"
-            title={_(msg({ message: 'Add models to the plate', comment: 'Tooltip on the plus in the Models panel header, which opens the mesh picker.' }))}
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </IconButton>
+        right={onAddModels || (onSelectAllModels && visibleModels.length > 1) ? (
+          <div className="flex items-center gap-0.5">
+            {onSelectAllModels && visibleModels.length > 1 && (
+              <IconButton
+                onClick={onSelectAllModels}
+                size="sm"
+                active={allVisibleSelected}
+                aria-pressed={allVisibleSelected}
+                disabled={visibleModels.length === 0}
+                className={allVisibleSelected ? undefined : '!text-[var(--text-muted)] hover:!text-[var(--text-strong)] hover:!bg-[var(--surface-2)]'}
+                title={allVisibleSelected
+                  ? _(msg`All visible models are selected`)
+                  : _(msg`Select all visible models`)}
+                aria-label={_(msg`Select all visible models`)}
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+              </IconButton>
+            )}
+            {onAddModels && (
+              // The count that used to sit here repeated what the list below already
+              // says, line by line. The slot earns its keep as the way to add more.
+              <IconButton
+                onClick={onAddModels}
+                size="sm"
+                className="!text-[var(--text-muted)] hover:!text-[var(--text-strong)] hover:!bg-[var(--surface-2)]"
+                title={_(msg({ message: 'Add models to the plate', comment: 'Tooltip on the plus in the Models panel header, which opens the mesh picker.' }))}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </IconButton>
+            )}
+          </div>
         ) : undefined}
       />
 

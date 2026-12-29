@@ -28,6 +28,7 @@ export type ModelsPanelProps = {
   handleRepairModel: React.ComponentProps<typeof ModelManagerPanel>['onRepairModel'];
   handleOpenModelSupportsInfo: React.ComponentProps<typeof ModelManagerPanel>['onOpenSupportsInfo'];
   handleAddModels: React.ComponentProps<typeof ModelManagerPanel>['onAddModels'];
+  handleSelectAllModels?: React.ComponentProps<typeof ModelManagerPanel>['onSelectAllModels'];
   dimmed: boolean;
   hidden: boolean;
   /** Collapsible only while the tool rail is a bar; see ModelManagerPanel. */
@@ -54,6 +55,7 @@ export function ModelsPanel({
   handleRepairModel,
   handleOpenModelSupportsInfo,
   handleAddModels,
+  handleSelectAllModels,
   dimmed,
   hidden,
   collapsible,
@@ -75,6 +77,7 @@ export function ModelsPanel({
       onSelectBody={handleSelectBody}
       onCloseBodyDrawer={handleCloseBodyDrawer}
       onAddModels={handleAddModels}
+      onSelectAllModels={handleSelectAllModels}
       onSelect={handleModelSelection}
       onSelectRange={handleModelRangeSelection}
       onSelectGroup={handleGroupSelection}

@@ -6,15 +6,16 @@ import { createPortal } from 'react-dom';
 import { Pencil, Settings2, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import type { MessageDescriptor } from '@lingui/core';
-import { msg } from '@lingui/core/macro';
+import { msg, plural } from '@lingui/core/macro';
 import { Button, Card, CardHeader, IconButton } from '@/components/atoms';
+import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { clearModelFrameStress, clearModelPrintability, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
+import { clearModelFrameStress, clearModelPrintability, clearModelToppleRisk, effectiveOverhangSelfSupportAngleDeg, forestReportToText, runAutoPlaceInWorker, setModelAnalysisReports, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
 import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { AutoPlaceStatus, SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
@@ -38,6 +39,14 @@ import {
   prepareNativeAutoSupportPrecompute,
 } from '@/supports/autoSupport/nativePrecompute';
 import { getModelMesh } from '@/supports/autoSupport/meshStore';
+import { runBatchAutoSupports, type AutoSupportBatchStatus } from '@/supports/autoSupport/batchAutoSupport';
+import { scanModelStructuralIslands } from '@/volumeAnalysis/Islands/modelIslandScan';
+import {
+  getSupportSingleObjectFocus,
+  getSupportSingleObjectFocusServerSnapshot,
+  resolveSupportBatchTargetModelIds,
+  subscribeSupportSingleObjectFocus,
+} from '@/supports/Settings/supportFocusState';
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { selectAutoSupportPreset, useAutoSupportDialogChanges } from './autoSupport/AutoSupportPresets';
 import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupportPanelTabs';
@@ -46,6 +55,23 @@ import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupport
  *  full-screen modal, matching the native island-scan modal style. */
 let _autoSupportBusy = false;
 const _busyListeners = new Set<() => void>();
+
+let _autoSupportBatchStatus: AutoSupportBatchStatus | null = null;
+const _batchStatusListeners = new Set<() => void>();
+let _autoSupportBatchActive = false;
+let _autoSupportBatchCancelled = false;
+
+export function getAutoSupportBatchStatus(): AutoSupportBatchStatus | null {
+  return _autoSupportBatchStatus;
+}
+export function subscribeAutoSupportBatchStatus(fn: () => void): () => void {
+  _batchStatusListeners.add(fn);
+  return () => _batchStatusListeners.delete(fn);
+}
+function setAutoSupportBatchStatus(status: AutoSupportBatchStatus | null) {
+  _autoSupportBatchStatus = status;
+  for (const fn of _batchStatusListeners) fn();
+}
 
 export function getAutoSupportBusy(): boolean { return _autoSupportBusy; }
 export function subscribeAutoSupportBusy(fn: () => void): () => void {
@@ -56,7 +82,10 @@ function setAutoSupportBusy(v: boolean) {
   if (_autoSupportBusy !== v) {
     _autoSupportBusy = v;
     // The progress belongs to the run, so it goes when the run does.
-    if (!v) setAutoSupportProgress(null);
+    if (!v) {
+      setAutoSupportProgress(null);
+      setAutoSupportBatchStatus(null);
+    }
     for (const fn of _busyListeners) fn();
   }
 }
@@ -68,7 +97,11 @@ const _progressListeners = new Set<() => void>();
 
 export function getAutoSupportProgress(): AutoPlaceProgress | null { return _autoSupportProgress; }
 export function cancelAutoSupportRun(): boolean {
-  const cancelled = cancelWorkerAutoSupportRun();
+  let cancelled = cancelWorkerAutoSupportRun();
+  if (_autoSupportBatchActive) {
+    _autoSupportBatchCancelled = true;
+    cancelled = true;
+  }
   if (cancelled) setAutoSupportBusy(false);
   return cancelled;
 }
@@ -166,6 +199,11 @@ interface AutoSupportPanelProps {
    *  `onBeforeRun` has applied any pending hollowing, so it must be a getter
    *  rather than a prop value captured when the panel rendered. */
   getCavityGeometry?: (modelId: string) => THREE.BufferGeometry | null;
+  /** Every loaded model, so a multi-selection can be supported in one run. */
+  models?: LoadedModel[];
+  selectedModelIds?: string[];
+  /** Per-model raft flag, matching the island scan the hook runs. */
+  getModelHasRaft?: (modelId: string) => boolean;
   /**
    * Render as the body of another card: no header, no card chrome, always
    * expanded. Support Studio hosts this inside its own card when Automatic is
@@ -185,6 +223,26 @@ const RUN_DISABLED_HINT = msg`Automatic supports are disabled in the current set
 const RUN_NO_CHANGE_HINT = msg`No supports were added.`;
 const RUN_REPLACE_EMPTY_HINT = msg`Replacement found no supports to place; existing supports were kept.`;
 const RUN_CANCELLED_HINT = msg`Support generation was cancelled.`;
+const RUN_BATCH_PARTIAL_HINT = msg`Some models could not be supported.`;
+const RUN_BATCH_EMPTY_HINT = msg`No models needed supports.`;
+
+type Translate = (descriptor: MessageDescriptor) => string;
+
+function formatBatchRunTitle(translate: Translate, count: number): string {
+  return translate(msg`Scan for islands if needed, then place automatic supports on ${count} models`);
+}
+
+export function formatBatchReplaceSubtitle(translate: Translate, existingCount: number, totalCount: number): string {
+  return translate(msg`${existingCount} of ${plural(totalCount, { one: '# selected model', other: '# selected models' })} already ${plural(existingCount, { one: 'has', other: 'have' })} supports. How would you like to proceed?`);
+}
+
+function formatBatchAddTitle(translate: Translate, count: number): string {
+  return translate(msg`Keep existing supports and place new ones around them on ${count} models`);
+}
+
+function formatBatchReplaceTitle(translate: Translate, count: number): string {
+  return translate(msg`Delete existing supports on ${count} models and place new ones`);
+}
 
 export function autoPlaceNoopMessage(status: AutoPlaceStatus, changed: boolean): MessageDescriptor | null {
     if (changed) return null;
@@ -205,6 +263,12 @@ export function autoPlaceNoopMessage(status: AutoPlaceStatus, changed: boolean):
             return RUN_NO_CHANGE_HINT;
     }
 }
+
+type SupportRunFeedback = {
+    tone: 'error' | 'info';
+    message: MessageDescriptor;
+    detail?: string;
+};
 
 type PlannedAutoSupports =
     | { result: Awaited<ReturnType<typeof runAutoPlaceInWorker>>; error?: undefined }
@@ -247,13 +311,136 @@ async function planAutoSupports(
   }
 }
 
-export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry, bare = false }: AutoSupportPanelProps) {
+async function executeBatchAutoSupport(params: {
+  replace: boolean;
+  targets: LoadedModel[];
+  islands: UseIslandsReturn;
+  activeModelIdRef: { current: string | undefined };
+  getCavityGeometry?: (modelId: string) => THREE.BufferGeometry | null;
+  getModelHasRaft?: (modelId: string) => boolean;
+  isCancelled: () => boolean;
+  setRunFeedback: React.Dispatch<React.SetStateAction<SupportRunFeedback | null>>;
+  setSizingDebugState: React.Dispatch<React.SetStateAction<SizingDebugInfo | null>>;
+  setForestReportState: React.Dispatch<React.SetStateAction<ForestReport | null>>;
+}): Promise<void> {
+  const { replace, targets, islands, activeModelIdRef, setRunFeedback } = params;
+  const modelsById = new Map(targets.map((model) => [model.id, model]));
+  try {
+    const summary = await runBatchAutoSupports({
+      targets: targets.map((model) => ({ id: model.id, name: model.name })),
+      replace,
+      scanModel: async (target, onProgress, isCancelled) => {
+        const model = modelsById.get(target.id);
+        if (!model) throw new Error(`Missing model ${target.id}`);
+        const autoSupport = getSettings().autoSupport;
+        return scanModelStructuralIslands({
+          model,
+          layerHeightMm: islands.layerHeightMm,
+          pxMm: islands.pxMm,
+          supportBufMm: islands.supportBufMm,
+          connectivity: islands.connectivity,
+          minimaK: islands.minimaK,
+          minAreaMm2: islands.minAreaMm2,
+          hasRaft: params.getModelHasRaft?.(model.id) ?? false,
+          overhangSelfSupportAngleDeg: effectiveOverhangSelfSupportAngleDeg(autoSupport),
+          areaPerSupport: islands.areaPerSupport,
+          onProgress,
+          isCancelled,
+        });
+      },
+      placeModel: (list, modelId, onProgress, cavityGeometry, subVolumeBranches) => (
+        runAutoPlaceInWorker(
+          list,
+          modelId,
+          withAvailableStructureStyle(getSettings().autoSupport),
+          (progress) => onProgress(progress),
+          cavityGeometry,
+          undefined,
+          subVolumeBranches,
+          { recordHistory: false },
+        )
+      ),
+      getCavityGeometry: params.getCavityGeometry,
+      onStatus: setAutoSupportBatchStatus,
+      onProgress: (progress) => {
+        if (!progress) {
+          setAutoSupportProgress(null);
+          return;
+        }
+        setAutoSupportProgress({
+          phase: progress.phase ?? 'Scanning islands',
+          done: progress.done,
+          total: progress.total,
+          phaseNumber: progress.phaseNumber,
+          phaseCount: progress.phaseCount,
+        });
+      },
+      isCancelled: params.isCancelled,
+      onModelResult: (modelId, result) => {
+        if (modelId !== activeModelIdRef.current) return;
+        if (result.analytics?.sizingDebug) params.setSizingDebugState(result.analytics.sizingDebug);
+        if (result.analytics?.forestReport) params.setForestReportState(result.analytics.forestReport);
+      },
+    });
+    if (summary.cancelled) {
+      setRunFeedback({ tone: 'info', message: RUN_CANCELLED_HINT });
+      return;
+    }
+    if (summary.failedModels.length > 0) {
+      setRunFeedback({
+        tone: 'error',
+        message: RUN_BATCH_PARTIAL_HINT,
+        detail: summary.failedModels.map((model) => model.name).join(', '),
+      });
+      return;
+    }
+    if (summary.changedCount === 0) {
+      const message = replace
+        ? RUN_REPLACE_EMPTY_HINT
+        : summary.skippedModels.length === summary.totalCount
+          ? RUN_BATCH_EMPTY_HINT
+          : RUN_NO_CHANGE_HINT;
+      setRunFeedback({ tone: 'info', message });
+    }
+  } catch (error) {
+    setRunFeedback({
+      tone: 'error',
+      message: RUN_FAILED_HINT,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry, models, selectedModelIds, getModelHasRaft, bare = false }: AutoSupportPanelProps) {
   const { _ } = useLingui();
+  const singleObjectFocus = React.useSyncExternalStore(
+    subscribeSupportSingleObjectFocus,
+    getSupportSingleObjectFocus,
+    getSupportSingleObjectFocusServerSnapshot,
+  );
+  const targetModels = React.useMemo(() => {
+    const allModels = models ?? [];
+    const byId = new Map(allModels.map((model) => [model.id, model]));
+    return resolveSupportBatchTargetModelIds(
+      allModels,
+      selectedModelIds ?? [],
+      activeModelId ?? null,
+      singleObjectFocus,
+    )
+      .map((id) => byId.get(id))
+      .filter((model): model is LoadedModel => Boolean(model));
+  }, [models, selectedModelIds, activeModelId, singleObjectFocus]);
+  const batchMode = targetModels.length > 1;
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
   const [showSettings, setShowSettings] = React.useState(false);
   const [showDiscardSettingsDialog, setShowDiscardSettingsDialog] = React.useState(false);
   const [showReplaceDialog, setShowReplaceDialog] = React.useState(false);
+  const [replaceExistingModelCount, setReplaceExistingModelCount] = React.useState(0);
+  const closeReplaceDialog = React.useCallback(() => {
+    setShowReplaceDialog(false);
+    setReplaceExistingModelCount(0);
+  }, []);
   // The last run's diagnostics are a view switch, not a setting: Debug mode in
   // the settings dialog is what shows them here, where a run is started. Panel
   // state, like the Debug button that used to sit in the debug row.
@@ -261,11 +448,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const [sizingDebug, setSizingDebugState] = React.useState<SizingDebugInfo | null>(null);
   const [showForestReport, setShowForestReport] = React.useState(false);
   const [forestReport, setForestReportState] = React.useState<ForestReport | null>(null);
-  const [runFeedback, setRunFeedback] = React.useState<{
-    tone: 'error' | 'info';
-    message: MessageDescriptor;
-    detail?: string;
-  } | null>(null);
+  const [runFeedback, setRunFeedback] = React.useState<SupportRunFeedback | null>(null);
   // The active preset is the store's fact, not one derived from the settings: a
   // block that happens to equal a built-in's is not a preset the user picked, and
   // guessing it was would put a name on settings nobody tied to it.
@@ -325,6 +508,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     setForestReportState(null);
     setShowForestReport(false);
     setRunFeedback(null);
+    setReplaceExistingModelCount(0);
   }, [activeModelId]);
 
   // Warm the native geometry precompute while the user is still setting up
@@ -565,8 +749,51 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     });
   }, [activeModelId, islands.hasScanned, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, islands.subVolumeBranches, runAutoSupports, runIslandScan]);
 
+  const doBatchRun = React.useCallback((replace: boolean) => {
+    if (!batchMode || busy) return;
+    pendingReplaceBeforeRef.current = null;
+    setRunFeedback(null);
+    setBusy(true);
+    setAutoSupportBusy(true);
+    _autoSupportBatchCancelled = false;
+    _autoSupportBatchActive = true;
+    void executeBatchAutoSupport({
+      replace,
+      targets: targetModels,
+      islands,
+      activeModelIdRef,
+      getCavityGeometry,
+      getModelHasRaft,
+      isCancelled: () => _autoSupportBatchCancelled,
+      setRunFeedback,
+      setSizingDebugState,
+      setForestReportState,
+    }).finally(() => {
+      _autoSupportBatchActive = false;
+      _autoSupportBatchCancelled = false;
+      setAutoSupportBusy(false);
+      setBusy(false);
+    });
+  }, [batchMode, busy, targetModels, islands, getCavityGeometry, getModelHasRaft]);
+
   const handleRun = React.useCallback(() => {
-    if (!activeModelId || busy) return;
+    if (busy) return;
+    if (batchMode) {
+      void (async () => {
+        if (onBeforeRun && !(await onBeforeRun())) return;
+        const existingCount = targetModels
+          .filter((model) => modelHasExistingSupports(getSnapshot(), model.id))
+          .length;
+        if (existingCount > 0) {
+          setReplaceExistingModelCount(existingCount);
+          setShowReplaceDialog(true);
+          return;
+        }
+        doBatchRun(false);
+      })();
+      return;
+    }
+    if (!activeModelId) return;
     void (async () => {
       // Unapplied holes / hollowing change the mesh a support run is about to
       // be placed against — ask before generating, not after.
@@ -578,9 +805,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       }
       doRun(false);
     })();
-  }, [activeModelId, busy, doRun, onBeforeRun]);
+  }, [activeModelId, busy, batchMode, targetModels, doBatchRun, doRun, onBeforeRun]);
 
-  const canRun = hasGeometry && !!activeModelId && !busy && !islands.scanning;
+  const canRun = batchMode
+    ? targetModels.length > 0 && !busy && !islands.scanning
+    : hasGeometry && !!activeModelId && !busy && !islands.scanning;
 
   return (
     <>
@@ -634,7 +863,9 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               busy={busy}
               canRun={canRun}
               onRun={() => { void handleRun(); }}
-              runTitle={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
+              runTitle={batchMode
+                ? formatBatchRunTitle(_, targetModels.length)
+                : _(msg`Scan for islands if needed, then place automatic supports on this model`)}
             />
 
             {runFeedback && (
@@ -850,14 +1081,16 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         open={showReplaceDialog}
         ariaLabel={_(msg`Existing Supports Detected`)}
         title={_(msg`Existing Supports Detected`)}
-        subtitle={_(msg`This model already has supports. How would you like to proceed?`)}
+        subtitle={batchMode
+          ? formatBatchReplaceSubtitle(_, replaceExistingModelCount, targetModels.length)
+          : _(msg`This model already has supports. How would you like to proceed?`)}
         iconTone="neutral"
-        onClose={() => setShowReplaceDialog(false)}
-        onBackdropClick={() => setShowReplaceDialog(false)}
+        onClose={closeReplaceDialog}
+        onBackdropClick={closeReplaceDialog}
         actions={
           <>
             <Button
-              onClick={() => setShowReplaceDialog(false)}
+              onClick={closeReplaceDialog}
               variant="secondary"
               size="md"
               title={_(msg`Keep the existing supports and do nothing`)}
@@ -865,19 +1098,23 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               {_(msg`Cancel`)}
             </Button>
             <Button
-              onClick={() => { setShowReplaceDialog(false); doRun(false); }}
+              onClick={() => { closeReplaceDialog(); batchMode ? doBatchRun(false) : doRun(false); }}
               variant="secondary"
               size="md"
-              title={_(msg`Keep the existing supports and place the new ones around them`)}
+              title={batchMode
+                ? formatBatchAddTitle(_, targetModels.length)
+                : _(msg`Keep the existing supports and place the new ones around them`)}
             >
               {_(msg`Add to existing`)}
             </Button>
             <Button
-              onClick={() => { setShowReplaceDialog(false); doRun(true); }}
+              onClick={() => { closeReplaceDialog(); batchMode ? doBatchRun(true) : doRun(true); }}
               variant="tinted-accent"
               size="md"
               className="inline-flex items-center justify-center gap-1.5"
-              title={_(msg`Delete this model's existing supports and place the new ones`)}
+              title={batchMode
+                ? formatBatchReplaceTitle(_, targetModels.length)
+                : _(msg`Delete this model's existing supports and place the new ones`)}
             >
               {_(msg`Replace all`)}
             </Button>
