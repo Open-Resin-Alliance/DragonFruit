@@ -12850,11 +12850,20 @@ export function classifyBakedInteriorIslands(
             if (island.interior !== undefined) return island;
             const n = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
             const nLen = Math.hypot(n.x, n.y, n.z) || 1;
+            const nx = n.x / nLen;
+            const ny = n.y / nLen;
+            const nz = n.z / nLen;
             origin.set(
-                island.contact.x + (0.08 * n.x) / nLen,
-                island.contact.y + (0.08 * n.y) / nLen,
-                island.contact.z + (0.08 * n.z) / nLen,
+                island.contact.x + 0.08 * nx,
+                island.contact.y + 0.08 * ny,
+                island.contact.z + 0.08 * nz,
             );
+            // An open cup/lid tilted at 45° can still hit ±Z and 3+ cardinal
+            // walls on its rim; the outward surface normal must also hit an
+            // enclosing opposite wall to be a real closed cavity.
+            const normalDir = new THREE.Vector3(nx, ny, nz);
+            raycaster.set(origin, normalDir);
+            if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
             raycaster.set(origin, dirs[0]);
             if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
             raycaster.set(origin, dirs[1]);
