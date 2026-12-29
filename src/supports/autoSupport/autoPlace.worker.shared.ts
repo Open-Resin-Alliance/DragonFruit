@@ -30,7 +30,7 @@ import {
     unregisterMeshForAutoBrace,
 } from '../autoBracing/meshGeometryStore';
 import { runSupportAnalysis, type SupportAnalysisResult } from './supportAnalysis';
-import { computeAutoSupportPlan, warmAutoSupportPlannerForMesh } from './autoPlace';
+import { computeAutoSupportPlan, reinforcePostClosureStressTips, warmAutoSupportPlannerForMesh } from './autoPlace';
 import { setResolvedSizingBands } from './parameterSizing';
 import type { SizingBand } from './settings';
 import { setModelMesh } from './meshStore';
@@ -145,7 +145,8 @@ export type AutoPlaceWorkerPayload = {
 export type AutoPlaceWorkerRequest =
     | { type: 'run'; requestId: number; payload: AutoPlaceWorkerPayload }
     | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload }
-    | { type: 'warm'; requestId: number; payload: AutoPlaceWorkerPayload };
+    | { type: 'warm'; requestId: number; payload: AutoPlaceWorkerPayload }
+    | { type: 'reinforce-post-closure'; requestId: number; payload: AutoPlaceWorkerPayload & { plan: AutoSupportPlan } };
 
 export type AutoPlaceWorkerResponse =
     | { type: 'started'; requestId: number }
@@ -153,6 +154,7 @@ export type AutoPlaceWorkerResponse =
     | { type: 'result'; requestId: number; plan: AutoSupportPlan | null }
     | { type: 'analysis'; requestId: number; result: SupportAnalysisResult }
     | { type: 'warm-done'; requestId: number }
+    | { type: 'reinforce-post-closure-done'; requestId: number; plan: AutoSupportPlan }
     | { type: 'error'; requestId: number; error: string; stack?: string };
 
 export function serializeIsland(island: DetectedIsland): SerializedIsland {
@@ -633,4 +635,19 @@ export function runSupportAnalysisRequest(
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
     const resolvedIslands = resolveWorkerIslands(payload.modelId, payload.islands, payload.islandsKey);
     return runSupportAnalysis({ ...payload, islands: resolvedIslands }, mesh, onProgress, cavityMesh);
+}
+
+/** Re-solve frame stress and upsize post-closure tips/members on the worker (native faer). */
+export function runReinforcePostClosureRequest(
+    payload: AutoPlaceWorkerPayload & { plan: AutoSupportPlan },
+): AutoSupportPlan {
+    resetNativeRunDiagnostics();
+    setNativeSolverEnabled(payload.nativeSolver === true);
+    const { mesh } = seedAutoPlaceEnvironment(payload, { requireBvh: false });
+    if (!mesh) return payload.plan;
+    return reinforcePostClosureStressTips(payload.plan, payload.modelId, mesh, {
+        layerHeightMm: payload.layerHeightMm,
+        settingsOverride: payload.settingsOverride,
+        resinTensileMpa: payload.tensileStrengthMpa,
+    });
 }

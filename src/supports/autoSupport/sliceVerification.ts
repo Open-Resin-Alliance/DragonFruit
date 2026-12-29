@@ -22,6 +22,7 @@ import {
     collectResidualClosureConeQueries,
     forestReportSnapshotSummary,
     preFanResidualSliceIslandsNative,
+    reinforcePostClosureStressTips,
     type ClosureTimingBreakdown,
     type PreFannedResidualClosureData,
     type ResidentResidualClosureSession,
@@ -68,6 +69,8 @@ export interface SliceVerificationOptions {
     maxPasses?: number;
     settingsOverride?: Partial<AutoSupportSettings>;
     resinTensileMpa?: number;
+    /** Defer post-closure stress reinforcement to a caller (e.g. worker RPC). */
+    skipPostClosureStress?: boolean;
 }
 
 export interface SliceVerificationGrid {
@@ -1002,9 +1005,16 @@ export async function verifyAndCloseSliceIslands(
             approximateSampling: verificationGrid.approximate,
         }
         : undefined;
-    const finalPlan = summary
+    const withClosurePlan = summary
         ? withSliceVerificationReport(plan, summary)
         : plan;
+    const finalPlan = totalClosed > 0 && !options.skipPostClosureStress
+        ? reinforcePostClosureStressTips(withClosurePlan, modelId, mesh, {
+            layerHeightMm,
+            settingsOverride: options.settingsOverride,
+            resinTensileMpa: options.resinTensileMpa,
+        })
+        : withClosurePlan;
 
     const outcome: SliceVerificationOutcome = {
         plan: finalPlan,

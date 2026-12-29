@@ -8,6 +8,7 @@
 import {
     runAutoPlaceRequest,
     runAutoPlaceWarmRequest,
+    runReinforcePostClosureRequest,
     runSupportAnalysisRequest,
     type AutoPlaceWorkerRequest,
     type AutoPlaceWorkerResponse,
@@ -99,7 +100,7 @@ try {
 
 self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     const msg = event.data;
-    if (!msg || (msg.type !== 'run' && msg.type !== 'analyze' && msg.type !== 'warm')) return;
+    if (!msg || (msg.type !== 'run' && msg.type !== 'analyze' && msg.type !== 'warm' && msg.type !== 'reinforce-post-closure')) return;
 
     // Ack before either body. Module evaluation happens before this handler
     // exists, so a worker whose import graph threw while loading never acks —
@@ -120,6 +121,12 @@ self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
         if (msg.type === 'warm') {
             runAutoPlaceWarmRequest(msg.payload);
             out = { type: 'warm-done', requestId: msg.requestId };
+        } else if (msg.type === 'reinforce-post-closure') {
+            out = {
+                type: 'reinforce-post-closure-done',
+                requestId: msg.requestId,
+                plan: runReinforcePostClosureRequest(msg.payload),
+            };
         } else {
             out = msg.type === 'run'
                 ? {

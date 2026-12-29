@@ -581,6 +581,36 @@ const requestPlan = (
     });
 };
 
+const requestReinforcePostClosure = (
+    target: Worker,
+    payload: AutoPlaceWorkerPayload & { plan: AutoSupportPlan },
+): Promise<AutoSupportPlan> => {
+    const requestId = requestSeq++;
+    return new Promise<AutoSupportPlan>((resolve, reject) => {
+        const startupTimer = !workerConfirmedAlive && pending.size === 0
+            ? setTimeout(() => {
+                pending.delete(requestId);
+                reject(new Error('auto-support worker did not answer post-closure stress check'));
+            }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS)
+            : undefined;
+        pending.set(requestId, {
+            resolve: (result) => resolve(result as AutoSupportPlan),
+            reject,
+            startupTimer,
+        });
+        try {
+            target.postMessage(
+                { type: 'reinforce-post-closure', requestId, payload },
+                collectPayloadTransferBuffers(payload),
+            );
+        } catch (error) {
+            clearTimeout(startupTimer);
+            pending.delete(requestId);
+            reject(error instanceof Error ? error : new Error(String(error)));
+        }
+    });
+};
+
 const requestWarm = (
     target: Worker,
     payload: AutoPlaceWorkerPayload,
@@ -770,13 +800,33 @@ async function verifyPlanBeforeCommit(
     }
     try {
         const rasterGrid = activeRasterGrid();
+        const activeWorker = ensureWorker();
         const verification = verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
             layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
             maxPasses: 4,
             ...(rasterGrid ? { rasterGrid } : {}),
             settingsOverride,
+            ...(activeWorker ? { skipPostClosureStress: true } : {}),
         });
         const verified = token ? await raceWithCancel(verification, token) : await verification;
+        if (activeWorker && verified.closedCount > 0 && !token?.cancelled) {
+            try {
+                const basePayload = buildSupportAnalysisPayload(modelId, [], {});
+                const workerPlan = { ...verified.plan, before: undefined as never };
+                const reinforced = requestReinforcePostClosure(activeWorker, {
+                    ...basePayload,
+                    settingsOverride,
+                    baseState: verified.plan.support,
+                    plan: workerPlan,
+                });
+                const reinforcedPlan = token ? await raceWithCancel(reinforced, token) : await reinforced;
+                return { ...reinforcedPlan, before: verified.plan.before };
+            } catch (error) {
+                if (isCancellation(error, token)) return plan;
+                console.warn('[AutoSupport] Post-closure worker stress check failed (non-fatal):', error);
+                return verified.plan;
+            }
+        }
         return verified.plan;
     } catch (error) {
         if (isCancellation(error, token)) return plan;
