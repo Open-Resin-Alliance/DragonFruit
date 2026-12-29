@@ -2402,9 +2402,10 @@ export function optimizeContactsByTraction(
             const angleDeg = (Math.acos(absNz) * 180) / Math.PI;
             const ownerI = largeRegionOwnerByCandidate.get(c);
             const isSheetPerimeter = ownerI !== undefined && c.id.startsWith('fill-');
-            const reachFactor = isSheetPerimeter ? 0.55 : 0.90;
+            const reachFactor = isSheetPerimeter ? 0.72 : 0.90;
             const reachMm = bridgeRadiusForAngleDeg(angleDeg) * reachFactor;
             const reachSq = reachMm * reachMm;
+            const sameSheetFillReachSq = 1.75 * 1.75;
 
             const bx = Math.floor(p.x / bucketSize);
             const by = Math.floor(p.y / bucketSize);
@@ -2422,10 +2423,11 @@ export function optimizeContactsByTraction(
                             if (k === i || !kept[k]) continue;
                             const hk = working[k];
                             if (Boolean(hk.interior) !== Boolean(c.interior)) continue;
+                            const sameOwnedSheet = ownerI !== undefined && ownerI === largeRegionOwnerByCandidate.get(hk);
                             // Inside a gridded 2D sheet, Pass B already solved
-                            // voxel Voronoi coverage — only prune unowned fragments
-                            // or sub-reach cross-region doublets here.
-                            if (ownerI !== undefined && ownerI === largeRegionOwnerByCandidate.get(hk)) continue;
+                            // voxel Voronoi coverage — only prune tightly
+                            // clustered `fill-*` doublets here.
+                            if (sameOwnedSheet && !(isSheetPerimeter && hk.id.startsWith('fill-'))) continue;
                             if (
                                 growthProtected.has(c)
                                 && hk.tipPos.z < p.z - 0.05
@@ -2442,9 +2444,10 @@ export function optimizeContactsByTraction(
                             const ddx = p.x - hk.tipPos.x;
                             const ddy = p.y - hk.tipPos.y;
                             const hDistSq = ddx * ddx + ddy * ddy;
-                            if (hDistSq > reachSq) continue;
+                            const effectiveReachSq = sameOwnedSheet ? Math.min(reachSq, sameSheetFillReachSq) : reachSq;
+                            if (hDistSq > effectiveReachSq) continue;
                             const dist3Sq = hDistSq + zDiff * zDiff;
-                            if (dist3Sq > reachSq) continue;
+                            if (dist3Sq > effectiveReachSq) continue;
 
                             if (
                                 mesh
