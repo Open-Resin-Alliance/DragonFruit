@@ -53,6 +53,8 @@ export interface SupportGraphNode {
     entityId?: string;
     entityKind?: SupportTypeId;
     tipContactDiameterMm?: number;
+    /** Height (mm) of the lower pinned model node for standalone model-to-model bridges. */
+    modelBaseZMm?: number;
 }
 
 export interface SupportGraphMember {
@@ -230,7 +232,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
         pos: Vec3,
         kind: SupportGraphNode['kind'],
         fixed: boolean,
-        meta?: { entityId?: string; entityKind?: SupportTypeId; tipContactDiameterMm?: number },
+        meta?: { entityId?: string; entityKind?: SupportTypeId; tipContactDiameterMm?: number; modelBaseZMm?: number },
         mergeTolMm: number = NODE_MERGE_TOL_MM,
     ): number => {
         const mergeTolSq = mergeTolMm * mergeTolMm;
@@ -268,6 +270,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                                 existing.tipContactDiameterMm = meta.tipContactDiameterMm;
                                 existing.entityId = meta.entityId;
                                 existing.entityKind = meta.entityKind;
+                                if (meta.modelBaseZMm !== undefined) existing.modelBaseZMm = meta.modelBaseZMm;
                             }
                             return idx;
                         }
@@ -285,6 +288,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
             ...(meta?.entityId ? { entityId: meta.entityId } : {}),
             ...(meta?.entityKind ? { entityKind: meta.entityKind } : {}),
             ...(meta?.tipContactDiameterMm !== undefined ? { tipContactDiameterMm: meta.tipContactDiameterMm } : {}),
+            ...(meta?.modelBaseZMm !== undefined ? { modelBaseZMm: meta.modelBaseZMm } : {}),
         });
         if (fixed) rootCount++;
         if (kind === 'tip') tipCount++;
@@ -629,6 +633,7 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
                         entityId: entity.id,
                         entityKind: kind,
                         tipContactDiameterMm: tipDia,
+                        modelBaseZMm: Math.max(0, points[1 - upperIdx].z),
                     });
                     addBeamMember(entity.id, kind, lowerNode, tipNode, diameter);
                     continue;
@@ -2278,7 +2283,8 @@ export function solveSupportFrameStress(
             const node = graph.nodes[activeTips[i]];
             const dia = Math.max(0.1, node.tipContactDiameterMm ?? 0.28);
             const area = Math.PI * 0.25 * dia * dia;
-            kTip[i] = (GREEN_RESIN_MODULUS_MPA * area) / CONTACT_NECK_LENGTH_MM;
+            const neckLenMm = CONTACT_NECK_LENGTH_MM + (node.modelBaseZMm ?? 0);
+            kTip[i] = (GREEN_RESIN_MODULUS_MPA * area) / neckLenMm;
             tipFree[i] = freeMap[activeTips[i]];
             tipDx[i] = node.pos.x - copX;
             tipDy[i] = node.pos.y - copY;
@@ -2529,7 +2535,8 @@ export function solveSupportFrameStress(
                 const node = graph.nodes[activeTips[group[g]]];
                 const dia = Math.max(0.1, node.tipContactDiameterMm ?? 0.28);
                 const area = Math.PI * 0.25 * dia * dia;
-                const k = (shearModulusMpa * area) / CONTACT_NECK_LENGTH_MM;
+                const neckLenMm = CONTACT_NECK_LENGTH_MM + (node.modelBaseZMm ?? 0);
+                const k = (shearModulusMpa * area) / neckLenMm;
                 kGroup[g] = k;
                 const fIdx = freeMap[activeTips[group[g]]];
                 freeGroup[g] = fIdx;

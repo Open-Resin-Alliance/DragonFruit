@@ -23049,9 +23049,9 @@ function upsizeOverloadedTipCones(params: {
         } else {
             freeWidthCapMm = storedTipCapMm ?? 0.5;
         }
-        // A tip above 100% will break during peel; drop the free-width fit cap
-        // so it can size to its load inside body, shaft, and auto ceiling bounds.
-        const effectiveFreeWidthCapMm = tipU > 100 ? Number.POSITIVE_INFINITY : freeWidthCapMm;
+        // A tip above the stress target needs load relief; drop the free-width
+        // fit cap so it can size to its load inside body, shaft, and auto ceiling bounds.
+        const effectiveFreeWidthCapMm = tipU > stressTargetUtilPct ? Number.POSITIVE_INFINITY : freeWidthCapMm;
         const isBridge = Boolean(stick || twig);
         const bodyCapMm = isBridge
             ? Math.max(cone?.profile?.maxBodyDiameterMm ?? 1.35, autoTipCeilingMm)
