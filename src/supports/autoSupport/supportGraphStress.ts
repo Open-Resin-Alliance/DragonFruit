@@ -892,30 +892,43 @@ export interface DragTip {
     contactDiameterMm: number;
 }
 
+interface MaskComponentSummary {
+    pressureSum: number;
+    copX: number;
+    copY: number;
+}
+
 /**
  * Connected solid components of a representative layer's Stefan mask, labelled
- * by plan cell (4-neighbour BFS). A tip takes the label of its own cell, or of
- * the nearest solid cell within four cells; `-1` means it is outside the
- * cross-section and stands alone.
+ * by plan cell (4-neighbour BFS). Also returns each component's integrated
+ * pressure sum and center of pressure so vertical peel can be solved per
+ * disconnected cross-section island instead of through empty air.
  */
-function maskComponentLabels(
+function maskComponentsAndLabels(
     field: StefanPressureField,
     tips: ReadonlyArray<DragTip>,
-): Int32Array {
+): { labels: Int32Array; components: MaskComponentSummary[] } {
     const nx = field.nx;
     const ny = field.ny;
     const cellLabel = new Int32Array(nx * ny).fill(-1);
-    let nextLabel = 0;
+    const components: MaskComponentSummary[] = [];
     const stack: number[] = [];
     for (let start = 0; start < cellLabel.length; start++) {
         if (field.pressure[start] <= 0 || cellLabel[start] !== -1) continue;
-        const label = nextLabel++;
+        const label = components.length;
+        let pressureSum = 0;
+        let sumX = 0;
+        let sumY = 0;
         cellLabel[start] = label;
         stack.push(start);
         while (stack.length > 0) {
             const current = stack.pop()!;
+            const p = field.pressure[current];
             const cx = current % nx;
             const cy = (current / nx) | 0;
+            pressureSum += p;
+            sumX += p * (field.minX + (cx + 0.5) * field.cellMm);
+            sumY += p * (field.minY + (cy + 0.5) * field.cellMm);
             for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
                 const nxCell = cx + dx;
                 const nyCell = cy + dy;
@@ -926,6 +939,11 @@ function maskComponentLabels(
                 stack.push(neighbour);
             }
         }
+        components.push({
+            pressureSum,
+            copX: pressureSum > 0 ? sumX / pressureSum : 0,
+            copY: pressureSum > 0 ? sumY / pressureSum : 0,
+        });
     }
 
     const labels = new Int32Array(tips.length).fill(-1);
@@ -951,7 +969,7 @@ function maskComponentLabels(
         }
         labels[index] = found;
     }
-    return labels;
+    return { labels, components };
 }
 
 /**
@@ -2737,19 +2755,97 @@ export function solveSupportFrameStress(
             const allContacts = plateInput.length > 0 ? [...rigidInput, ...plateInput] : rigidInput;
             let tipForces: Float64Array;
             let plateForces: Float64Array;
-            let coupledVertU: Float64Array | undefined;
-            const coupledVert = coupledRigidBody && solverMode === 'frame3d'
-                ? solveCoupledRigidPeel(activeTips, plateContacts, layer.peelForceN, layer.copX, layer.copY)
+            const layerField = layer.repIndex >= 0 ? profile?.layers[layer.repIndex]?.stefanField : undefined;
+            const maskComp = layerField && plateInput.length === 0
+                ? maskComponentsAndLabels(layerField, rigidInput)
                 : null;
-            if (coupledVert) {
-                tipForces = coupledVert.tipForces;
-                plateForces = coupledVert.plateForces;
-                coupledVertU = coupledVert.uVert;
-            } else {
-                if (coupledRigidBody && solverMode === 'frame3d') solverConverged = false;
-                const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
-                tipForces = allForces.slice(0, rigidInput.length);
-                plateForces = allForces.slice(rigidInput.length);
+            const componentLabels = maskComp ? maskComp.labels : null;
+
+            let coupledVertU: Float64Array | undefined;
+            let solvedPerComponent = false;
+            if (maskComp && maskComp.components.length >= 2 && rigidInput.length > 0 && layer.peelForceN > 0) {
+                const comps = maskComp.components;
+                const totalPressure = comps.reduce((sum, comp) => sum + comp.pressureSum, 0);
+                const compTipIndices: number[][] = comps.map(() => []);
+                for (let ti = 0; ti < rigidInput.length; ti++) {
+                    let lbl = maskComp.labels[ti];
+                    if (lbl < 0 || lbl >= comps.length) {
+                        let bestC = 0;
+                        let bestD2 = Infinity;
+                        for (let ci = 0; ci < comps.length; ci++) {
+                            const dx = rigidInput[ti].x - comps[ci].copX;
+                            const dy = rigidInput[ti].y - comps[ci].copY;
+                            const d2 = dx * dx + dy * dy;
+                            if (d2 < bestD2) {
+                                bestD2 = d2;
+                                bestC = ci;
+                            }
+                        }
+                        lbl = bestC;
+                    }
+                    compTipIndices[lbl].push(ti);
+                }
+                const allMaterialCompsSupported = totalPressure > 0 && comps.every(
+                    (comp, ci) => comp.pressureSum <= totalPressure * 0.01 || compTipIndices[ci].length > 0,
+                );
+                if (allMaterialCompsSupported) {
+                    const supportedPressure = comps.reduce(
+                        (sum, comp, ci) => (compTipIndices[ci].length > 0 ? sum + comp.pressureSum : sum),
+                        0,
+                    );
+                    if (supportedPressure > 0) {
+                        tipForces = new Array<number>(rigidInput.length).fill(0);
+                        plateForces = [];
+                        let allCoupled = coupledRigidBody && solverMode === 'frame3d';
+                        const sumU = allCoupled ? new Float64Array(dofCount) : undefined;
+                        for (let ci = 0; ci < comps.length; ci++) {
+                            const idxs = compTipIndices[ci];
+                            if (idxs.length === 0) continue;
+                            const comp = comps[ci];
+                            const compForceN = layer.peelForceN * (comp.pressureSum / supportedPressure);
+                            const compActiveTips = idxs.map((ti) => activeTips[ti]);
+                            const compRigidInput = idxs.map((ti) => rigidInput[ti]);
+                            const compCoupled = coupledRigidBody && solverMode === 'frame3d'
+                                ? solveCoupledRigidPeel(compActiveTips, [], compForceN, comp.copX, comp.copY)
+                                : null;
+                            if (compCoupled) {
+                                for (let k = 0; k < idxs.length; k++) {
+                                    tipForces[idxs[k]] = compCoupled.tipForces[k];
+                                }
+                                if (sumU) {
+                                    for (let d = 0; d < dofCount; d++) sumU[d] += compCoupled.uVert[d];
+                                }
+                            } else {
+                                allCoupled = false;
+                                const compLoads = distributeRigidBodyPeelLoads(compRigidInput, compForceN, comp.copX, comp.copY);
+                                for (let k = 0; k < idxs.length; k++) {
+                                    tipForces[idxs[k]] = compLoads[k];
+                                }
+                            }
+                        }
+                        if (allCoupled && sumU) {
+                            coupledVertU = sumU;
+                        } else if (coupledRigidBody && solverMode === 'frame3d') {
+                            solverConverged = false;
+                        }
+                        solvedPerComponent = true;
+                    }
+                }
+            }
+            if (!solvedPerComponent) {
+                const coupledVert = coupledRigidBody && solverMode === 'frame3d'
+                    ? solveCoupledRigidPeel(activeTips, plateContacts, layer.peelForceN, layer.copX, layer.copY)
+                    : null;
+                if (coupledVert) {
+                    tipForces = coupledVert.tipForces;
+                    plateForces = coupledVert.plateForces;
+                    coupledVertU = coupledVert.uVert;
+                } else {
+                    if (coupledRigidBody && solverMode === 'frame3d') solverConverged = false;
+                    const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
+                    tipForces = allForces.slice(0, rigidInput.length);
+                    plateForces = allForces.slice(rigidInput.length);
+                }
             }
             if (plateAreaMm2 > 0) {
                 const plateLoadN = plateForces.reduce((sum, force) => sum + Math.max(0, force), 0);
@@ -2828,14 +2924,12 @@ export function solveSupportFrameStress(
                 peelMomentsBalanced = false;
             }
 
-            const layerField = layer.repIndex >= 0 ? profile?.layers[layer.repIndex]?.stefanField : undefined;
             // Plate adhesion is the same Stefan film, so its contacts join the
             // same rigid body for lateral drag. A model on the plate is one
             // connected body; the field's component split only makes sense
             // without that plate anchor.
             const dragTips = plateInput.length > 0 ? allContacts : rigidInput;
             const dragVertical: ArrayLike<number> = plateInput.length > 0 ? balanceForces : tipForces;
-            const componentLabels = layerField && plateInput.length === 0 ? maskComponentLabels(layerField, rigidInput) : null;
             const coupledDrag = coupledVertU && solverMode === 'frame3d'
                 ? solveCoupledRigidDrag(
                     activeTips,
