@@ -412,7 +412,8 @@ comes back with the ids, and the frontend passes it to `processResidentMesh` as
 (`useStlGeometry.ts`): a classify-only import does; one that may auto-repair does
 not, because that pass classifies too. A VOXL model's stored `classification` is
 never read: the loader classifies the payload it loads (`voxl-format-spec.md`,
-revision 3.3).
+revision 3.3). The viewport uses `MeshDefects.sectionSplit` to draw the model
+and support triangle ranges from the same mesh buffers.
 
 ### Deferred post-processing
 

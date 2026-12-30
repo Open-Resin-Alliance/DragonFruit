@@ -5277,8 +5277,7 @@ export function useSceneCollectionManager() {
           hasDefects: false,
           repairedFloats: 0,
           totalVertices: combinedVertexCount,
-          supportSectionGeometry: merged.supportSectionGeometry,
-          modelSectionGeometry: merged.modelSectionGeometry,
+          sectionSplit: modelTriangleCount,
           nativeRepairReport: {
             version: 1,
             source_path: null,
@@ -8279,7 +8278,7 @@ export function useSceneCollectionManager() {
     console.error('[undoRepairsInPlace] Reload failed:', error);
     emitSceneImportReport(_(msg`Could not restore the model.`), 'error');
     return false;
-  }, [_, emitSceneImportReport, models, shouldAutoRepairSceneImports]);
+  }, [_, captureSceneState, commitModels, emitSceneImportReport, models, shouldAutoRepairSceneImports]);
 
   /**
    * Re-runs the full native repair pipeline on each model in turn and swaps every result in as

@@ -19,7 +19,6 @@ import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
-  extractTriangleRange,
   geometryFromIndexedMesh,
   weldExactGeometry,
   weldExactPositions,
@@ -48,13 +47,9 @@ export type MeshDefects = {
   totalVertices: number;
   /** Full health report from the native Rust repair engine (Tauri only) */
   nativeRepairReport?: MeshHealthReport;
-  /** When the repaired mesh has a model/support split (model_triangle_count in the report),
-   *  this geometry holds only the support-section triangles for separate orange rendering. */
-  supportSectionGeometry?: THREE.BufferGeometry;
-  /** When the repaired mesh has a model/support split, this geometry holds only the
-   *  model-section (part) triangles, so overlays such as the non-manifold red flag can
-   *  be scoped to the part alone and never stripe the supports. */
-  modelSectionGeometry?: THREE.BufferGeometry;
+  /** Model-section triangles of a mesh ordered model first (`model_triangle_count` in the
+   *  report); the triangles after them are its supports. Absent when there is no split. */
+  sectionSplit?: number;
 };
 
 export type GeometryWithBounds = {
@@ -325,31 +320,6 @@ function stripEmbeddedColorAttributes(geometry: THREE.BufferGeometry): void {
   }
 }
 
-/**
- * Splits the geometry's triangles at `modelTriangleCount` into the two
- * section geometries the scene renders: the support section (orange overlay)
- * and the model section (scopes the non-manifold red flag to the part, so it
- * never stripes the supports). Both classifiers and baked classifications
- * produce the same model-first ordering, so this is their single consumer.
- *
- * Returns null when the boundary does not address this geometry — out of
- * range, or the whole mesh is one section.
- */
-function buildSectionGeometries(
-  geometry: THREE.BufferGeometry,
-  modelTriangleCount: number,
-): Pick<MeshDefects, 'supportSectionGeometry' | 'modelSectionGeometry'> | null {
-  const index = geometry.getIndex();
-  if (!index) return null;
-  const triangleCount = index.count / 3;
-  if (modelTriangleCount >= triangleCount) return null;
-
-  return {
-    supportSectionGeometry: extractTriangleRange(geometry, modelTriangleCount, triangleCount),
-    modelSectionGeometry: extractTriangleRange(geometry, 0, modelTriangleCount),
-  };
-}
-
 /** The geometry the viewport draws for a model: its display mesh, or the mesh itself. */
 export function displayGeometryOf(entry: Pick<GeometryWithBounds, 'geometry' | 'displayGeometry'>): THREE.BufferGeometry {
   return entry.displayGeometry ?? entry.geometry;
@@ -454,15 +424,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // produced, minus the round trip. Everything downstream reads the report
   // (Split Supports, orange support tint, shells, non-manifold red flag, slicing).
   if (bakedClassification) {
-    const sections = bakedClassification.model_triangle_count != null
-      && bakedClassification.model_triangle_count > 0
-      ? buildSectionGeometries(geometry, bakedClassification.model_triangle_count)
-      : null;
-    meshDefects = {
-      ...meshDefects,
-      nativeRepairReport: bakedClassification,
-      ...(sections ?? {}),
-    };
+    meshDefects = { ...meshDefects, nativeRepairReport: bakedClassification };
     logRestoredClassification(bakedClassification);
   }
 
@@ -480,7 +442,13 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
     geometry.translate(-preCenter.x, -preBBox.min.y, -preCenter.z);
   }
   geometry.computeBoundingBox();
-  return finishGeometryPrep(geometry, { meshDefects, sourceVertexCount, startPrep, nativeMs: 0 }, options);
+  return finishGeometryPrep(geometry, {
+    meshDefects,
+    modelTriangleCount: bakedClassification?.model_triangle_count,
+    sourceVertexCount,
+    startPrep,
+    nativeMs: 0,
+  }, options);
 }
 
 function warnMeshDefects(meshDefects: MeshDefects): void {
@@ -615,8 +583,7 @@ async function prepareResident(
               : (meshDefects.hasDefects || !report.fully_repaired || report.residual_issues.length > 0),
             nativeRepairReport: report,
           };
-          // If the prepared mesh has a model/support split, the support section is
-          // drawn as a separate geometry for the orange overlay.
+          // The boundary addresses the result, not a mesh kept after rejecting it.
           const effectiveModelTriCount = report.model_triangle_count ?? options._nativeModelTriangleCount;
           if (prep.applied && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
             if (!report.model_triangle_count) {
@@ -806,7 +773,7 @@ async function runNativePrep(
 /** What the prep before {@link finishGeometryPrep} found. */
 type GeometryPrep = {
   meshDefects: MeshDefects;
-  /** Model-section triangles to split the support section off at, when it is not split yet. */
+  /** Number of leading model triangles in the final mesh. */
   modelTriangleCount?: number | null;
   sourceVertexCount: number;
   startPrep: number;
@@ -820,11 +787,11 @@ async function finishGeometryPrep(
   options: ProcessGeometryOptions,
 ): Promise<GeometryWithBounds> {
   let { meshDefects } = prep;
-  if (prep.modelTriangleCount) {
-    const sections = buildSectionGeometries(geometry, prep.modelTriangleCount);
-    if (sections) meshDefects = { ...meshDefects, ...sections };
+  const { modelTriangleCount, sourceVertexCount, nativeMs } = prep;
+  const index = geometry.getIndex();
+  if (modelTriangleCount != null && modelTriangleCount > 0 && index && modelTriangleCount < index.count / 3) {
+    meshDefects = { ...meshDefects, sectionSplit: modelTriangleCount };
   }
-  const { sourceVertexCount, nativeMs } = prep;
   const prepMs = performance.now() - prep.startPrep;
   console.log(`[${new Date().toISOString()}] [processGeometry] Geometry Prep finished. Took ${prepMs.toFixed(2)}ms`);
   void logToNativeFile(

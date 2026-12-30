@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
+import { buildMeshBVH } from '@/utils/bvh';
 
 import {
   marqueeModeForDrag,
@@ -76,26 +78,39 @@ test('an unprojectable point sinks a window drag but not a crossing one', () => 
   assert.equal(shapeHitsMarquee(rect, partlyProjected, [[0, 1]], 'crossing'), true);
 });
 
-const meshOf = (points: Array<[number, number]>, dropped = false) => ({
-  xs: Float32Array.from(points.map(([x]) => x)),
-  ys: Float32Array.from(points.map(([, y]) => y)),
-  count: points.length,
-  bounds: points.length === 0 ? null : {
-    minX: Math.min(...points.map(([x]) => x)),
-    maxX: Math.max(...points.map(([x]) => x)),
-    minY: Math.min(...points.map(([, y]) => y)),
-    maxY: Math.max(...points.map(([, y]) => y)),
-  },
-  dropped,
-});
+// A point at z = 1 lands on the pixel it names; at z <= 0 it is behind the camera.
+const clip = new THREE.Matrix4().set(
+  1 / 200, 0, -1, 0,
+  0, -1 / 200, 1, 0,
+  0, 0, 1, 0,
+  0, 0, 1, 0,
+);
+
+/** Consecutive triples of points as the triangles of a mesh. */
+const meshOf = (points: Array<[number, number] | [number, number, number]>) => {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flatMap(([x, y, z = 1]) => [x, y, z]), 3));
+  geometry.setIndex(points.map((_, i) => i));
+  return { bvh: buildMeshBVH(geometry), clip, width: 400, height: 400 };
+};
+
+/** A strip of thin triangles from `fromX` to `toX` across the rectangle's middle row. */
+const stripOf = (fromX: number, toX: number) => {
+  const points: Array<[number, number]> = [];
+  for (let x = fromX; x < toX; x += 2) points.push([x, 140], [x + 2, 140], [x, 160]);
+  return meshOf(points);
+};
 
 test('a window drag takes a mesh whose every vertex is inside', () => {
   assert.equal(meshHitsMarquee(rect, meshOf([[120, 120], [180, 180], [150, 160]]), 'window'), true);
-  assert.equal(meshHitsMarquee(rect, meshOf([[120, 120], [260, 180]]), 'window'), false);
+  assert.equal(meshHitsMarquee(rect, meshOf([[120, 120], [260, 180], [150, 160]]), 'window'), false);
 });
 
-test('a window drag refuses a mesh with vertices off screen', () => {
-  assert.equal(meshHitsMarquee(rect, meshOf([[120, 120], [180, 180]], true), 'window'), false);
+test('a vertex behind the camera sinks a window drag but not a crossing one', () => {
+  const partlyBehind = meshOf([[120, 120], [180, 180], [150, 160, -1]]);
+
+  assert.equal(meshHitsMarquee(rect, partlyBehind, 'window'), false);
+  assert.equal(meshHitsMarquee(rect, partlyBehind, 'crossing'), true);
 });
 
 test('a crossing drag takes a mesh with one vertex inside', () => {
@@ -103,15 +118,17 @@ test('a crossing drag takes a mesh with one vertex inside', () => {
 });
 
 test('a crossing drag leaves a mesh that surrounds the rectangle without entering', () => {
-  // The four vertices straddle the marquee: its bounds overlap, no vertex is in.
-  const straddling = meshOf([[40, 40], [400, 40], [40, 400], [400, 400]]);
+  // The triangles cover the marquee: their bounds overlap it, no vertex is in.
+  const covering = meshOf([[40, 40], [400, 40], [40, 400], [400, 40], [400, 400], [40, 400]]);
 
-  assert.equal(meshHitsMarquee(rect, straddling, 'crossing'), false);
+  assert.equal(meshHitsMarquee(rect, covering, 'crossing'), false);
 });
 
-test('a mesh with no vertices is never hit', () => {
-  assert.equal(meshHitsMarquee(rect, meshOf([]), 'crossing'), false);
-  assert.equal(meshHitsMarquee(rect, meshOf([]), 'window'), false);
+test('a dense mesh is judged across every level of its tree', () => {
+  assert.equal(meshHitsMarquee(rect, stripOf(110, 190), 'window'), true);
+  assert.equal(meshHitsMarquee(rect, stripOf(20, 380), 'window'), false);
+  assert.equal(meshHitsMarquee(rect, stripOf(20, 380), 'crossing'), true);
+  assert.equal(meshHitsMarquee(rect, stripOf(220, 380), 'crossing'), false);
 });
 
 const bigRing = [

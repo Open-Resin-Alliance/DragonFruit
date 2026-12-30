@@ -6,6 +6,7 @@ import {
   evaluateNativeRepairQualityGate,
   loadMeshGeometry,
   processGeometry,
+  processResidentMesh,
 } from '../useStlGeometry';
 import type { MeshHealthReport } from '@/utils/meshRepair';
 import { putNativeIndexedMesh } from '@/utils/nativeMeshStore';
@@ -251,21 +252,30 @@ describe('processGeometry classification bypass', () => {
     assert.equal(repairCalled, false, 'should not run repair');
   });
 
-  it('calls only classification when skipClassification is false and nativeProcessingMode is classify-only', async () => {
+  it('records the split on the reordered result of a classify-only pass', async () => {
+    const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0, 0,0,1]);
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
-    geom.setIndex([0, 1, 2]);
-    let classifyCalled = false;
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setIndex([0, 1, 2, 0, 3, 1]);
+    const index = new Uint32Array([0, 3, 1, 0, 1, 2]);
+    const report = {
+      ...makeReport({ preTriangles: 2, postTriangles: 2, preVertices: 4, postVertices: 4 }),
+      model_triangle_count: 1,
+    };
     let repairCalled = false;
-    await processGeometry(geom, {
+    const result = await processGeometry(geom, {
       skipClassification: false,
       nativeProcessingMode: 'classify-only',
       _core: fakeMeshStoreCore().core,
-      _classifyResident: async () => { classifyCalled = true; return null; },
-      _repairResident: async () => { repairCalled = true; return null; }
+      _classifyResident: async (core) => ({
+        meshId: await putNativeIndexedMesh(core, { positions, index }),
+        report,
+      }),
+      _repairResident: async () => { repairCalled = true; return null; },
     });
-    assert.equal(classifyCalled, true, 'should run classification');
     assert.equal(repairCalled, false, 'should not run repair');
+    assert.equal(result.meshDefects?.sectionSplit, 1);
+    assert.deepEqual(Array.from(result.geometry.getIndex()!.array), Array.from(index));
   });
 
   it('runs classification when nativeProcessingMode is none but skipClassification is not true', async () => {
@@ -284,46 +294,38 @@ describe('processGeometry classification bypass', () => {
     assert.equal(repairCalled, false, 'should not run repair');
   });
 
-  /**
-   * A VOXL entry's baked classification is the answer the native pass would
-   * produce for these exact triangles, so re-running the classifier can only
-   * reproduce it — at the cost of a native pass over the whole mesh. These two
-   * tests pin that the split is restored instead.
-   */
-  it('uses a baked classification instead of running the native classifier', async () => {
-    // Four triangles laid out model-first: the baked boundary puts the first
-    // three in the model section and the last one in the support section.
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute([
+  it('uses the native VOXL loader’s classification for the resident triangle order', async () => {
+    const positions = new Float32Array([
       0,0,0, 1,0,0, 0,1,0,
       0,0,1, 1,0,1, 0,1,1,
       0,0,2, 1,0,2, 0,1,2,
       0,0,3, 1,0,3, 0,1,3,
-    ], 3));
-    geom.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    ]);
+    const index = new Uint32Array([3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2]);
+    const { core } = fakeMeshStoreCore();
+    const meshId = await putNativeIndexedMesh(core, { positions, index });
     let classifyCalled = false;
     let repairCalled = false;
 
-    const result = await processGeometry(geom, {
-      bakedClassification: { ...makeReport(), model_triangle_count: 3 },
-      _core: fakeMeshStoreCore().core,
+    const result = await processResidentMesh(core, [meshId], {
+      repairedFloats: 0,
+      totalVertices: 12,
+      triangleCount: 4,
+    }, {
+      nativeProcessingMode: 'classify-only',
+      bakedClassification: {
+        ...makeReport({ preTriangles: 4, postTriangles: 4, preVertices: 12, postVertices: 12 }),
+        model_triangle_count: 3,
+      },
       _classifyResident: async () => { classifyCalled = true; return null; },
       _repairResident: async () => { repairCalled = true; return null; },
     });
 
-    assert.equal(classifyCalled, false, 'baked classification must not be recomputed');
+    assert.equal(classifyCalled, false, 'loader classification must not be recomputed');
     assert.equal(repairCalled, false, 'should not run repair');
     assert.equal(result.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-    assert.equal(
-      result.meshDefects?.modelSectionGeometry?.getAttribute('position').count,
-      9,
-      'model section must hold the first 3 triangles',
-    );
-    assert.equal(
-      result.meshDefects?.supportSectionGeometry?.getAttribute('position').count,
-      3,
-      'support section must hold the trailing triangle',
-    );
+    assert.equal(result.meshDefects?.sectionSplit, 3, 'the first 3 triangles are the model section');
+    assert.deepEqual(Array.from(result.geometry.getIndex()!.array), Array.from(index));
   });
 
   it('honours a baked classification that found no split', async () => {
@@ -341,8 +343,7 @@ describe('processGeometry classification bypass', () => {
 
     assert.equal(classifyCalled, false, 'a no-split classification is still an answer');
     assert.ok(result.meshDefects?.nativeRepairReport);
-    assert.equal(result.meshDefects?.supportSectionGeometry, undefined);
-    assert.equal(result.meshDefects?.modelSectionGeometry, undefined);
+    assert.equal(result.meshDefects?.sectionSplit, undefined);
   });
 });
 
