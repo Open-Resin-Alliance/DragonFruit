@@ -30,8 +30,7 @@ import { createRequire } from 'module';
 import { v4 as uuidv4 } from 'uuid';
 import { parseVoxlAuto } from '../src/features/scene/voxl/codec';
 import { decodeVoxlBodyChunk, serializeVoxlDocumentV2 } from '../src/features/scene/voxl/codec-v2';
-import { reportAddressesTriangleSoup } from '../src/features/scene/voxl/classification';
-import { encodeDfim, mergeIndexedMeshes, type IndexedMeshArrays } from '../src/utils/dfim';
+import { decodeDfim, encodeDfim, mergeIndexedMeshes, type IndexedMeshArrays } from '../src/utils/dfim';
 import { geometryFromIndexedMesh, weldExactPositions } from '../src/utils/indexedGeometry';
 import {
   DYNAMIC_PLATE_ORDERING,
@@ -1181,11 +1180,14 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
   const merged = mergeIndexedMeshes(meshes);
 
   const tmpDir = makeTempDir('df-export-stl-');
-  writeFileSync(resolve(tmpDir, 'mesh.dfim'), encodeDfim(merged));
+  try {
+    writeFileSync(resolve(tmpDir, 'mesh.dfim'), encodeDfim(merged));
 
-  // Shell out to Rust CLI
-  execFileSync(rustCliPath(), ['mesh', 'export-stl', '-i', tmpDir, '-o', resolve(output)], { stdio: 'inherit' });
-  rmSync(tmpDir, { recursive: true, force: true });
+    // Shell out to Rust CLI
+    execFileSync(rustCliPath(), ['mesh', 'export-stl', '-i', tmpDir, '-o', resolve(output)], { stdio: 'inherit' });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   if (jsonOutput(args.flags)) {
     console.log(JSON.stringify({
@@ -1562,13 +1564,15 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   }
   const { dxMm, dyMm } = plate.scope.offsetMm;
 
+  const tmpDir = makeTempDir('df-scene-slice-');
+
   // Phase 1: Load each model's STL and bake its scene transform into world
   // space. The vertices go to the orchestrator as-is (identity transform), so
   // the model triangles match the CLI's validated world output.
   const modelInputs: SceneSliceModelInput[] = [];
 
-  for (const model of visibleModels) {
-    let mesh: IndexedMeshArrays;
+  for (const [i, model] of visibleModels.entries()) {
+    let payloadPath: string;
 
     // Mesh modifiers (hollowing / hole punches) are reconstructed by the codec
     // from the MODL JSON + the HSRC/CAVT/PSRC snapshot chunks. Only a modifier
@@ -1587,16 +1591,12 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     const meshBytes = LOADED_MESH_BYTES.get(model.id);
     const origBytes = LOADED_ORIG_BYTES.get(model.id);
     const embedded = modifiersBaked ? (meshBytes ?? origBytes) : (origBytes ?? meshBytes);
-    // Which payload these triangles came from. Only the MESH chunk is written with
-    // the `classification` boundary beside it — the ORIG chunk is the pristine
-    // original's bytes, addressed by neither.
-    let source: 'orig' | 'mesh' | 'file' = 'file';
     if (embedded) {
       // `embedded-chunk`/`embedded-file`: the codec already decoded the geometry
       // to STL bytes — no filesystem lookup needed.
-      mesh = parseBinaryStl(Buffer.from(embedded.buffer, embedded.byteOffset, embedded.byteLength));
-      source = embedded === origBytes ? 'orig' : 'mesh';
-      console.error(`  loading ${model.name}: <embedded ${source}${modifiersBaked ? ', baked-modifiers' : ''}>`);
+      payloadPath = resolve(tmpDir, `payload-${i}.stl`);
+      writeFileSync(payloadPath, embedded);
+      console.error(`  loading ${model.name}: <embedded ${embedded === origBytes ? 'orig' : 'mesh'}${modifiersBaked ? ', baked-modifiers' : ''}>`);
     } else if (model.mesh.mode === 'external-file' || model.mesh.fileName) {
       const meshFileName = model.mesh.fileName ?? model.name + '.stl';
       // Try mesh-dir, then absolute path, then cwd
@@ -1612,10 +1612,21 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       if (!meshPath) throw new Error(`Mesh file not found for model '${model.name}': tried ${candidates.join(', ')}`);
 
       console.error(`  loading ${model.name}: ${meshPath}`);
-      mesh = loadBinaryStl(meshPath);
+      payloadPath = meshPath;
     } else {
       throw new Error(`Model '${model.name}' has mesh.mode='${model.mesh.mode}' but no embedded bytes and no fileName`);
     }
+
+    const outDir = resolve(tmpDir, `classified-${i}`);
+    execFileSync(
+      rustCliPath(),
+      ['mesh', 'classify', payloadPath, '-o', outDir, ...(model.isSupportGeometry ? ['--support'] : [])],
+      { stdio: 'inherit' },
+    );
+    const mesh = decodeDfim(readFileSync(resolve(outDir, 'mesh.dfim')));
+    const { model_triangle_count: count } = JSON.parse(
+      readFileSync(resolve(outDir, 'classification.json'), 'utf-8'),
+    ) as { model_triangle_count: number | null };
 
     // Apply full scene transform (position + rotation + scale)
     applyVoxlTransform(mesh.positions, model.transform);
@@ -1627,23 +1638,15 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       console.error(`    transform: pos=(${t.position.x.toFixed(1)},${t.position.y.toFixed(1)},${t.position.z.toFixed(1)}) rot=(${t.rotation.x.toFixed(3)},${t.rotation.y.toFixed(3)},${t.rotation.z.toFixed(3)}) scale=(${t.scale.x},${t.scale.y},${t.scale.z})`);
     }
 
-    // The file's own model/support split. The GUI slices a loaded model by
+    // The payload's model/support split. The GUI slices a loaded model by
     // `model_triangle_count` (see `effectiveModelTriangleCount`), so a headless slice
     // has to place the same boundary: the first N triangles are model, the rest are
     // support. Emitted as two inputs — a support-classified model contributes zero
     // model triangles, and the orchestrator appends support-range triangles after
-    // every model's, which is the layout the engine expects. The rule that decides
-    // whether the boundary still addresses these bytes is shared with the app's own
-    // reader; see `reportAddressesTriangleSoup`.
-    const classification = source === 'mesh' ? model.classification : undefined;
+    // every model's, which is the layout the engine expects.
     const triangles = mesh.index.length / 3;
-    const boundary = classification
-      && !(model.isSupportGeometry ?? false)
-      && reportAddressesTriangleSoup(classification, triangles)
-      && classification.model_triangle_count != null
-      && classification.model_triangle_count > 0
-      && classification.model_triangle_count < triangles
-      ? classification.model_triangle_count
+    const boundary = !model.isSupportGeometry && count != null && count > 0 && count < triangles
+      ? count
       : null;
     if (boundary != null) {
       const cut = boundary * 3;
@@ -1684,144 +1687,149 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   // records, raft); `--legacy-mesh` has the app's orchestrator build the whole
   // mesh here instead. Without a printer (raw engine defaults) only the model
   // geometry is sliced.
-  const tmpDir = makeTempDir('df-scene-slice-');
   let input: string[] = [];
   let meshParts: Iterable<Uint8Array> = [];
   let totalTriangles: number | undefined;
   let modelTriangleCount: number | undefined;
   let maxZMm = 0;
-  const raftOn = Boolean(raftSettings) || (raftMode !== undefined && raftMode !== 'off');
-  if (job.printer && job.material && args.flags['legacy-mesh'] !== true) {
-    const assembly = await loadSceneSliceMesh().buildSceneSliceAssembly({
-      models: modelInputs,
-      supports: doc.supports,
-      printerProfile: job.printer,
-      materialProfile: job.material,
-      raftMode,
-      raftSettings,
-      plateOffsetMm: plate.scope.offsetMm,
-      supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
-    });
-    const parts = assembly.parts.map((part, i) => {
-      const meshFile = `part-${i}.dfim`;
-      writeFileSync(resolve(tmpDir, meshFile), encodeDfim(part.mesh));
-      return { meshFile, center: part.center, matrix: part.matrix, ranges: part.ranges };
-    });
-    const { dfsp, raft } = assembly.supports;
-    writeFileSync(resolve(tmpDir, 'supports.dfsp'), dfsp);
-    if (raft) writeFileSync(resolve(tmpDir, 'raft.dfim'), encodeDfim(raft));
-    writeFileSync(resolve(tmpDir, 'assembly.json'), JSON.stringify({
-      plateOffsetMm: [dxMm, dyMm],
-      parts,
-      supportPrimitivesFile: 'supports.dfsp',
-      raftMeshFile: raft ? 'raft.dfim' : null,
-    }));
-    input = ['--assembly', tmpDir];
-    // The layer count comes from the assembled mesh's height, which only the native slicer builds.
-    const measured = execFileSync(rustCliPath(), ['slice', 'assembly-max-z', ...input], { encoding: 'utf-8' });
-    const maxZ: unknown = JSON.parse(measured).max_z;
-    // A mesh with no vertices reports null, the builder's -Infinity.
-    maxZMm = typeof maxZ === 'number' ? maxZ : -Infinity;
-    console.error(
-      `scene slice: ${parts.length} model parts, ${dfsp.byteLength} bytes of support primitives`
-      + `${raft ? `, ${raft.index.length / 3} raft triangles` : ''} -> ${tmpDir}`,
-    );
-  } else if (job.printer && job.material) {
-    const mesh = await loadSceneSliceMesh().buildSceneSliceMesh({
-      models: modelInputs,
-      supports: doc.supports,
-      printerProfile: job.printer,
-      materialProfile: job.material,
-      raftMode,
-      raftSettings,
-      plateOffsetMm: plate.scope.offsetMm,
-      supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
-    });
-    meshParts = mesh.mesh.chunks(DFIM_WRITE_CHUNK_BYTES);
-    totalTriangles = mesh.mesh.triangleCount;
-    modelTriangleCount = mesh.modelTriangleCount;
-    maxZMm = mesh.meshBounds.maxZ;
-    const supportTriangles = totalTriangles - modelTriangleCount;
-    console.error(`scene slice: ${modelTriangleCount} model + ${supportTriangles} support${raftOn ? '+raft' : ''} triangles`);
-  } else {
-    if (raftOn) throw new Error('--raft / --raft-settings need a printer; pass --printer');
-    const merged = mergeIndexedMeshes(modelInputs.map((m) => m.mesh));
-    const positions = merged.positions;
-    for (let i = 0; i < positions.length; i += 3) {
-      positions[i] -= dxMm;
-      positions[i + 1] -= dyMm;
-      if (positions[i + 2] > maxZMm) maxZMm = positions[i + 2];
+  let result = '';
+  try {
+    const raftOn = Boolean(raftSettings) || (raftMode !== undefined && raftMode !== 'off');
+    if (job.printer && job.material && args.flags['legacy-mesh'] !== true) {
+      const assembly = await loadSceneSliceMesh().buildSceneSliceAssembly({
+        models: modelInputs,
+        supports: doc.supports,
+        printerProfile: job.printer,
+        materialProfile: job.material,
+        raftMode,
+        raftSettings,
+        plateOffsetMm: plate.scope.offsetMm,
+        supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
+      });
+      const parts = assembly.parts.map((part, i) => {
+        const meshFile = `part-${i}.dfim`;
+        writeFileSync(resolve(tmpDir, meshFile), encodeDfim(part.mesh));
+        return { meshFile, center: part.center, matrix: part.matrix, ranges: part.ranges };
+      });
+      const { dfsp, raft } = assembly.supports;
+      writeFileSync(resolve(tmpDir, 'supports.dfsp'), dfsp);
+      if (raft) writeFileSync(resolve(tmpDir, 'raft.dfim'), encodeDfim(raft));
+      writeFileSync(resolve(tmpDir, 'assembly.json'), JSON.stringify({
+        plateOffsetMm: [dxMm, dyMm],
+        parts,
+        supportPrimitivesFile: 'supports.dfsp',
+        raftMeshFile: raft ? 'raft.dfim' : null,
+      }));
+      input = ['--assembly', tmpDir];
+      // The layer count comes from the assembled mesh's height, which only the native slicer builds.
+      const measured = execFileSync(rustCliPath(), ['slice', 'assembly-max-z', ...input], { encoding: 'utf-8' });
+      const maxZ: unknown = JSON.parse(measured).max_z;
+      // A mesh with no vertices reports null, the builder's -Infinity.
+      maxZMm = typeof maxZ === 'number' ? maxZ : -Infinity;
+      console.error(
+        `scene slice: ${parts.length} model parts, ${dfsp.byteLength} bytes of support primitives`
+        + `${raft ? `, ${raft.index.length / 3} raft triangles` : ''} -> ${tmpDir}`,
+      );
+    } else if (job.printer && job.material) {
+      const mesh = await loadSceneSliceMesh().buildSceneSliceMesh({
+        models: modelInputs,
+        supports: doc.supports,
+        printerProfile: job.printer,
+        materialProfile: job.material,
+        raftMode,
+        raftSettings,
+        plateOffsetMm: plate.scope.offsetMm,
+        supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
+      });
+      meshParts = mesh.mesh.chunks(DFIM_WRITE_CHUNK_BYTES);
+      totalTriangles = mesh.mesh.triangleCount;
+      modelTriangleCount = mesh.modelTriangleCount;
+      maxZMm = mesh.meshBounds.maxZ;
+      const supportTriangles = totalTriangles - modelTriangleCount;
+      console.error(`scene slice: ${modelTriangleCount} model + ${supportTriangles} support${raftOn ? '+raft' : ''} triangles`);
+    } else {
+      if (raftOn) throw new Error('--raft / --raft-settings need a printer; pass --printer');
+      const merged = mergeIndexedMeshes(modelInputs.map((m) => m.mesh));
+      const positions = merged.positions;
+      for (let i = 0; i < positions.length; i += 3) {
+        positions[i] -= dxMm;
+        positions[i + 1] -= dyMm;
+        if (positions[i + 2] > maxZMm) maxZMm = positions[i + 2];
+      }
+      meshParts = [encodeDfim(merged)];
+      totalTriangles = merged.index.length / 3;
+      modelTriangleCount = totalTriangles;
+      console.error(`scene slice: ${modelTriangleCount} model triangles (no printer: supports not sliced)`);
     }
-    meshParts = [encodeDfim(merged)];
-    totalTriangles = merged.index.length / 3;
-    modelTriangleCount = totalTriangles;
-    console.error(`scene slice: ${modelTriangleCount} model triangles (no printer: supports not sliced)`);
-  }
-  // The per-model buffers are now consumed; drop them before writing out.
-  modelInputs.length = 0;
-  releaseHeap();
+    // The per-model buffers are now consumed; drop them before writing out.
+    modelInputs.length = 0;
+    releaseHeap();
 
-  // Phase 3: Write mesh.dfim, unless the slicer reads the assembly
-  if (input.length === 0) {
-    const mergedPath = resolve(tmpDir, 'mesh.dfim');
-    const fd = openSync(mergedPath, 'w');
-    try {
-      for (const part of meshParts) writeSync(fd, part);
-    } finally {
-      closeSync(fd);
+    // Phase 3: Write mesh.dfim, unless the slicer reads the assembly
+    if (input.length === 0) {
+      const mergedPath = resolve(tmpDir, 'mesh.dfim');
+      const fd = openSync(mergedPath, 'w');
+      try {
+        for (const part of meshParts) writeSync(fd, part);
+      } finally {
+        closeSync(fd);
+      }
+      console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
+      input = [mergedPath];
     }
-    console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
-    input = [mergedPath];
+
+    // Hand-off complete: mesh.dfim on disk now owns the geometry, and the
+    // slicing engine (Rust) reads it from there — node holds nothing the engine
+    // needs. Drop the mesh buffer (the last large buffer) before shelling out so
+    // the process sits near-idle in RAM during the blocking slice.
+    meshParts = [];
+    releaseHeap();
+
+    // Phase 4: Shell out to Rust slicer
+    const rustCli = rustCliPath();
+    const run = sliceJob.buildSceneSliceRun(job, {
+      maxZMm,
+      modelTriangleCount,
+      models: visibleModels.map((model) => ({
+        id: model.id,
+        name: model.name,
+        polygonCount: model.polygonCount,
+        transform: model.transform,
+      })),
+    }, input, resolve(output), resolve(tmpDir, 'job.json'));
+    const dumpMesh = optionalFlag(args.flags, 'dump-mesh');
+    if (dumpMesh) run.args.push('--dump-mesh', resolve(dumpMesh));
+    if (run.jobJson) writeFileSync(resolve(tmpDir, 'job.json'), run.jobJson);
+    const { assembled } = run;
+    if (assembled && job.printer) {
+      console.error(
+        `scene slice: printer '${job.printer.name}' -> ${assembled.sourceWidthPx}x${assembled.sourceHeightPx} ${assembled.xPackingMode} `
+        + `build ${assembled.buildWidthMm}x${assembled.buildDepthMm}mm layer ${assembled.layerHeightMm}mm fmt ${assembled.outputFormat}`
+        + `${assembled.formatVersion ? ` ${assembled.formatVersion}` : ''}, material '${job.material?.name}'`,
+      );
+      console.error(
+        `scene slice: dither ${assembled.ditherEnabled ? `on (${assembled.ditherBitDepth}-bit, gamma ${assembled.ditherDeviceGamma})` : 'off'}`,
+      );
+    }
+    if (assembled && job.antiAliasing) {
+      const aa = assembled.antiAliasing;
+      const haloInfo = aa.supportHaloEnabled
+        ? ` | halo=on (${aa.supportHaloProfile}, r=${aa.supportHaloRadiusMm}mm, inv=${aa.supportHaloInverseScalePercent}%, max=${aa.supportHaloMaxIntensityPercent}%, scope=${aa.supportHaloScope}<=${aa.supportHaloMaxTipDiameterMm}mm)`
+        : ' | halo=off';
+      console.error(
+        `scene slice: AA '${job.antiAliasing.preset}'${job.antiAliasing.override ? ' + settings' : ''} -> `
+        + `${aa.antiAliasingLevel} ${aa.antiAliasingMode} `
+        + `blur=${aa.blurBrushRadiusPx}px zblur=${aa.zBlurRadiusLayers} lookback=${aa.zBlendLookBack ?? 0}${haloInfo}`,
+      );
+    }
+
+    const shown = run.args.map((arg, i) => (run.args[i - 1] === '--metadata-json' ? `<${arg.length} bytes>` : arg));
+    console.error(`  slicing: ${rustCli} ${shown.join(' ')}`);
+    // No shell: the metadata is JSON, and the paths may contain spaces.
+    result = execFileSync(rustCli, run.args, { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
-
-  // Hand-off complete: mesh.dfim on disk now owns the geometry, and the
-  // slicing engine (Rust) reads it from there — node holds nothing the engine
-  // needs. Drop the mesh buffer (the last large buffer) before shelling out so
-  // the process sits near-idle in RAM during the blocking slice.
-  meshParts = [];
-  releaseHeap();
-
-  // Phase 4: Shell out to Rust slicer
-  const run = sliceJob.buildSceneSliceRun(job, {
-    maxZMm,
-    modelTriangleCount,
-    models: visibleModels.map((model) => ({
-      id: model.id,
-      name: model.name,
-      polygonCount: model.polygonCount,
-      transform: model.transform,
-    })),
-  }, input, resolve(output), resolve(tmpDir, 'job.json'));
-  const dumpMesh = optionalFlag(args.flags, 'dump-mesh');
-  if (dumpMesh) run.args.push('--dump-mesh', resolve(dumpMesh));
-  if (run.jobJson) writeFileSync(resolve(tmpDir, 'job.json'), run.jobJson);
-  const { assembled } = run;
-  if (assembled && job.printer) {
-    console.error(
-      `scene slice: printer '${job.printer.name}' -> ${assembled.sourceWidthPx}x${assembled.sourceHeightPx} ${assembled.xPackingMode} `
-      + `build ${assembled.buildWidthMm}x${assembled.buildDepthMm}mm layer ${assembled.layerHeightMm}mm fmt ${assembled.outputFormat}`
-      + `${assembled.formatVersion ? ` ${assembled.formatVersion}` : ''}, material '${job.material?.name}'`,
-    );
-    console.error(
-      `scene slice: dither ${assembled.ditherEnabled ? `on (${assembled.ditherBitDepth}-bit, gamma ${assembled.ditherDeviceGamma})` : 'off'}`,
-    );
-  }
-  if (assembled && job.antiAliasing) {
-    const aa = assembled.antiAliasing;
-    console.error(
-      `scene slice: AA '${job.antiAliasing.preset}'${job.antiAliasing.override ? ' + settings' : ''} -> `
-      + `${aa.antiAliasingLevel} ${aa.antiAliasingMode} `
-      + `blur=${aa.blurBrushRadiusPx}px zblur=${aa.zBlurRadiusLayers} lookback=${aa.zBlendLookBack}`,
-    );
-  }
-
-  const shown = run.args.map((arg, i) => (run.args[i - 1] === '--metadata-json' ? `<${arg.length} bytes>` : arg));
-  console.error(`  slicing: ${rustCliPath()} ${shown.join(' ')}`);
-  // No shell: the metadata is JSON, and the paths may contain spaces.
-  const result = execFileSync(rustCliPath(), run.args, { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
-
-  // Cleanup temp
-  rmSync(tmpDir, { recursive: true, force: true });
 
   if (jsonOutput(args.flags)) {
     // Parse and augment the Rust output with scene info
@@ -1831,10 +1839,15 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     if (sliceResult.anti_aliasing && typeof sliceResult.anti_aliasing === 'object') {
       sliceResult.anti_aliasing = { preset: job.antiAliasing?.preset ?? 'raw', ...sliceResult.anti_aliasing };
     }
+    // An assembly slice leaves both counts to the native slicer, which reports them.
+    const sceneTotalTriangles: number = totalTriangles ?? sliceResult.triangle_count;
+    const sceneModelTriangles: number = modelTriangleCount ?? sliceResult.model_triangle_count;
     sliceResult.scene = {
       voxl: resolve(voxlPath),
       models: visibleModels.length,
-      total_triangles: totalTriangles ?? sliceResult.triangle_count,
+      model_triangles: sceneModelTriangles,
+      support_triangles: sceneTotalTriangles - sceneModelTriangles,
+      total_triangles: sceneTotalTriangles,
     };
     console.log(JSON.stringify(sliceResult, null, 2));
   } else {
@@ -1983,4 +1996,15 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+const isCliEntryPoint = (() => {
+  if (!process.argv[1]) return false;
+  const entry = resolve(process.argv[1]);
+  const self = resolve(fileURLToPath(import.meta.url));
+  return process.platform === 'win32'
+    ? entry.toLowerCase() === self.toLowerCase()
+    : entry === self;
+})();
+
+if (isCliEntryPoint) {
+  void main();
+}

@@ -29,6 +29,7 @@ export interface PluginSceneImportModel {
    * ("project (2)", "project (3)"). Omit when the format carries no name.
    */
   objName?: string;
+  /** Indexed: a geometry without an index is refused. */
   geometry: THREE.BufferGeometry;
   transform: {
     position: THREE.Vector3;

@@ -7,7 +7,6 @@ export const FLOATING_LAYOUT_STORAGE_KEY = 'lumenslicer:floating-panel-layout:v6
 export const LEGACY_FLOATING_LAYOUT_STORAGE_KEY = 'lumenslicer:floating-panel-layout:v5';
 export const FLOATING_LAYOUT_PERSISTENCE_STORAGE_KEY = 'app-floating-layout-persistence';
 export const FLOATING_LAYOUT_PERSISTENCE_EVENT = 'lumenslicer:floating-layout-persistence-changed';
-export const FLOATING_LAYOUT_DEBUG_REQUEST_EVENT = 'lumenslicer:floating-layout-debug-request';
 export const MODELS_PANEL_VISIBILITY_STORAGE_KEY = 'app-models-panel-visible';
 export const TOOL_LAYOUT_STORAGE_KEY = 'app-tool-layout';
 export const TOOL_LAYOUT_EVENT = 'lumenslicer:tool-layout-changed';
@@ -22,25 +21,6 @@ export type ToolLayout = 'vertical' | 'horizontal';
 export type FloatingPanelPosition = {
   x: number;
   y: number;
-};
-
-export type FloatingLayoutDebugSnapshot = {
-  version: 2;
-  capturedAt: string;
-  persistenceEnabled: boolean;
-  storageKey: string;
-  panelIds: string[];
-  /** Floating panels only; docked panels are placed by their dock. */
-  positions: Record<string, FloatingPanelPosition>;
-  placements: Record<string, {
-    dock: 'left' | 'right' | 'float';
-    order: number;
-    float?: FloatingPanelPosition;
-  }>;
-};
-
-export type FloatingLayoutDebugRequestDetail = {
-  onResult?: (snapshot: FloatingLayoutDebugSnapshot) => void;
 };
 
 export function isFloatingLayoutPersistenceEnabled(): boolean {

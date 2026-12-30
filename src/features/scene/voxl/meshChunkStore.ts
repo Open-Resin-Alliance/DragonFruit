@@ -47,6 +47,7 @@
  */
 
 import { zlib as zlibAsync } from 'fflate';
+import type { VoxlFileRange } from './types';
 
 /** Mirrors the codec's own chunk compression tags. */
 export const CHUNK_COMPRESSION_NONE = 0;
@@ -78,8 +79,8 @@ export type ChunkSlot = 'preview' | 'original';
 
 export interface BakedChunk {
   readonly sha256: string;
-  /** Compressed bytes, or the raw bytes when `compression === 0`. */
-  readonly data: Uint8Array;
+  /** Compressed bytes, or the raw bytes when `compression === 0`; or where they sit in the opened scene file. */
+  readonly data: Uint8Array | VoxlFileRange;
   readonly compression: number;
   readonly uncompressedSize: number;
 }
@@ -94,7 +95,7 @@ export interface BakeRequest {
   encode: () => Uint8Array | Promise<Uint8Array>;
   /** Optional pre-compressed data to bypass encoding and compression */
   precompressed?: {
-    data: Uint8Array;
+    data: Uint8Array | VoxlFileRange;
     compression: number;
     uncompressedSize: number;
     sha256?: string;
@@ -117,7 +118,7 @@ export interface MeshChunkStoreStats {
 }
 
 interface BlobEntry {
-  data: Uint8Array;
+  data: Uint8Array | VoxlFileRange;
   compression: number;
   uncompressedSize: number;
   refs: number;
@@ -209,6 +210,9 @@ export class MeshChunkStore {
    * hook — a hit is a map lookup.
    */
   async bake(request: BakeRequest): Promise<BakedChunk> {
+    if (request.precompressed && !(request.precompressed.data instanceof Uint8Array) && !request.precompressed.sha256) {
+      throw new Error('meshChunkStore: a file-range chunk needs its sha256');
+    }
     const slot = request.slot ?? 'preview';
     const key = ownerKey(request.modelId, slot);
 
@@ -233,7 +237,7 @@ export class MeshChunkStore {
         // but since we don't have it, we'll hash the compressed data for uniqueness.
         // Actually, we should hash the uncompressed data, but we can't.
         // If it's precompressed, we must have a way to uniquely identify it. Let's just hash the compressed blob as fallback.
-        sha256 = await sha256Hex(request.precompressed.data);
+        sha256 = await sha256Hex(request.precompressed.data as Uint8Array);
       } else {
         raw = await request.encode();
         sha256 = await sha256Hex(raw);
@@ -348,9 +352,22 @@ export class MeshChunkStore {
     this.evictions = 0;
   }
 
+  /** Forgets every chunk that is a range of the scene file `sourceId`, and the owners pointing at it. */
+  dropFileRanges(sourceId: string): void {
+    for (const [sha256, blob] of this.chunkStore) {
+      if (blob.data instanceof Uint8Array || blob.data.sourceId !== sourceId) continue;
+      this.chunkStore.delete(sha256);
+      for (const [key, owner] of this.contentByOwner) {
+        if (owner.sha256 === sha256) this.contentByOwner.delete(key);
+      }
+    }
+  }
+
   stats(): MeshChunkStoreStats {
     let retainedBytes = 0;
-    for (const blob of this.chunkStore.values()) retainedBytes += blob.data.length;
+    for (const blob of this.chunkStore.values()) {
+      if (blob.data instanceof Uint8Array) retainedBytes += blob.data.length;
+    }
     return {
       compressions: this.compressions,
       hits: this.hits,

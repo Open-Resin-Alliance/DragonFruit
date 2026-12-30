@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   runExclusiveNativeWrite,
   writeChunkedUnlocked,
+  writeFileAtomicStreamedUnlocked,
   writeFileAtomicUnlocked,
   type NativeWriteInvoke,
 } from '../nativeSlicerBridge';
@@ -18,7 +19,7 @@ import {
  * queued, so two saves of one scene commit in the order they were asked for.
  */
 
-type InvokeRecord = { cmd: string; path?: string };
+type InvokeRecord = { cmd: string; path?: string; args?: Record<string, unknown> };
 
 /**
  * Fake `invoke` that hands out a handle per opened file, records each call with the path
@@ -68,6 +69,9 @@ function createRecordingInvoke(options?: { failChunksTo?: string }): {
         files.get(path)!.push(...(args as Uint8Array));
         return files.get(path)!.length as never;
       }
+      case 'file_write_append_range':
+        calls.push({ cmd, path: handles.get(record.handle), args: record });
+        return 0 as never;
       case 'file_write_close': {
         calls.push({ cmd, path: handles.get(record.handle) });
         handles.delete(record.handle);
@@ -140,5 +144,26 @@ describe('native chunked writes', () => {
 
     // A rejected write must not wedge the queue for every later write.
     assert.equal(files.get('B.voxl.tmp-1')?.length, 8);
+  });
+
+  it('copies a scene-file range natively between the bytes it streams', async () => {
+    const { invoke, calls } = createRecordingInvoke();
+    const range = { sourceId: 'v1', offset: 100, compressedSize: 40, compression: 1, uncompressedSize: 90 };
+
+    const written = await writeFileAtomicStreamedUnlocked(invoke, 'Scene.voxl', async (emit, emitRange) => {
+      await emit(new Uint8Array(4));
+      await emitRange(range);
+      await emit(new Uint8Array(4));
+    }, 4);
+
+    assert.deepEqual(
+      calls.filter((call) => call.cmd.startsWith('file_write_append')).map((call) => call.cmd),
+      ['file_write_append', 'file_write_append_range', 'file_write_append'],
+    );
+    assert.deepEqual(
+      calls.find((call) => call.cmd === 'file_write_append_range')?.args,
+      { handle: 'w1', sourceId: 'v1', offset: 100, length: 40 },
+    );
+    assert.equal(written, 48);
   });
 });

@@ -13,9 +13,10 @@ import { useInteractionStatus } from '@/supports/interaction/useInteractionStatu
 import { useJointCreationHotkey } from '@/supports/SupportPrimitives/Joint/useJointCreationHotkey';
 import { useCurveHotkey } from '@/supports/Curves/useCurveHotkey';
 import { useJointCreationState } from '@/supports/SupportPrimitives/Joint/jointCreationState';
-import { cloneSupportState, getSelectedId, getSelectedCategory, findShaftOwnerOfJoint, findShaftOwnerOfSegment, getSupportEntities, getSupportTypeOf, getSupports, getSnapshot, setSelectedId, setHoveredState, subscribe } from '@/supports/state';
+import { getSelectedId, getSelectedCategory, findShaftOwnerOfJoint, findShaftOwnerOfSegment, getSupportEntities, getSupportTypeOf, getSupports, getSnapshot, setSelectedId, setHoveredState, subscribe } from '@/supports/state';
 import { removeJointWithPayload } from '@/supports/history/jointRemovalPayload';
 import { pushSupportEditHistory } from '@/supports/history/supportEditHistory';
+import { pushSupportDelta } from '@/supports/history/supportDelta';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
 import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { SUPPORT_MULTI_DELETE } from '@/supports/history/actionTypes';
@@ -35,6 +36,7 @@ import { withCleanup } from '@/utils/compilerControlFlow';
 
 interface SupportInteractionOptions {
   mode: SupportMode;
+  activeModelId?: string | null;
 }
 
 
@@ -47,8 +49,15 @@ export function resolveSupportCategoryFromSnapshot(id: string) {
   return getSupportTypeOf(id);
 }
 
-function collectAllSupportIds() {
-  return Object.keys(getSupports());
+/**
+ * Support mode works on one model at a time, so Select All selects all supports for the selected model
+ */
+export function collectAllSupportIds(modelId: string | null) {
+  const entries = Object.entries(getSupports());
+  if (!modelId) return entries.map(([id]) => id);
+  return entries
+    .filter(([, entity]) => entity.modelId === modelId)
+    .map(([id]) => id);
 }
 
 /**
@@ -68,7 +77,7 @@ export function resolveSupportOwnerFromJointId(jointId: string) {
   return owner ? { category: owner.typeId, id: owner.id } : null;
 }
 
-export function useSupportInteractionManager({ mode }: SupportInteractionOptions) {
+export function useSupportInteractionManager({ mode, activeModelId = null }: SupportInteractionOptions) {
   // V2 Trunk Placement
   const trunkPlacementV2 = useTrunkPlacementV2();
   const branchPlacement = useBranchPlacement();
@@ -103,6 +112,11 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
 
   const altDownRef = useRef(false);
   const deletingRef = useRef(false);
+  // Read by the key handler, whose listeners are bound once per mode.
+  const activeModelIdRef = useRef(activeModelId);
+  useEffect(() => {
+    activeModelIdRef.current = activeModelId;
+  }, [activeModelId]);
 
   // V2 Joint Creation State
   useJointCreationHotkey(mode);
@@ -328,7 +342,7 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
       withCleanup(() => {
         const multiSelectedIds = Array.from(new Set(getResolvedPrimarySelection().selectedIds));
         if (multiSelectedIds.length > 0) {
-          const beforeSupportSnapshot = cloneSupportState(getSnapshot());
+          const beforeSupportSnapshot = getSnapshot();
           let anyDeleted = false;
           for (const supportId of multiSelectedIds) {
             const category = resolveSupportCategoryFromSnapshot(supportId);
@@ -338,16 +352,12 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
           }
 
           if (anyDeleted) {
-            const afterSupportSnapshot = cloneSupportState(getSnapshot());
-
-            pushSupportHistory({
-              type: SUPPORT_MULTI_DELETE,
-              description: deleteSupportsLabel(multiSelectedIds.length),
-              payload: {
-                before: beforeSupportSnapshot,
-                after: afterSupportSnapshot,
-              },
-            });
+            pushSupportDelta(
+              SUPPORT_MULTI_DELETE,
+              beforeSupportSnapshot,
+              getSnapshot(),
+              deleteSupportsLabel(multiSelectedIds.length),
+            );
           }
 
           clearSupportSelection();
@@ -429,8 +439,7 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
       }
 
       if ((ctrlKey || metaKey) && key.toLowerCase() === 'a') {
-        const allSupportIds = collectAllSupportIds();
-        selectSupportIds(allSupportIds);
+        selectSupportIds(collectAllSupportIds(activeModelIdRef.current));
         return;
       }
 

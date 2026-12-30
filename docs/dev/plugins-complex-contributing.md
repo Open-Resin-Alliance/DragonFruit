@@ -152,6 +152,8 @@ export const handleFileTypeImport: PluginFileTypeHandler = async (
 
 The host reads `GENERATED_BUILTIN_COMPLEX_PLUGIN_FILE_TYPE_HANDLERS` from the generated registry to dispatch file imports to the correct plugin at runtime. The host also reads the `fileTypes` metadata (from the definition) to build OS-level file picker filters and drive scene file routing.
 
+**Indexed meshes only**: every model's `geometry` must be indexed, with shared corners stored once. A geometry without an index fails the import; weld a triangle list with `weldExactGeometry` (`src/utils/indexedGeometry.ts`) before returning it.
+
 **Naming rule**: File-type plugin code must use the format's technical acronym (e.g. `LYS`), never brand or product names.
 
 ---

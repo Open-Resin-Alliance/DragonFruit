@@ -55,23 +55,20 @@ export async function mergeSupportGeometry(
   const modelPositions = modelMesh.positions;
   const supportPositions = supportMesh.positions;
 
+  const combinedPositions = new Float32Array(modelPositions.length + supportPositions.length);
+  combinedPositions.set(modelPositions, 0);
   const tempV = new THREE.Vector3();
-  const mappedSupportPositions = new Float32Array(supportPositions.length);
-  for (let i = 0; i < supportPositions.length; i += 3) {
+  for (let i = 0, target = modelPositions.length; i < supportPositions.length; i += 3, target += 3) {
     tempV.set(
       supportPositions[i] - supportCenter.x,
       supportPositions[i + 1] - supportCenter.y,
       supportPositions[i + 2] - supportCenter.z,
     );
     tempV.applyMatrix4(supportToModel);
-    mappedSupportPositions[i] = tempV.x + modelCenter.x;
-    mappedSupportPositions[i + 1] = tempV.y + modelCenter.y;
-    mappedSupportPositions[i + 2] = tempV.z + modelCenter.z;
+    combinedPositions[target] = tempV.x + modelCenter.x;
+    combinedPositions[target + 1] = tempV.y + modelCenter.y;
+    combinedPositions[target + 2] = tempV.z + modelCenter.z;
   }
-
-  const combinedPositions = new Float32Array(modelPositions.length + mappedSupportPositions.length);
-  combinedPositions.set(modelPositions, 0);
-  combinedPositions.set(mappedSupportPositions, modelPositions.length);
   const modelVertexCount = modelPositions.length / 3;
   const combinedIndex = new Uint32Array(modelMesh.index.length + supportMesh.index.length);
   combinedIndex.set(modelMesh.index, 0);

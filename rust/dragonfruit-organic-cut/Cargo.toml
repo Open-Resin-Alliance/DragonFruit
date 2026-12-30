@@ -38,5 +38,7 @@ cdt = "0.1"
 # on this toolchain (missing FFI symbols), so both crates stay on the known-good
 # pinned pair. The -sys pin (a transitive dep made direct here) forces cargo to
 # pick 3.4.103 instead of resolving the newest 3.5.x.
+# Default features stay off: "parallel" builds TBB's ittnotify, whose `__itt_*`
+# globals collide with the ittapi wasmtime links in for the STEP fallback.
 manifold-csg = { version = "=0.1.4", optional = true, default-features = false }
-manifold-csg-sys = { version = "=3.4.103", optional = true }
+manifold-csg-sys = { version = "=3.4.103", optional = true, default-features = false }

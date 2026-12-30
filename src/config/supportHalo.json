@@ -1,0 +1,9 @@
+{
+  "$comment": "Support Halo calibration: the defaults and bounds of every halo setting. The app, both CLIs and the slicing engine (include_str! in rust/dragonfruit-slicing-engine/src/types.rs) read this file; change a value here and nowhere else.",
+  "radiusMm": { "default": 0.15, "min": 0.02, "max": 0.5 },
+  "inverseScalePercent": { "default": 100, "min": 0, "max": 200 },
+  "maxIntensityPercent": { "default": 25, "min": 0, "max": 100 },
+  "maxTipDiameterMm": { "default": 0.8, "min": 0.1, "max": 5 },
+  "profile": "donut",
+  "scope": "tips_only"
+}

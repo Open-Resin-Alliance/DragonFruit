@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe, beforeEach } from 'node:test';
 
 import { MeshChunkStore } from '../meshChunkStore';
+import type { VoxlFileRange } from '../types';
 
 /**
  * COW compressed-chunk store (Ph0.1 sub-phase C).
@@ -96,7 +97,9 @@ describe('the COW compressed-chunk store', () => {
     assert.equal(stats.blobs, 1, 'three identical meshes must share one compressed blob');
     assert.equal(stats.owners, 3);
     assert.equal(stats.compressions, 1, 'only the first identical mesh may pay for compression');
-    assert.equal(stats.retainedBytes, store.lookup('m0', 'geo-0')!.data.length);
+    const blob = store.lookup('m0', 'geo-0')!.data;
+    assert.ok(blob instanceof Uint8Array);
+    assert.equal(stats.retainedBytes, blob.length);
   });
 
   test('deleting a model releases its bytes', async () => {
@@ -195,7 +198,51 @@ describe('the COW compressed-chunk store', () => {
     // Mirrors the codec's own policy (`raw.length > 64` and only if it shrinks),
     // which is what keeps the emitted bytes identical to the pre-store writer.
     assert.equal(baked.compression, 0, 'a 4-byte payload must not be zlib-wrapped');
+    assert.ok(baked.data instanceof Uint8Array);
     assert.deepEqual([...baked.data], [...tiny]);
     assert.equal(baked.uncompressedSize, tiny.length);
+  });
+
+  const fileRange = (sourceId: string): VoxlFileRange => ({
+    sourceId,
+    offset: 16,
+    compressedSize: 100,
+    compression: 1,
+    uncompressedSize: 400,
+  });
+  const bakeRange = (modelId: string, range: VoxlFileRange, sha256?: string) => store.bake({
+    modelId,
+    signature: 'sig-1',
+    encode: () => {
+      throw new Error('a file range is never encoded');
+    },
+    precompressed: { data: range, compression: range.compression, uncompressedSize: range.uncompressedSize, sha256 },
+  });
+
+  test('a file-range chunk without its sha256 is refused', async () => {
+    await assert.rejects(bakeRange('m0', fileRange('v1')), /needs its sha256/);
+    assert.equal(store.stats().owners, 0);
+  });
+
+  test('a file-range chunk keeps no bytes', async () => {
+    const range = fileRange('v1');
+    const baked = await bakeRange('m0', range, 'sha-range');
+
+    assert.equal(baked.data, range);
+    assert.equal(store.stats().retainedBytes, 0);
+  });
+
+  test('dropping a source forgets its ranges and their owners, and keeps the rest', async () => {
+    await bakeRange('m0', fileRange('v1'), 'sha-v1');
+    await bakeRange('m1', fileRange('v2'), 'sha-v2');
+    await store.bake({ modelId: 'm2', signature: 'sig-1', encode: countingEncoder(RAW_A).encode });
+
+    store.dropFileRanges('v1');
+
+    assert.equal(store.lookup('m0', 'sig-1'), null);
+    assert.equal(store.lastCommitted('m0'), null);
+    assert.deepEqual(store.lookup('m1', 'sig-1')?.data, fileRange('v2'));
+    assert.ok(store.lookup('m2', 'sig-1')?.data instanceof Uint8Array);
+    assert.equal(store.stats().blobs, 2);
   });
 });

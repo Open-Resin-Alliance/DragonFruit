@@ -21,14 +21,28 @@ import {
     type MaterialAntiAliasingSettings,
     type MaterialProfile,
     type PrinterOutputFormat,
+    computeSupportHaloReferenceRow,
     getActivePrinterProfile,
     getProfileStoreSnapshot,
 } from '@/features/profiles/profileStore';
+import {
+    calibratedSupportHalo,
+    clampSupportHaloNumber,
+    resolveSupportHalo,
+    SUPPORT_HALO_BOUNDS,
+    SUPPORT_HALO_DEFAULTS,
+    type SupportHaloProfile,
+    type SupportHaloScope,
+} from '@/features/slicing/supportHalo';
 import {
     getProfileLocalMaterialSettingsAdapter,
     type ProfileLocalMaterialSettingsAdapter,
 } from '@/features/plugins/pluginRegistry';
 import type { LocalMaterialFieldSchema } from '@/features/plugins/complexPluginContracts';
+import {
+    isExperimentEnabled,
+    subscribeToExperiments,
+} from '@/features/experiments/experimentsRegistry';
 import { calculateTipOffset } from '@/supports/rendering/calculateTipOffset';
 
 // ─── Shared Types ─────────────────────────────────────────────────────────────
@@ -1251,7 +1265,104 @@ function AaInlineHelp({ children }: { children: React.ReactNode }) {
     return <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>{children}</p>;
 }
 
+const SUPPORT_HALO_REFERENCE_TIPS = [
+    { label: '0.20 mm (Fine)', tipMm: 0.20 },
+    { label: '0.40 mm (Med)', tipMm: 0.40 },
+    { label: '0.60 mm (Heavy)', tipMm: 0.60 },
+] as const;
+
+function SupportHaloReferenceTable({ settings }: { settings: MaterialAntiAliasingSettings }) {
+    const { pxX, pxY } = React.useMemo(() => {
+        const storeState = getProfileStoreSnapshot();
+        const printer = getActivePrinterProfile(storeState);
+        if (!printer) {
+            return { pxX: 0.019, pxY: 0.024 };
+        }
+        const resolvedX = printer.pixelSize?.x
+            ? printer.pixelSize.x / 1000
+            : (printer.buildVolumeMm?.width ?? 218.88) / Math.max(1, printer.display?.resolutionX ?? 11520);
+        const resolvedY = printer.pixelSize?.y
+            ? printer.pixelSize.y / 1000
+            : (printer.buildVolumeMm?.depth ?? 122.88) / Math.max(1, printer.display?.resolutionY ?? 5120);
+        return {
+            pxX: Number.isFinite(resolvedX) && resolvedX > 0 ? resolvedX : 0.019,
+            pxY: Number.isFinite(resolvedY) && resolvedY > 0 ? resolvedY : 0.024,
+        };
+    }, []);
+
+    const rows = React.useMemo(
+        () => SUPPORT_HALO_REFERENCE_TIPS.map((item) => ({
+            ...item,
+            metrics: computeSupportHaloReferenceRow(item.tipMm, settings, pxX, pxY),
+        })),
+        [settings, pxX, pxY],
+    );
+
+    const isFixedMode = settings.supportHaloAuto === false && Math.round(settings.supportHaloInverseScalePercent) === 0;
+
+    return (
+        <div
+            className="rounded-lg border p-2 text-[11px] space-y-1.5"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+        >
+            <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold" style={{ color: 'var(--text-strong)' }}>
+                    Effective Halo by 2D Blob Ø ({isFixedMode ? 'Fixed Radius Mode' : `${resolveSupportHalo(settings).supportHaloInverseScalePercent}% Inverse Scaling`})
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                    Pitch {(pxX * 1000).toFixed(0)}×{(pxY * 1000).toFixed(0)} µm
+                </span>
+            </div>
+            <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                    <thead>
+                        <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                            <th className="py-1 pr-2 font-medium">2D Blob Ø</th>
+                            <th className="py-1 px-1.5 font-medium">Halo Radius</th>
+                            <th className="py-1 px-1.5 font-medium">Total Ø</th>
+                            <th className="py-1 px-1.5 font-medium">Pixels (X×Y)</th>
+                            <th className="py-1 pl-1.5 font-medium text-right">Peak Dose</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {rows.map(({ label, metrics }) => (
+                            <tr
+                                key={label}
+                                className="border-b last:border-b-0 tabular-nums"
+                                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-strong)' }}
+                            >
+                                <td className="py-1 pr-2 font-medium">{label}</td>
+                                {metrics.gatedOff ? (
+                                    <td colSpan={4} className="py-1 px-1.5 italic" style={{ color: 'var(--text-muted)' }}>
+                                        Gated Off (≥ {resolveSupportHalo(settings).supportHaloMaxTipDiameterMm.toFixed(2)} mm)
+                                    </td>
+                                ) : (
+                                    <>
+                                        <td className="py-1 px-1.5">{metrics.haloRadiusMm.toFixed(2)} mm</td>
+                                        <td className="py-1 px-1.5">{metrics.totalDiameterMm.toFixed(2)} mm</td>
+                                        <td className="py-1 px-1.5">{metrics.pixelsX}×{metrics.pixelsY} px</td>
+                                        <td className="py-1 pl-1.5 text-right">{metrics.peakIntensityPercent}% ({metrics.peakPwmU8})</td>
+                                    </>
+                                )}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    );
+}
+
+function useSupportHaloExperimentEnabled(): boolean {
+    return React.useSyncExternalStore(
+        subscribeToExperiments,
+        () => isExperimentEnabled('support-halo'),
+        () => isExperimentEnabled('support-halo'),
+    );
+}
+
 export function MaterialAntiAliasingSection({ draft, onChange, lockActivationToggles = false, printerDitherBitDepth = null, printerPanelBitDepth = null, isMultiTankPrinter = false }: MaterialAntiAliasingSectionProps) {
+    const supportHaloExperimentEnabled = useSupportHaloExperimentEnabled();
     const settings = {
         ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
         ...(draft.antiAliasingSettings ?? {}),
@@ -1838,6 +1949,95 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                             checked={settings.tipOffsetDisplayInUi}
                             onChange={(value) => updateAaSettings({ tipOffsetDisplayInUi: value })}
                         />
+                    )}
+                    {supportHaloExperimentEnabled && (
+                        <>
+                            <LabeledToggleInput
+                                label="Support Contact Halo"
+                                helpText="Generates an outward radial sub-threshold exposure collar around support contacts in Void space to reinforce tips against peel forces without changing model boundaries."
+                                checked={settings.supportHaloEnabled}
+                                onChange={(value) => {
+                                    if (value && settings.supportHaloAuto !== false) {
+                                        updateAaSettings({ supportHaloEnabled: true, supportHaloAuto: true, ...calibratedSupportHalo() });
+                                    } else {
+                                        updateAaSettings({ supportHaloEnabled: value });
+                                    }
+                                }}
+                            />
+                            {settings.supportHaloEnabled && (
+                                <>
+                                    <LabeledToggleInput
+                                        label="Automatic Halo Settings"
+                                        helpText={`Automatically applies the calibrated ${SUPPORT_HALO_DEFAULTS.supportHaloProfile} profile, ${SUPPORT_HALO_DEFAULTS.supportHaloRadiusMm} mm reference radius @ 0.40mm tip, ${SUPPORT_HALO_DEFAULTS.supportHaloInverseScalePercent}% inverse blob-size scaling, ${SUPPORT_HALO_DEFAULTS.supportHaloMaxIntensityPercent}% peak intensity, and ${SUPPORT_HALO_DEFAULTS.supportHaloMaxTipDiameterMm} mm tip cutoff. Toggling resets halo parameters to defaults.`}
+                                        checked={settings.supportHaloAuto !== false}
+                                        onChange={(value) => updateAaSettings({ supportHaloAuto: value, ...calibratedSupportHalo() })}
+                                    />
+                                    <LabeledNumberInput
+                                        label="Halo Radius @ 0.40mm Tip (mm)"
+                                        helpText={`Reference outward radial collar width in millimeters around a 0.40 mm 2D support blob (${SUPPORT_HALO_BOUNDS.supportHaloRadiusMm.min} to ${SUPPORT_HALO_BOUNDS.supportHaloRadiusMm.max} mm).`}
+                                        disabled={settings.supportHaloAuto !== false}
+                                        step={0.01}
+                                        precision={2}
+                                        value={settings.supportHaloRadiusMm}
+                                        onChange={(value) => updateAaSettings({ supportHaloRadiusMm: Number(clampSupportHaloNumber('supportHaloRadiusMm', value).toFixed(2)) })}
+                                    />
+                                    <LabeledNumberInput
+                                        label="Inverse Blob-Size Scaling (%)"
+                                        helpText="100% scales the radius inversely with tip size, wider below a 0.40 mm tip and narrower above it; 0% keeps it fixed across all gated tips."
+                                        disabled={settings.supportHaloAuto !== false || settings.supportHaloScope === 'full_supports'}
+                                        step={10}
+                                        precision={0}
+                                        value={settings.supportHaloInverseScalePercent}
+                                        onChange={(value) => updateAaSettings({ supportHaloInverseScalePercent: Math.round(clampSupportHaloNumber('supportHaloInverseScalePercent', value)) })}
+                                    />
+                                    <LabeledNumberInput
+                                        label="Halo Max Intensity (%)"
+                                        helpText={`Peak grayscale intensity at the annular peak of the support collar (${SUPPORT_HALO_BOUNDS.supportHaloMaxIntensityPercent.min}% to ${SUPPORT_HALO_BOUNDS.supportHaloMaxIntensityPercent.max}%).`}
+                                        disabled={settings.supportHaloAuto !== false}
+                                        step={5}
+                                        precision={0}
+                                        value={settings.supportHaloMaxIntensityPercent}
+                                        onChange={(value) => updateAaSettings({ supportHaloMaxIntensityPercent: Math.round(clampSupportHaloNumber('supportHaloMaxIntensityPercent', value)) })}
+                                    />
+                                    <AaSelectDropdown
+                                        label="Halo Falloff Profile"
+                                        value={settings.supportHaloProfile}
+                                        disabled={settings.supportHaloAuto !== false}
+                                        helpText="Radial attenuation curve from support boundary to outer halo edge."
+                                        onChange={(value) => updateAaSettings({ supportHaloProfile: value as SupportHaloProfile })}
+                                        options={[
+                                            { value: 'donut', label: 'Donut (Anti-Dilation Moat)' },
+                                            { value: 'linear', label: 'Linear' },
+                                            { value: 'exponential', label: 'Exponential (Cure-Matched)' },
+                                            { value: 'gaussian', label: 'Gaussian' },
+                                        ]}
+                                    />
+                                    <AaSelectDropdown
+                                        label="Halo Target Scope"
+                                        value={settings.supportHaloScope}
+                                        disabled={settings.supportHaloAuto !== false}
+                                        helpText="Restricts the halo collar to narrow contact tips or applies it across all support geometry."
+                                        onChange={(value) => updateAaSettings({ supportHaloScope: value as SupportHaloScope })}
+                                        options={[
+                                            { value: 'tips_only', label: 'Contact Tips Only' },
+                                            { value: 'full_supports', label: 'Full Support Geometry' },
+                                        ]}
+                                    />
+                                    {settings.supportHaloScope === 'tips_only' && (
+                                        <LabeledNumberInput
+                                            label="Max Tip Diameter (mm)"
+                                            helpText="Maximum 2D area-equivalent blob diameter of support islands eligible for tip halo generation."
+                                            disabled={settings.supportHaloAuto !== false}
+                                            step={0.05}
+                                            precision={2}
+                                            value={settings.supportHaloMaxTipDiameterMm}
+                                            onChange={(value) => updateAaSettings({ supportHaloMaxTipDiameterMm: clampSupportHaloNumber('supportHaloMaxTipDiameterMm', value) })}
+                                        />
+                                    )}
+                                    <SupportHaloReferenceTable settings={settings} />
+                                </>
+                            )}
+                        </>
                     )}
                 </div>
             </AaCard>

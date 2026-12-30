@@ -224,7 +224,7 @@ export function useImportExportManager({
     zip: File,
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
     const oppositeCategory = requestedCategory === 'mesh' ? 'scene' : 'mesh';
 
@@ -303,7 +303,7 @@ export function useImportExportManager({
     files: File[],
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
 
     const meshFiles: File[] = [];
@@ -360,6 +360,32 @@ export function useImportExportManager({
     }
   }, [expandPickedFilesWithZip, importSceneFilesWithPluginWarning, loadFiles]);
 
+  /**
+   * A mesh File that carries its on-disk path, so the native loader can read it
+   * directly instead of the renderer parsing bytes in the webview.
+   *
+   * STL and VOXL pass no bytes: the path is the whole story, and a 4M-triangle STL
+   * or a scene never enters webview memory. OBJ and 3MF still pass their bytes,
+   * because the renderer's own loaders remain the fallback until the native loader
+   * has proven itself on every file they accept.
+   */
+  const createPathBackedMeshFile = React.useCallback((sourcePath: string, name: string, sizeBytes?: number | null, bytes?: ArrayBuffer): File => {
+    const file = new File(bytes ? [new Uint8Array(bytes)] : [], name, {
+      type: getDroppedFileMimeType(name),
+      lastModified: Date.now(),
+    });
+    (file as File & { filePath?: string }).filePath = sourcePath;
+    // A byte-less file holds no data, so its own `size` is 0 — which is how
+    // every readout of an STL imported on desktop said "0 B". The native picker
+    // reports only the path, so the length comes from the core's metadata command.
+    // Read it here rather than at the display, because `size` is what the model is
+    // built from.
+    if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+      Object.defineProperty(file, 'size', { value: sizeBytes });
+    }
+    return file;
+  }, []);
+
   const handleReopenRecentFile = React.useCallback(async (entryId: string) => {
     const entry = recentOpenedFiles.find((item) => item.id === entryId);
     if (!entry) return false;
@@ -379,13 +405,20 @@ export function useImportExportManager({
     // editing session can resume with an overwrite-capable scene path.
     if (entry.kind === 'scene' && sourcePath) {
       const reopened = await attemptAsync(async () => {
-        const sourceBytes = await readPrintArtifactBytesFromPath(sourcePath);
-        if (sourceBytes && sourceBytes.length > 0) {
-          const restoredFile = new File([Uint8Array.from(sourceBytes)], entry.name, {
-            type: getDroppedFileMimeType(entry.name),
-            lastModified: Date.now(),
-          });
-
+        let restoredFile: File | null = null;
+        if (getFileExtensionLower(entry.name.trim()) === '.voxl') {
+          const sizeBytes = await readNativeFileSize(sourcePath);
+          if (sizeBytes) restoredFile = createPathBackedMeshFile(sourcePath, entry.name, sizeBytes);
+        } else {
+          const sourceBytes = await readPrintArtifactBytesFromPath(sourcePath);
+          if (sourceBytes && sourceBytes.length > 0) {
+            restoredFile = new File([Uint8Array.from(sourceBytes)], entry.name, {
+              type: getDroppedFileMimeType(entry.name),
+              lastModified: Date.now(),
+            });
+          }
+        }
+        if (restoredFile) {
           const importedFromSource = await importSceneFilesWithPluginWarning([restoredFile], {
             resultingScenePath: sourcePath,
             sourcePaths: [sourcePath],
@@ -422,7 +455,7 @@ export function useImportExportManager({
       }
     }
     return reopened;
-  }, [importSceneFilesWithPluginWarning, markSceneSaveBaseline, maybeConfirmPluginImportWarning, recentOpenedFiles, reopenRecentOpenedFile, lastLoadedVoxlFormatChunkedRef, setActiveSceneFilePath, setLoadedSceneSaveSource, setSceneFormatChunked]);
+  }, [createPathBackedMeshFile, importSceneFilesWithPluginWarning, markSceneSaveBaseline, maybeConfirmPluginImportWarning, recentOpenedFiles, reopenRecentOpenedFile, lastLoadedVoxlFormatChunkedRef, setActiveSceneFilePath, setLoadedSceneSaveSource, setSceneFormatChunked]);
 
   const buildSyntheticFileChangeEvent = React.useCallback((nextFiles: File[]): React.ChangeEvent<HTMLInputElement> => {
     const dt = new DataTransfer();
@@ -435,32 +468,6 @@ export function useImportExportManager({
   const waitForUiTick = React.useCallback(() => new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   }), []);
-
-  /**
-   * A mesh File that carries its on-disk path, so the native loader can read it
-   * directly instead of the renderer parsing bytes in the webview.
-   *
-   * STL passes no bytes: the path is the whole story, and a 4M-triangle STL
-   * never enters webview memory. OBJ and 3MF still pass their bytes, because the
-   * renderer's own loaders remain the fallback until the native loader has proven
-   * itself on every file they accept.
-   */
-  const createPathBackedMeshFile = React.useCallback((sourcePath: string, name: string, sizeBytes?: number | null, bytes?: ArrayBuffer): File => {
-    const file = new File(bytes ? [new Uint8Array(bytes)] : [], name, {
-      type: getDroppedFileMimeType(name),
-      lastModified: Date.now(),
-    });
-    (file as File & { filePath?: string }).filePath = sourcePath;
-    // A byte-less file holds no data, so its own `size` is 0 — which is how
-    // every readout of an STL imported on desktop said "0 B". The native picker
-    // reports only the path, so the length comes from the core's metadata command.
-    // Read it here rather than at the display, because `size` is what the model is
-    // built from.
-    if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > 0) {
-      Object.defineProperty(file, 'size', { value: sizeBytes });
-    }
-    return file;
-  }, []);
 
   const pickFilesWithNativeDialog = React.useCallback(async (category: 'mesh' | 'scene', multiple: boolean): Promise<File[] | null> => {
     if (!depsRef.current.isDesktopRuntime()) return null;
@@ -507,8 +514,8 @@ export function useImportExportManager({
           });
 
           const name = resolvedName;
-          if (getFileExtensionLower(name) === '.stl') {
-            // Metadata only: the STL path stays path-backed and never reads the mesh.
+          if (['.stl', '.step', '.stp'].includes(getFileExtensionLower(name))) {
+            // Metadata only: the native loader reads these from disk; the webview never holds the file.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {
             const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
@@ -599,6 +606,13 @@ export function useImportExportManager({
               progress: null,
           });
 
+          if (getFileExtensionLower(resolvedName) === '.voxl') {
+            files.push({
+              file: createPathBackedMeshFile(sourcePath, resolvedName, await readNativeFileSize(sourcePath)),
+              sourcePath,
+            });
+            return;
+          }
           const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
           const name = resolvedName;
 
@@ -632,7 +646,7 @@ export function useImportExportManager({
     if (cancelled) return [];
     console.warn('[Picker] Native scene picker failed, falling back to web input.', error);
     return null;
-  }, [waitForUiTick, depsRef]);
+  }, [createPathBackedMeshFile, waitForUiTick, depsRef]);
 
   const handleOpenMeshDialog = React.useCallback(async () => {
     const nativeFiles = await pickFilesWithNativeDialog('mesh', true);
@@ -648,7 +662,7 @@ export function useImportExportManager({
       return;
     }
 
-    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.zip', true);
+    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.step,.stp,.zip', true);
     if (webFiles.length === 0) return;
     const expanded = await expandPickedFilesWithZip(webFiles, 'mesh');
     if (expanded.meshFiles.length > 0) {
@@ -719,8 +733,12 @@ export function useImportExportManager({
       const sourcePath = sceneEntry.path.trim();
       if (!sourcePath) continue;
 
-      const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
       const name = sceneEntry.name || getFileNameFromPath(sourcePath);
+      if (getFileExtensionLower(name) === '.voxl') {
+        files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
+        continue;
+      }
+      const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
       files.push(new File([new Uint8Array(bytes)], name, {
         type: getDroppedFileMimeType(name),
         lastModified: Date.now(),
@@ -732,7 +750,7 @@ export function useImportExportManager({
       resultingScenePath: files.length === 1 ? sceneEntries[0]?.path ?? null : null,
       sourcePaths: sceneEntries.map((entry) => entry.path),
     });
-  }, [importSceneFilesWithPluginWarning]);
+  }, [createPathBackedMeshFile, importSceneFilesWithPluginWarning]);
 
   // Keep the ref in sync with the latest callback.
   React.useEffect(() => {
@@ -910,7 +928,7 @@ export function useImportExportManager({
 
     const supportedFiles = files.filter((file) => isSupportedPrepareDropName(file.name));
     if (supportedFiles.length === 0) {
-      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .lys, .voxl');
+      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .step, .stp, .lys, .voxl');
       return;
     }
 
@@ -926,7 +944,7 @@ export function useImportExportManager({
 
     const meshFiles = supportedFiles.filter((file) => {
       const ext = getFileExtension(file.name);
-      return ext === '.stl' || ext === '.obj' || ext === '.3mf';
+      return ext === '.stl' || ext === '.obj' || ext === '.3mf' || ext === '.step' || ext === '.stp';
     });
     const sceneFiles = supportedFiles.filter((file) => isSceneFileName(file.name));
 
@@ -993,8 +1011,8 @@ export function useImportExportManager({
       for (const sourcePath of normalizedSupportedPaths) {
         const read = await attemptAsync(async () => {
           const name = getFileNameFromPath(sourcePath);
-          if (getFileExtensionLower(name) === '.stl') {
-            // Metadata only: the STL path stays path-backed and never reads the mesh.
+          if (['.stl', '.step', '.stp', '.voxl'].includes(getFileExtensionLower(name))) {
+            // Metadata only: the path stays path-backed and the file is never read here.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {
             const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });

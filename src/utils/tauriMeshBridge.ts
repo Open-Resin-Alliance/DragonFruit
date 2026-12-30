@@ -286,10 +286,8 @@ export async function tetSurfaceStoredMesh(
   return JSON.parse(json) as StoredSurfacingReport<TetWrapReport>;
 }
 
-/** Where `mesh_load_resident` reads a mesh file: a whole file, or a (packed) byte range of one. */
-export type ResidentLoadSource =
-  | { kind: 'path'; path: string }
-  | { kind: 'range'; path: string; offset: number; length: number; compression: number };
+/** Where `mesh_load_resident` reads a mesh file. */
+export type ResidentLoadSource = { kind: 'path'; path: string };
 
 /** One body a native load left resident in the native mesh store. */
 export interface ResidentLoadBody {
@@ -314,21 +312,31 @@ export interface ResidentLoadResult {
   totalVertices: number;
 }
 
+/** STEP tessellation quality: chord error in millimetres, angle between neighbouring edges in radians. */
+export type StepTolerance = { linearMm: number; angularRad: number };
+
 /**
  * Parse a mesh file natively and keep its bodies resident, for this page load's client.
  *
- * A `range` source is a VOXL's packed mesh chunk at a directory-recorded offset: the
- * native side reads and inflates it, so the bytes never enter the webview. With
- * `classify`, a single-body load is classified and section-ordered, and its report
- * comes back with it.
+ * With `classify`, a single-body load is classified and section-ordered, and its
+ * report comes back with it. A STEP is tessellated at `stepTolerance` (the native
+ * default when absent) and never classified.
  */
 export async function loadResidentMesh(
   core: TauriCoreModule,
   source: ResidentLoadSource,
   classify: boolean,
+  stepTolerance?: StepTolerance,
 ): Promise<ResidentLoadResult> {
   const clientId = await openNativeMeshClient(core);
-  const json = await core.invoke<string>('mesh_load_resident', { source, classify, clientId });
+  const json = await core.invoke<string>('mesh_load_resident', {
+    source,
+    classify,
+    clientId,
+    ...(stepTolerance
+      ? { stepLinearMm: stepTolerance.linearMm, stepAngularRad: stepTolerance.angularRad }
+      : {}),
+  });
   return JSON.parse(json) as ResidentLoadResult;
 }
 
@@ -341,6 +349,7 @@ export async function loadResidentMeshBytes(
   core: TauriCoreModule,
   bytes: Uint8Array,
   classify: boolean,
+  stepTolerance?: StepTolerance,
 ): Promise<ResidentLoadResult> {
   const clientId = await openNativeMeshClient(core);
   const json = await core.invoke<string>('mesh_load_resident_bytes', bytes, {
@@ -348,6 +357,12 @@ export async function loadResidentMeshBytes(
       'Content-Type': 'application/octet-stream',
       'x-mesh-client-id': clientId,
       'x-mesh-classify': classify ? '1' : '0',
+      ...(stepTolerance
+        ? {
+          'x-mesh-step-linear': String(stepTolerance.linearMm),
+          'x-mesh-step-angular': String(stepTolerance.angularRad),
+        }
+        : {}),
     },
   });
   return JSON.parse(json) as ResidentLoadResult;

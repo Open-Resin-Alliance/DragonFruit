@@ -7,6 +7,7 @@ import { useMirrorManager, type MirrorSession } from '@/features/mirror/useMirro
 import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { useTransformManager } from '@/features/transform/useTransformManager';
 import { clearHistory, getUndoCount, redo, undo } from '@/history/historyStore';
+import { getSceneHistoryBytes } from '@/features/scene/useSceneCollectionManager';
 import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
 
 type Scene = ReturnType<typeof useSceneCollectionManager>;
@@ -122,46 +123,60 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       clearHistory();
       current().scene.renameModel(modelId, 'Renamed again');
       await settle(20);
-      return { geometryBefore, poseBefore };
+      return { geometryBefore, poseBefore, positionsBefore: Array.from(geometryBefore.getAttribute('position').array) };
     };
+    // Undo mirrors the model again rather than swapping back to a kept mesh, so the
+    // restored mesh is a new geometry holding the same numbers.
+    const sameNumbers = (actual: ArrayLike<number>, expected: readonly number[]) => (
+      actual.length === expected.length && expected.every((value, i) => Object.is(actual[i], value))
+    );
 
     await t.test('when the bake worker answers', async () => {
       workerAnswers = true;
-      const { geometryBefore, poseBefore } = await renameThenClearHistory();
+      model().geometry.geometry.setAttribute('aBakedAo', new THREE.BufferAttribute(new Uint8Array(model().geometry.geometry.getAttribute('position').count).fill(200), 1, true));
+      const { geometryBefore, poseBefore, positionsBefore } = await renameThenClearHistory();
       current().mirror.handleMirror('x');
       await waitFor(() => model().geometry.geometry !== geometryBefore, 'the baked geometry');
       await settle(20);
       const geometryAfter = model().geometry.geometry;
+      const positionsAfter = Array.from(geometryAfter.getAttribute('position').array);
       const poseAfter = pose();
       assert.equal(getUndoCount(), 2, 'the rename and the mirror');
+      assert.ok(getSceneHistoryBytes() < 64 * 1024, 'the mirror step keeps no mesh');
 
       undo();
+      await waitFor(() => model().geometry.geometry !== geometryAfter, 'undo to mirror the model back');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryBefore, 'undo restores the unmirrored geometry');
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsBefore), 'undo restores the unmirrored mesh exactly');
+      assert.ok(model().geometry.geometry.getAttribute('aBakedAo'), 'with its AO');
       assert.deepEqual(pose(), poseBefore, 'undo restores the transform from before the first flip');
       assert.equal(model().name, 'Renamed again', 'the step before the mirror is untouched');
 
+      const undone = model().geometry.geometry;
       redo();
+      await waitFor(() => model().geometry.geometry !== undone, 'redo to mirror it again');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryAfter);
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsAfter));
       assert.deepEqual(pose(), poseAfter);
     });
 
     await t.test('when leaving the tool flushes the bake', async () => {
       workerAnswers = false;
-      const { geometryBefore, poseBefore } = await renameThenClearHistory();
+      const { geometryBefore, poseBefore, positionsBefore } = await renameThenClearHistory();
       current().mirror.handleMirror('y');
       await settle(20);
       current().mirror.handleMirror('x');
       await settle(20);
       current().mirror.flushPendingBake();
       await settle(20);
-      assert.notEqual(model().geometry.geometry, geometryBefore);
+      const geometryAfter = model().geometry.geometry;
+      assert.notEqual(geometryAfter, geometryBefore);
       assert.equal(getUndoCount(), 2, 'two flips in one session are one step');
 
       undo();
+      await waitFor(() => model().geometry.geometry !== geometryAfter, 'undo to mirror the model back');
       await settle(20);
-      assert.equal(model().geometry.geometry, geometryBefore);
+      assert.ok(sameNumbers(model().geometry.geometry.getAttribute('position').array, positionsBefore));
       assert.deepEqual(pose(), poseBefore);
       assert.equal(model().name, 'Renamed again');
     });
@@ -175,17 +190,20 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       display.setAttribute('aBakedAo', new THREE.BufferAttribute(Float32Array.from({ length: vertices }, (_, i) => i / vertices), 1));
       model().geometry.displayGeometry = display;
       const geometryBefore = model().geometry.geometry;
+      // The step keeps no mesh, so the replaced display mesh is released once the mirror lands.
+      const before = Array.from(display.getAttribute('position').array);
+      const aoBefore = display.getAttribute('aBakedAo').getX(1);
+      const cornerBefore = display.getIndex()!.getX(2);
       current().mirror.handleMirror('z');
       await waitFor(() => model().geometry.geometry !== geometryBefore, 'the baked geometry');
       const reflected = model().geometry.displayGeometry;
       assert.ok(reflected && reflected !== display, 'the mirrored model lands with its own display mesh');
       assert.ok(reflected.getAttribute('aBakedAo'), 'and with its AO, so no frame draws it unoccluded');
-      const before = display.getAttribute('position').array;
       const after = reflected.getAttribute('position').array;
       // Each vertex keeps its slot and its AO; corners 1 and 2 swap in the index to keep the triangle facing out.
       assert.deepEqual([after[0], after[1], after[2]], [before[0], before[1], -before[2]]);
-      assert.equal(reflected.getAttribute('aBakedAo').getX(1), display.getAttribute('aBakedAo').getX(1));
-      assert.equal(reflected.getIndex()!.getX(1), display.getIndex()!.getX(2));
+      assert.equal(reflected.getAttribute('aBakedAo').getX(1), aoBefore);
+      assert.equal(reflected.getIndex()!.getX(1), cornerBefore);
     });
   } finally {
     await tree.unmount();

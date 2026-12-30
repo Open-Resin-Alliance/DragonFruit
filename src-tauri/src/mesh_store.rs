@@ -12,11 +12,16 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::IndexedMesh;
+use dragonfruit_mesh_core::packed;
 use serde::Serialize;
 
 use crate::hollow_source::HollowSource;
@@ -34,6 +39,17 @@ pub enum Entry {
     Buffer(Vec<u8>),
     /// What a long-lived operation keeps between calls, so each call does not rebuild it.
     Session(Session),
+    /// A leased indexed mesh compressed by `packed::pack` to relieve the budget.
+    Packed(Arc<Vec<u8>>),
+    /// A packed mesh written to disk; it costs the budget nothing.
+    Spilled(SpilledMesh),
+}
+
+/// Where a spilled mesh's packed bytes are, and how many there are.
+#[derive(Clone, Debug)]
+pub struct SpilledMesh {
+    pub path: PathBuf,
+    pub bytes: u64,
 }
 
 /// A session entry's state, one variant per operation family that keeps one.
@@ -52,6 +68,8 @@ pub enum EntryKind {
     Buffer,
     HollowSession,
     OrganicCutSession,
+    Packed,
+    Spilled,
 }
 
 impl EntryKind {
@@ -61,6 +79,8 @@ impl EntryKind {
             EntryKind::Buffer => "buffer",
             EntryKind::HollowSession => "hollow session",
             EntryKind::OrganicCutSession => "organic cut session",
+            EntryKind::Packed => "packed mesh",
+            EntryKind::Spilled => "spilled mesh",
         }
     }
 }
@@ -72,6 +92,8 @@ impl Entry {
             Entry::Buffer(_) => EntryKind::Buffer,
             Entry::Session(Session::Hollow(_)) => EntryKind::HollowSession,
             Entry::Session(Session::OrganicCut(_)) => EntryKind::OrganicCutSession,
+            Entry::Packed(_) => EntryKind::Packed,
+            Entry::Spilled(_) => EntryKind::Spilled,
         }
     }
 
@@ -81,6 +103,8 @@ impl Entry {
             Entry::Indexed(mesh) => indexed_byte_len(mesh),
             Entry::Session(Session::Hollow(source)) => source.byte_len(),
             Entry::Session(Session::OrganicCut(source)) => source.byte_len(),
+            Entry::Packed(bytes) => bytes.len(),
+            Entry::Spilled(_) => 0,
         }
     }
 
@@ -88,7 +112,7 @@ impl Entry {
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             Entry::Buffer(bytes) => Some(bytes),
-            Entry::Indexed(_) | Entry::Session(_) => None,
+            _ => None,
         }
     }
 }
@@ -186,6 +210,12 @@ pub struct StoreStats {
     pub budget_bytes: usize,
     pub evictions: u64,
     pub expired_reads: u64,
+    /// Budget bytes held by packed meshes.
+    pub packed_bytes: usize,
+    /// Disk bytes held by spilled meshes.
+    pub spilled_bytes: u64,
+    pub packs: u64,
+    pub spills: u64,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -212,13 +242,19 @@ const BUDGET_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// How many evicted ids are remembered, so a late read says `expired` rather than `unknown`.
 const REMEMBERED_EVICTIONS: usize = 4096;
 
+/// Spilled meshes past this many disk bytes are evicted, least recently used first.
+const MAX_SPILLED_BYTES: u64 = 4 * 1024 * MIB;
+
+/// The directory under the system temp dir that holds the process store's spilled meshes.
+const SPILL_DIRECTORY: &str = "dragonfruit-undo";
+
 struct Slot {
     entry: Arc<Entry>,
     owner: Owner,
     /// What the entry costs the budget: its size.
     bytes: usize,
     last_used: u64,
-    /// Open leases naming this entry; a leased entry is never evicted.
+    /// Open leases naming this entry; a leased entry is packed or spilled rather than evicted.
     leases: u32,
 }
 
@@ -237,23 +273,45 @@ struct Inner {
 
 pub struct MeshStore {
     inner: Mutex<Inner>,
+    /// Whether a relief pass is running on a background thread.
+    relieving: AtomicBool,
+    /// Whether a `put` under the high-water mark relieves pressure on a background thread.
+    background_relief: bool,
+    spill_dir: PathBuf,
 }
 
 impl MeshStore {
-    /// A store with a fixed budget.
+    /// A store with a fixed budget that relieves pressure on the calling thread.
     pub fn new(budget_bytes: usize) -> Self {
-        Self::with_budget(budget_bytes, None)
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let spill_dir = std::env::temp_dir().join(format!(
+            "{SPILL_DIRECTORY}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        Self::with_budget(budget_bytes, None, false, spill_dir)
     }
 
-    /// A store whose budget follows the machine's RAM.
+    /// A store whose budget follows the machine's RAM. Spilled meshes never outlive the
+    /// process, so whatever an earlier run left in the spill directory is deleted.
     fn sized_from_ram() -> Self {
         let (total, available) = read_ram();
         let budget_bytes = resident_budget_bytes(total, available);
         log_budget(budget_bytes, total, available);
-        Self::with_budget(budget_bytes, Some(Instant::now()))
+        let spill_dir = std::env::temp_dir().join(SPILL_DIRECTORY);
+        let _ = fs::remove_dir_all(&spill_dir);
+        if let Err(err) = fs::create_dir_all(&spill_dir) {
+            log::warn!("[mesh_store] cannot create {}: {err}", spill_dir.display());
+        }
+        Self::with_budget(budget_bytes, Some(Instant::now()), true, spill_dir)
     }
 
-    fn with_budget(budget_bytes: usize, last_budget_refresh: Option<Instant>) -> Self {
+    fn with_budget(
+        budget_bytes: usize,
+        last_budget_refresh: Option<Instant>,
+        background_relief: bool,
+        spill_dir: PathBuf,
+    ) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 slots: HashMap::new(),
@@ -269,6 +327,9 @@ impl MeshStore {
                 last_budget_refresh,
                 leases: HashMap::new(),
             }),
+            relieving: AtomicBool::new(false),
+            background_relief,
+            spill_dir,
         }
     }
 
@@ -301,7 +362,8 @@ impl MeshStore {
         inner.bytes += bytes;
         inner.stats.peak_bytes = inner.stats.peak_bytes.max(inner.bytes);
         inner.refresh_budget();
-        inner.evict_over_budget(&id);
+        drop(inner);
+        self.after_growth(&id);
         id
     }
 
@@ -345,13 +407,11 @@ impl MeshStore {
 
     /// `take`, and whether it had to copy.
     fn take_counting_copies(&self, id: &str) -> Result<(Entry, bool), StoreError> {
+        self.warm(id)?;
         let shared = {
             let mut inner = self.lock();
-            match inner.slots.remove(id) {
-                Some(slot) => {
-                    inner.bytes -= slot.bytes;
-                    slot.entry
-                }
+            match inner.remove(id) {
+                Some(slot) => slot.entry,
                 None => return Err(inner.miss(id)),
             }
         };
@@ -370,9 +430,7 @@ impl MeshStore {
     ) -> Result<(), StoreError> {
         let mut inner = self.lock();
         match inner.slots.get(id) {
-            Some(slot) if !accepts(&slot.entry) => {
-                Err(wrong_kind(id, expected, slot.entry.kind()))
-            }
+            Some(slot) if !accepts(&slot.entry) => Err(wrong_kind(id, expected, slot.entry.kind())),
             Some(_) => Ok(()),
             None => Err(inner.miss(id)),
         }
@@ -380,11 +438,90 @@ impl MeshStore {
 
     /// The indexed mesh under `id`, shared.
     pub fn get_indexed(&self, id: &str) -> Result<Arc<IndexedMesh>, StoreError> {
+        self.warm(id)?;
         let entry = self.get(id)?;
         match &*entry {
             Entry::Indexed(mesh) => Ok(mesh.clone()),
             other => Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
         }
+    }
+
+    /// Unpacks `id` back into RAM when it is packed or spilled.
+    fn warm(&self, id: &str) -> Result<(), StoreError> {
+        let cold = self
+            .lock()
+            .slots
+            .get(id)
+            .is_some_and(|slot| matches!(*slot.entry, Entry::Packed(_) | Entry::Spilled(_)));
+        if cold {
+            self.restore_hot(id)?;
+        }
+        Ok(())
+    }
+
+    /// Unpacks the packed or spilled mesh under `id` into RAM and puts it back in its slot. A
+    /// mesh that cannot be read back is evicted and reads as `expired`.
+    fn restore_hot(&self, id: &str) -> Result<Arc<IndexedMesh>, StoreError> {
+        let entry = {
+            let mut inner = self.lock();
+            match inner.slots.get(id) {
+                Some(slot) => slot.entry.clone(),
+                None => return Err(inner.miss(id)),
+            }
+        };
+        let unpacked = match &*entry {
+            Entry::Indexed(mesh) => return Ok(mesh.clone()),
+            Entry::Packed(bytes) => packed::unpack(bytes).map_err(|err| err.to_string()),
+            Entry::Spilled(spilled) => match fs::read(&spilled.path) {
+                Ok(bytes) => packed::unpack(&bytes).map_err(|err| err.to_string()),
+                Err(err) => {
+                    // Another reader restored the slot and removed the file.
+                    if err.kind() == io::ErrorKind::NotFound {
+                        if let Some(mesh) = self.lock().indexed(id) {
+                            return Ok(mesh);
+                        }
+                    }
+                    Err(err.to_string())
+                }
+            },
+            other => return Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
+        };
+        let mut inner = self.lock();
+        let mesh = match unpacked {
+            Ok(mesh) => Arc::new(mesh),
+            Err(err) => {
+                if let Some(mesh) = inner.indexed(id) {
+                    return Ok(mesh);
+                }
+                if !inner.holds(id, &entry) {
+                    return Err(StoreError::Expired(id.to_string()));
+                }
+                log::warn!("[mesh_store] cannot restore {id}: {err}");
+                inner.evict(id);
+                return Err(inner.miss(id));
+            }
+        };
+        if !inner.holds(id, &entry) {
+            return Ok(inner.indexed(id).unwrap_or(mesh));
+        }
+        inner.swap(
+            id,
+            &entry,
+            Entry::Indexed(mesh.clone()),
+            indexed_byte_len(&mesh),
+        );
+        inner.clock += 1;
+        let clock = inner.clock;
+        if let Some(slot) = inner.slots.get_mut(id) {
+            slot.last_used = clock;
+        }
+        inner.stats.peak_bytes = inner.stats.peak_bytes.max(inner.bytes);
+        drop(inner);
+        if let Entry::Spilled(spilled) = &*entry {
+            let _ = fs::remove_file(&spilled.path);
+        }
+        self.after_growth(id);
+        Ok(mesh)
     }
 
     /// The indexed meshes under `ids`, in order, read under one lock. Fails with `Missing`
@@ -393,6 +530,12 @@ impl MeshStore {
         &self,
         ids: &[S],
     ) -> Result<Vec<Arc<IndexedMesh>>, StoreError> {
+        let mut failed = HashSet::new();
+        for id in ids {
+            if self.warm(id.as_ref()).is_err() {
+                failed.insert(id.as_ref());
+            }
+        }
         let mut inner = self.lock();
         inner.clock += 1;
         let clock = inner.clock;
@@ -411,7 +554,9 @@ impl MeshStore {
                     }
                 }
                 None => {
-                    inner.miss(id);
+                    if !failed.contains(id) {
+                        inner.miss(id);
+                    }
                     missing.push(id.to_string());
                 }
             }
@@ -459,6 +604,7 @@ impl MeshStore {
 
     /// A copy of `id` as bytes: an indexed mesh as DFIM, a buffer as itself.
     pub fn read_bytes(&self, id: &str) -> Result<Vec<u8>, StoreError> {
+        self.warm(id)?;
         let entry = self.get(id)?;
         match &*entry {
             Entry::Indexed(mesh) => Ok(dfim::encode(mesh)),
@@ -480,14 +626,13 @@ impl MeshStore {
     /// Removes the indexed mesh under `id` and returns it. An id of another kind fails with
     /// `wrong_kind` and is left where it is.
     pub fn take_indexed(&self, id: &str) -> Result<Arc<IndexedMesh>, StoreError> {
+        self.warm(id)?;
         let mut inner = self.lock();
         match inner.slots.get(id) {
             Some(slot) => match &*slot.entry {
                 Entry::Indexed(mesh) => {
                     let mesh = mesh.clone();
-                    if let Some(slot) = inner.slots.remove(id) {
-                        inner.bytes -= slot.bytes;
-                    }
+                    inner.remove(id);
                     Ok(mesh)
                 }
                 other => Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
@@ -539,8 +684,7 @@ impl MeshStore {
         let mut dropped = 0;
         let mut inner = self.lock();
         for id in ids {
-            if let Some(slot) = inner.slots.remove(id.as_ref()) {
-                inner.bytes -= slot.bytes;
+            if inner.remove(id.as_ref()).is_some() {
                 dropped += 1;
             }
         }
@@ -573,20 +717,129 @@ impl MeshStore {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &stale {
-            if let Some(slot) = inner.slots.remove(id) {
-                inner.bytes -= slot.bytes;
-            }
+            inner.remove(id);
         }
         stale.len()
     }
 
     pub fn stats(&self) -> StoreStats {
         let inner = self.lock();
-        StoreStats {
+        let mut stats = StoreStats {
             entries: inner.slots.len(),
             bytes: inner.bytes,
             ..inner.stats.clone()
+        };
+        for slot in inner.slots.values() {
+            match &*slot.entry {
+                Entry::Packed(bytes) => stats.packed_bytes += bytes.len(),
+                Entry::Spilled(spilled) => stats.spilled_bytes += spilled.bytes,
+                _ => {}
+            }
         }
+        stats
+    }
+
+    /// Relieves the budget after it grew: on this thread past the high-water mark or when the
+    /// store has no background relief, else on a background thread.
+    fn after_growth(&self, keep: &str) {
+        let (bytes, budget) = {
+            let inner = self.lock();
+            (inner.bytes, inner.stats.budget_bytes)
+        };
+        if !self.background_relief || bytes > budget + budget / 4 {
+            self.relieve_pressure(keep);
+        } else if bytes > budget {
+            spawn_background_relief();
+        }
+    }
+
+    /// Brings the store inside its budget, one step at a time: evicts the least recently used
+    /// unleased entry, else packs the least recently used leased mesh, else spills the least
+    /// recently used packed mesh to disk. `keep` is never evicted or packed, so a single mesh
+    /// larger than the budget still goes through. Returns whether the store fits.
+    fn relieve_pressure(&self, keep: &str) -> bool {
+        loop {
+            let (id, entry) = {
+                let mut inner = self.lock();
+                inner.cap_spilled();
+                if inner.bytes <= inner.stats.budget_bytes {
+                    return true;
+                }
+                if let Some((id, _)) = inner.lru(|id, slot| id != keep && slot.leases == 0) {
+                    inner.evict(&id);
+                    continue;
+                }
+                let leased = inner.lru(|id, slot| {
+                    id != keep && slot.leases > 0 && matches!(*slot.entry, Entry::Indexed(_))
+                });
+                match leased
+                    .or_else(|| inner.lru(|_, slot| matches!(*slot.entry, Entry::Packed(_))))
+                {
+                    Some(found) => found,
+                    None => return false,
+                }
+            };
+            match &*entry {
+                Entry::Indexed(mesh) => {
+                    let bytes = Arc::new(packed::pack(mesh));
+                    let len = bytes.len();
+                    let mut inner = self.lock();
+                    if inner.swap(&id, &entry, Entry::Packed(bytes), len) {
+                        inner.stats.packs += 1;
+                    }
+                }
+                Entry::Packed(bytes) if !self.spill(&id, &entry, bytes) => return false,
+                _ => {}
+            }
+        }
+    }
+
+    /// Writes the packed mesh `entry` holds to disk and swaps the slot to it. Returns `false`
+    /// when the file could not be written.
+    fn spill(&self, id: &str, entry: &Arc<Entry>, bytes: &[u8]) -> bool {
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        let path = self.spill_dir.join(format!(
+            "mesh-{id}-{}.bin",
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        if let Err(err) = fs::create_dir_all(&self.spill_dir).and_then(|()| fs::write(&path, bytes))
+        {
+            log::warn!(
+                "[mesh_store] cannot spill {id} to {}: {err}",
+                path.display()
+            );
+            let _ = fs::remove_file(&path);
+            return false;
+        }
+        let spilled = Entry::Spilled(SpilledMesh {
+            path: path.clone(),
+            bytes: bytes.len() as u64,
+        });
+        let mut inner = self.lock();
+        if inner.swap(id, entry, spilled, 0) {
+            inner.stats.spills += 1;
+        } else {
+            drop(inner);
+            let _ = fs::remove_file(&path);
+        }
+        true
+    }
+
+    /// The id of the most recently used entry.
+    fn most_recent(&self) -> String {
+        let inner = self.lock();
+        inner
+            .slots
+            .iter()
+            .max_by_key(|(_, slot)| slot.last_used)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for MeshStore {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.spill_dir);
     }
 }
 
@@ -629,29 +882,90 @@ impl Inner {
         }
     }
 
-    /// Releases least-recently-used entries until the store fits its budget. The entry just put
-    /// is never the one released, so a single mesh larger than the budget still goes through;
-    /// nor is a leased one, so the store can stay over budget until the lease ends.
-    fn evict_over_budget(&mut self, keep: &str) {
-        while self.bytes > self.stats.budget_bytes {
-            let victim = self
-                .slots
-                .iter()
-                .filter(|(id, slot)| id.as_str() != keep && slot.leases == 0)
-                .min_by_key(|(_, slot)| slot.last_used)
-                .map(|(id, _)| id.clone());
-            let Some(victim) = victim else { break };
-            if let Some(slot) = self.slots.remove(&victim) {
-                self.bytes -= slot.bytes;
+    /// The indexed mesh under `id`, when the slot holds one.
+    fn indexed(&self, id: &str) -> Option<Arc<IndexedMesh>> {
+        match &*self.slots.get(id)?.entry {
+            Entry::Indexed(mesh) => Some(mesh.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the slot under `id` still holds `entry`.
+    fn holds(&self, id: &str, entry: &Arc<Entry>) -> bool {
+        self.slots
+            .get(id)
+            .is_some_and(|slot| Arc::ptr_eq(&slot.entry, entry))
+    }
+
+    /// Replaces `expected` under `id` with `replacement`, which costs `bytes`. Returns `false`
+    /// and changes nothing when the slot no longer holds `expected`.
+    fn swap(&mut self, id: &str, expected: &Arc<Entry>, replacement: Entry, bytes: usize) -> bool {
+        let Some(slot) = self
+            .slots
+            .get_mut(id)
+            .filter(|slot| Arc::ptr_eq(&slot.entry, expected))
+        else {
+            return false;
+        };
+        let freed = std::mem::replace(&mut slot.bytes, bytes);
+        slot.entry = Arc::new(replacement);
+        self.bytes = self.bytes - freed + bytes;
+        true
+    }
+
+    /// The least recently used entry `pick` accepts.
+    fn lru(&self, pick: impl Fn(&str, &Slot) -> bool) -> Option<(String, Arc<Entry>)> {
+        self.slots
+            .iter()
+            .filter(|(id, slot)| pick(id, slot))
+            .min_by_key(|(_, slot)| slot.last_used)
+            .map(|(id, slot)| (id.clone(), slot.entry.clone()))
+    }
+
+    /// Removes the slot under `id`, with its budget bytes and its spill file.
+    fn remove(&mut self, id: &str) -> Option<Slot> {
+        let slot = self.slots.remove(id)?;
+        self.bytes -= slot.bytes;
+        if let Entry::Spilled(spilled) = &*slot.entry {
+            let _ = fs::remove_file(&spilled.path);
+        }
+        Some(slot)
+    }
+
+    /// Removes `id` and remembers it, so a late read says `expired`.
+    fn evict(&mut self, id: &str) {
+        if self.remove(id).is_none() {
+            return;
+        }
+        self.stats.evictions += 1;
+        log::warn!("[mesh_store] evicted {id}");
+        self.evicted.insert(id.to_string());
+        self.evicted_order.push_back(id.to_string());
+        if self.evicted_order.len() > REMEMBERED_EVICTIONS {
+            if let Some(oldest) = self.evicted_order.pop_front() {
+                self.evicted.remove(&oldest);
             }
-            self.stats.evictions += 1;
-            log::warn!("[mesh_store] evicted {victim} to stay inside the budget");
-            self.evicted.insert(victim.clone());
-            self.evicted_order.push_back(victim);
-            if self.evicted_order.len() > REMEMBERED_EVICTIONS {
-                if let Some(oldest) = self.evicted_order.pop_front() {
-                    self.evicted.remove(&oldest);
-                }
+        }
+    }
+
+    /// Evicts the least recently used spilled meshes while they hold more than
+    /// `MAX_SPILLED_BYTES` of disk.
+    fn cap_spilled(&mut self) {
+        loop {
+            let spilled: u64 = self
+                .slots
+                .values()
+                .map(|slot| match &*slot.entry {
+                    Entry::Spilled(spilled) => spilled.bytes,
+                    _ => 0,
+                })
+                .sum();
+            if spilled <= MAX_SPILLED_BYTES {
+                return;
+            }
+            match self.lru(|_, slot| matches!(*slot.entry, Entry::Spilled(_))) {
+                Some((id, _)) => self.evict(&id),
+                None => return,
             }
         }
     }
@@ -681,6 +995,33 @@ fn log_budget(budget_bytes: usize, total: u64, available: u64) {
 pub fn global() -> &'static MeshStore {
     static STORE: OnceLock<MeshStore> = OnceLock::new();
     STORE.get_or_init(MeshStore::sized_from_ram)
+}
+
+/// Relieves the process store's budget on a background thread, one thread at a time. A `put`
+/// that lands while the thread finishes finds the flag still set, so the thread looks again
+/// after clearing it.
+fn spawn_background_relief() {
+    let store = global();
+    let claim = || {
+        store
+            .relieving
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    };
+    if !claim() {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        let fits = store.relieve_pressure(&store.most_recent());
+        store.relieving.store(false, Ordering::Release);
+        let over = {
+            let inner = store.lock();
+            inner.bytes > inner.stats.budget_bytes
+        };
+        if !fits || !over || !claim() {
+            break;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -976,5 +1317,119 @@ mod tests {
             "wrong_kind"
         );
         assert!(store.get(&buffer).is_ok(), "a wrong kind stays where it is");
+    }
+
+    /// A wavy grid with `n` × `n` vertices.
+    fn grid(n: u32) -> IndexedMesh {
+        use dragonfruit_mesh_core::mesh::Vec3;
+        let positions = (0..n * n)
+            .map(|i| {
+                let (x, y) = ((i % n) as f32, (i / n) as f32);
+                Vec3::new(x * 0.37, y * 0.41, (x * 0.3).sin() * (y * 0.2).cos())
+            })
+            .collect();
+        let mut triangles = Vec::new();
+        for y in 0..n - 1 {
+            for x in 0..n - 1 {
+                let i = y * n + x;
+                triangles.push([i, i + 1, i + n]);
+                triangles.push([i + 1, i + n + 1, i + n]);
+            }
+        }
+        IndexedMesh {
+            positions,
+            triangles,
+        }
+    }
+
+    fn assert_same_mesh(a: &IndexedMesh, b: &IndexedMesh) {
+        let bits = |m: &IndexedMesh| -> Vec<[u32; 3]> {
+            m.positions
+                .iter()
+                .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                .collect()
+        };
+        assert_eq!(bits(a), bits(b));
+        assert_eq!(a.triangles, b.triangles);
+    }
+
+    fn kind(store: &MeshStore, id: &str) -> EntryKind {
+        store.get(id).unwrap().kind()
+    }
+
+    fn spill_path(store: &MeshStore, id: &str) -> PathBuf {
+        match &*store.get(id).unwrap() {
+            Entry::Spilled(spilled) => spilled.path.clone(),
+            other => panic!("{id} holds a {}", other.kind().as_str()),
+        }
+    }
+
+    /// Puts a leased mesh and then an unleased one into a store too small to pack the first.
+    fn spilled_store(mesh: &IndexedMesh) -> (MeshStore, String) {
+        let store = MeshStore::new(16);
+        let a = store.put(client("c"), indexed(mesh.clone()));
+        store.lease("history:1", client("c"), std::slice::from_ref(&a));
+        store.put(client("c"), indexed(grid(60)));
+        (store, a)
+    }
+
+    #[test]
+    fn leased_meshes_over_budget_are_packed_rather_than_evicted() {
+        let mesh = grid(60);
+        let raw = indexed_byte_len(&mesh);
+        let store = MeshStore::new(raw + raw / 2);
+        let a = store.put(client("c"), indexed(mesh.clone()));
+        store.lease("history:1", client("c"), std::slice::from_ref(&a));
+        let b = store.put(client("c"), indexed(grid(60)));
+
+        assert_eq!(kind(&store, &a), EntryKind::Packed);
+        assert_eq!(kind(&store, &b), EntryKind::Indexed);
+        let stats = store.stats();
+        assert_eq!((stats.packs, stats.evictions), (1, 0));
+        assert!(stats.packed_bytes > 0 && stats.bytes <= stats.budget_bytes);
+
+        assert_same_mesh(&store.get_indexed(&a).unwrap(), &mesh);
+        assert_eq!(kind(&store, &a), EntryKind::Indexed);
+    }
+
+    #[test]
+    fn a_leased_mesh_is_spilled_when_packing_is_not_enough_and_restored_on_read() {
+        let mesh = grid(60);
+        let (store, a) = spilled_store(&mesh);
+        let path = spill_path(&store, &a);
+        assert!(path.exists());
+        let stats = store.stats();
+        assert_eq!((stats.packs, stats.spills, stats.evictions), (1, 1, 0));
+        assert!(stats.spilled_bytes > 0);
+
+        assert_same_mesh(&store.get_indexed(&a).unwrap(), &mesh);
+        assert!(!path.exists());
+        assert_eq!(store.stats().spilled_bytes, 0);
+    }
+
+    #[test]
+    fn a_corrupt_spill_file_reads_as_expired() {
+        let (store, a) = spilled_store(&grid(60));
+        fs::write(spill_path(&store, &a), b"not a packed mesh").unwrap();
+        assert_eq!(store.get_indexed(&a).unwrap_err().code(), "expired");
+        assert_eq!(store.get(&a).unwrap_err().code(), "expired");
+    }
+
+    #[test]
+    fn unleased_entries_are_evicted_before_packed_meshes_are_spilled() {
+        let mesh = grid(60);
+        let raw = indexed_byte_len(&mesh);
+        let packed_len = packed::pack(&mesh).len();
+        let store = MeshStore::new(raw + packed_len + packed_len / 2);
+        let a = store.put(client("c"), indexed(mesh));
+        store.lease("history:1", client("c"), std::slice::from_ref(&a));
+        let b = store.put(client("c"), indexed(grid(60)));
+        assert_eq!(kind(&store, &a), EntryKind::Packed);
+
+        let c = store.put(client("c"), indexed(grid(60)));
+        assert_eq!(store.get(&b).unwrap_err().code(), "expired");
+        assert_eq!(kind(&store, &a), EntryKind::Packed);
+        assert_eq!(kind(&store, &c), EntryKind::Indexed);
+        assert_eq!(store.stats().spills, 0);
     }
 }

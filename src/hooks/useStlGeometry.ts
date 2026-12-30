@@ -11,11 +11,11 @@ import {
   loadResidentMeshBytes,
   loadTauriCore,
   type ResidentLoadResult,
+  type StepTolerance,
   type TauriCoreModule,
 } from '@/utils/tauriMeshBridge';
 import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
 import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
-import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
@@ -37,7 +37,6 @@ import {
   type MeshRepairProgressSink,
   type StoredRepairResult,
 } from '@/utils/meshRepair';
-import { reportAddressesTriangleSoup } from '@/features/scene/voxl/classification';
 
 export type MeshDefects = {
   /** Whether any non-finite vertex position values were found */
@@ -179,8 +178,13 @@ export interface ProcessGeometryOptions {
   /** Skip classification/repair in Tauri when loading a pre-repaired mesh */
   skipClassification?: boolean;
   /**
-   * Classification the source container already carries for this exact
-   * geometry (VOXL V3.3 model entries). When present the native classify pass
+   * Tessellation tolerance for a STEP import (Import Defaults → STEP quality).
+   * Only the native STEP readers consume it; other formats ignore it.
+   */
+  stepTolerance?: StepTolerance;
+  /**
+   * Classification the loader already produced for this exact payload. When
+   * present the native classify pass
    * is skipped — the report describes the triangles as they are, so re-running
    * the classifier over the same bytes could only reproduce it. The report is
    * consumed exactly where a native classify-only result would be, including
@@ -316,23 +320,6 @@ function stripEmbeddedColorAttributes(geometry: THREE.BufferGeometry): void {
   }
 }
 
-/**
- * Where the geometry's triangles split into the model section and the support
- * section the scene tints. Both classifiers and baked classifications produce
- * the same model-first ordering, so this is their single consumer.
- *
- * Returns null when the boundary does not address this geometry — out of
- * range, or the whole mesh is one section.
- */
-function sectionSplitOf(
-  geometry: THREE.BufferGeometry,
-  modelTriangleCount: number,
-): Pick<MeshDefects, 'sectionSplit'> | null {
-  const index = geometry.getIndex();
-  if (!index || modelTriangleCount >= index.count / 3) return null;
-  return { sectionSplit: modelTriangleCount };
-}
-
 /** The geometry the viewport draws for a model: its display mesh, or the mesh itself. */
 export function displayGeometryOf(entry: Pick<GeometryWithBounds, 'geometry' | 'displayGeometry'>): THREE.BufferGeometry {
   return entry.displayGeometry ?? entry.geometry;
@@ -437,15 +424,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // produced, minus the round trip. Everything downstream reads the report
   // (Split Supports, orange support tint, shells, non-manifold red flag, slicing).
   if (bakedClassification) {
-    const sections = bakedClassification.model_triangle_count != null
-      && bakedClassification.model_triangle_count > 0
-      ? sectionSplitOf(geometry, bakedClassification.model_triangle_count)
-      : null;
-    meshDefects = {
-      ...meshDefects,
-      nativeRepairReport: bakedClassification,
-      ...(sections ?? {}),
-    };
+    meshDefects = { ...meshDefects, nativeRepairReport: bakedClassification };
     logRestoredClassification(bakedClassification);
   }
 
@@ -463,7 +442,13 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
     geometry.translate(-preCenter.x, -preBBox.min.y, -preCenter.z);
   }
   geometry.computeBoundingBox();
-  return finishGeometryPrep(geometry, { meshDefects, sourceVertexCount, startPrep, nativeMs: 0 }, options);
+  return finishGeometryPrep(geometry, {
+    meshDefects,
+    modelTriangleCount: bakedClassification?.model_triangle_count,
+    sourceVertexCount,
+    startPrep,
+    nativeMs: 0,
+  }, options);
 }
 
 function warnMeshDefects(meshDefects: MeshDefects): void {
@@ -598,8 +583,7 @@ async function prepareResident(
               : (meshDefects.hasDefects || !report.fully_repaired || report.residual_issues.length > 0),
             nativeRepairReport: report,
           };
-          // If the prepared mesh has a model/support split, the support section is
-          // drawn as a separate geometry for the orange overlay.
+          // The boundary addresses the result, not a mesh kept after rejecting it.
           const effectiveModelTriCount = report.model_triangle_count ?? options._nativeModelTriangleCount;
           if (prep.applied && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
             if (!report.model_triangle_count) {
@@ -789,7 +773,7 @@ async function runNativePrep(
 /** What the prep before {@link finishGeometryPrep} found. */
 type GeometryPrep = {
   meshDefects: MeshDefects;
-  /** Model-section triangles to split the support section off at, when it is not split yet. */
+  /** Number of leading model triangles in the final mesh. */
   modelTriangleCount?: number | null;
   sourceVertexCount: number;
   startPrep: number;
@@ -803,11 +787,11 @@ async function finishGeometryPrep(
   options: ProcessGeometryOptions,
 ): Promise<GeometryWithBounds> {
   let { meshDefects } = prep;
-  if (prep.modelTriangleCount) {
-    const sections = sectionSplitOf(geometry, prep.modelTriangleCount);
-    if (sections) meshDefects = { ...meshDefects, ...sections };
+  const { modelTriangleCount, sourceVertexCount, nativeMs } = prep;
+  const index = geometry.getIndex();
+  if (modelTriangleCount != null && modelTriangleCount > 0 && index && modelTriangleCount < index.count / 3) {
+    meshDefects = { ...meshDefects, sectionSplit: modelTriangleCount };
   }
-  const { sourceVertexCount, nativeMs } = prep;
   const prepMs = performance.now() - prep.startPrep;
   console.log(`[${new Date().toISOString()}] [processGeometry] Geometry Prep finished. Took ${prepMs.toFixed(2)}ms`);
   void logToNativeFile(
@@ -1134,17 +1118,10 @@ async function loadNativeMeshBodies(filePath: string | undefined): Promise<Nativ
  *
  * A classify-only import does: it has nothing else to run. One that may
  * auto-repair does not, because that pass classifies too. Nor does a mesh already
- * known to be support-only, which skips classification entirely. Nor, finally,
- * one whose report is *already in hand*: a VOXL scene stores a classification per
- * model (V3.3), and paying the loader's whole pass — 0.6-1.7 s on a
- * million-triangle model, measured on a 13-model scene where it was the largest
- * single cost — to replace the stored answer with an identical one is the wrong
- * trade. {@link classificationForPayload} still checks the stored report against
- * the payload that comes back, and drops it when the two do not fit.
+ * known to be support-only, which skips classification entirely.
  */
-function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
+export function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
   if (options.skipClassification) return false;
-  if (options.bakedClassification) return false;
   const mode = options.nativeProcessingMode ?? 'auto';
   return mode === 'none' || mode === 'classify-only';
 }
@@ -1162,46 +1139,6 @@ export function skipsNativePassForModelOnly(
   autoRepair: boolean,
 ): boolean {
   return modelOnly && !autoRepair;
-}
-
-/**
- * The classification report that describes the payload the loader just produced.
- *
- * The loader's own report when it classified, since it describes exactly what it
- * built. Otherwise a caller's stored one — a VOXL model carries the report its
- * file was written with, and the format requires a reader that honours it *not*
- * to re-run the classifier — but only while it still addresses this payload:
- * `reportAddressesTriangleSoup` compares the boundary's `post.triangle_count`,
- * the mesh the pass ended with, against the triangles just loaded. A section
- * boundary is a triangle index, so a file whose stored mesh is not the one this
- * build loads — one written while the loaders still refined, read back now that
- * they do not — describes a mesh this build does not produce.
- *
- * A split boundary in a stored report is honoured as written. The writer's rule
- * (same document) is that a report is stamped only when that same predicate holds
- * for the bytes it stores — and the classifier reorders the mesh as it reports —
- * so the payload is in the order the boundary addresses, and the sections can be
- * sliced by count alone.
- *
- * Dropping the report is safe: prep falls back to the classify pass, which is a
- * round trip and the cost this reuse exists to avoid, paid only by a file whose
- * stored mesh no longer matches what the app loads.
- */
-export function classificationForPayload(
-  loaderReport: MeshHealthReport | undefined,
-  storedReport: MeshHealthReport | undefined,
-  triangles: number,
-): MeshHealthReport | undefined {
-  if (loaderReport) return loaderReport;
-  if (!storedReport) return undefined;
-  if (!reportAddressesTriangleSoup(storedReport, triangles)) {
-    console.warn(
-      `[loadMeshFile] Ignoring the stored mesh classification: its boundary addresses ` +
-      `${storedReport.post.triangle_count} triangles and this mesh has ${triangles}. Running the classify pass.`,
-    );
-    return undefined;
-  }
-  return storedReport;
 }
 
 /** The byte-source twin of {@link loadNativeMeshBodies}: null means fall back. */
@@ -1234,41 +1171,6 @@ async function loadNativeMeshBytes(
   }
 }
 
-/**
- * Load a mesh from a byte range of a file on disk, natively.
- *
- * The VOXL twin of the byte-source loader: the container already told us where each
- * model's mesh chunk sits, so the native side reads, inflates and keeps it, and
- * nothing crosses the IPC but the prepared mesh. Same load, same prep as every
- * other native load — which is what keeps the two paths from drifting.
- */
-export async function loadMeshGeometryFromRange(
-  sourcePath: string,
-  range: VoxlMeshRange,
-  fileName: string | undefined,
-  options: ProcessGeometryOptions = {},
-): Promise<GeometryWithBounds> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-  const load = await loadResidentMesh(core, {
-    kind: 'range',
-    path: sourcePath,
-    offset: range.offset,
-    length: range.compressedSize,
-    compression: range.compression,
-  }, wantsLoaderClassification(options));
-  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
-    ...options,
-    bakedClassification: classificationForPayload(
-      load.report ?? undefined,
-      options.bakedClassification,
-      residentTriangleCount(load),
-    ),
-  });
-}
-
 export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
   // In Tauri with a file path, use the Rust-side STL parser.
   // It reads the file directly from disk, welds it, and avoids
@@ -1284,14 +1186,7 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
       ...options,
       _isNativePreview: load.isPreview,
       _nativeModelTriangleCount: load.modelTriangleCount ?? undefined,
-      // The loader's report when it classified, the caller's stored one when it
-      // still fits this payload, and nothing when neither holds: that last case
-      // is what sends prep down the classify pass.
-      bakedClassification: classificationForPayload(
-        load.report ?? undefined,
-        options.bakedClassification,
-        triangles,
-      ),
+      bakedClassification: load.report ?? undefined,
       ...(load.isPreview ? { nativeProcessingMode: 'none' as const } : {}),
     });
     if (load.isPreview) {
@@ -1348,11 +1243,7 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
     const { core, load } = native;
     return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
       ...options,
-      bakedClassification: classificationForPayload(
-        load.report ?? undefined,
-        options.bakedClassification,
-        residentTriangleCount(load),
-      ),
+      bakedClassification: load.report ?? undefined,
     });
   }
 
@@ -1360,15 +1251,7 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
   const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
   const geometry = weldExactGeometry(loader.parse(arrayBuffer));
 
-  // No native decode here, so nothing produced a report to check the stored one
-  // against — check it against what three parsed: the same rule the native paths
-  // apply, because a boundary that does not address these triangles would slice them
-  // at the wrong index. Dropping it just means the classify pass runs.
-  const triangles = geometry.getIndex()!.count / 3;
-  return processGeometry(geometry, {
-    ...options,
-    bakedClassification: classificationForPayload(undefined, options.bakedClassification, triangles),
-  });
+  return processGeometry(geometry, { ...options, bakedClassification: undefined });
 }
 
 function collectMergedGeometryFromObject3d(root: THREE.Object3D, sourceLabel: '3MF' | 'OBJ'): THREE.BufferGeometry {
@@ -1781,20 +1664,72 @@ export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometry
   });
 }
 
+/** The Tauri core a STEP load needs: a B-rep cannot be drawn without the native CAD readers. */
+async function stepCore(): Promise<TauriCoreModule> {
+  const core = await loadTauriCore();
+  if (!core) {
+    throw new Error('STEP import needs the desktop app. Export STL or 3MF to import it here.');
+  }
+  return core;
+}
+
+/** Prepares a native STEP load's resident bodies as one model; a file with none is refused. */
+function processStepLoad(
+  core: TauriCoreModule,
+  load: ResidentLoadResult,
+  options?: ProcessGeometryOptions,
+): Promise<GeometryWithBounds> {
+  if (load.bodies.length === 0) {
+    throw new Error('STEP: the file has no solid bodies.');
+  }
+  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), options);
+}
+
+/**
+ * Load a STEP file through the native tessellator. There is no renderer
+ * fallback, so a refusal (or the web build, which has no native side)
+ * surfaces as an error naming the reason.
+ */
+export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
+  const core = await stepCore();
+  const filePath = options?.filePath;
+  const load = filePath
+    ? await loadResidentMesh(core, { kind: 'path', path: filePath }, false, options?.stepTolerance)
+    : await loadResidentMeshBytes(
+      core,
+      new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()),
+      false,
+      options?.stepTolerance,
+    );
+  return processStepLoad(core, load, options);
+}
+
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const opts = options?.skipClassification ? { ...options, nativeProcessingMode: 'none' as const } : options;
-  
+  const lowerName = (fileName ?? '').trim().toLowerCase();
+  const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
+  // A STEP is CAD geometry: nothing in it is a support section, so neither the
+  // classifier nor the repair it gates runs on it.
+  const stepOptions = isStep ? { ...options, skipClassification: true } : options;
+  const opts = stepOptions?.skipClassification ? { ...stepOptions, nativeProcessingMode: 'none' as const } : stepOptions;
+
   if (fileUrlOrBuffer instanceof Uint8Array) {
+    if (isStep) {
+      const core = await stepCore();
+      return processStepLoad(core, await loadResidentMeshBytes(core, fileUrlOrBuffer, false, opts?.stepTolerance), opts);
+    }
     return loadStlGeometryFromBuffer(fileUrlOrBuffer, opts);
   }
 
   const fileUrl = fileUrlOrBuffer;
-  const ext = (fileName ?? '').trim().toLowerCase();
+  const ext = lowerName;
   if (ext.endsWith('.3mf')) {
     return load3mfGeometry(fileUrl, opts);
   }
   if (ext.endsWith('.obj')) {
     return loadObjGeometry(fileUrl, opts);
+  }
+  if (isStep) {
+    return loadStepGeometry(fileUrl, opts);
   }
   return loadStlGeometry(fileUrl, opts);
 }

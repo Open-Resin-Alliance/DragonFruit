@@ -73,6 +73,8 @@ mod tests {
         let mut bytes = stl(&[[0.0; 9]]);
         bytes.truncate(100);
         assert!(binary_stl_mesh(&bytes).unwrap_err().contains("truncated"));
-        assert!(binary_stl_mesh(&[0u8; 10]).unwrap_err().contains("too small"));
+        assert!(binary_stl_mesh(&[0u8; 10])
+            .unwrap_err()
+            .contains("too small"));
     }
 }

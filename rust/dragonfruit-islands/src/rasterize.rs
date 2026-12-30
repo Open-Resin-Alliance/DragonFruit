@@ -45,7 +45,7 @@ fn intersect_edge_z(
         return None;
     }
     let t = (z_slice - az) / dz;
-    if t < -EPS || t > 1.0 + EPS {
+    if !(-EPS..=1.0 + EPS).contains(&t) {
         return None;
     }
     Some((ax + t * (bx - ax), ay + t * (by - ay)))
@@ -199,9 +199,9 @@ fn rasterize_loops(
         // Scanline fill with active edge list
         let mut active_edges: Vec<Edge> = Vec::new();
 
-        for y in 0..height {
+        for (y, starting) in edge_table.iter_mut().enumerate().take(height) {
             // Add edges starting at this scanline
-            active_edges.extend(edge_table[y].drain(..));
+            active_edges.append(starting);
 
             // Remove expired edges (y >= yMax)
             active_edges.retain(|e| (y as f64) < e.y_max);
@@ -254,6 +254,8 @@ fn rasterize_loops(
 /// layer only tests triangles that actually intersect its Z plane instead of
 /// iterating all triangles O(N_layers × N_triangles). For meshes with millions
 /// of triangles this is the dominant speedup.
+// One parameter per bound: the CLI and three binaries call it.
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_for_island_scan(
     triangles: &[Triangle],
     bbox_min_x: f64,
@@ -300,18 +302,14 @@ pub fn rasterize_for_island_scan(
         } else {
             num_z_buckets - 1
         };
-        for b in b_start..=b_end {
-            z_buckets[b].push(ti as u32);
+        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+            bucket.push(ti as u32);
         }
     }
 
     let bucket_tri_counts: Vec<usize> = z_buckets.iter().map(|b| b.len()).collect();
     let total_bucket_entries: usize = bucket_tri_counts.iter().sum();
-    let avg_per_layer = if num_layers > 0 {
-        total_bucket_entries / num_layers
-    } else {
-        0
-    };
+    let avg_per_layer = total_bucket_entries.checked_div(num_layers).unwrap_or(0);
     log::info!(
         "Rasterization Z-buckets: {} total entries across {} layers (avg {:.0} tri/layer vs {} total)",
         total_bucket_entries,

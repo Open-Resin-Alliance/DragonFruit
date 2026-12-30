@@ -1,5 +1,7 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { clampSliceJobNumber } from '../sliceJobLimits';
+import type { VoxlFileRange } from '@/features/scene/voxl/types';
+import { clampSupportHaloNumber, SUPPORT_HALO_DEFAULTS, type SupportHaloProfile, type SupportHaloScope } from '../supportHalo';
 
 type TauriCoreModule = {
   invoke: <T>(cmd: string, args?: Record<string, unknown> | ArrayBuffer | Uint8Array, options?: { headers: HeadersInit }) => Promise<T>;
@@ -45,6 +47,13 @@ export type NativeSolidSliceJobEnvelope = {
   zaaDuplicateZ?: boolean;
   /** Resin tanks this job prints; `1` on a single-material printer. */
   tankCount?: number;
+  supportHaloEnabled?: boolean;
+  supportHaloRadiusMm?: number;
+  supportHaloInverseScalePercent?: number;
+  supportHaloMaxIntensityPercent?: number;
+  supportHaloProfile?: SupportHaloProfile;
+  supportHaloScope?: SupportHaloScope;
+  supportHaloMaxTipDiameterMm?: number;
   containerCompressionLevel?: number;
   buildWidthMm: number;
   buildDepthMm: number;
@@ -91,6 +100,13 @@ type NativeSolidSliceMetadataPayload = {
   zaa_duplicate_z?: boolean;
   /** Present only for a multi-tank job; absent keeps a single-material payload byte-identical. */
   tank_count?: number;
+  support_halo_enabled: boolean;
+  support_halo_radius_mm: number;
+  support_halo_inverse_scale_percent: number;
+  support_halo_max_intensity_percent: number;
+  support_halo_profile: SupportHaloProfile;
+  support_halo_scope: SupportHaloScope;
+  support_halo_max_tip_diameter_mm: number;
   container_compression_level: number;
   build_width_mm: number;
   build_depth_mm: number;
@@ -130,7 +146,6 @@ function createAbortError(message = 'Slicing canceled by user.'): Error {
   error.name = 'AbortError';
   return error;
 }
-
 
 async function loadTauriCore(): Promise<TauriCoreModule | null> {
   if (!isTauriRuntime()) return null;
@@ -198,6 +213,13 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
         aa_preserve_material_boundaries: job.aaPreserveMaterialBoundaries ?? true,
       }
       : {}),
+    support_halo_enabled: job.supportHaloEnabled ?? false,
+    support_halo_radius_mm: clampSupportHaloNumber('supportHaloRadiusMm', job.supportHaloRadiusMm),
+    support_halo_inverse_scale_percent: clampSupportHaloNumber('supportHaloInverseScalePercent', job.supportHaloInverseScalePercent),
+    support_halo_max_intensity_percent: clampSupportHaloNumber('supportHaloMaxIntensityPercent', job.supportHaloMaxIntensityPercent),
+    support_halo_profile: job.supportHaloProfile ?? SUPPORT_HALO_DEFAULTS.supportHaloProfile,
+    support_halo_scope: job.supportHaloScope ?? SUPPORT_HALO_DEFAULTS.supportHaloScope,
+    support_halo_max_tip_diameter_mm: clampSupportHaloNumber('supportHaloMaxTipDiameterMm', job.supportHaloMaxTipDiameterMm),
     container_compression_level: clampSliceJobNumber('containerCompressionLevel', job.containerCompressionLevel),
     build_width_mm: job.buildWidthMm,
     build_depth_mm: job.buildDepthMm,
@@ -556,6 +578,12 @@ export async function writeBytesToNativePath(
  */
 export type NativeWriteInvoke = TauriCoreModule['invoke'];
 
+/** Produces a streamed payload through `emit` (bytes) and `emitRange` (a range of an opened scene file). */
+export type StreamedPayloadProducer = (
+  emit: (bytes: Uint8Array) => Promise<void>,
+  emitRange: (range: VoxlFileRange) => Promise<void>,
+) => Promise<void>;
+
 /**
  * Keeps scene-file writes in the order they were asked for.
  *
@@ -584,10 +612,10 @@ export function runExclusiveNativeWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Opens `path` for a chunked write and returns a function that appends one chunk and one
- * that closes the file. The path is a JSON argument, so a non-ASCII path (`Tatsächliche
- * Dokumente`) arrives as it is; only the ASCII handle rides in the `x-file-write-handle`
- * header of each chunk.
+ * Opens `path` for a chunked write and returns a function that appends one chunk, one
+ * that appends a range of an opened scene file natively, and one that closes the file.
+ * The path is a JSON argument, so a non-ASCII path (`Tatsächliche Dokumente`) arrives as
+ * it is; only the ASCII handle rides in the `x-file-write-handle` header of each chunk.
  */
 async function openNativeFile(invoke: NativeWriteInvoke, path: string) {
   const handle = await invoke<string>('file_write_open', { path });
@@ -597,6 +625,12 @@ async function openNativeFile(invoke: NativeWriteInvoke, path: string) {
         'Content-Type': 'application/octet-stream',
         'x-file-write-handle': handle,
       },
+    }),
+    appendRange: (range: VoxlFileRange) => invoke<number>('file_write_append_range', {
+      handle,
+      sourceId: range.sourceId,
+      offset: range.offset,
+      length: range.compressedSize,
     }),
     // Always close, even after a failed chunk, so the OS handle is released at once
     // (Explorer thumbnail reads, and the rename of an atomic write).
@@ -697,7 +731,8 @@ export async function writeFileAtomicUnlocked(
  *
  * `produce` is handed an `emit` function and calls it as many times as it likes;
  * emissions are re-chunked at `chunkSize` and appended in order to one open file,
- * so the caller never has to materialise the whole payload.
+ * so the caller never has to materialise the whole payload. Its `emitRange` copies
+ * a range of an opened scene file into the same stream without it entering the webview.
  *
  * The atomic contract is unchanged: temp → fsync → rename, destination untouched
  * until the payload is complete.
@@ -705,7 +740,7 @@ export async function writeFileAtomicUnlocked(
 export async function writeFileAtomicStreamedUnlocked(
   invoke: NativeWriteInvoke,
   destinationPath: string,
-  produce: (emit: (bytes: Uint8Array) => Promise<void>) => Promise<void>,
+  produce: StreamedPayloadProducer,
   chunkSize = 4 * 1024 * 1024,
 ): Promise<number> {
   const tempPath = await invoke<string>('scene_file_begin_atomic_write', {
@@ -724,6 +759,9 @@ export async function writeFileAtomicStreamedUnlocked(
           local += chunk.length;
           written += chunk.length;
         }
+      }, async (range: VoxlFileRange) => {
+        await file.appendRange(range);
+        written += range.compressedSize;
       });
     } finally {
       // The handle must be released before the commit renames the file.
@@ -753,7 +791,7 @@ export async function writeFileAtomicStreamedUnlocked(
  */
 export async function writeFileAtomicStreamedToNativePath(
   destinationPath: string,
-  produce: (emit: (bytes: Uint8Array) => Promise<void>) => Promise<void>,
+  produce: StreamedPayloadProducer,
   chunkSize = 4 * 1024 * 1024,
 ): Promise<number> {
   const core = await loadTauriCore();

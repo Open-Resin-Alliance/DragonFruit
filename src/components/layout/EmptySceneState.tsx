@@ -151,7 +151,7 @@ function getFileExtension(name: string): string {
   return trimmed.slice(dotIndex);
 }
 
-const MESH_DROP_EXTENSIONS = ['.stl', '.obj', '.3mf'];
+const MESH_DROP_EXTENSIONS = ['.stl', '.obj', '.3mf', '.step', '.stp'];
 
 function isSupportedDropName(name: string, sceneExtensions: readonly string[]): boolean {
   const ext = getFileExtension(name);
@@ -700,7 +700,7 @@ export function EmptySceneState({
                           >
                             {entry.kind === 'scene'
                               ? _(msg({ message: 'Scene', comment: 'File type badge on the recent files list. Noun — labels a saved scene file (.voxl, .lys).' }))
-                              : _(msg({ message: 'Mesh', comment: 'File type badge on the recent files list. Noun — labels a mesh file (.stl, .obj, .3mf).' }))}
+                              : _(msg({ message: 'Mesh', comment: 'File type badge on the recent files list. Noun — labels a mesh file (.stl, .obj, .3mf, .step).' }))}
                           </span>
                           <span className="min-w-0">
                             <span className="block max-w-[132px] truncate text-[10px] leading-tight" title={entry.name}>
@@ -768,7 +768,7 @@ export function EmptySceneState({
         <input
           id="empty-state-stl-file-input"
           type="file"
-          accept=".stl,.obj,.3mf,.zip"
+          accept=".stl,.obj,.3mf,.step,.stp,.zip"
           multiple
           onChange={onFileChange}
           className="hidden"
