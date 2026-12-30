@@ -99,6 +99,10 @@ separate process over a versioned protocol. See
 - Native Rust/Tauri runtime integration
 - Native slicer container encoders
 
+### Material settings by mode
+
+A format can expose different material fields for each printer motion mode. For example, the CTB plugin exposes **Burn-in Wait Before Cure (s)** in **Tilting Vat** mode without exposing lift speeds. The field maps to `ctb.bottomWaitTimeBeforeCureSec` in the slice job. See the [CTB timing example](../../plugins/ctb/README.md#tilting-vat-timing).
+
 ### Registration architecture (generated)
 
 Complex plugin bindings are generated at build-time from plugin definitions + allowlist.

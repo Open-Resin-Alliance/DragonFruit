@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { assembleSliceJob, describeSliceJobModel } from '../sliceJobAssembly';
+import { assembleSliceJob, describeSliceJobModel, mergeMetadataOverridesIntoMetadata } from '../sliceJobAssembly';
 import { cubeModel } from './helpers/captureAppSliceJob';
 import { MATERIALS, PRINTERS, appMaterial, comparableMetadata, material } from './helpers/sliceJobFixtures';
 
@@ -64,3 +64,18 @@ for (const printer of PRINTERS) {
     });
   }
 }
+
+test('tilting CTB keeps the burn-in wait independent of the normal wait', () => {
+  const profile = material(MATERIALS[0]);
+  for (const wait of [undefined, 0, 5.5]) {
+    profile.localSettingsByOutput = {
+      '.ctb': {
+        waitTimeBeforeCureSec: 1,
+        ...(wait === undefined ? {} : { bottomWaitTimeBeforeCureSec: wait }),
+      },
+    };
+    const metadata = JSON.parse(mergeMetadataOverridesIntoMetadata('{}', '.ctb', profile, 'tilting'));
+    assert.equal(metadata.ctb.bottomWaitTimeBeforeCureSec, wait ?? 0);
+    assert.equal(metadata.ctb.waitTimeBeforeCureSec, 1);
+  }
+});
