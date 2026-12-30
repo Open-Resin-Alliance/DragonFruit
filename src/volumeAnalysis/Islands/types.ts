@@ -124,6 +124,10 @@ export interface DetectedIslandStructuralMeta {
 export interface DetectedIsland {
   /** Stable unique id across sources, e.g. "v12" (voxel) or "m7" (minima). */
   id: string;
+  /** Owning scene model id when islands are aggregated across multiple models. */
+  modelId?: string;
+  /** Explicit numeric marker id override (for cross-model uniqueness within float32 exact integer range). */
+  markerId?: number;
   source: IslandSource;
   /**
    * Representative contact point — the lowest-Z point of the unsupported

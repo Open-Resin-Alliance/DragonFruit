@@ -273,11 +273,13 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 // Islands PoC (Support-tab unified islands panel). Tab-agnostic + modular — see
 // agents/Claude/20260613-1404-Implementation-dev-islands-islands-panel-...md.
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
+import { useMultiModelIslands, type MultiModelIslandTarget } from '@/volumeAnalysis/Islands/useMultiModelIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, cancelAutoSupportRun, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress, getAutoSupportBatchStatus, subscribeAutoSupportBatchStatus } from '@/components/controls/AutoSupportPanel';
 import {
   getSupportSingleObjectFocus,
   getSupportSingleObjectFocusServerSnapshot,
+  resolveSupportBatchTargetModelIds,
   resolveSupportEntryFocus,
   resolveSupportFocusedModelId,
   setSupportSingleObjectFocus,
@@ -7140,6 +7142,41 @@ export default function Home() {
   );
   const orientationBusy = React.useSyncExternalStore(subscribeOrientationBusy, getOrientationBusy, getOrientationBusy);
 
+  const supportIslandTargetModels = React.useMemo<MultiModelIslandTarget[]>(() => {
+    if (scene.mode !== 'support') return [];
+    const targetIds = resolveSupportBatchTargetModelIds(
+      scene.models,
+      scene.selectedModelIds,
+      scene.activeModelId,
+      supportSingleObjectFocus,
+    );
+    const byId = new Map(scene.models.map((model) => [model.id, model] as const));
+    const targets: MultiModelIslandTarget[] = [];
+    for (const id of targetIds) {
+      const model = byId.get(id);
+      if (!model?.geometry) continue;
+      targets.push({
+        id: model.id,
+        name: model.name,
+        sourcePath: model.sourcePath,
+        geometry: model.geometry,
+        transform: id === scene.activeModelId ? transformMgr.transform : model.transform,
+        hasRaft: getModelHasRaft(id),
+      });
+    }
+    return targets;
+  }, [
+    scene.mode,
+    scene.models,
+    scene.selectedModelIds,
+    scene.activeModelId,
+    supportSingleObjectFocus,
+    transformMgr.transform,
+    getModelHasRaft,
+  ]);
+  const multiModelIslandsEnabled =
+    scene.mode === 'support' && !supportSingleObjectFocus && supportIslandTargetModels.length > 1;
+
   const islandsPoc = useIslands({
     geom: scene.geom,
     transform: transformMgr.transform,
@@ -7150,6 +7187,22 @@ export default function Home() {
     sourcePath: scene.activeModel?.sourcePath,
     activeTab: scene.mode,
     hasRaft: getRaftSettingsForModel(scene.activeModel?.id).bottomMode !== 'off',
+    enableHotkeys: !multiModelIslandsEnabled,
+  });
+
+  const handleActivateModelForIsland = React.useCallback((modelId: string) => {
+    if (modelId !== scene.activeModelId) {
+      setActiveModelId(modelId);
+    }
+  }, [scene.activeModelId, setActiveModelId]);
+
+  const multiIslands = useMultiModelIslands({
+    enabled: multiModelIslandsEnabled,
+    targetModels: supportIslandTargetModels,
+    baseIslands: islandsPoc,
+    activeModelId: scene.activeModelId,
+    onActivateModelForIsland: handleActivateModelForIsland,
+    plateZ: 0,
   });
 
   // Blocking progress overlays are modal: while one is up it owns Escape, so
@@ -7186,8 +7239,12 @@ export default function Home() {
 
   // Only a scan the user asked for owns the screen; the background pass a model
   // edit starts reports through the panels and never blocks.
-  const islandsScanBlocks = islandsPoc.scanning && islandsPoc.scanKind !== 'auto';
-  useEscapeToClose(islandsScanBlocks && !autoSupportDrivingScan, undefined);
+  const islandsScanBlocks =
+    (islandsPoc.scanning && islandsPoc.scanKind !== 'auto') || multiIslands.islands.scanning;
+  useEscapeToClose(
+    islandsScanBlocks && !autoSupportDrivingScan,
+    multiIslands.cancelScan,
+  );
   useEscapeToClose(
     autoSupportBusy,
     autoSupportBatchStatus || !islandsPoc.scanning ? cancelAutoSupportRun : undefined,
@@ -10620,10 +10677,13 @@ export default function Home() {
               style={{ display: supportRailMode === 'islands' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
             >
               <IslandsPanel
-                islands={islandsPoc}
-                hasGeometry={!!scene.geom}
-                modelName={scene.activeModel?.name}
+                islands={multiIslands.islands}
+                hasGeometry={supportIslandTargetModels.length > 0 || !!scene.geom}
+                modelName={multiModelIslandsEnabled ? 'selected-models' : scene.activeModel?.name}
                 bottomClearancePx={modelStatsBottomClearancePx}
+                targetModelCount={multiIslands.targetModelCount}
+                scannedModelCount={multiIslands.scannedModelCount}
+                selectedIslandModelName={multiIslands.selectedIslandModelName}
               />
             </div>
             {scene.geom && transformMgr.transformMode === 'hollowing' && (
@@ -10881,16 +10941,19 @@ export default function Home() {
             onCameraEnd={handleCameraEnd}
             islandMarkers={
               scene.mode === 'support'
-                ? islandsPoc.islandMarkers
+                ? multiIslands.islands.islandMarkers
                 : (islands.overlayEnabled ? islands.islandMarkers : [])
             }
             islandInstances={
               scene.mode === 'support'
-                ? islandsPoc.islandInstances
+                ? multiIslands.islands.islandInstances
                 : (islands.overlayEnabled ? islands.islandInstances : null)
             }
             overhangIslands={
               scene.mode === 'support' ? islandsPoc.overhangIslands : []
+            }
+            overhangOverlayByModelId={
+              scene.mode === 'support' ? multiIslands.overhangOverlayByModelId : undefined
             }
             slenderPaintTriangleIds={
               scene.mode === 'support' ? islandsPoc.slenderPaintTriangleIds : undefined
@@ -10901,7 +10964,7 @@ export default function Home() {
             overlayColor={islands.overlayColor}
             overlayOpacity={islands.overlayOpacity}
             overlaySelectedIslandId={
-              scene.mode === 'support' ? islandsPoc.selectedMarkerId : islands.selectedIslandId
+              scene.mode === 'support' ? multiIslands.islands.selectedMarkerId : islands.selectedIslandId
             }
             showOverhangs={islandsPoc.showOverhangs}
             scanResults={islands.scanData}
@@ -11415,11 +11478,24 @@ export default function Home() {
         <BlockingOverlay
           title={_(msg`Analyzing Model Islands & Minima`)}
           details={[_(msg`Slicing and analysis in progress...`)]}
-          elapsed={formatElapsedLabel(_, islandsPoc.elapsedLabel)}
-          footnote={_(msg`Processing 1 model`)}
+          elapsed={formatElapsedLabel(
+            _,
+            multiIslands.batchScanStatus ? multiIslands.islands.elapsedLabel : islandsPoc.elapsedLabel,
+          )}
+          footnote={multiIslands.batchScanStatus
+            ? formatBatchSupportFootnote(
+              _,
+              multiIslands.batchScanStatus.currentIndex,
+              multiIslands.batchScanStatus.totalCount,
+              multiIslands.batchScanStatus.modelName,
+            )
+            : _(msg`Processing 1 model`)}
           zIndexClassName="z-[121]"
+          onCancel={multiIslands.cancelScan}
+          cancelLabel={_(msg`Cancel Scan`)}
+          cancelIcon={<Square className="h-3 w-3 fill-current" aria-hidden="true" />}
         >
-          <ScanProgressBar progress={islandsPoc.scanProgress} />
+          <ScanProgressBar progress={multiIslands.batchScanStatus ? multiIslands.islands.scanProgress : islandsPoc.scanProgress} />
         </BlockingOverlay>
       )}
 

@@ -11,6 +11,8 @@ import { footprintX, footprintY, footprintZ, type VoxelFootprint } from './voxel
 export interface IslandVisual {
   /** Numeric marker id, as produced by `markerIdFor`. */
   markerId: number;
+  /** Owning scene model id when visuals are aggregated across multiple models. */
+  modelId?: string;
   /** Render type: 0 voxel, 1 minima, 2 intersection, 3 consolidated voxel (+8 when Stage-B-suppressed). */
   type: number;
   centerX: number;

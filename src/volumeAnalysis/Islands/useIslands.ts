@@ -548,6 +548,8 @@ export interface UseIslandsInput {
    * Tests that drive `onRunScan` themselves pass `false`.
    */
   autoScan?: boolean;
+  /** Listen to global N/B island stepping hotkeys. Defaults to true. */
+  enableHotkeys?: boolean;
 }
 
 export type UseIslandsReturn = ReturnType<typeof useIslands>;
@@ -651,7 +653,7 @@ async function reportSlowStep(label: string, elapsedMs: number): Promise<void> {
   }
 }
 
-export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ = 0, modelId, sourcePath, activeTab, hasRaft = false, autoScan = true }: UseIslandsInput) {
+export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ = 0, modelId, sourcePath, activeTab, hasRaft = false, autoScan = true, enableHotkeys = true }: UseIslandsInput) {
   const [scanning, setScanning] = useState(false);
   /** Which scan is running: one the user asked for, or the background pass a
    *  model edit starts. The blocking overlay only belongs to the first. */
@@ -1674,6 +1676,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   }, [orderedIslands, selectedMarkerId]);
 
   useEffect(() => {
+    if (!enableHotkeys) return undefined;
     const handleKeyDown = (e: CustomEvent) => {
       const activeElement = document.activeElement;
       if (activeElement) {
@@ -1700,7 +1703,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     return () => {
       window.removeEventListener('app-hotkey-keydown', handleKeyDown as EventListener);
     };
-  }, [selectNext, selectPrev]);
+  }, [enableHotkeys, selectNext, selectPrev]);
 
   const applySettings = useCallback(() => {
     setApplyingSettings(true);

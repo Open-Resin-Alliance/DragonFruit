@@ -48,7 +48,17 @@ type ScanModelGeometry = {
   geometry: THREE.BufferGeometry;
 };
 
-export type ScanModelStructuralIslandsArgs = {
+export type MappedModelIslandScan = {
+  voxel: DetectedIsland[];
+  minima: DetectedIsland[];
+  overhang: DetectedIsland[];
+  toppleCoverage: boolean;
+  dragTotalMm3: number;
+  subVolumeBranches: SubVolumeBranch[] | undefined;
+  subVolumeScanned: boolean;
+};
+
+export type ModelIslandScanInput = {
   model: {
     id: string;
     sourcePath?: string | null;
@@ -63,7 +73,7 @@ export type ScanModelStructuralIslandsArgs = {
   minAreaMm2: number;
   hasRaft: boolean;
   overhangSelfSupportAngleDeg: number;
-  areaPerSupport: number;
+  forceRescan?: boolean;
   onProgress?: (progress: {
     done: number;
     total: number;
@@ -72,6 +82,10 @@ export type ScanModelStructuralIslandsArgs = {
     phaseCount?: number;
   } | null) => void;
   isCancelled?: () => boolean;
+};
+
+export type ScanModelStructuralIslandsArgs = ModelIslandScanInput & {
+  areaPerSupport: number;
 };
 
 
@@ -144,7 +158,7 @@ function mapNativeScan(
   };
 }
 
-function collectModelSupportTips(modelId: string): TipInfo[] {
+export function collectModelSupportTips(modelId: string): TipInfo[] {
   const state = getSnapshot();
   const tips = new Map<string, TipInfo>();
 
@@ -210,9 +224,7 @@ function deriveStructuralIslands(
   return applyFilter(annotated.map((island) => ({ ...island })), DEFAULT_FILTER_TOGGLES);
 }
 
-export async function scanModelStructuralIslands(
-  args: ScanModelStructuralIslandsArgs,
-): Promise<{ structuralIslands: DetectedIsland[]; subVolumeBranches?: SubVolumeBranch[] } | null> {
+function buildScanCacheKeys(args: Omit<ModelIslandScanInput, 'onProgress' | 'isCancelled' | 'forceRescan'>) {
   const {
     model,
     layerHeightMm,
@@ -223,9 +235,6 @@ export async function scanModelStructuralIslands(
     minAreaMm2,
     hasRaft,
     overhangSelfSupportAngleDeg,
-    areaPerSupport,
-    onProgress,
-    isCancelled,
   } = args;
   const geometry = model.geometry.geometry;
   const transform = model.transform;
@@ -251,45 +260,79 @@ export async function scanModelStructuralIslands(
     transform,
     settings,
   };
-  const cacheKey = islandScanCacheKey(keyParts);
-  const physicsKey = islandScanPhysicsKey(keyParts);
+  return {
+    origin,
+    cacheKey: islandScanCacheKey(keyParts),
+    physicsKey: islandScanPhysicsKey(keyParts),
+  };
+}
+
+export function readCachedModelIslandScan(
+  args: Omit<ModelIslandScanInput, 'onProgress' | 'isCancelled' | 'forceRescan'>,
+): { cacheKey: string | null; physicsKey: string | null; scan: MappedModelIslandScan | null } {
+  const { origin, cacheKey, physicsKey } = buildScanCacheKeys(args);
+  const cached = readOrTransformCachedIslandScan(cacheKey, physicsKey, origin);
+  if (!cached) {
+    return { cacheKey, physicsKey, scan: null };
+  }
+  if (cached.kind === 'native') {
+    const nativeMapped = mapNativeScan(cached.combined, args.model.geometry.geometry, args.model.transform, false);
+    return {
+      cacheKey,
+      physicsKey,
+      scan: {
+        voxel: nativeMapped.mapped.voxel,
+        minima: nativeMapped.mapped.minima,
+        overhang: nativeMapped.mapped.overhang,
+        toppleCoverage: nativeMapped.toppleCoverage,
+        dragTotalMm3: nativeMapped.dragTotalMm3,
+        subVolumeBranches: nativeMapped.subVolumeBranches,
+        subVolumeScanned: nativeMapped.subVolumeScanned,
+      },
+    };
+  }
+  return {
+    cacheKey,
+    physicsKey,
+    scan: {
+      voxel: cached.voxel,
+      minima: cached.minima,
+      overhang: cached.overhang,
+      toppleCoverage: cached.toppleCoverage,
+      dragTotalMm3: cached.dragTotalMm3,
+      subVolumeBranches: cached.subVolumeScanned
+        ? (cached.subVolumeBranches ?? [])
+        : cached.subVolumeBranches,
+      subVolumeScanned: cached.subVolumeScanned ?? false,
+    },
+  };
+}
+
+export async function scanModelRawIslands(
+  args: ModelIslandScanInput,
+): Promise<MappedModelIslandScan | null> {
+  const {
+    model,
+    layerHeightMm,
+    pxMm,
+    supportBufMm,
+    connectivity,
+    minimaK,
+    hasRaft,
+    overhangSelfSupportAngleDeg,
+    forceRescan = false,
+    onProgress,
+    isCancelled,
+  } = args;
+  const geometry = model.geometry.geometry;
+  const transform = model.transform;
+  const { origin, cacheKey, physicsKey } = buildScanCacheKeys(args);
 
   if (isCancelled?.()) return null;
 
-  const cached = readOrTransformCachedIslandScan(cacheKey, physicsKey, origin);
-  if (cached) {
-    if (cached.kind === 'native') {
-      const nativeMapped = mapNativeScan(cached.combined, geometry, transform, false);
-      return {
-        structuralIslands: deriveStructuralIslands(
-          nativeMapped.mapped.voxel,
-          nativeMapped.mapped.minima,
-          nativeMapped.mapped.overhang,
-          model.id,
-          layerHeightMm,
-          pxMm,
-          minAreaMm2,
-          areaPerSupport,
-        ),
-        subVolumeBranches: nativeMapped.subVolumeBranches,
-      };
-    }
-    const branches = cached.subVolumeScanned
-      ? (cached.subVolumeBranches ?? [])
-      : cached.subVolumeBranches;
-    return {
-      structuralIslands: deriveStructuralIslands(
-        cached.voxel,
-        cached.minima,
-        cached.overhang,
-        model.id,
-        layerHeightMm,
-        pxMm,
-        minAreaMm2,
-        areaPerSupport,
-      ),
-      subVolumeBranches: branches,
-    };
+  if (!forceRescan) {
+    const cached = readCachedModelIslandScan(args);
+    if (cached.scan) return cached.scan;
   }
 
   const bb = geometry.boundingBox
@@ -339,24 +382,20 @@ export async function scanModelStructuralIslands(
       }
       if (isCancelled?.()) return null;
       const nativeMapped = mapNativeScan(combined!, geometry, transform, true);
-      if (cacheKey && !readCachedIslandScan(cacheKey)) {
+      if (cacheKey && (forceRescan || !readCachedIslandScan(cacheKey))) {
         writeCachedIslandScan(cacheKey, { kind: 'native', combined: combined! });
       }
       if (physicsKey) {
         writeMappedIslandScanForPhysics(physicsKey, origin, nativeMapped.mapped);
       }
       return {
-        structuralIslands: deriveStructuralIslands(
-          nativeMapped.mapped.voxel,
-          nativeMapped.mapped.minima,
-          nativeMapped.mapped.overhang,
-          model.id,
-          layerHeightMm,
-          pxMm,
-          minAreaMm2,
-          areaPerSupport,
-        ),
+        voxel: nativeMapped.mapped.voxel,
+        minima: nativeMapped.mapped.minima,
+        overhang: nativeMapped.mapped.overhang,
+        toppleCoverage: nativeMapped.toppleCoverage,
+        dragTotalMm3: nativeMapped.dragTotalMm3,
         subVolumeBranches: nativeMapped.subVolumeBranches,
+        subVolumeScanned: nativeMapped.subVolumeScanned,
       };
     } catch (error) {
       console.warn('[Islands] batch native scan failed; falling back to client scan', error);
@@ -424,27 +463,47 @@ export async function scanModelStructuralIslands(
   }
   if (isCancelled?.()) return null;
 
-  writeCachedIslandScan(cacheKey, {
+  const clientMapped: Extract<CachedIslandScan, { kind: 'client' }> = {
     kind: 'client',
     voxel,
     minima,
     overhang,
     toppleCoverage,
     dragTotalMm3,
-  });
+  };
+  writeCachedIslandScan(cacheKey, clientMapped);
+  if (physicsKey) {
+    writeMappedIslandScanForPhysics(physicsKey, origin, clientMapped);
+  }
 
   return {
-    structuralIslands: deriveStructuralIslands(
-      voxel,
-      minima,
-      overhang,
-      model.id,
-      layerHeightMm,
-      pxMm,
-      minAreaMm2,
-      areaPerSupport,
-    ),
+    voxel,
+    minima,
+    overhang,
+    toppleCoverage,
+    dragTotalMm3,
     subVolumeBranches: undefined,
+    subVolumeScanned: false,
+  };
+}
+
+export async function scanModelStructuralIslands(
+  args: ScanModelStructuralIslandsArgs,
+): Promise<{ structuralIslands: DetectedIsland[]; subVolumeBranches?: SubVolumeBranch[] } | null> {
+  const raw = await scanModelRawIslands(args);
+  if (!raw) return null;
+  return {
+    structuralIslands: deriveStructuralIslands(
+      raw.voxel,
+      raw.minima,
+      raw.overhang,
+      args.model.id,
+      args.layerHeightMm,
+      args.pxMm,
+      args.minAreaMm2,
+      args.areaPerSupport,
+    ),
+    subVolumeBranches: raw.subVolumeBranches,
   };
 }
 

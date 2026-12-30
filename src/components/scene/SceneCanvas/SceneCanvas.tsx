@@ -619,6 +619,7 @@ export function SceneCanvas({
   islandMarkers,
   islandInstances,
   overhangIslands,
+  overhangOverlayByModelId,
   slenderPaintTriangleIds,
   toppleCoverage,
   dragTotalMm3,
@@ -776,6 +777,12 @@ export function SceneCanvas({
   /** World-space contact footprints to draw as instanced discs. */
   islandInstances?: IslandInstances | null;
   overhangIslands?: DetectedIsland[];
+  overhangOverlayByModelId?: ReadonlyMap<string, {
+    regions: DetectedIsland[];
+    toppleCoverage: boolean;
+    dragTotalMm3: number;
+    slenderPaintTriangleIds?: Uint32Array;
+  }>;
   slenderPaintTriangleIds?: Uint32Array | null;
   /** False when the scan's pose needs no anti-topple contact, so the overlay
    *  mutes the steep-flat patches it will not cover. */
@@ -7219,20 +7226,71 @@ export function SceneCanvas({
                         />
                       )}
 
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && visibleOverhangIslands.length > 0 && (
-                        <IslandOverhangOverlay
-                          geometry={model.geometry.geometry}
-                          regions={visibleOverhangIslands}
-                          toppleCoverage={toppleCoverage !== false}
-                          dragTotalMm3={dragTotalMm3}
-                        />
-                      )}
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
-                        <SlenderProtrusionOverlay
-                          geometry={model.geometry.geometry}
-                          triangleIds={slenderPaintTriangleIds}
-                        />
-                      )}
+                      {(() => {
+                        if (stressOverlayActive || (mode !== 'support' && mode !== 'analysis') || !showOverhangs) return null;
+                        if (mode === 'support' && overhangOverlayByModelId) {
+                          if (interiorView) {
+                            if (!isActive) return null;
+                            return (
+                              <>
+                                {visibleOverhangIslands.length > 0 && (
+                                  <IslandOverhangOverlay
+                                    geometry={model.geometry.geometry}
+                                    regions={visibleOverhangIslands}
+                                    toppleCoverage={toppleCoverage !== false}
+                                    dragTotalMm3={dragTotalMm3}
+                                  />
+                                )}
+                                {slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                                  <SlenderProtrusionOverlay
+                                    geometry={model.geometry.geometry}
+                                    triangleIds={slenderPaintTriangleIds}
+                                  />
+                                )}
+                              </>
+                            );
+                          }
+                          const modelOverhang = overhangOverlayByModelId.get(model.id);
+                          if (!modelOverhang) return null;
+                          return (
+                            <>
+                              {modelOverhang.regions.length > 0 && (
+                                <IslandOverhangOverlay
+                                  geometry={model.geometry.geometry}
+                                  regions={modelOverhang.regions}
+                                  toppleCoverage={modelOverhang.toppleCoverage}
+                                  dragTotalMm3={modelOverhang.dragTotalMm3}
+                                />
+                              )}
+                              {modelOverhang.slenderPaintTriangleIds && modelOverhang.slenderPaintTriangleIds.length > 0 && (
+                                <SlenderProtrusionOverlay
+                                  geometry={model.geometry.geometry}
+                                  triangleIds={modelOverhang.slenderPaintTriangleIds}
+                                />
+                              )}
+                            </>
+                          );
+                        }
+                        if (!isActive) return null;
+                        return (
+                          <>
+                            {visibleOverhangIslands.length > 0 && (
+                              <IslandOverhangOverlay
+                                geometry={model.geometry.geometry}
+                                regions={visibleOverhangIslands}
+                                toppleCoverage={toppleCoverage !== false}
+                                dragTotalMm3={dragTotalMm3}
+                              />
+                            )}
+                            {slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                              <SlenderProtrusionOverlay
+                                geometry={model.geometry.geometry}
+                                triangleIds={slenderPaintTriangleIds}
+                              />
+                            )}
+                          </>
+                        );
+                      })()}
                       <SupportBlockerOverlay
                         geometry={model.geometry.geometry}
                         modelId={model.id}

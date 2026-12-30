@@ -36,7 +36,7 @@ export function CameraFocusController({ selectedIslandId, islandMarkers, onClear
     const cameraChanged = lastCameraRef.current !== camera;
     if (lastSelectedIslandIdRef.current === selectedIslandId && !cameraChanged) return;
 
-    if (!selectedIslandId) {
+    if (selectedIslandId == null) {
       if (lastSelectedIslandIdRef.current !== null) {
         animateRestoreCamera({
           camera,
