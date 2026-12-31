@@ -1178,6 +1178,7 @@ export function extractRepresentativeLayers(
         prevClusterArea = area;
     };
 
+    const incoherentPlanes = new Set<number>();
     for (let k = 1; k < planeCount; k++) {
         const maxA = Math.max(areas[k], areas[k - 1], 1.0);
         const relDelta = Math.abs(areas[k] - areas[k - 1]) / maxA;
@@ -1186,14 +1187,17 @@ export function extractRepresentativeLayers(
         if (!coherent) {
             flushCluster(k - 1);
             clusterStart = k;
+            incoherentPlanes.add(k - 1);
+            incoherentPlanes.add(k);
         }
     }
     flushCluster(planeCount - 1);
 
-    // Dense ~1 mm Stefan stack for the cross-section peel cap overlay (leaves
-    // the clustered `layers` solver input untouched).
+    // Adaptive Stefan stack for the cross-section peel cap overlay: 1.0 mm
+    // cadence plus every topology/area transition (`!coherent`), leaving the
+    // clustered `layers` solver input untouched.
     const OVERLAY_SLICE_STEP_MM = 1.0;
-    const MAX_OVERLAY_LAYERS = 160;
+    const MAX_OVERLAY_LAYERS = 240;
     const fieldByZ = new Map<number, StefanPressureField>();
     for (const l of layers) {
         if (l.stefanField) fieldByZ.set(Math.round(l.zMm * 1000), l.stefanField);
@@ -1203,7 +1207,8 @@ export function extractRepresentativeLayers(
     for (let k = 0; k < planeCount && overlayLayers.length < MAX_OVERLAY_LAYERS; k++) {
         if (areas[k] <= 0.05) continue;
         const z = planeZ[k];
-        if (z - lastOverlayZ < OVERLAY_SLICE_STEP_MM - 1e-3 && k !== planeCount - 1) continue;
+        const isEvent = incoherentPlanes.has(k) || k === planeCount - 1;
+        if (!isEvent && z - lastOverlayZ < OVERLAY_SLICE_STEP_MM - 1e-3) continue;
         const existing = fieldByZ.get(Math.round(z * 1000));
         const field = existing ?? solveStefanFieldFromSegments(sliceSegments[k]);
         if (!field) continue;
