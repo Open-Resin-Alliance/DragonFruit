@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { triggerDelete } from './deleteRegistry';
 import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
 import { matchesConfiguredHotkeyDown } from '@/hotkeys/hotkeyConfig';
+import { isModalOpen } from '@/hotkeys/useEscapeToClose';
 
 // `Delete` is always available as a fixed, non-configurable secondary delete key.
 // The primary delete key is user-configurable via GLOBAL.DELETE (defaults to Backspace).
@@ -13,7 +14,7 @@ export function useDeleteHotkey() {
   useEffect(() => {
     const handleKeyDown = (event: CustomEvent) => {
       const detail = event.detail;
-      if (detail.repeat) return;
+      if (detail.repeat || isModalOpen()) return;
 
       const isSecondaryDelete =
         detail.key === SECONDARY_DELETE_KEY &&

@@ -14,7 +14,15 @@ import { useEffect, useRef } from 'react';
  */
 type EscapeHandler = (() => void) | undefined;
 
-type EscapeEntry = { handler: EscapeHandler };
+type EscapeOptions = {
+    /**
+     * Default true. False for a surface that leaves the scene behind it in use:
+     * a popover, or a placement waiting for its next click.
+     */
+    modal?: boolean;
+};
+
+type EscapeEntry = { handler: EscapeHandler; modal: boolean };
 
 const openDialogs: EscapeEntry[] = [];
 let listening = false;
@@ -47,8 +55,8 @@ function stopListening() {
  * Registers an open dialog as the current Escape target. Returns the
  * unregister function; call it when the dialog closes or unmounts.
  */
-export function registerEscapeHandler(handler: EscapeHandler): () => void {
-    const entry: EscapeEntry = { handler };
+export function registerEscapeHandler(handler: EscapeHandler, { modal = true }: EscapeOptions = {}): () => void {
+    const entry: EscapeEntry = { handler, modal };
     openDialogs.push(entry);
     startListening();
 
@@ -59,12 +67,17 @@ export function registerEscapeHandler(handler: EscapeHandler): () => void {
     };
 }
 
+/** True while a registered dialog or blocking overlay covers the scene. */
+export function isModalOpen(): boolean {
+    return openDialogs.some((entry) => entry.modal);
+}
+
 /**
  * React binding for {@link registerEscapeHandler}. Pass the dialog's open flag
  * and its close callback; omit the callback for a modal that must not be
  * dismissed by Escape.
  */
-export function useEscapeToClose(open: boolean, onClose?: () => void) {
+export function useEscapeToClose(open: boolean, onClose?: () => void, { modal = true }: EscapeOptions = {}) {
     const onCloseRef = useRef<EscapeHandler>(onClose);
 
     useEffect(() => {
@@ -73,6 +86,6 @@ export function useEscapeToClose(open: boolean, onClose?: () => void) {
 
     useEffect(() => {
         if (!open) return;
-        return registerEscapeHandler(onCloseRef.current ? () => onCloseRef.current?.() : undefined);
-    }, [open]);
+        return registerEscapeHandler(onCloseRef.current ? () => onCloseRef.current?.() : undefined, { modal });
+    }, [open, modal]);
 }
