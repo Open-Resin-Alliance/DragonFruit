@@ -24,7 +24,7 @@ type OutsideDismissOptions = {
 export function useOutsideDismiss(open: boolean, onDismiss: () => void, options: OutsideDismissOptions = {}) {
   const { ignoreRef, dismissOnResize = true, dismissOnScroll = true } = options;
 
-  useEscapeToClose(open, onDismiss);
+  useEscapeToClose(open, onDismiss, { modal: false });
 
   React.useEffect(() => {
     if (!open) return;

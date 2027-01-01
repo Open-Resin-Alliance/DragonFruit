@@ -33,7 +33,7 @@ export function useBranchPlacement() {
     useEscapeToClose(state.stage === 'awaitingBase', () => {
         console.log('[BranchPlacement] Cancelled via Escape');
         branchPlacementStore.reset();
-    });
+    }, { modal: false });
 
     // Hover over model - track position for preview dot when Alt is held
     const onModelHover = useCallback((hit: THREE.Intersection | null) => {

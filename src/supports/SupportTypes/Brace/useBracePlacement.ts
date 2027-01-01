@@ -16,7 +16,7 @@ export function useBracePlacement() {
         }
     }, [braceHotkeyActive]);
 
-    useEscapeToClose(state.stage === 'awaitingEnd', () => bracePlacementStore.reset());
+    useEscapeToClose(state.stage === 'awaitingEnd', () => bracePlacementStore.reset(), { modal: false });
 
     useEffect(() => {
         if (isPlacementDisabled && state.stage === 'idle') {

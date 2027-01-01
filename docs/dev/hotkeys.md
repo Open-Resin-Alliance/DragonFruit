@@ -46,10 +46,13 @@ for working with it.
    Pass no handler for a dialog that must not be dismissed by Escape (a
    blocking progress overlay, a decision the user has to make): it then
    swallows the key instead of letting it through to the scene. Dialogs built
-   on `StructuredDialogModal` get this for free.
+   on `StructuredDialogModal` get this for free. The registration also marks the
+   scene as covered (`isModalOpen()`), which keeps Delete from removing a model
+   behind the dialog; pass `{ modal: false }` for a surface that leaves the scene
+   in use, such as a popover.
 8. **The delete hotkey goes through the delete registry**: `useDeleteHotkey` calls
    `triggerDelete()` (`src/features/delete/deleteRegistry.ts`), not a direct handler —
-   see `registration-seams.md`.
+   see `registration-seams.md`. It is ignored while `isModalOpen()`.
 
 ## Raw events
 

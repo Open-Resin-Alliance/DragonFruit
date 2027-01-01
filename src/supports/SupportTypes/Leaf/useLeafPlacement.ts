@@ -61,6 +61,7 @@ export function useLeafPlacement() {
             discardUnclaimedJunctionHub();
             leafPlacementStore.reset();
         },
+        { modal: false },
     );
 
     const onModelHover = useCallback((hit: THREE.Intersection | null) => {
