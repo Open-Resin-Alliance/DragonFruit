@@ -2917,9 +2917,10 @@ export function solveSupportFrameStress(
                 const d = Math.hypot(c.x - layer.copX, c.y - layer.copY);
                 if (d > leverRadiusMm) leverRadiusMm = d;
             }
-            const balanceToleranceNmm = 1e-3
-                * Math.max(1, layer.peelForceN)
-                * leverRadiusMm;
+            const balanceToleranceNmm = Math.max(
+                0.05,
+                1e-3 * Math.max(1, layer.peelForceN) * leverRadiusMm,
+            );
             if (momentResidual.momentResidualNmm > balanceToleranceNmm) {
                 peelMomentsBalanced = false;
             }
