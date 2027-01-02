@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_RAFT_SETTINGS } from '../RaftDefaults';
-import { getRaftSettings, setRaftSettings, updateRaftSettings } from '../RaftState';
+import {
+  getRaftSettings,
+  seedRaftStateSnapshot,
+  updateRaftSettings,
+} from '../RaftState';
 
 function reset(): void {
-  setRaftSettings(DEFAULT_RAFT_SETTINGS);
+  seedRaftStateSnapshot({ global: DEFAULT_RAFT_SETTINGS, perModel: {} });
 }
 
 test('a line base never keeps a wall', () => {
@@ -32,3 +36,4 @@ test('the mode round-trip keeps a wall the user turned off', () => {
 
   assert.equal(getRaftSettings().wallEnabled, false);
 });
+

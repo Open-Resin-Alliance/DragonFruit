@@ -1,8 +1,14 @@
-import type { Knot, Roots, Trunk, Vec3 } from '../../types';
+import type { Knot, Leaf, Roots, Trunk, Vec3 } from '../../types';
 import type { TrunkBuildResult } from '../../SupportTypes/Trunk/trunkBuilder';
 import type { SnappedTrunkRouteResult } from '../../SupportTypes/Trunk/trunkRouteTypes';
 import { buildBranchData } from '../../SupportTypes/Branch/branchBuilder';
 import { getSettings } from '../../Settings/state';
+import { resolveEffectiveAutoNormalSynthesis } from '../../autoSupport/settings';
+import type { LeafCapAnchor } from '../../SupportPrimitives/ContactCone/types';
+import {
+    buildLeafCapAnchor,
+    extractSphericalCapDescriptor,
+} from '../PlacementNormalSynthesis';
 import {
     getDefaultSnappedValidity,
     getResolvedSnappedNodeKey,
@@ -15,6 +21,18 @@ import type { DecideGridPlacementArgs, GridPlacementDecision, GridPlacementRejec
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { calculateKnotPositionOnSegmentFromT } from '../../SupportPrimitives/Knot/knotUtils';
 import { isShaftBlocked } from '../CollisionAvoidance';
+import {
+    checkGridTrunkCollisionNative,
+    checkTrunkBlockedNative,
+    extractLeafCapAnchorNative,
+    selectGridAttachmentBatchNative,
+    selectGridAttachmentNative,
+    selectGridNearbyAttachmentBatchNative,
+    tryBuildGridLeafNative,
+} from '../../autoSupport/nativePlacementSession';
+import type { NativeGridAttachmentDecision } from '../../autoSupport/nativePlacementSession';
+import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
+import { resolveGridHostSearchNative } from '../../autoSupport/nativeGridSearch';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
 import { buildLeafData } from '../../SupportTypes/Leaf/leafBuilder';
@@ -143,6 +161,70 @@ function hostsNearNode(
  * host is still a node with a pillar on it, and refusing there leaves the tip
  * unplaced with no second pillar to fall back to.
  */
+function buildGridAttachmentSettings(settings: DecideGridPlacementArgs['settings']) {
+    const appSettings = getSettings();
+    const devTools = (settings.devToolsEnabled ?? appSettings.devToolsEnabled) === true
+        ? (settings.devTools ?? appSettings.devTools)
+        : undefined;
+    const effectiveNormal = resolveEffectiveAutoNormalSynthesis(
+        settings.autoSupport ?? appSettings.autoSupport,
+        { enabled: Boolean(devTools), leafRimSlackDeg: devTools?.leafRimSlackDeg },
+    );
+    return {
+        shaftDiameterMm: settings.shaft.diameterMm,
+        shaftMaxAngleDeg: settings.shaft.maxAngleDeg ?? 80,
+        memberHostShaftRatio: settings.autoSupport.memberHostShaftRatio,
+        tipContactDiameterMm: settings.tip.contactDiameterMm,
+        tipBodyDiameterMm: settings.tip.bodyDiameterMm,
+        tipLengthMm: settings.tip.lengthMm,
+        tipPenetrationMm: settings.tip.penetrationMm,
+        tipConeAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        tipAdaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        rootsDiskHeightMm: settings.roots.diskHeightMm,
+        rootsConeHeightMm: settings.roots.coneHeightMm,
+        baseFlareEnabled: settings.baseFlare?.enabled ?? false,
+        baseFlareHeightMm: settings.baseFlare?.heightMm ?? 0,
+        leafCapOrbit: effectiveNormal.leafCapOrbit,
+        leafRimSlackDeg: effectiveNormal.leafRimSlackDeg,
+    };
+}
+
+function nativeDecisionToPlacement(
+    nodeKey: string,
+    hostTypeId: SupportTypeId,
+    hostId: string,
+    decision: NativeGridAttachmentDecision,
+): GridPlacementDecision {
+    const member = decision.member as unknown as Leaf | Trunk;
+    const knot = decision.knot as unknown as Knot;
+    const supportData: SupportData = decision.memberKind === 'leaf'
+        ? {
+            id: member.id,
+            segments: [],
+            knot,
+            contactCone: (member as unknown as Leaf).contactCone,
+        }
+        : {
+            id: member.id,
+            startPos: knot.pos,
+            knot,
+            segments: (member as unknown as Trunk).segments,
+            contactCone: (member as unknown as Trunk).contactCone,
+            ...(decision.blocked ? { error: 'COLLISION_WITH_MODEL' as const } : {}),
+        };
+    return {
+        kind: 'place',
+        nodeKey,
+        placed: placementOfResolved(
+            builtMemberTypeId(member),
+            member,
+            { parentKnotId: knot },
+            { typeId: hostTypeId, id: hostId },
+        ),
+        supportData,
+    };
+}
+
 function attachToHost(args: {
     hosts: GridHostEntry[];
     nodeKey: string;
@@ -154,7 +236,37 @@ function attachToHost(args: {
     attachStepMm: number;
     mesh?: THREE.Mesh;
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
+    if (args.mesh && args.hosts.length > 0) {
+        const batch = selectGridAttachmentBatchNative(args.mesh, {
+            hosts: args.hosts.map((host) => ({
+                hostTypeId: host.hostTypeId,
+                hostId: host.hostId,
+                hostEntity: host.entity as unknown as Record<string, unknown>,
+                hostRootPos: host.root.transform.pos,
+            })),
+            tipPos: args.tipPos,
+            tipNormal: args.tipNormal,
+            modelId: args.modelId,
+            minAngleDeg: args.minAngleDeg,
+            attachStepMm: args.attachStepMm,
+            occupiedPoint: args.occupiedPoint ?? false,
+            ...(args.tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm: args.tipContactDiameterMm }
+                : {}),
+            settings: buildGridAttachmentSettings(args.settings),
+        });
+        if (batch) {
+            if (!batch.decision || !batch.hostTypeId || !batch.hostId) return null;
+            return nativeDecisionToPlacement(
+                args.nodeKey,
+                batch.hostTypeId as SupportTypeId,
+                batch.hostId,
+                batch.decision,
+            );
+        }
+    }
     for (const host of args.hosts) {
         if (host.entity.segments.length === 0) continue;
         const decision = selectAttachmentDecision({
@@ -171,6 +283,7 @@ function attachToHost(args: {
             tipNormal: args.tipNormal,
             modelId: args.modelId,
             occupiedPoint: args.occupiedPoint ?? false,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (decision) return decision;
     }
@@ -395,6 +508,13 @@ function branchCollidesWithMesh(
     // Check the full knot→socket segment as a single shaft (SDF-based).
     // Splitting into two segments is
     // unnecessary — the SDF's adaptive sphere tracing handles curvature.
+    const nativeBlocked = checkTrunkBlockedNative(
+        mesh,
+        [{ start: knot.pos, end: socketApprox }],
+        shaftDiameterMm,
+        0.25,
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
     return isShaftBlocked(knot.pos, socketApprox, radius, mesh);
 }
 
@@ -409,6 +529,46 @@ function getHostDiameterMmFromKnot(knot: Knot, settings: DecideGridPlacementArgs
     return Math.max(0.001, (knot.diameter ?? (settings.shaft.diameterMm + 0.1)) - 0.1);
 }
 
+const LEAF_CAP_DOWNWARD_NZ_LIMIT = Math.sin(THREE.MathUtils.degToRad(5));
+
+function resolveGridLeafCapAnchor(
+    mesh: THREE.Mesh | undefined,
+    tipPos: Vec3,
+    tipNormal: Vec3,
+    settings: DecideGridPlacementArgs['settings'],
+): LeafCapAnchor | undefined {
+    if (!mesh || tipNormal.z > LEAF_CAP_DOWNWARD_NZ_LIMIT) {
+        return undefined;
+    }
+    const appSettings = getSettings();
+    const devTools = (settings.devToolsEnabled ?? appSettings.devToolsEnabled) === true
+        ? (settings.devTools ?? appSettings.devTools)
+        : undefined;
+    const effective = resolveEffectiveAutoNormalSynthesis(settings.autoSupport ?? appSettings.autoSupport, {
+        enabled: Boolean(devTools),
+        leafRimSlackDeg: devTools?.leafRimSlackDeg,
+    });
+    if (!effective.leafCapOrbit) {
+        return undefined;
+    }
+    const nativeCap = extractLeafCapAnchorNative(
+        mesh,
+        tipPos,
+        tipNormal,
+        (settings.tip.contactDiameterMm ?? 0.3) * 0.5,
+        effective.leafRimSlackDeg,
+    );
+    if (nativeCap) return nativeCap.anchor ?? undefined;
+    const cap = extractSphericalCapDescriptor(
+        mesh,
+        tipPos,
+        tipNormal,
+        (settings.tip.contactDiameterMm ?? 0.3) * 0.5,
+        effective.leafRimSlackDeg,
+    );
+    return cap.downwardTriCount > 0 ? buildLeafCapAnchor(tipPos, cap, tipNormal) : undefined;
+}
+
 function tryBuildAutoLeafDecision(args: {
     nodeKey: string;
     hostTypeId: SupportTypeId;
@@ -419,8 +579,10 @@ function tryBuildAutoLeafDecision(args: {
     modelId: string;
     settings: DecideGridPlacementArgs['settings'];
     mesh?: THREE.Mesh;
+    getCapAnchor?: () => LeafCapAnchor | undefined;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
-    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh } = args;
+    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor, tipContactDiameterMm } = args;
     const dx = tipPos.x - knot.pos.x;
     const dy = tipPos.y - knot.pos.y;
     const dz = tipPos.z - knot.pos.z;
@@ -436,6 +598,48 @@ function tryBuildAutoLeafDecision(args: {
     const maxAngleDeg = settings.shaft.maxAngleDeg ?? 80;
     if (angleFromUpDeg > maxAngleDeg) return null;
 
+    const capAnchor = getCapAnchor
+        ? getCapAnchor()
+        : resolveGridLeafCapAnchor(mesh, tipPos, tipNormal, settings);
+    if (mesh) {
+        const nativeLeaf = tryBuildGridLeafNative(mesh, {
+            modelId,
+            tipPos,
+            tipNormal,
+            knotId: knot.id,
+            knotPos: knot.pos,
+            ...(knot.diameter !== undefined ? { knotDiameter: knot.diameter } : {}),
+            shaftDiameterMm: settings.shaft.diameterMm,
+            maxAngleDeg: settings.shaft.maxAngleDeg ?? 80,
+            settingsTipContactDiameterMm: settings.tip.contactDiameterMm,
+            settingsTipLengthMm: settings.tip.lengthMm,
+            settingsTipPenetrationMm: settings.tip.penetrationMm,
+            ...(tipContactDiameterMm !== undefined ? { tipContactDiameterMm } : {}),
+            ...(capAnchor ? { capAnchor } : {}),
+        });
+        if (nativeLeaf) {
+            if (!nativeLeaf.leaf) return null;
+            const leaf = nativeLeaf.leaf as unknown as Leaf;
+            const supportData = {
+                id: leaf.id,
+                segments: [],
+                knot,
+                contactCone: leaf.contactCone,
+            };
+            return {
+                kind: 'place',
+                nodeKey,
+                placed: placementOfResolved(
+                    builtMemberTypeId(leaf),
+                    leaf,
+                    { parentKnotId: knot },
+                    { typeId: hostTypeId, id: hostId },
+                ),
+                supportData,
+            };
+        }
+    }
+
     const hostDiameterMm = getHostDiameterMmFromKnot(knot, settings);
     const { leaf, supportData } = buildLeafData({
         tipPos,
@@ -443,8 +647,12 @@ function tryBuildAutoLeafDecision(args: {
         modelId,
         parentKnot: knot,
         hostDiameterMm,
+        tipContactDiameterMm,
         mesh,
+        ...(capAnchor ? { capAnchor, orbitCapAnchorTowardParentKnot: true } : {}),
     });
+    // A leaf is one tapered cone: refuse it when that frustum clips the model.
+    if (mesh && isContactConeFrustumClearOnMesh(leaf.contactCone, mesh) === false) return null;
 
     return {
         kind: 'place',
@@ -510,12 +718,32 @@ function selectAttachmentDecision(args: {
      * short member under a contact), because refusing it leaves the tip unplaced.
      */
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const {
         nodeKey, hostTypeId, hostId, hostEntity, hostRoot, tipPos,
         minAngleDeg, settings, attachStepMm, mesh, tipNormal, modelId,
         occupiedPoint = false,
+        tipContactDiameterMm,
     } = args;
+    if (mesh) {
+        const native = selectGridAttachmentNative(mesh, {
+            hostEntity: hostEntity as unknown as Record<string, unknown>,
+            hostRootPos: hostRoot.transform.pos,
+            tipPos,
+            tipNormal,
+            modelId,
+            minAngleDeg,
+            attachStepMm,
+            occupiedPoint,
+            ...(tipContactDiameterMm !== undefined ? { tipContactDiameterMm } : {}),
+            settings: buildGridAttachmentSettings(settings),
+        });
+        if (native) {
+            if (!native.decision) return null;
+            return nativeDecisionToPlacement(nodeKey, hostTypeId, hostId, native.decision);
+        }
+    }
     const hostTrunk = settingsRootedHost(hostTypeId, hostEntity);
     const shaftDiameterMm = settings.shaft.diameterMm;
     // A member may not leave its host shallower than the configured branch
@@ -544,6 +772,15 @@ function selectAttachmentDecision(args: {
     // Iterate segments from top (last) to bottom (first).
     let best: GridPlacementDecision | null = null;
     let bestDepartureDeg = Number.POSITIVE_INFINITY;
+    let cachedCapAnchor: LeafCapAnchor | undefined;
+    let capAnchorResolved = false;
+    const getCapAnchor = (): LeafCapAnchor | undefined => {
+        if (!capAnchorResolved) {
+            capAnchorResolved = true;
+            cachedCapAnchor = resolveGridLeafCapAnchor(mesh, tipPos, tipNormal, settings);
+        }
+        return cachedCapAnchor;
+    };
     for (let segIndex = hostTrunk.segments.length - 1; segIndex >= 0; segIndex--) {
         const segment = hostTrunk.segments[segIndex];
         const endpoints = getTrunkSegmentEndpointsWithSettings(hostTrunk, hostRoot, segIndex, settings);
@@ -626,6 +863,9 @@ function selectAttachmentDecision(args: {
                 tipNormal,
                 modelId,
                 settings,
+                mesh,
+                getCapAnchor,
+                tipContactDiameterMm,
             });
             if (leafDecision) {
                 const departureDeg = memberDepartureAngleFromVerticalDeg(pos, tipPos);
@@ -656,6 +896,7 @@ function selectAttachmentDecision(args: {
                 parentKnot: knot,
                 mesh,
                 shaftDiameterMm: shaftMm,
+                tipContactDiameterMm,
             });
             let { branch, supportData } = buildAt(flooredShaftMm);
             // The floor is a fit rule for the step at the knot, not a licence to
@@ -719,6 +960,7 @@ function findNeighborAttachment(args: {
     settings: DecideGridPlacementArgs['settings'];
     attachStepMm: number;
     mesh?: THREE.Mesh;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const [gxStr, gyStr] = args.nodeKey.split(',');
     const gx = Number(gxStr);
@@ -729,6 +971,47 @@ function findNeighborAttachment(args: {
         // Diagonals
         { dx: 1, dy: 1 }, { dx: 1, dy: -1 }, { dx: -1, dy: 1 }, { dx: -1, dy: -1 }
     ];
+
+    if (args.mesh) {
+        const groups = neighborOffsets
+            .map((offset) => {
+                const nodeKey = `${gx + offset.dx},${gy + offset.dy}`;
+                const hosts = args.hostsByNode.get(nodeKey) ?? [];
+                return {
+                    nodeKey,
+                    hosts: hosts.map((host) => ({
+                        hostTypeId: host.hostTypeId,
+                        hostId: host.hostId,
+                        hostEntity: host.entity as unknown as Record<string, unknown>,
+                        hostRootPos: host.root.transform.pos,
+                    })),
+                };
+            })
+            .filter((group) => group.hosts.length > 0);
+        if (groups.length > 0) {
+            const batch = selectGridNearbyAttachmentBatchNative(args.mesh, {
+                groups,
+                tipPos: args.tipPos,
+                tipNormal: args.tipNormal,
+                modelId: args.modelId,
+                minAngleDeg: args.minAngleDeg,
+                attachStepMm: args.attachStepMm,
+                ...(args.tipContactDiameterMm !== undefined
+                    ? { tipContactDiameterMm: args.tipContactDiameterMm }
+                    : {}),
+                settings: buildGridAttachmentSettings(args.settings),
+            });
+            if (batch) {
+                if (!batch.decision || !batch.nodeKey || !batch.hostTypeId || !batch.hostId) return null;
+                return nativeDecisionToPlacement(
+                    batch.nodeKey,
+                    batch.hostTypeId as SupportTypeId,
+                    batch.hostId,
+                    batch.decision,
+                );
+            }
+        }
+    }
 
     for (const offset of neighborOffsets) {
         const neighborKey = `${gx + offset.dx},${gy + offset.dy}`;
@@ -742,6 +1025,7 @@ function findNeighborAttachment(args: {
             settings: args.settings,
             attachStepMm: args.attachStepMm,
             mesh: args.mesh,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (neighborDecision) {
             return neighborDecision;
@@ -758,6 +1042,16 @@ function trunkCollidesWithMesh(
 ): boolean {
     const trunk = candidate.trunk;
     const root = candidate.root;
+    const nativeCollision = checkGridTrunkCollisionNative(mesh, {
+        trunk: trunk as unknown as Record<string, unknown>,
+        rootPos: root.transform.pos,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        baseFlareEnabled: settings.baseFlare?.enabled ?? false,
+        baseFlareHeightMm: settings.baseFlare?.heightMm ?? 0,
+    });
+    if (nativeCollision !== null) return nativeCollision;
     // Gate at the trunk's own (tier-sized) shaft, not the global setting —
     // auto-sized tiers build fatter shafts than settings.shaft.
     let maxSegDiameter = settings.shaft.diameterMm;
@@ -765,12 +1059,25 @@ function trunkCollidesWithMesh(
         maxSegDiameter = Math.max(maxSegDiameter, seg.diameter ?? 0);
     }
     const collisionRadius = maxSegDiameter / 2 + MIN_TRUNK_CLEARANCE_MM;
-
+    const testedSegments: Array<{ start: Vec3; end: Vec3; diameter?: number }> = [];
     for (let segIndex = 0; segIndex < trunk.segments.length; segIndex++) {
         const endpoints = getTrunkSegmentEndpointsWithSettings(trunk, root, segIndex, settings);
         if (!endpoints) continue;
-
-        if (isShaftBlocked(endpoints.start, endpoints.end, collisionRadius, mesh)) {
+        const diameter = trunk.segments[segIndex].diameter;
+        testedSegments.push({
+            start: endpoints.start,
+            end: endpoints.end,
+            ...(diameter !== undefined ? { diameter } : {}),
+        });
+    }
+    const nativeBlocked = checkTrunkBlockedNative(
+        mesh,
+        testedSegments,
+        settings.shaft.diameterMm,
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
+    for (const segment of testedSegments) {
+        if (isShaftBlocked(segment.start, segment.end, collisionRadius, mesh)) {
             return true;
         }
     }
@@ -803,8 +1110,17 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     // the branch below; otherwise this is the default type.
     const claimedTypeId = selectTypeForPlacement('tipHeight', tipPos.z);
     const override = claimedTypeId ? buildContactOverride(claimedTypeId) : undefined;
-    if (claimedTypeId && override) {
-        const built = override({ tipPos, tipNormal, modelId, mesh });
+    if (!args.skipContactOverride && claimedTypeId && override) {
+        const built = override({
+            tipPos,
+            tipNormal,
+            modelId,
+            mesh,
+            overrides: args.overrides,
+            grid: settings.grid,
+            occupiedGridNodes: new Set(hostsByNode.keys()),
+            cavity: args.cavity,
+        });
         if (!built) {
             // A claimed band that cannot build rejects here rather than falling
             // through to the default.
@@ -819,9 +1135,20 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 supportData: built.supportData as SupportData,
             };
         }
+        let overrideNodeKey = '';
+        if (settings.grid?.enabled && spacingMm > 0 && built.placed.typeId === 'stump') {
+            const rootPos = (built.placed.entity as { rootPos?: Vec3 }).rootPos;
+            if (rootPos) {
+                const gx = Math.round(rootPos.x / spacingMm) * spacingMm;
+                const gy = Math.round(rootPos.y / spacingMm) * spacingMm;
+                if (Math.hypot(rootPos.x - gx, rootPos.y - gy) <= 1e-3) {
+                    overrideNodeKey = gridNodeKeyFromXY(rootPos.x, rootPos.y, spacingMm);
+                }
+            }
+        }
         return {
             kind: 'place',
-            nodeKey: '',
+            nodeKey: overrideNodeKey,
             placed: built.placed,
             supportData: built.supportData as SupportData,
         };
@@ -832,7 +1159,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     if (!claimedTypeId) {
         throw new Error(`No support type claims a tipHeight of ${tipPos.z}`);
     }
-    const placedTypeId = claimedTypeId;
+    const placedTypeId: SupportTypeId = args.skipContactOverride && override ? 'trunk' : claimedTypeId;
 
     // A contact cone or socket below the plate cannot be rescued by snapping
     // the root or attaching to another support. Type overrides above build
@@ -866,6 +1193,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
 
     const minAngleDeg = settings.grid.minBranchAngleDeg;
     const attachStepMm = settings.grid.attachSearchStepMm;
+    const tipContactDiameterMm = args.overrides?.tipContactDiameterMm;
     const resolvedNodeKey = getResolvedSnappedNodeKey(candidate.route);
     const preferredReference = candidate.route.unsnappedBottomPos ?? candidate.root.transform.pos;
 
@@ -883,6 +1211,81 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             spacingMm,
             nodeKey,
         );
+
+    // One native call resolves the host index, node/near-host attachment, and
+    // neighbour search. The JS branches below stay as the fallback when native
+    // geometry/RPC is unavailable.
+    let precomputedNeighborDecision: GridPlacementDecision | null | undefined;
+    if (mesh) {
+        const nativeSearch = resolveGridHostSearchNative(mesh, {
+            hosts: trunks.map((host) => ({
+                hostTypeId: host.hostTypeId,
+                hostId: host.hostId,
+                hostEntity: host.entity as unknown as Record<string, unknown>,
+                hostRootPos: host.root.transform.pos,
+            })),
+            spacingMm,
+            nodeKey,
+            tipPos,
+            tipNormal,
+            modelId,
+            minAngleDeg,
+            attachStepMm,
+            ...(tipContactDiameterMm !== undefined
+                ? { tipContactDiameterMm }
+                : {}),
+            settings: buildGridAttachmentSettings(settings),
+        });
+        if (nativeSearch) {
+            if (nativeSearch.outcome === 'attachment' && nativeSearch.attachment) {
+                const hit = nativeSearch.attachment;
+                return nativeDecisionToPlacement(
+                    hit.nodeKey,
+                    hit.hostTypeId as SupportTypeId,
+                    hit.hostId,
+                    hit.decision,
+                );
+            }
+            if (nativeSearch.outcome === 'noHostSegment') {
+                return {
+                    kind: 'reject',
+                    nodeKey,
+                    reason: 'NO_HOST_SEGMENT',
+                    trunkBuild: withResolvedSnappedRoute(snappedCandidate, {
+                        snappedRootPos: getResolvedSnappedRootPos(snappedCandidate.route, snappedCandidate.root.transform.pos),
+                        snappedNodeKey: nodeKey,
+                        snappedValidity: 'hard_invalid',
+                        validity: 'hard_invalid',
+                        error: 'TOO_CLOSE_TO_EXISTING',
+                    }),
+                };
+            }
+            if (nativeSearch.outcome === 'occupiedNoAttachment') {
+                return {
+                    kind: 'reject',
+                    nodeKey,
+                    reason: 'NO_VALID_ATTACHMENT',
+                    trunkBuild: withResolvedSnappedRoute(snappedCandidate, {
+                        snappedRootPos: getResolvedSnappedRootPos(snappedCandidate.route, snappedCandidate.root.transform.pos),
+                        snappedNodeKey: nodeKey,
+                        snappedValidity: getDefaultSnappedValidity(snappedCandidate.route),
+                        error: snappedCandidate.route.error ?? 'TOO_CLOSE_TO_EXISTING',
+                    }),
+                };
+            }
+            if (nativeSearch.outcome === 'freeNode') {
+                precomputedNeighborDecision = nativeSearch.neighborDecision
+                    ? nativeDecisionToPlacement(
+                        nativeSearch.neighborDecision.nodeKey,
+                        nativeSearch.neighborDecision.hostTypeId as SupportTypeId,
+                        nativeSearch.neighborDecision.hostId,
+                        nativeSearch.neighborDecision.decision,
+                    )
+                    : null;
+            }
+        }
+    }
+
     if (nodeHosts.length === 0) {
         // The node is free by key, but a trunk may still be standing on it: a
         // root between nodes is keyed to a neighbour. When one is there, this is
@@ -902,6 +1305,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 attachStepMm,
                 mesh,
                 occupiedPoint: true,
+                tipContactDiameterMm,
             });
             if (attachment) return attachment;
 
@@ -915,6 +1319,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 settings,
                 attachStepMm,
                 mesh,
+                tipContactDiameterMm,
             });
             if (neighborMerge) return neighborMerge;
 
@@ -966,17 +1371,20 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             };
         }
 
-        const neighborDecision = findNeighborAttachment({
-            nodeKey,
-            hostsByNode,
-            tipPos,
-            tipNormal,
-            modelId,
-            minAngleDeg,
-            settings,
-            attachStepMm,
-            mesh,
-        });
+        const neighborDecision = precomputedNeighborDecision !== undefined
+            ? precomputedNeighborDecision
+            : findNeighborAttachment({
+                nodeKey,
+                hostsByNode,
+                tipPos,
+                tipNormal,
+                modelId,
+                minAngleDeg,
+                settings,
+                attachStepMm,
+                mesh,
+                tipContactDiameterMm,
+            });
         if (neighborDecision) {
             return neighborDecision;
         }
@@ -1035,6 +1443,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         tipNormal,
         modelId,
         occupiedPoint: true,
+        tipContactDiameterMm,
     });
     perfMeasureWithSpike('grid:attach-search', 'grid:attachment-search');
     if (attachment) return attachment;
@@ -1049,6 +1458,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         settings,
         attachStepMm,
         mesh,
+        tipContactDiameterMm,
     });
     if (neighborDecision) {
         return neighborDecision;

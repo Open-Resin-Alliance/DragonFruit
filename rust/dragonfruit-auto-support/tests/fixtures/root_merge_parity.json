@@ -1,0 +1,2252 @@
+{
+  "modelId": "m",
+  "settings": {
+    "shaftDiameterMm": 1,
+    "tipContactDiameterMm": 0.28,
+    "tipBodyDiameterMm": 1,
+    "tipLengthMm": 2.5,
+    "tipPenetrationMm": 0,
+    "rootsDiameterMm": 2,
+    "rootsDiskHeightMm": 0.5,
+    "rootsConeHeightMm": 1,
+    "tipConeAngleMode": "adaptive",
+    "tipAdaptiveConeAngleOffsetDeg": 60,
+    "memberHostShaftRatio": 0.7,
+    "normalSynthesisMode": "bisector",
+    "leafCapOrbit": true,
+    "leafRimSlackDeg": 0,
+    "edgeSafeguards": true,
+    "gridEnabled": false,
+    "gridMinBranchAngleDeg": 60,
+    "maxMemberAngleFromVerticalDeg": 45,
+    "blockedTriangleIndices": []
+  },
+  "meshes": {
+    "floor": {
+      "cacheKey": "placement-parity-root-floor",
+      "soup": [
+        20,
+        20,
+        -4,
+        20,
+        -20,
+        -4,
+        20,
+        20,
+        -6,
+        20,
+        -20,
+        -4,
+        20,
+        -20,
+        -6,
+        20,
+        20,
+        -6,
+        -20,
+        20,
+        -6,
+        -20,
+        -20,
+        -6,
+        -20,
+        20,
+        -4,
+        -20,
+        -20,
+        -6,
+        -20,
+        -20,
+        -4,
+        -20,
+        20,
+        -4,
+        -20,
+        20,
+        -6,
+        -20,
+        20,
+        -4,
+        20,
+        20,
+        -6,
+        -20,
+        20,
+        -4,
+        20,
+        20,
+        -4,
+        20,
+        20,
+        -6,
+        -20,
+        -20,
+        -4,
+        -20,
+        -20,
+        -6,
+        20,
+        -20,
+        -4,
+        -20,
+        -20,
+        -6,
+        20,
+        -20,
+        -6,
+        20,
+        -20,
+        -4,
+        -20,
+        20,
+        -4,
+        -20,
+        -20,
+        -4,
+        20,
+        20,
+        -4,
+        -20,
+        -20,
+        -4,
+        20,
+        -20,
+        -4,
+        20,
+        20,
+        -4,
+        20,
+        20,
+        -6,
+        20,
+        -20,
+        -6,
+        -20,
+        20,
+        -6,
+        20,
+        -20,
+        -6,
+        -20,
+        -20,
+        -6,
+        -20,
+        20,
+        -6
+      ],
+      "cellSizeMm": 0.5,
+      "marginCells": 2,
+      "maxSdfCells": 400000,
+      "determinantSign": 1,
+      "clearances": []
+    },
+    "obstacle": {
+      "cacheKey": "placement-parity-root-obstacle",
+      "soup": [
+        1.5,
+        3,
+        12,
+        1.5,
+        -3,
+        12,
+        1.5,
+        3,
+        0,
+        1.5,
+        -3,
+        12,
+        1.5,
+        -3,
+        0,
+        1.5,
+        3,
+        0,
+        0.5,
+        3,
+        0,
+        0.5,
+        -3,
+        0,
+        0.5,
+        3,
+        12,
+        0.5,
+        -3,
+        0,
+        0.5,
+        -3,
+        12,
+        0.5,
+        3,
+        12,
+        0.5,
+        3,
+        0,
+        0.5,
+        3,
+        12,
+        1.5,
+        3,
+        0,
+        0.5,
+        3,
+        12,
+        1.5,
+        3,
+        12,
+        1.5,
+        3,
+        0,
+        0.5,
+        -3,
+        12,
+        0.5,
+        -3,
+        0,
+        1.5,
+        -3,
+        12,
+        0.5,
+        -3,
+        0,
+        1.5,
+        -3,
+        0,
+        1.5,
+        -3,
+        12,
+        0.5,
+        3,
+        12,
+        0.5,
+        -3,
+        12,
+        1.5,
+        3,
+        12,
+        0.5,
+        -3,
+        12,
+        1.5,
+        -3,
+        12,
+        1.5,
+        3,
+        12,
+        1.5,
+        3,
+        0,
+        1.5,
+        -3,
+        0,
+        0.5,
+        3,
+        0,
+        1.5,
+        -3,
+        0,
+        0.5,
+        -3,
+        0,
+        0.5,
+        3,
+        0
+      ],
+      "cellSizeMm": 0.5,
+      "marginCells": 2,
+      "maxSdfCells": 200000,
+      "determinantSign": 1,
+      "clearances": []
+    }
+  },
+  "cases": [
+    {
+      "name": "co_located_four_contacts",
+      "meshKey": "floor",
+      "settings": {
+        "shaftDiameterMm": 1,
+        "tipContactDiameterMm": 0.28,
+        "tipBodyDiameterMm": 1,
+        "tipLengthMm": 2.5,
+        "tipPenetrationMm": 0,
+        "rootsDiameterMm": 2,
+        "rootsDiskHeightMm": 0.5,
+        "rootsConeHeightMm": 1,
+        "tipConeAngleMode": "adaptive",
+        "tipAdaptiveConeAngleOffsetDeg": 60,
+        "memberHostShaftRatio": 0.7,
+        "normalSynthesisMode": "bisector",
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "gridEnabled": false,
+        "gridMinBranchAngleDeg": 60,
+        "maxMemberAngleFromVerticalDeg": 45,
+        "blockedTriangleIndices": []
+      },
+      "draft": {
+        "roots": [
+          {
+            "id": "r-A",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          },
+          {
+            "id": "r-B",
+            "pos": [
+              2,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          }
+        ],
+        "knots": [
+          {
+            "id": "kB1",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              0.4,
+              4
+            ],
+            "t": 0.35,
+            "diameter": 1.1
+          },
+          {
+            "id": "kB2",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              -0.4,
+              6
+            ],
+            "t": 0.6,
+            "diameter": 1.1
+          },
+          {
+            "id": "kB3",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              0,
+              8
+            ],
+            "t": 0.85,
+            "diameter": 1.1
+          }
+        ],
+        "hosts": {
+          "trunk": [
+            {
+              "typeId": "trunk",
+              "id": "A",
+              "segments": [
+                {
+                  "id": "seg-A",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-A",
+                    "pos": [
+                      0,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-A",
+                    "pos": [
+                      0,
+                      0,
+                      11.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-A",
+              "contactCone": {
+                "pos": [
+                  0,
+                  0,
+                  12
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-A",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            },
+            {
+              "typeId": "trunk",
+              "id": "B",
+              "segments": [
+                {
+                  "id": "seg-B",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-B",
+                    "pos": [
+                      2,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-B",
+                    "pos": [
+                      2,
+                      0,
+                      9.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-B",
+              "contactCone": {
+                "pos": [
+                  2.2,
+                  0,
+                  10.2
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-B",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            }
+          ],
+          "branch": [],
+          "stick": [],
+          "twig": []
+        },
+        "leaves": [
+          {
+            "id": "lB1",
+            "modelId": "m",
+            "parentKnotId": "kB1",
+            "contactCone": {
+              "pos": [
+                0,
+                2,
+                10.3
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB1",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          },
+          {
+            "id": "lB2",
+            "modelId": "m",
+            "parentKnotId": "kB2",
+            "contactCone": {
+              "pos": [
+                -1.8,
+                0,
+                10.1
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB2",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          },
+          {
+            "id": "lB3",
+            "modelId": "m",
+            "parentKnotId": "kB3",
+            "contactCone": {
+              "pos": [
+                0,
+                -2,
+                9.9
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB3",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          }
+        ],
+        "braces": [],
+        "kickstands": []
+      },
+      "options": {
+        "maxAngleDeg": 45,
+        "maxAttachments": 12,
+        "fanRadiusMm": 8,
+        "gridHostFanRadiusMm": 2.5,
+        "gridHostIds": [],
+        "preserveGridColumns": false,
+        "preserveManual": false,
+        "autoSettingsBand": {
+          "shaftDiameterMm": 1,
+          "tipContactDiameterMm": 0.28,
+          "tipLengthMm": 2.5,
+          "tipPenetrationMm": 0,
+          "rootDiameterMm": 2
+        },
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "normalSynthesisMode": "bisector",
+        "memberHostShaftRatio": 0.7,
+        "useTipIndex": false
+      },
+      "version": 0,
+      "expected": {
+        "merged": 1,
+        "mergedTrunkIds": [
+          "B"
+        ],
+        "refusals": {},
+        "ops": [
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm",
+            "entity": {
+              "id": "rm",
+              "parentShaftId": "seg-A",
+              "t": 0.695238095,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 8.3
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op1:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op1:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "contactCone": {
+                "id": "op1:leaf:cone",
+                "pos": {
+                  "x": 0,
+                  "y": 2,
+                  "z": 10.3
+                },
+                "normal": {
+                  "x": 0,
+                  "y": -0.734705981,
+                  "z": -0.678385673
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.722177375,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2",
+            "entity": {
+              "id": "rm-2",
+              "parentShaftId": "seg-A",
+              "t": 0.666666667,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 8
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op3:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op3:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm-2",
+              "contactCone": {
+                "id": "op3:leaf:cone",
+                "pos": {
+                  "x": 2.2,
+                  "y": 0,
+                  "z": 10.2
+                },
+                "normal": {
+                  "x": -0.731931437,
+                  "y": 0,
+                  "z": -0.681378288
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 3.005746016,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op4:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op4:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "contactCone": {
+                "id": "op4:leaf:cone",
+                "pos": {
+                  "x": -1.8,
+                  "y": 0,
+                  "z": 10.1
+                },
+                "normal": {
+                  "x": 0.738180939,
+                  "y": 0,
+                  "z": -0.674602773
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.43842655,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm-3",
+            "entity": {
+              "id": "rm-3",
+              "parentShaftId": "seg-A",
+              "t": 0.657142857,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 7.9
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op6:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op6:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm-3",
+              "contactCone": {
+                "id": "op6:leaf:cone",
+                "pos": {
+                  "x": 0,
+                  "y": -2,
+                  "z": 9.9
+                },
+                "normal": {
+                  "x": 0,
+                  "y": 0.734705981,
+                  "z": -0.678385673
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.722177375,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "lB1",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "lB2",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "lB3",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "kB1"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "kB2"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "kB3"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "trunks",
+            "id": "B",
+            "typeId": "trunk"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "roots",
+            "id": "r-B"
+          }
+        ]
+      }
+    },
+    {
+      "name": "blocked_pair_rollback",
+      "meshKey": "obstacle",
+      "settings": {
+        "shaftDiameterMm": 1,
+        "tipContactDiameterMm": 0.28,
+        "tipBodyDiameterMm": 1,
+        "tipLengthMm": 2.5,
+        "tipPenetrationMm": 0,
+        "rootsDiameterMm": 2,
+        "rootsDiskHeightMm": 0.5,
+        "rootsConeHeightMm": 1,
+        "tipConeAngleMode": "adaptive",
+        "tipAdaptiveConeAngleOffsetDeg": 60,
+        "memberHostShaftRatio": 0.7,
+        "normalSynthesisMode": "bisector",
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "gridEnabled": false,
+        "gridMinBranchAngleDeg": 60,
+        "maxMemberAngleFromVerticalDeg": 45,
+        "blockedTriangleIndices": []
+      },
+      "draft": {
+        "roots": [
+          {
+            "id": "r-A",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          },
+          {
+            "id": "r-B",
+            "pos": [
+              2.2,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          }
+        ],
+        "knots": [
+          {
+            "id": "kB",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2.2,
+              0,
+              5
+            ],
+            "t": 0.5,
+            "diameter": 1.1
+          }
+        ],
+        "hosts": {
+          "trunk": [
+            {
+              "typeId": "trunk",
+              "id": "A",
+              "segments": [
+                {
+                  "id": "seg-A",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-A",
+                    "pos": [
+                      0,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-A",
+                    "pos": [
+                      0,
+                      0,
+                      11.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-A",
+              "contactCone": {
+                "pos": [
+                  0,
+                  0,
+                  12
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-A",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            },
+            {
+              "typeId": "trunk",
+              "id": "B",
+              "segments": [
+                {
+                  "id": "seg-B",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-B",
+                    "pos": [
+                      2.2,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-B",
+                    "pos": [
+                      2.2,
+                      0,
+                      9.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-B",
+              "contactCone": {
+                "pos": [
+                  2.2,
+                  0,
+                  10
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-B",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            }
+          ],
+          "branch": [],
+          "stick": [],
+          "twig": []
+        },
+        "leaves": [
+          {
+            "id": "lB",
+            "modelId": "m",
+            "parentKnotId": "kB",
+            "contactCone": {
+              "pos": [
+                2.2,
+                0,
+                10.5
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          }
+        ],
+        "braces": [],
+        "kickstands": []
+      },
+      "options": {
+        "maxAngleDeg": 45,
+        "maxAttachments": 12,
+        "fanRadiusMm": 8,
+        "gridHostFanRadiusMm": 2.5,
+        "gridHostIds": [],
+        "preserveGridColumns": false,
+        "preserveManual": false,
+        "autoSettingsBand": {
+          "shaftDiameterMm": 1,
+          "tipContactDiameterMm": 0.28,
+          "tipLengthMm": 2.5,
+          "tipPenetrationMm": 0,
+          "rootDiameterMm": 2
+        },
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "normalSynthesisMode": "bisector",
+        "memberHostShaftRatio": 0.7,
+        "useTipIndex": false
+      },
+      "version": 0,
+      "expected": {
+        "merged": 0,
+        "mergedTrunkIds": [],
+        "refusals": {
+          "blocked": 1
+        },
+        "ops": []
+      }
+    },
+    {
+      "name": "multi_contact_partial_refusal_rollback",
+      "meshKey": "floor",
+      "settings": {
+        "shaftDiameterMm": 1,
+        "tipContactDiameterMm": 0.28,
+        "tipBodyDiameterMm": 1,
+        "tipLengthMm": 2.5,
+        "tipPenetrationMm": 0,
+        "rootsDiameterMm": 2,
+        "rootsDiskHeightMm": 0.5,
+        "rootsConeHeightMm": 1,
+        "tipConeAngleMode": "adaptive",
+        "tipAdaptiveConeAngleOffsetDeg": 60,
+        "memberHostShaftRatio": 0.7,
+        "normalSynthesisMode": "bisector",
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "gridEnabled": false,
+        "gridMinBranchAngleDeg": 60,
+        "maxMemberAngleFromVerticalDeg": 45,
+        "blockedTriangleIndices": []
+      },
+      "draft": {
+        "roots": [
+          {
+            "id": "r-A",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          },
+          {
+            "id": "r-B",
+            "pos": [
+              2,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          }
+        ],
+        "knots": [
+          {
+            "id": "kB1",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              0,
+              4
+            ],
+            "t": 0.3,
+            "diameter": 1.1
+          },
+          {
+            "id": "kB2",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              0,
+              5
+            ],
+            "t": 0.5,
+            "diameter": 1.1
+          }
+        ],
+        "hosts": {
+          "trunk": [
+            {
+              "typeId": "trunk",
+              "id": "A",
+              "segments": [
+                {
+                  "id": "seg-A",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-A",
+                    "pos": [
+                      0,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-A",
+                    "pos": [
+                      0,
+                      0,
+                      11.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-A",
+              "contactCone": {
+                "pos": [
+                  0,
+                  0,
+                  12
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-A",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            },
+            {
+              "typeId": "trunk",
+              "id": "B",
+              "segments": [
+                {
+                  "id": "seg-B",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-B",
+                    "pos": [
+                      2,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-B",
+                    "pos": [
+                      2,
+                      0,
+                      9.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-B",
+              "contactCone": {
+                "pos": [
+                  2,
+                  0,
+                  10
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-B",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            }
+          ],
+          "branch": [],
+          "stick": [],
+          "twig": []
+        },
+        "leaves": [
+          {
+            "id": "lBClose",
+            "modelId": "m",
+            "parentKnotId": "kB1",
+            "contactCone": {
+              "pos": [
+                2,
+                0,
+                5
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clBClose",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          },
+          {
+            "id": "lBFar",
+            "modelId": "m",
+            "parentKnotId": "kB2",
+            "contactCone": {
+              "pos": [
+                20,
+                0,
+                4
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clBFar",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          }
+        ],
+        "braces": [],
+        "kickstands": []
+      },
+      "options": {
+        "maxAngleDeg": 45,
+        "maxAttachments": 12,
+        "fanRadiusMm": 8,
+        "gridHostFanRadiusMm": 2.5,
+        "gridHostIds": [],
+        "preserveGridColumns": false,
+        "preserveManual": false,
+        "autoSettingsBand": {
+          "shaftDiameterMm": 1,
+          "tipContactDiameterMm": 0.28,
+          "tipLengthMm": 2.5,
+          "tipPenetrationMm": 0,
+          "rootDiameterMm": 2
+        },
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "normalSynthesisMode": "bisector",
+        "memberHostShaftRatio": 0.7,
+        "useTipIndex": false
+      },
+      "version": 0,
+      "expected": {
+        "merged": 0,
+        "mergedTrunkIds": [],
+        "refusals": {
+          "noHost": 1
+        },
+        "ops": [
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm",
+            "entity": {
+              "id": "rm",
+              "parentShaftId": "seg-A",
+              "t": 0.666666667,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 8
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op1:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op1:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "contactCone": {
+                "id": "op1:leaf:cone",
+                "pos": {
+                  "x": 2,
+                  "y": 0,
+                  "z": 10
+                },
+                "normal": {
+                  "x": -0.734705981,
+                  "y": 0,
+                  "z": -0.678385673
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.722177375,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2",
+            "entity": {
+              "id": "rm-2",
+              "parentShaftId": "seg-A",
+              "t": 0.19047619,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 3
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op3:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op3:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm-2",
+              "contactCone": {
+                "id": "op3:leaf:cone",
+                "pos": {
+                  "x": 2,
+                  "y": 0,
+                  "z": 5
+                },
+                "normal": {
+                  "x": -0.734705981,
+                  "y": 0,
+                  "z": -0.678385673
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.722177375,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "op1:leaf",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "rm"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "op3:leaf",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2"
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm",
+            "entity": {
+              "id": "rm",
+              "parentShaftId": "seg-A",
+              "t": 0.2,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 3.1
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "branches",
+            "id": "op9:branch",
+            "typeId": "branch",
+            "entity": {
+              "id": "op9:branch",
+              "typeId": "branch",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "segments": [
+                {
+                  "id": "op9:branch:seg:0",
+                  "diameter": 1,
+                  "topJoint": {
+                    "id": "op9:branch:joint:0",
+                    "pos": {
+                      "x": 1,
+                      "y": 0,
+                      "z": 5.23
+                    },
+                    "diameter": 1.1
+                  }
+                },
+                {
+                  "id": "op9:branch:seg:1",
+                  "diameter": 1,
+                  "topJoint": {
+                    "id": "op9:branch:joint:1",
+                    "pos": {
+                      "x": 2,
+                      "y": 0,
+                      "z": 7.36
+                    },
+                    "diameter": 1.1
+                  },
+                  "bottomJoint": {
+                    "id": "op9:branch:joint:0",
+                    "pos": {
+                      "x": 1,
+                      "y": 0,
+                      "z": 5.23
+                    },
+                    "diameter": 1.1
+                  }
+                }
+              ],
+              "contactCone": {
+                "id": "op9:branch:cone",
+                "pos": {
+                  "x": 2,
+                  "y": 0,
+                  "z": 10
+                },
+                "normal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.5,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                },
+                "socketJointId": "op9:branch:joint:1"
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2",
+            "entity": {
+              "id": "rm-2",
+              "parentShaftId": "seg-A",
+              "t": 0,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op11:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op11:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm-2",
+              "contactCone": {
+                "id": "op11:leaf:cone",
+                "pos": {
+                  "x": 2,
+                  "y": 0,
+                  "z": 5
+                },
+                "normal": {
+                  "x": -0.460048574,
+                  "y": 0,
+                  "z": -0.887893749
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 4.347367019,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "branches",
+            "id": "op9:branch",
+            "typeId": "branch"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "rm"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "op11:leaf",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "co_located_with_tip_index",
+      "meshKey": "floor",
+      "settings": {
+        "shaftDiameterMm": 1,
+        "tipContactDiameterMm": 0.28,
+        "tipBodyDiameterMm": 1,
+        "tipLengthMm": 2.5,
+        "tipPenetrationMm": 0,
+        "rootsDiameterMm": 2,
+        "rootsDiskHeightMm": 0.5,
+        "rootsConeHeightMm": 1,
+        "tipConeAngleMode": "adaptive",
+        "tipAdaptiveConeAngleOffsetDeg": 60,
+        "memberHostShaftRatio": 0.7,
+        "normalSynthesisMode": "bisector",
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "gridEnabled": false,
+        "gridMinBranchAngleDeg": 60,
+        "maxMemberAngleFromVerticalDeg": 45,
+        "blockedTriangleIndices": []
+      },
+      "draft": {
+        "roots": [
+          {
+            "id": "r-A",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          },
+          {
+            "id": "r-B",
+            "pos": [
+              2,
+              0,
+              0
+            ],
+            "diskHeight": 0.5,
+            "coneHeight": 0.5,
+            "modelId": "m",
+            "diameter": 2.5
+          }
+        ],
+        "knots": [
+          {
+            "id": "kB1",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              0.4,
+              4
+            ],
+            "t": 0.35,
+            "diameter": 1.1
+          },
+          {
+            "id": "kB2",
+            "parentShaftId": "seg-B",
+            "pos": [
+              2,
+              -0.4,
+              6
+            ],
+            "t": 0.6,
+            "diameter": 1.1
+          }
+        ],
+        "hosts": {
+          "trunk": [
+            {
+              "typeId": "trunk",
+              "id": "A",
+              "segments": [
+                {
+                  "id": "seg-A",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-A",
+                    "pos": [
+                      0,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-A",
+                    "pos": [
+                      0,
+                      0,
+                      11.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-A",
+              "contactCone": {
+                "pos": [
+                  0,
+                  0,
+                  12
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-A",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            },
+            {
+              "typeId": "trunk",
+              "id": "B",
+              "segments": [
+                {
+                  "id": "seg-B",
+                  "diameter": 1,
+                  "bottomJoint": {
+                    "id": "j0-B",
+                    "pos": [
+                      2,
+                      0,
+                      1
+                    ],
+                    "diameter": 1
+                  },
+                  "topJoint": {
+                    "id": "j1-B",
+                    "pos": [
+                      2,
+                      0,
+                      9.5
+                    ],
+                    "diameter": 1
+                  }
+                }
+              ],
+              "modelId": "m",
+              "origin": "standalone",
+              "rootId": "r-B",
+              "contactCone": {
+                "pos": [
+                  2.2,
+                  0,
+                  10.2
+                ],
+                "normal": [
+                  0,
+                  0,
+                  -1
+                ],
+                "profile": {
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2,
+                  "penetrationMm": 0,
+                  "type": "disk",
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.7853981633974483
+                },
+                "id": "c-B",
+                "surfaceNormal": [
+                  0,
+                  0,
+                  -1
+                ]
+              }
+            }
+          ],
+          "branch": [],
+          "stick": [],
+          "twig": []
+        },
+        "leaves": [
+          {
+            "id": "lB1",
+            "modelId": "m",
+            "parentKnotId": "kB1",
+            "contactCone": {
+              "pos": [
+                0,
+                2,
+                10.3
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB1",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          },
+          {
+            "id": "lB2",
+            "modelId": "m",
+            "parentKnotId": "kB2",
+            "contactCone": {
+              "pos": [
+                -1.8,
+                0,
+                10.1
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ],
+              "profile": {
+                "contactDiameterMm": 0.28,
+                "bodyDiameterMm": 1,
+                "lengthMm": 2,
+                "penetrationMm": 0,
+                "type": "disk",
+                "diskThicknessMm": 0.1,
+                "maxStandoffMm": 1.5,
+                "standoffAngleThreshold": 0.7853981633974483
+              },
+              "id": "clB2",
+              "surfaceNormal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            "origin": "standalone"
+          }
+        ],
+        "braces": [],
+        "kickstands": []
+      },
+      "options": {
+        "maxAngleDeg": 45,
+        "maxAttachments": 12,
+        "fanRadiusMm": 8,
+        "gridHostFanRadiusMm": 2.5,
+        "gridHostIds": [],
+        "preserveGridColumns": false,
+        "preserveManual": false,
+        "autoSettingsBand": {
+          "shaftDiameterMm": 1,
+          "tipContactDiameterMm": 0.28,
+          "tipLengthMm": 2.5,
+          "tipPenetrationMm": 0,
+          "rootDiameterMm": 2
+        },
+        "leafCapOrbit": true,
+        "leafRimSlackDeg": 0,
+        "edgeSafeguards": true,
+        "normalSynthesisMode": "bisector",
+        "memberHostShaftRatio": 0.7,
+        "useTipIndex": true
+      },
+      "version": 0,
+      "expected": {
+        "merged": 1,
+        "mergedTrunkIds": [
+          "B"
+        ],
+        "refusals": {},
+        "ops": [
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm",
+            "entity": {
+              "id": "rm",
+              "parentShaftId": "seg-A",
+              "t": 0.695238095,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 8.3
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op1:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op1:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "contactCone": {
+                "id": "op1:leaf:cone",
+                "pos": {
+                  "x": 0,
+                  "y": 2,
+                  "z": 10.3
+                },
+                "normal": {
+                  "x": 0,
+                  "y": -0.734705981,
+                  "z": -0.678385673
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.722177375,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addPrimitive",
+            "collectionKey": "knots",
+            "id": "rm-2",
+            "entity": {
+              "id": "rm-2",
+              "parentShaftId": "seg-A",
+              "t": 0.666666667,
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 8
+              },
+              "diameter": 1.125
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op3:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op3:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm-2",
+              "contactCone": {
+                "id": "op3:leaf:cone",
+                "pos": {
+                  "x": 2.2,
+                  "y": 0,
+                  "z": 10.2
+                },
+                "normal": {
+                  "x": -0.731931437,
+                  "y": 0,
+                  "z": -0.681378288
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 3.005746016,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "addEntity",
+            "collectionKey": "leaves",
+            "id": "op4:leaf",
+            "typeId": "leaf",
+            "entity": {
+              "id": "op4:leaf",
+              "typeId": "leaf",
+              "modelId": "m",
+              "parentKnotId": "rm",
+              "contactCone": {
+                "id": "op4:leaf:cone",
+                "pos": {
+                  "x": -1.8,
+                  "y": 0,
+                  "z": 10.1
+                },
+                "normal": {
+                  "x": 0.738180939,
+                  "y": 0,
+                  "z": -0.674602773
+                },
+                "surfaceNormal": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "profile": {
+                  "type": "disk",
+                  "contactDiameterMm": 0.28,
+                  "bodyDiameterMm": 1,
+                  "lengthMm": 2.43842655,
+                  "penetrationMm": 0,
+                  "diskThicknessMm": 0.1,
+                  "maxStandoffMm": 1.5,
+                  "standoffAngleThreshold": 0.785398163
+                }
+              },
+              "origin": "standalone",
+              "generatedBy": "autoSupport"
+            }
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "lB1",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "leaves",
+            "id": "lB2",
+            "typeId": "leaf"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "kB1"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "knots",
+            "id": "kB2"
+          },
+          {
+            "kind": "removeEntity",
+            "collectionKey": "trunks",
+            "id": "B",
+            "typeId": "trunk"
+          },
+          {
+            "kind": "removePrimitive",
+            "collectionKey": "roots",
+            "id": "r-B"
+          }
+        ]
+      }
+    }
+  ]
+}

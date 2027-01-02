@@ -10,6 +10,7 @@ import {
 import { getSnapshot as getSupportSnapshot, transformSupportsForModel } from '@/supports/state';
 import { diffSupportStates } from '@/supports/history/supportDelta';
 import type { SupportState } from '@/supports/types';
+import { computePreciseModelWorldBounds } from '@/utils/modelBounds';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { withCleanup } from '@/utils/compilerControlFlow';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
@@ -17,7 +18,7 @@ import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { suppressHistoryPushes } from '@/history/historyStore';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { cloneTransform, emptySceneDelta, type SceneDelta } from '@/features/scene/sceneHistoryDelta';
-import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
+import type { LoadedModel, useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import type { useTransformManager } from '@/features/transform/useTransformManager';
 import { mirrorGeometryResident } from '@/features/mirror/logic/mirrorGeometryResident';
 import {
@@ -32,6 +33,9 @@ export type MirrorSession = {
   initialGeometry: GeometryWithBounds;
   /** Supports before the first flip: X/Y flips move them during the preview. */
   initialSupportState: SupportState;
+  /** Source linkage before the first flip: baking clears it, and undo puts it back. */
+  initialSourcePath?: string | null;
+  initialOriginalRef?: LoadedModel['originalRef'];
 };
 
 /**
@@ -62,8 +66,16 @@ function mirrorSessionDelta(session: MirrorSession, finalizedTransform: ModelTra
     ...emptySceneDelta(),
     changed: [{
       id: session.modelId,
-      before: { transform: cloneTransform(session.initialTransform) },
-      after: { transform: cloneTransform(finalizedTransform) },
+      before: {
+        transform: cloneTransform(session.initialTransform),
+        sourcePath: session.initialSourcePath ?? null,
+        originalRef: session.initialOriginalRef,
+      },
+      after: {
+        transform: cloneTransform(finalizedTransform),
+        sourcePath: null,
+        originalRef: undefined,
+      },
     }],
     mirror: { modelId: session.modelId, axes: MIRROR_AXES.filter((axis) => session.flips[axis]) },
   };
@@ -128,6 +140,14 @@ export function useMirrorManager({
   suppressTransformPersistenceCycles,
   requestDestructiveTransformSupportDeletionWithContinuation,
 }: UseMirrorManagerOptions): UseMirrorManagerResult {
+  // `mirrorSessionRef` is owned by the caller (see UseMirrorManagerOptions); the
+  // two refs below keep the bake callbacks off a stale `scene`.
+  const latestModelsRef = React.useRef(scene.models);
+  const activeModelIdRef = React.useRef(scene.activeModelId);
+  React.useLayoutEffect(() => {
+    latestModelsRef.current = scene.models;
+    activeModelIdRef.current = scene.activeModelId;
+  }, [scene.models, scene.activeModelId]);
   const mirrorPrevToolActiveRef = React.useRef(false);
   const mirrorLocalOriginRef = React.useRef(new THREE.Vector3(0, 0, 0));
   // Tracks a pending deferred bake so we can cancel/flush it on mode switch.
@@ -176,9 +196,15 @@ export function useMirrorManager({
       historyBefore: { transform: session.initialTransform, supportState: session.initialSupportState },
       displayGeometry,
     }), release);
-    if (!replaced) return;
+    if (!replaced) {
+      baked.dispose();
+      displayGeometry?.dispose();
+      return;
+    }
     scene.pushSceneDelta(mirrorSessionDelta(session, finalizedTransform), mirrorModelLabel(axisLabel), session.modelId);
-    syncTransformManagerToTransform(finalizedTransform);
+    if (activeModelIdRef.current === session.modelId) {
+      syncTransformManagerToTransform(finalizedTransform);
+    }
   }, [scene, syncTransformManagerToTransform]);
 
   const finalizeMirrorSession = React.useCallback(() => {
@@ -352,6 +378,9 @@ export function useMirrorManager({
       const baked = new THREE.BufferGeometry();
       baked.setAttribute('position', new THREE.BufferAttribute(bp, posItemSize));
       baked.setIndex(new THREE.BufferAttribute(bi, 1));
+      for (const g of source.groups) {
+        baked.addGroup(g.start, g.count, g.materialIndex);
+      }
       const srcAttrs = source.attributes;
       for (const name of Object.keys(srcAttrs)) {
         if (name === 'position') continue;
@@ -396,46 +425,74 @@ export function useMirrorManager({
     }
   }, [mirrorToolActive, flushPendingBake]);
 
+  React.useEffect(() => () => {
+    if (pendingBakeTimerRef.current !== null) {
+      clearTimeout(pendingBakeTimerRef.current);
+      pendingBakeTimerRef.current = null;
+    }
+    if (pendingBakeWorkerRef.current) {
+      pendingBakeWorkerRef.current.terminate();
+      pendingBakeWorkerRef.current = null;
+    }
+  }, []);
+
   const handleMirror = React.useCallback((axis: MirrorAxis) => {
     const modelId = scene.activeModelId;
     if (!modelId) return;
-    const model = scene.models.find((m) => m.id === modelId);
-    if (!model) return;
+    if (!latestModelsRef.current.some((m) => m.id === modelId)) return;
 
-    if (!mirrorSessionRef.current || mirrorSessionRef.current.modelId !== modelId) {
-      // Finalize any prior session that was for a different model first.
-      if (mirrorSessionRef.current) flushPendingBake();
-      mirrorSessionRef.current = {
-        modelId,
-        flips: { x: false, y: false, z: false },
-        initialTransform: {
-          position: model.transform.position.clone(),
-          rotation: model.transform.rotation.clone(),
-          scale: model.transform.scale.clone(),
-        },
-        previewTransform: {
-          position: model.transform.position.clone(),
-          rotation: model.transform.rotation.clone(),
-          scale: model.transform.scale.clone(),
-        },
-        initialGeometry: model.geometry,
-        initialSupportState: getSupportSnapshot(),
-      };
+    // Finalize any prior session that was for a different model first.
+    if (mirrorSessionRef.current && mirrorSessionRef.current.modelId !== modelId) {
+      flushPendingBake();
     }
 
-    const session = mirrorSessionRef.current;
-    if (!session) return;
-
     const performMirror = () => {
+      const liveModel = latestModelsRef.current.find((m) => m.id === modelId);
+      if (!liveModel) return;
+
+      const hadActiveSession = mirrorSessionRef.current !== null && mirrorSessionRef.current.modelId === modelId;
+      if (!hadActiveSession) {
+        if (mirrorSessionRef.current) flushPendingBake();
+        mirrorSessionRef.current = {
+          modelId,
+          flips: { x: false, y: false, z: false },
+          initialTransform: {
+            position: liveModel.transform.position.clone(),
+            rotation: liveModel.transform.rotation.clone(),
+            scale: liveModel.transform.scale.clone(),
+          },
+          previewTransform: {
+            position: liveModel.transform.position.clone(),
+            rotation: liveModel.transform.rotation.clone(),
+            scale: liveModel.transform.scale.clone(),
+          },
+          initialGeometry: liveModel.geometry,
+          initialSupportState: getSupportSnapshot(),
+          initialSourcePath: liveModel.sourcePath ?? null,
+          initialOriginalRef: liveModel.originalRef,
+        };
+      }
+
+      const session = mirrorSessionRef.current;
+      if (!session) return;
+
+      const baseTransform = hadActiveSession ? session.previewTransform : liveModel.transform;
+
       session.flips[axis] = !session.flips[axis];
 
       // Reflect the model's transform across the world-space axis through the
-      // model's world bbox center. This produces a true world-space mirror
-      // regardless of the model's existing rotation.
+      // model's tight vertex-level world bbox center. This produces a true
+      // world-space mirror regardless of the model's existing rotation/asymmetry.
+      const worldPivot = computePreciseModelWorldBounds(
+        liveModel.geometry,
+        baseTransform,
+      ).getCenter(new THREE.Vector3());
+
       const nextTransform = reflectTransformAcrossWorldAxis(
-        model.transform,
+        baseTransform,
         mirrorLocalOriginRef.current,
         axis,
+        worldPivot,
       );
       session.previewTransform = {
         position: nextTransform.position.clone(),
@@ -447,9 +504,10 @@ export function useMirrorManager({
       // supports up-front via the destructive modal.
       if (axis !== 'z') {
         const supportTransforms = buildMirrorSupportTransforms({
-          current: model.transform,
+          current: baseTransform,
           modelLocalBboxCenter: mirrorLocalOriginRef.current.clone(),
           axis,
+          worldPivotOverride: worldPivot,
         });
         if (supportTransforms) {
           transformSupportsForModel(modelId, supportTransforms.before, supportTransforms.after);

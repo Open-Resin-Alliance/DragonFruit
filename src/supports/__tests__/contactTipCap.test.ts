@@ -3,16 +3,20 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
+import { mergeIndexedPositionOnly } from '@/utils/__tests__/helpers/indexedGeometryFixtures';
 import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { generateGridCandidates } from '../autoSupport/gridPlacement';
-import { applyContactTipCap, localFreeWidthMm } from '../autoSupport/contactTipCap';
+import { applyContactTipCap, applyContactTipCaps, localFreeWidthMm } from '../autoSupport/contactTipCap';
 import { sizeParameters, smallIslandTipDiameterMm, activeSizingBand } from '../autoSupport/parameterSizing';
 import { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
+import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { setNativeRpcTransport, setNativeSolverEnabled } from '../autoSupport/nativeRpcClient';
 import { createDefaultAutoSupportSettings, AUTO_SUPPORT_CONSTRAINTS, SIZING_BANDS } from '../autoSupport/settings';
 import { setSettings, getSettings, updateAutoSupportSettings } from '../Settings/state';
 import { createPreset, deletePreset } from '../Settings/presets';
 import { createDefaultSettings } from '../Settings/types';
+import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
 import type { SizingBand } from '../autoSupport/settings';
 import type { CandidatePoint } from '../autoSupport/types';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
@@ -77,13 +81,10 @@ function sdfFor(mesh: THREE.Mesh): SDFCache {
     return sdf;
 }
 
-/**
- * Pin the run's sizing tier for one case. The band is borrowed from a Support
- * Studio preset now, so a factory band is that preset's id.
- */
 function withTier<T>(id: string, fn: () => T): T {
     const prev = getSettings().autoSupport;
-    updateAutoSupportSettings({ sizingPreset: id });
+    const tier = id in SIZING_BANDS ? (id as keyof typeof SIZING_BANDS) : 'structure';
+    updateAutoSupportSettings({ sizingBand: { ...SIZING_BANDS[tier] } });
     try {
         return fn();
     } finally {
@@ -91,37 +92,12 @@ function withTier<T>(id: string, fn: () => T): T {
     }
 }
 
-/**
- * Pin a band no factory preset ships: a Support Studio preset IS its tip, shaft
- * and roots, so the profile fields are written to the band's numbers, a preset is
- * created from them, and the block names its id. Everything is restored after.
- */
-function withBand<T>(band: SizingBand, fn: () => T): T {
+function withBand<T>(band: typeof SIZING_BANDS.structure, fn: () => T): T {
     const prevAutoSupport = getSettings().autoSupport;
-    const prevSettings = getSettings();
-    setSettings({
-        ...prevSettings,
-        tip: {
-            ...prevSettings.tip,
-            contactDiameterMm: band.tipContactDiameterMm,
-            lengthMm: band.tipLengthMm,
-            penetrationMm: band.tipPenetrationMm,
-        },
-        shaft: { ...prevSettings.shaft, diameterMm: band.shaftDiameterMm },
-        roots: {
-            ...prevSettings.roots,
-            diameterMm: band.rootDiameterMm,
-            diskHeightMm: band.rootDiskHeightMm,
-            coneHeightMm: band.rootConeHeightMm,
-        },
-    });
-    const created = createPreset('test band');
-    updateAutoSupportSettings({ sizingPreset: created.id });
+    updateAutoSupportSettings({ sizingBand: { ...band } });
     try {
         return fn();
     } finally {
-        deletePreset(created.id);
-        setSettings(prevSettings);
         updateAutoSupportSettings({ ...prevAutoSupport });
     }
 }
@@ -146,12 +122,12 @@ test('a tip is capped to fit the narrow rib it lands on', () => {
     const mesh = ribMesh(0.26);
     const candidate = makeCandidate();
     applyContactTipCap(candidate, sdfFor(mesh));
-    assert.equal(candidate.tipDiameterMm, 0.234, '0.9 x the 0.26 mm rib, above the 0.22 floor');
+    assert.equal(candidate.tipDiameterMm, 0.26, '0.9 x the 0.26 mm rib floors at the 0.26 mm minimum');
 
     // The cap is what the builders read: the contact that renders comes out of
     // sizeParameters, so assert the effective tip, not just the field.
     const size = sizeParameters(candidate);
-    assert.equal(size.tipContactDiameterMm, 0.234);
+    assert.equal(size.tipContactDiameterMm, 0.26);
     const uncapped = sizeParameters({ ...candidate, tipDiameterMm: undefined });
     assert.ok(uncapped.tipContactDiameterMm! > size.tipContactDiameterMm!,
         `the band contact was wider than the capped one (${uncapped.tipContactDiameterMm})`);
@@ -203,7 +179,7 @@ test('a 0.3 mm tooth caps the anchor band to fit', () => {
     withTier('anchor', () => {
         const candidate = makeCandidate();
         applyContactTipCap(candidate, sdfFor(ribMesh(0.3)));
-        assert.equal(candidate.tipDiameterMm, 0.27, '0.9 x 0.3 mm, above the 0.22 floor');
+        assert.equal(candidate.tipDiameterMm, 0.27, '0.9 x 0.3 mm, above the 0.26 floor');
         assert.equal(sizeParameters(candidate).tipContactDiameterMm, 0.27,
             'the anchor band contact renders at the capped width');
     });
@@ -233,19 +209,225 @@ test('tipContactMarginScale sets the fraction of free width the contact keeps', 
     }
 });
 
-test('auto-support never produces a contact tip below 0.22 mm', () => {
+test('auto-support never produces a contact tip below 0.26 mm or above the auto ceiling', () => {
     const tinyBand: SizingBand = { ...SIZING_BANDS.detail, tipContactDiameterMm: 0.1 };
     withBand(tinyBand, () => {
-        assert.equal(activeSizingBand().tipContactDiameterMm, 0.22,
+        assert.equal(activeSizingBand().tipContactDiameterMm, 0.26,
             'a preset tip below the floor is raised to it');
-        assert.equal(smallIslandTipDiameterMm(), 0.22, 'and so is the small-island tip');
+        assert.equal(smallIslandTipDiameterMm(), 0.26, 'and so is the small-island tip');
 
         const bandSized = sizeParameters(makeCandidate());
-        assert.ok(bandSized.tipContactDiameterMm! >= 0.22,
-            `band-sized contact floors at 0.22 (got ${bandSized.tipContactDiameterMm})`);
+        assert.ok(bandSized.tipContactDiameterMm! >= 0.26,
+            `band-sized contact floors at 0.26 (got ${bandSized.tipContactDiameterMm})`);
 
         const explicit = sizeParameters(makeCandidate({ tipDiameterMm: 0.1 }));
-        assert.ok(explicit.tipContactDiameterMm! >= 0.22,
-            `an explicit per-point tip cannot go below 0.22 (got ${explicit.tipContactDiameterMm})`);
+        assert.ok(explicit.tipContactDiameterMm! >= 0.26,
+            `an explicit per-point tip cannot go below 0.26 (got ${explicit.tipContactDiameterMm})`);
+
+        const oversized = sizeParameters(makeCandidate({ tipDiameterMm: 2.0 }));
+        assert.equal(oversized.tipContactDiameterMm, 0.9,
+            'an oversized explicit tip is capped by the auto ceiling');
     });
+});
+
+function concatIndexedGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
+    const merged = mergeIndexedPositionOnly(geoms);
+    merged.computeVertexNormals();
+    accelerateGeometry(merged);
+    return merged;
+}
+
+test('computeAutoSupportPlan caps standalone trunks and hosted members on a sloped sub-mm rib while leaving wide flats uncapped', () => {
+    initializeBVH();
+    // 0.35 mm narrow rib tilted in both X (30°) and Y (-30°): underside normal
+    // is (0.433, 0.5, -0.75) (~41.4° from vertical), while placeholder (0,0,-1)
+    // probes into the 4 mm thick rib depth rather than across the 0.35 mm width.
+    const slopedRib = new THREE.BoxGeometry(12, 0.35, 4.0)
+        .rotateX(Math.PI / 6)
+        .rotateY(-Math.PI / 6)
+        .translate(0, 0, 18);
+    const wideFlat = new THREE.BoxGeometry(10, 10, 2.0).translate(25, 0, 19);
+    const mesh = new THREE.Mesh(concatIndexedGeometries([slopedRib, wideFlat]), new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const pointOnSlopedRib = (s: number) => new THREE.Vector3(
+        Math.cos(Math.PI / 6) * (s + 1),
+        1.0,
+        16.5 + 0.5 * s,
+    );
+
+    const islands: DetectedIsland[] = [
+        {
+            id: 'rib-lower',
+            source: 'voxel',
+            contact: pointOnSlopedRib(-2.0),
+            baseZ: 15.5,
+            areaMm2: 1.0,
+        },
+        {
+            id: 'rib-upper',
+            source: 'voxel',
+            contact: pointOnSlopedRib(1.5),
+            baseZ: 17.25,
+            areaMm2: 1.0,
+        },
+        {
+            id: 'wide-flat',
+            source: 'voxel',
+            contact: new THREE.Vector3(25, 0, 18),
+            baseZ: 18,
+            areaMm2: 2.0,
+        },
+    ];
+
+    const prevSettings = getSettings();
+    setSettings({
+        ...prevSettings,
+        grid: { ...prevSettings.grid, enabled: false },
+        autoSupport: {
+            ...prevSettings.autoSupport,
+            sizingBand: { ...SIZING_BANDS.anchor },
+            sizeScale: 1.2,
+            tipContactMarginScale: 0.9,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+            debugSkipAutoBracing: true,
+        },
+    });
+    try {
+        const plan = computeAutoSupportPlan(islands, 'sloped-rib-model', undefined, undefined, mesh);
+        assert.ok(plan, 'plan succeeds');
+        const cap = 0.35 * 0.9; // 0.315 mm
+
+        const trunks = Object.values(plan.support.trunks).filter((t) => t.modelId === 'sloped-rib-model');
+        const members = [
+            ...Object.values(plan.support.leaves).filter((l) => l.modelId === 'sloped-rib-model'),
+            ...Object.values(plan.support.branches).filter((b) => b.modelId === 'sloped-rib-model'),
+        ];
+
+        const ribTrunks = trunks.filter((t) => (t.contactCone?.pos.x ?? 0) < 10);
+        const wideTrunks = trunks.filter((t) => (t.contactCone?.pos.x ?? 0) > 15);
+
+        assert.ok(ribTrunks.length >= 1, 'at least one standalone trunk on the sloped rib');
+        assert.ok(members.length >= 1, 'second rib island attached as a fanned/merged leaf or branch');
+        assert.equal(wideTrunks.length, 1, 'wide flat gets its standalone trunk');
+
+        for (const t of ribTrunks) {
+            const profile = t.contactCone!.profile;
+            assert.ok(profile.maxContactDiameterMm !== undefined, 'rib trunk carries maxContactDiameterMm');
+            assert.ok(profile.contactDiameterMm <= cap + 0.02,
+                `rib trunk contact (${profile.contactDiameterMm}) capped to ~${cap} despite thickened shaft`);
+        }
+        for (const m of members) {
+            const profile = m.contactCone!.profile;
+            assert.ok(profile.maxContactDiameterMm !== undefined, 'rib hosted member carries maxContactDiameterMm');
+            assert.ok(profile.contactDiameterMm <= cap + 0.02,
+                `rib member contact (${profile.contactDiameterMm}) capped to ~${cap}`);
+        }
+        const wideProfile = wideTrunks[0].contactCone!.profile;
+        assert.equal(wideProfile.maxContactDiameterMm, undefined, 'uncapped wide flat never stamps maxContactDiameterMm');
+        assert.ok(wideProfile.contactDiameterMm >= 0.4, `wide flat keeps full anchor contact (${wideProfile.contactDiameterMm})`);
+    } finally {
+        setSettings(prevSettings);
+    }
+});
+
+
+test('single applyContactTipCap uses the JS local free width without a native call', () => {
+    const mesh = ribMesh(0.4);
+    const sdf = sdfFor(mesh);
+    const candidate = makeCandidate({ tipDiameterMm: 1.0 });
+    const control = makeCandidate({ tipDiameterMm: 1.0 });
+    getOrCreateSDFCache(mesh).installNativeQueryContext('tip-cap-single');
+    let calls = 0;
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport(() => {
+        calls += 1;
+        return null;
+    }, { singleItemOps: false });
+    try {
+        applyContactTipCap(candidate, sdf, undefined, undefined, mesh);
+        applyContactTipCap(control, sdf);
+        assert.equal(calls, 0, 'single candidate cap must not issue a sync native RPC');
+        assert.equal(candidate.tipDiameterMm, control.tipDiameterMm);
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('applyContactTipCaps uses native only for batches with at least 8 eligible candidates', () => {
+    const mesh = ribMesh(0.4);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.installNativeQueryContext('tip-cap-batch');
+    const marginScale = getSettings().autoSupport?.tipContactMarginScale
+        ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue;
+    const expectedNativeTarget = Math.round(Math.max(0.3 * marginScale, smallIslandTipDiameterMm()) * 1000) / 1000;
+    let calls = 0;
+
+    setNativeSolverEnabled(true);
+    setNativeRpcTransport((_command, request) => {
+        calls += 1;
+        const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+        const keyLen = view.getUint32(4, true);
+        const keyEnd = (8 + keyLen + 7) & ~7;
+        const count = view.getUint32(keyEnd + 8, true);
+        const out = new Uint8Array(8 + count * 8);
+        const rv = new DataView(out.buffer);
+        rv.setUint32(0, 0, true);
+        rv.setUint32(4, count, true);
+        for (let i = 0; i < count; i += 1) rv.setFloat64(8 + i * 8, 0.3, true);
+        return out;
+    }, { singleItemOps: false });
+
+    try {
+        const seven = Array.from({ length: 7 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        const controls = Array.from({ length: 7 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        applyContactTipCaps(seven, mesh);
+        for (const control of controls) applyContactTipCap(control, sdf);
+        assert.equal(calls, 0, '7 eligible candidates stay on the JS path');
+        for (let i = 0; i < seven.length; i += 1) {
+            assert.equal(seven[i].tipDiameterMm, controls[i].tipDiameterMm);
+        }
+
+        const eight = Array.from({ length: 8 }, () => makeCandidate({ tipDiameterMm: 1.0 }));
+        applyContactTipCaps(eight, mesh);
+        assert.equal(calls, 1, '8 eligible candidates use the native batch');
+        for (const candidate of eight) {
+            assert.equal(candidate.tipDiameterMm, expectedNativeTarget);
+        }
+    } finally {
+        setNativeRpcTransport(null);
+        setNativeSolverEnabled(false);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('curvature-aware localFreeWidthMm clears curved spheres without widening narrow ribs', () => {
+    initializeBVH();
+    const sphereGeom = new THREE.SphereGeometry(0.8, 32, 16);
+    sphereGeom.translate(0, 0, 5.8); // bottom pole at (0, 0, 5.0)
+    sphereGeom.computeVertexNormals();
+    accelerateGeometry(sphereGeom);
+    const sphereMesh = new THREE.Mesh(sphereGeom, new THREE.MeshBasicMaterial());
+    sphereMesh.updateMatrixWorld(true);
+
+    const rib = ribMesh(0.4);
+    try {
+        const sphereSdf = sdfFor(sphereMesh);
+        const flatWidth = localFreeWidthMm(sphereSdf, 0, 0, 5.0, { x: 0, y: 0, z: -1 });
+        const curvedWidth = localFreeWidthMm(sphereSdf, 0, 0, 5.0, { x: 0, y: 0, z: -1 }, { curvatureDepthMm: 0.25 });
+        assert.ok(flatWidth < 0.9, `flat tangent probe shrinks on curved R=0.8 sphere (got ${flatWidth})`);
+        assert.ok(curvedWidth > flatWidth + 0.15, `curvature-aware probe recovers width on curved face (flat=${flatWidth}, curved=${curvedWidth})`);
+
+        const ribSdf = sdfFor(rib);
+        const ribFlat = localFreeWidthMm(ribSdf, 0, 0, 10, { x: 0, y: 0, z: -1 });
+        const ribCurved = localFreeWidthMm(ribSdf, 0, 0, 10, { x: 0, y: 0, z: -1 }, { curvatureDepthMm: 0.25 });
+        assert.ok(Math.abs(ribCurved - ribFlat) < 0.05, `narrow vertical rib stays capped (flat=${ribFlat}, curved=${ribCurved})`);
+    } finally {
+        clearSDFCacheForMesh(sphereMesh.uuid);
+        clearSDFCacheForMesh(rib.uuid);
+        sphereGeom.dispose();
+    }
 });

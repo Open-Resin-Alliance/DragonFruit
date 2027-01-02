@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isSupportBlockedContactNative } from './nativePlacementSession';
 
 export type SupportBlockerListener = () => void;
 
@@ -232,6 +233,21 @@ const _contactDirection = new THREE.Vector3(0, 0, 1);
  * same underside the generator would attach to. Empty mask → false with no
  * raycast, so unpainted models pay nothing.
  */
+export function isSupportBlockedContactPoint(
+    modelId: string,
+    mesh: THREE.Mesh | undefined,
+    x: number,
+    y: number,
+    z: number,
+    knownFaceIndex?: number | null,
+): boolean {
+    if (getSupportBlockedCount(modelId) === 0) return false;
+    // A painted model with no mesh to resolve the face cannot prove the
+    // contact is outside the mask, so it is excluded rather than guessed.
+    if (!mesh) return true;
+    return isSupportBlockedContact(modelId, mesh, x, y, z, knownFaceIndex);
+}
+
 export function isSupportBlockedContact(
     modelId: string,
     mesh: THREE.Mesh,
@@ -243,6 +259,13 @@ export function isSupportBlockedContact(
     const entry = _entries.get(modelId);
     if (!entry || entry.tris.size === 0) return false;
     if (knownFaceIndex != null) return entry.tris.has(knownFaceIndex);
+    const nativeBlocked = isSupportBlockedContactNative(
+        mesh,
+        { x, y, z },
+        knownFaceIndex,
+        [...entry.tris],
+    );
+    if (nativeBlocked !== null) return nativeBlocked;
     mesh.updateMatrixWorld();
     _contactRaycaster.set(_contactOrigin.set(x, y, z - 2), _contactDirection);
     const hits = _contactRaycaster.intersectObject(mesh, false);

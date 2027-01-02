@@ -4,7 +4,12 @@ import { registerContactOverride, type PlacedSupport } from '../../supportTypeRe
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { getOrCreateSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import type { SDFCache } from '../../PlacementLogic/Pathfinding/SDFCache';
-import { buildStumpData } from './stumpBuilder';
+import { buildStumpData, type StumpBuildResult } from './stumpBuilder';
+import { clampConeAxisDeviationFromSurfaceNormal, resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
+import { gridNodeKeyFromXY, snapToGridIndex } from '../../PlacementLogic/Grid/gridMath';
+import { getRaftSettingsForModel } from '../../Rafts/Crenelated/RaftState';
+import { getSettings } from '../../Settings/state';
+import { crossesCavityBoundary } from '../../interiorSupportGeometry';
 import type { Stump, Vec3 } from '../../types';
 
 /** How close to the model a stump's body may come, in mm. */
@@ -172,50 +177,151 @@ function stumpModelCollision(stump: Stump, mesh: THREE.Mesh | undefined): 'COLLI
  * type declares without importing this module.
  */
 registerContactOverride('stump', (request) => {
-    const built = buildStumpData({
+    const mesh = request.mesh as THREE.Mesh | undefined;
+    const overrides = request.overrides;
+    const validateBuiltStump = (built: StumpBuildResult): 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null => {
+        const { stump } = built;
+        const jointZ = stump.joint.pos.z;
+        const lowestShaftZ = Math.min(
+            stump.contactCone.pos.z,
+            getFinalSocketPosition(stump.contactCone).z,
+        );
+        if (lowestShaftZ < jointZ - 1e-3) {
+            return 'STUMP_BELOW_ROOT';
+        }
+        const collision = stumpModelCollision(stump, mesh);
+        if (collision) {
+            return collision;
+        }
+        if (request.cavity) {
+            const paths = [
+                { start: stump.rootPos, end: stump.joint.pos },
+                { start: stump.joint.pos, end: stump.contactCone.pos },
+            ];
+            if (crossesCavityBoundary(paths, request.cavity, request.modelId)) {
+                return 'COLLISION_WITH_MODEL';
+            }
+        }
+        return null;
+    };
+
+    const toResult = (
+        built: StumpBuildResult,
+        refusal?: 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null,
+    ) => {
+        const { stump, supportData } = built;
+        const placed: PlacedSupport = {
+            // A stump declares no `edges`: its frustum root IS the support, so it
+            // carries no separate primitive into the draft.
+            typeId: 'stump',
+            entity: stump,
+            supplied: {},
+        };
+        if (refusal) {
+            return {
+                placed,
+                refusal,
+                supportData: { ...supportData, error: refusal },
+            };
+        }
+        return { placed, supportData };
+    };
+
+    if (request.tipPos.z <= 0.15) {
+        const built = buildStumpData({
+            tipPos: request.tipPos,
+            tipNormal: request.tipNormal,
+            modelId: request.modelId,
+            mesh,
+            overrides,
+        });
+        return toResult(built, 'STUMP_BELOW_ROOT');
+    }
+
+    // Tier 1: World-grid lattice snap when enabled and reachable within 45 deg and <= 30 deg normal deviation.
+    if (request.grid?.enabled && (request.grid.spacingMm ?? 0) > 0) {
+        const s = request.grid.spacingMm!;
+        const gx = snapToGridIndex(request.tipPos.x, s) * s;
+        const gy = snapToGridIndex(request.tipPos.y, s) * s;
+        const nodeKey = gridNodeKeyFromXY(gx, gy, s);
+        const raft = getRaftSettingsForModel(request.modelId);
+        const effectiveRootHeight = raft.bottomMode !== 'off' && (raft.thickness ?? 0) > 0
+            ? Math.max(1.0, (raft.thickness ?? 0) + 0.5)
+            : 1.0;
+        const targetSocketZ = 0.1 + effectiveRootHeight;
+        if (
+            !request.occupiedGridNodes?.has(nodeKey)
+            && request.tipPos.z > targetSocketZ + 0.05
+            && Math.hypot(gx - request.tipPos.x, gy - request.tipPos.y) <= (request.tipPos.z - targetSocketZ)
+        ) {
+            const snappedAttempt = buildStumpData({
+                tipPos: request.tipPos,
+                tipNormal: request.tipNormal,
+                modelId: request.modelId,
+                mesh,
+                overrides,
+                targetSocketXY: { x: gx, y: gy },
+            });
+            if (
+                validateBuiltStump(snappedAttempt) === null
+                && Math.hypot(snappedAttempt.stump.rootPos.x - gx, snappedAttempt.stump.rootPos.y - gy) <= 1e-3
+            ) {
+                return toResult(snappedAttempt, null);
+            }
+        }
+    }
+
+    // Tier 2: Nominal policy axis (lambda = 0) followed by -Z cone steering if colliding with adjacent geometry.
+    const baseAttempt = buildStumpData({
         tipPos: request.tipPos,
         tipNormal: request.tipNormal,
         modelId: request.modelId,
-        // The registry passes a structural mesh so it need not depend on the
-        // renderer; the builder wants the real one, and only ever reads it.
-        mesh: request.mesh as THREE.Mesh | undefined,
+        mesh,
+        overrides,
     });
-
-    const { stump, supportData } = built;
-    const placed: PlacedSupport = {
-        // A stump declares no `edges`: its frustum root IS the support, so it
-        // carries no separate primitive into the draft.
-        typeId: 'stump',
-        entity: stump,
-        supplied: {},
-    };
-
-    // The cone body spans contact disk → socket and must never dip below the
-    // root joint: an over-long cone on a downward axis pushes the shaft below
-    // the root, into -Z.
-    const jointZ = stump.joint.pos.z;
-    const lowestShaftZ = Math.min(
-        stump.contactCone.pos.z,
-        getFinalSocketPosition(stump.contactCone).z,
-    );
-    if (lowestShaftZ < jointZ - 1e-3) {
-        // Preview the invalid stump (red, with the reason as `error`) so the
-        // hover tooltip explains the rejection.
-        return {
-            placed,
-            refusal: 'STUMP_BELOW_ROOT',
-            supportData: { ...supportData, error: 'STUMP_BELOW_ROOT' },
-        };
+    const baseRefusal = validateBuiltStump(baseAttempt);
+    if (!baseRefusal) {
+        return toResult(baseAttempt, null);
     }
 
-    const collision = stumpModelCollision(stump, request.mesh as THREE.Mesh | undefined);
-    if (collision) {
-        return {
-            placed,
-            refusal: collision,
-            supportData: { ...supportData, error: collision },
-        };
+    if (baseRefusal === 'COLLISION_WITH_MODEL' && mesh) {
+        const tipSettings = getSettings().tip;
+        const { coneAxis } = resolveConeAxisPolicy({
+            surfaceNormal: request.tipNormal,
+            coneAngleMode: tipSettings.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: tipSettings.adaptiveConeAngleOffsetDeg ?? 30,
+        });
+        const policyAxis = coneAxis ?? request.tipNormal;
+        const steepestDownAxis = clampConeAxisDeviationFromSurfaceNormal(
+            request.tipNormal,
+            { x: 0, y: 0, z: -1 },
+            30,
+        );
+        const axisAlignment =
+            policyAxis.x * steepestDownAxis.x
+            + policyAxis.y * steepestDownAxis.y
+            + policyAxis.z * steepestDownAxis.z;
+        if (axisAlignment <= 0.9999) {
+            for (const lambda of [0.35, 0.70, 1.0]) {
+                const bx = policyAxis.x * (1 - lambda) + steepestDownAxis.x * lambda;
+                const by = policyAxis.y * (1 - lambda) + steepestDownAxis.y * lambda;
+                const bz = policyAxis.z * (1 - lambda) + steepestDownAxis.z * lambda;
+                const blen = Math.hypot(bx, by, bz);
+                if (blen <= 1e-6) continue;
+                const steeredAttempt = buildStumpData({
+                    tipPos: request.tipPos,
+                    tipNormal: request.tipNormal,
+                    modelId: request.modelId,
+                    mesh,
+                    overrides,
+                    coneAxisOverride: { x: bx / blen, y: by / blen, z: bz / blen },
+                });
+                if (validateBuiltStump(steeredAttempt) === null) {
+                    return toResult(steeredAttempt, null);
+                }
+            }
+        }
     }
 
-    return { placed, supportData };
+    return toResult(baseAttempt, baseRefusal);
 });

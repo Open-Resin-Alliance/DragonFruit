@@ -8,6 +8,9 @@ interface RawLocalMinimum {
   vertexIndex: number;
   position: { x: number; y: number; z: number };
   seedTriangleId: number;
+  persistenceMm?: number;
+  basinAreaMm2?: number;
+  prominenceMm?: number;
 }
 
 /**
@@ -32,5 +35,8 @@ export async function scanMeshMinima(
     baseZ: m.position.z,
     vertexIndex: m.vertexIndex,
     seedTriangleId: m.seedTriangleId,
+    persistenceMm: m.persistenceMm,
+    basinAreaMm2: m.basinAreaMm2,
+    ...(m.prominenceMm !== undefined ? { prominenceMm: m.prominenceMm } : {}),
   }));
 }

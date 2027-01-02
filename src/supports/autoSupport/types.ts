@@ -1,7 +1,12 @@
 import type { Vec3, SupportState } from '../types';
 import { AUTO_PLACED_TYPE_IDS, type AutoPlacedTypeId, type ShaftHostedMemberTypeId, type SupportTypeId } from '../supportTypeRegistry';
+import type { SupportFrameStressReport } from './supportGraphStress';
+import type { ToppleRiskReport } from './toppleRisk';
+import type { PrintabilityReport } from './printability';
 
 export type { AutoPlacedTypeId };
+
+export type PlacementNormalRegime = 'raw' | 'flat' | 'edge-bisector' | 'curved';
 
 /** A type the ledger can report, from the registry's declared set. */
 export type PlacedKind = AutoPlacedTypeId;
@@ -17,10 +22,16 @@ export type PlacementOutcomeKind = SupportTypeId | 'reject';
 export interface CandidatePoint {
     /** Unique stable id from the source DetectedIsland. */
     id: string;
+    /** Source DetectedIsland id (preserved even on split/sub-apex/fill candidates). */
+    islandId?: string;
     /** Contact point on the model surface in world mm coordinates. */
     tipPos: Vec3;
     /** Surface normal at the contact point (world space, smoothed). */
     tipNormal: Vec3;
+    /** Raw unsmoothed triangle surface normal prior to contact normal synthesis. */
+    surfaceNormal?: Vec3;
+    /** Regime reported by PlacementNormalSynthesis for tipNormal. */
+    synthesisRegime?: PlacementNormalRegime;
     /** The model this candidate belongs to. */
     modelId: string;
     /** Which detector produced this candidate. */
@@ -43,6 +54,28 @@ export interface CandidatePoint {
     /** The contact is on a cavity (internal) surface. A plate route would have
      *  to leave the cavity, so only a bridge that stays inside is allowed. */
     interior?: boolean;
+    /** Base overhang within ANCHOR_HEIGHT_THRESHOLD_MM of the model's lowest Z.
+     *  Preserves generated density on slightly sloped soles during dedup. */
+    nearBase?: boolean;
+    /** Detached slice start island (`isDetached`): never dropped by 0.5 mm dedup
+     *  or Voronoi pruning; only merged onto a contact covering the same slice layer. */
+    isStart?: boolean;
+    /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+    prominenceMm?: number;
+    /** Id of covering OverhangRegion when merged over/near an overhang patch. */
+    coveredByOverhangId?: string;
+    /** True when this discrete candidate represents or evicts an OverhangRegion. */
+    backsOverhangRegion?: boolean;
+    /** Peak pre-merge layer area across the island's Z span (mm²). */
+    peakAreaMm2?: number;
+    /** Unmerged vertical layer span height before merging into model bulk (mm). */
+    unmergedSpanMm?: number;
+    /** True when the enclosing solid component is mid-air detached. */
+    isDetached?: boolean;
+    /** True when tipPos/tipNormal were resolved directly against model triangles. */
+    preResolved?: boolean;
+    /** Id of a shallow overhang micro-texture attractor this candidate snapped onto. */
+    snappedMicroIslandId?: string;
 }
 
 /** Why a candidate was rejected. */
@@ -64,6 +97,7 @@ export interface ForestLedgerEntry {
     displayId: string;
     kind: PlacedKind;
     entityId: string;
+    islandId?: string;
     areaMm2: number;
     zHeight: number;
     preset: 'detail' | 'structure' | 'anchor';
@@ -99,6 +133,10 @@ export interface ForestScanMetrics {
     totalAreaMm2: number;
     /** Fraction of the island area covered by tips (0–100). */
     coveragePercent: number;
+    /** Configured region-coverage target (%), shown beside the measured percentage. */
+    coverageTargetPercent?: number;
+    /** Islands with some support that still fall short of their target. */
+    belowTargetIslands?: number;
     /** Islands still without a nearby support at the end of the run. */
     uncoveredIslands: number;
     /** Candidates collapsed onto a higher-priority neighbour before placement. */
@@ -113,8 +151,103 @@ export interface ForestScanMetrics {
     rejected: number;
 }
 
+/** Native accelerator activity recorded outside deterministic plan data. */
+export interface NativeAccelerationTimings {
+    precomputeCacheHit?: boolean;
+    nativePrecomputeBuildMs?: number;
+    sdfGridPrecomputed?: boolean;
+    sdfGridInstalled: boolean;
+    columnMapsPrecomputed?: number;
+    columnMapsInstalled: number;
+    columnMapHits?: number;
+    columnMapMisses?: number;
+    nativeSolverEnabled: boolean;
+    frameNativeCalls: number;
+    frameJsFallbacks: number;
+    frameNativeSolveMs: number;
+    coverageNativeCalls?: number;
+    coverageNativeBatchCalls?: number;
+    coverageNativeSingleCalls?: number;
+    coverageJsFallbacks?: number;
+    coverageNativeMs?: number;
+}
+
+/** Wall-clock and accelerator diagnostics attached to a forest report. */
+export interface ForestReportSpeedDiagnostics {
+    /** Whole run wall time from Generate/request start through verification preparation. */
+    wallMs: number;
+    /** Worker/planner timing total; excludes post-plan slice verification. */
+    plannerTotalMs?: number;
+    /** Post-plan slice verification wall time when it ran on the desktop bridge. */
+    verificationMs?: number;
+    /** Split of verification wall time into native scans and residual closure. */
+    verification?: {
+        scanMs: number;
+        closeMs: number;
+        scans: number;
+        closures: number;
+        cacheHit?: boolean;
+        soupMs?: number;
+        uploadMs?: number;
+        uploadBytes?: number;
+        uploadCount?: number;
+        nativeScanMs?: number;
+        dropMs?: number;
+        closurePoolMs?: number;
+        closureNormalMs?: number;
+        closureFanMs?: number;
+        closurePlaceMs?: number;
+        closureBridgeMs?: number;
+        nativeDetails?: Array<{
+            patch: boolean;
+            layers: number;
+            dirtyLayers: number;
+            modelOnlyHit: boolean;
+            modelMasksMs: number;
+            supportRasterMs: number;
+            mergeMs: number;
+            dirtyMs: number;
+            rescanMs: number;
+            trackerMs: number;
+            finishMs: number;
+            islands: number;
+        }>;
+    };
+    phasesMs: Partial<{
+        candidates: number;
+        dedup: number;
+        supportFilter: number;
+        placement: number;
+        consolidation: number;
+        gapFill: number;
+        analytics: number;
+        fanning: number;
+        surfaceCoverage: number;
+        resize: number;
+        report: number;
+        bracing: number;
+        verification: number;
+    }>;
+    /** Innermost measured work, ordered by duration (nested inside phases). */
+    detail?: Array<{ label: string; durationMs: number; calls: number }>;
+    native: NativeAccelerationTimings;
+    meshes: {
+        islandScanUploads: number;
+        islandScanReuses: number;
+        precomputeUploads: number;
+        precomputeReuses: number;
+        verificationUploads: number;
+        verificationReuses: number;
+        verificationSupportUploads: number;
+    };
+}
+
 /** Structured per-run summary of the placed forest. */
 export interface ForestReport {
+    /** Model this report was assessed for; prevents cross-model reuse. */
+    modelId?: string;
+    /** All placed support contact tips on the assessed model. */
+    tipCount?: number;
     /** Hosts the forest is built from, one count per declared host type. */
     hostCount: number;
     stumpCount: number;
@@ -127,10 +260,43 @@ export interface ForestReport {
     bareHosts: Array<{ id: string; z: number; shaftDiameterMm: number; sizingNote: string }>;
     /** Input-side island/overhang scan metrics (set by the orchestrator). */
     scan?: ForestScanMetrics;
+    /** Wall-clock and native-accelerator diagnostics; never part of geometry equality. */
+    speed?: ForestReportSpeedDiagnostics;
+    /** Post-placement `Model ∪ Supports` slice-verification closure summary. */
+    sliceVerification?: {
+        /** True when `residualCount` was measured on the final committed geometry. */
+        verified: boolean;
+        passes: number;
+        residualCount: number;
+        closedCount: number;
+        unresolvedCount: number;
+        /** Layer height used for the verification slice, when run. */
+        layerHeightMm?: number;
+        /** XY pixel pitch used for the verification raster, when run. */
+        pxMm?: number;
+        /** True when the verifier cannot exactly match the printer's pixel lattice. */
+        approximateSampling?: boolean;
+    };
+    /**
+     * Set when slice-closure added supports after the planner had already
+     * computed its counts, coverage, stress and force budget: those fields
+     * describe the pre-closure draft.
+     */
+    staleAfterSliceClosure?: boolean;
     /** Leaves/branches whose host knot drifted, crossed, or lost its host segment. */
     orphans?: OrphanInfo[];
     /** What a deficit budget would add and cull, when the run computed one. */
     loadBudget?: LoadBudgetReport;
+    /** Per-support peel demand vs break capacity in newtons on critical layers. */
+    forceBudget?: ForceBudgetReport;
+    /** 3D support+brace beam-frame & rigid-body peel stress summary on critical layers. */
+    frameStress?: SupportFrameStressReport;
+    /** Solved-demand topple margin about the pose's worst bearing edge. */
+    toppleRisk?: ToppleRiskReport;
+    /** Live printability report computed alongside the final frame solve. */
+    printability?: PrintabilityReport;
+    /** Island starts (first cross-sections) and whether their recipe holds. */
+    starts?: StartReport;
     /** Placement diagnostics: why trunks are where they are, fan/merge refusal counts */
     diagnostics?: {
         candidatesBySource: { voxel: number; minima: number; intersection: number; overhang: number; stabilization: number; reinforcement: number };
@@ -139,6 +305,17 @@ export interface ForestReport {
         mergeRefusals: Partial<Record<string, number>>;
         /** Candidates the grid refused and the fallback then placed without it. */
         gridFallbacks: number;
+        /** Top overhang regions (by area) with their classification and placement status. */
+        overhangSummary?: Array<{
+            id: string;
+            areaMm2: number;
+            angleDeg: number;
+            zMm: number;
+            status: string;
+            standoffMm?: number;
+        }>;
+        /** Trunk-build failures retried as wide fans after gap-fill. */
+        trunkErrorRetries?: { attempted: number; rescued: number };
         /** Why consolidation (chunk fanning) refused candidates — sameZ means
          *  the surface is too flat for side-leaves at the consolidation
          *  angle (raft/connector territory). */
@@ -147,17 +324,72 @@ export interface ForestReport {
          *  model-to-model instead, by whichever type registered a bridge
          *  builder. Tip = where the bridge starts. */
         cavityFallbacks: Array<{ id: string; kind: SupportTypeId; tip: { x: number; y: number; z: number }; fanRefusal?: string }>;
+        /** Phase 1c representative-layer Voronoi traction optimization stats. */
+        tractionOptimization?: {
+            representativeLayers: number;
+            peakCrossSectionMm2: number;
+            added: number;
+            pruned: number;
+        };
+        /** Force-budget add rounds: candidates generated and placed, split by
+         *  formation overhang vs class-2 force-augmented steep flat. */
+        forceBudgetAdds?: {
+            attempted: number;
+            placed: number;
+            augmentedAttempted: number;
+            augmentedPlaced: number;
+        };
+        /** Co-located trunk roots that were dissolved into a taller host, and
+         *  why a pair could not be (`noHost`, `angle`, `blocked`, `capacity`,
+         *  `cross`, `noTips`, `build`). */
+        rootMerges?: {
+            merged: number;
+            refusals: Partial<Record<string, number>>;
+            nativeTimings?: {
+                pairs: number;
+                discoverMs: number;
+                prefetchMs: number;
+                loopMs: number;
+                poolMs: number;
+                passMs: number;
+                dissolveMs: number;
+                totalMs: number;
+                collisionQueries: number;
+                collisionHits: number;
+            };
+        };
     };
+}
+
+/** One island start: its recipe, current same-layer coverage, and pancake risk. */
+export interface StartReportRow {
+    id: string;
+    areaMm2: number;
+    contacts: number;
+    minContacts: number;
+    coveragePct: number;
+    uncoveredAreaMm2: number;
+    zMm: number;
+    /** Fewer contacts than the recipe, or coverage below the start target. */
+    pancakeRisk: boolean;
+}
+
+export interface StartReport {
+    count: number;
+    underSupported: number;
+    rows: StartReportRow[];
 }
 
 /** One orphaned leaf/branch — host knot missing, drifted, or path now crosses a thickened shaft. */
 export interface OrphanInfo {
     id: string;
     kind: OrphanKind;
-    reason: 'missingKnot' | 'missingHost' | 'missingSegment' | 'drift' | 'cross' | 'blocked' | 'hostBlocked';
+    reason: 'missingKnot' | 'missingHost' | 'missingSegment' | 'drift' | 'cross' | 'blocked' | 'hostBlocked' | 'cavityCrossing';
     hostId?: string;
     knotId?: string;
     detail?: string;
+    /** True when this member was orphaned because its host shaft pierced the mesh and was culled. */
+    hostCulled?: boolean;
 }
 
 
@@ -187,6 +419,63 @@ export interface LoadBudgetReport {
     worst: LoadBudgetIsland | null;
 }
 
+/** A down-facing surface point where an added contact removes load from an over-budget tip. */
+export interface ForceBudgetAddPoint {
+    islandId: string;
+    /** True when the surface is a self-supporting steep flat (class-2 / force-augmented), not a formation overhang. */
+    steepFlat: boolean;
+    /** Contact point on the model surface (world mm). */
+    pos: Vec3;
+    /** Surface normal at that point (world space, away from the model). */
+    normal: Vec3;
+    /** Plan distance from the over-budget cell's far point to the snapped surface voxel (mm). */
+    snapMm: number;
+}
+
+/** One placed tip's peel demand against its break capacity, at its worst layer. */
+export interface ForceBudgetTipRow {
+    entityId?: string;
+    pos: Vec3;
+    contactDiameterMm: number;
+    /** Narrowest member section on the tip's own entity (mm), when known. */
+    memberDiameterMm?: number;
+    capacityN: number;
+    demandN: number;
+    utilizationPct: number;
+    deficitN: number;
+    /** The layer at which this tip's demand peaks (mm). */
+    layerZMm: number;
+    /** Distance from the tip to the farthest cell it carries (mm). */
+    maxCellDistanceMm: number;
+    addPoint?: ForceBudgetAddPoint;
+}
+
+/**
+ * Per-support peel demand and break capacity in newtons, as the report carries
+ * it. Report plus a list of addition points; placement decisions are made by
+ * the caller. See `forceBudget.ts` for the allocation and capacity rules.
+ */
+export interface ForceBudgetReport {
+    /** Worst utilization first; one row per placed model-contact tip. */
+    rows: ForceBudgetTipRow[];
+    layersEvaluated: number;
+    /** Z of the layer whose peel force was highest (mm). */
+    peakLayerZMm: number;
+    /** Sum of each tip's peak demand — not a single physical layer total. */
+    totalDemandN: number;
+    totalCapacityN: number;
+    overloadedTips: number;
+    /** Layer force whose cells had no active tip below them, worst layer (N). */
+    unattributedN: number;
+    /** Over-budget tips with no down-facing surface within the snap radius. */
+    skippedNoSurface: number;
+    /** Strength the capacities were computed with (MPa). */
+    strengthMpa: number;
+    /** Nominal peel pressure the layer forces use (MPa). */
+    referencePressureMpa: number;
+    worst: ForceBudgetTipRow | null;
+}
+
 /** Competitive distribution bake-off result for anchor surfaces. */
 export interface CompetitiveBakeoffAnalytics {
     /** Anchor regions that went through the bake-off. */
@@ -199,12 +488,98 @@ export interface CompetitiveBakeoffAnalytics {
     avgWinnerMargin: number;
 }
 
+/** Pre-constraint placement normal synthesis mode (CLI / A/B benchmark). */
+export type PlacementNormalSynthesisMode = 'raw' | 'bisector' | 'crease-lock' | 'macro-smooth';
+
+/** Support kind tracked in normal-synthesis telemetry (twigs excluded). */
+export type NormalSynthesisSupportKind =
+    | 'trunk'
+    | 'branch'
+    | 'leaf'
+    | 'consolidationLeaf'
+    | 'stump'
+    | 'stick';
+
+/** Disk thickness distribution and H3 attribution counters. */
+export interface DiskThicknessDistribution {
+    count: number;
+    minMm: number;
+    p50Mm: number;
+    p90Mm: number;
+    p99Mm: number;
+    maxMm: number;
+    meanMm: number;
+    flushCount: number;
+    angleDrivenCount: number;
+    collisionDrivenCount: number;
+    extendedOver025Count: number;
+    maxClamped035Count: number;
+}
+
+/** Angular deviation between cone axis and surface normal (degrees). */
+export interface AngularDeviationSummary {
+    count: number;
+    p50Deg: number;
+    p90Deg: number;
+    p99Deg: number;
+    maxDeg: number;
+    meanDeg: number;
+}
+
+/** Surface normal lean from downward (-Z) in degrees. */
+export interface SurfaceLeanBuckets {
+    downward0To30Count: number;
+    oblique30To60Count: number;
+    steep60To90Count: number;
+    upwardOver90Count: number;
+}
+
+/** Leaf cap split telemetry summary for one surface curvature regime (H1-H2). */
+export interface LeafCapRegimeSummary {
+    count: number;
+    flushCount: number;
+    angleDrivenCount: number;
+    collisionDrivenCount: number;
+    capReachableCount: number;
+    orbitedCount: number;
+    concaveCount: number;
+    meanOrbitShiftDeg: number;
+    maxOrbitShiftDeg: number;
+}
+
+/** Leaf cap split across flat/smooth vs ridge/corner regimes (H1-H2). */
+export interface LeafCapSplitMetrics {
+    flatOrSmooth: LeafCapRegimeSummary;
+    ridgeOrCorner: LeafCapRegimeSummary;
+}
+
+/** Pre-constraint normal-synthesis telemetry (H1-H4). */
+export interface NormalSynthesisMetrics {
+    mode: PlacementNormalSynthesisMode;
+    leafCapOrbit: boolean;
+    overall: DiskThicknessDistribution;
+    byKind: Record<NormalSynthesisSupportKind, DiskThicknessDistribution>;
+    coneDeviationFromSurfaceDeg: AngularDeviationSummary;
+    surfaceLeanFromDownDeg: SurfaceLeanBuckets;
+    consolidationCandidates: number;
+    consolidationConvertedLeaves: number;
+    consolidationConvertedBranches: number;
+    consolidationBlockedCount: number;
+    capSplit?: LeafCapSplitMetrics;
+    thinWallClampedCount?: number;
+    concaveFloorCount?: number;
+}
+
 /** Detailed analytics from an auto-place run. */
 export interface AutoPlaceAnalytics {
     /** Number of islands that had at least one support placed near them. */
     islandsCovered: number;
     /** Number of islands that still have no nearby support. */
     islandsUncovered: number;
+    /** Island starts (first cross-sections) found in this run. */
+    startIslands: number;
+    /** Starts below their recipe count or 99% coverage. */
+    startsUnderSupported: number;
     /** Breakdown of candidates by assigned preset. */
     presets: { detail: number; structure: number; anchor: number };
     /** Breakdown of rejections by reason. */
@@ -219,6 +594,8 @@ export interface AutoPlaceAnalytics {
     forestReport?: ForestReport;
     /** Where the run's wall-clock time went. Logged as one line per run. */
     timings?: AutoPlaceTimings;
+    /** Pre-constraint normal-synthesis and disk-thickness telemetry (H1-H4). */
+    normalSynthesisMetrics?: NormalSynthesisMetrics;
 }
 
 /**
@@ -262,11 +639,15 @@ export interface AutoPlaceTimings {
         rootsChecks: number;
         rootsSamples: number;
         baseCandidates: number;
+        columnMapHits: number;
+        columnMapMisses: number;
         jointOutcomes: Record<string, number>;
         foundProbeBuckets: number[];
         /** Worst *successful* search's probe count, against the search budget. */
         maxFoundProbes: number;
     };
+    /** Native accelerator counters from the worker/main run. */
+    native?: NativeAccelerationTimings;
 }
 
 /** Why a fan-leaf attempt was refused. */
@@ -298,6 +679,11 @@ export interface PlacementDiagnostics {
     mergeRefusals: Partial<Record<'noHost' | 'rejected', number>>;
     /** Candidates the grid refused and the fallback then placed without it. */
     gridFallbacks: number;
+    /** Trunk-build failures retried as wide fans after gap-fill. */
+    trunkErrorRetries?: { attempted: number; rescued: number };
+    /** Bare standalone overhang pillars removed because their island is not in
+     *  load deficit without them. */
+    loadCull?: { removed: number; ids: string[] };
     /** Candidates whose trunk could not reach the plate and were bridged
      *  model-to-model instead -- by whichever type registered a bridge
      *  builder. Tip = where the bridge
@@ -345,7 +731,11 @@ export type AutoPlaceStatus =
     /** Every candidate position already carries a support. */
     | 'already-supported'
     /** Auto-support is switched off in the settings. */
-    | 'disabled';
+    | 'disabled'
+    /** The support state changed while the plan ran, so the plan was discarded. */
+    | 'stale'
+    /** The user cancelled the run before it was committed. */
+    | 'cancelled';
 
 /** Result returned by the auto-place orchestrator. */
 export interface AutoPlaceResult {

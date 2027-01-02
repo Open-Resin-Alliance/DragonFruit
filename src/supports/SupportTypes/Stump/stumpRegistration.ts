@@ -21,7 +21,7 @@ registerSupportExportGroup<Stump>('stump', (stump) => {
 
     const rootHeight = Math.max(0.001, stump.rootHeight);
     const rootMesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(
+        SupportGeometryGenerator.createCylinderGeometry(
             Math.max(0.001, stump.rootTopDiameter / 2),
             Math.max(0.001, stump.rootBaseDiameter / 2),
             rootHeight,

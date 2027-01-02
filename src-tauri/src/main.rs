@@ -11,6 +11,7 @@ mod hollow_source;
 mod organic_cut_source;
 mod mesh_store;
 mod mesh_store_ipc;
+mod auto_support_native;
 mod mesh_refine;
 mod network;
 mod ao_vertex;
@@ -494,6 +495,79 @@ pub(crate) fn stored_mesh(
         return Err(format!("{what} needs a mesh with triangles"));
     }
     Ok(mesh)
+}
+
+/// Read a stored triangle soup without removing it from the mesh store so
+/// several native operations (cached scan, precompute, verification) can
+/// reuse one upload. Accepts an indexed mesh (converted to its triangle soup)
+/// or a raw little-endian f32 buffer.
+pub(crate) fn peek_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
+    let store = mesh_store::global();
+    let soup = match store.get_indexed(mesh_id) {
+        Ok(mesh) => flatten_indexed_mesh(&mesh),
+        Err(_) => {
+            let entry = store.get(mesh_id).map_err(|e| e.to_string())?;
+            match &*entry {
+                mesh_store::Entry::Buffer(bytes) => bytes_to_f32_vec(bytes)?,
+                _ => return Err(format!("{what}: mesh {mesh_id} is not a triangle soup")),
+            }
+        }
+    };
+    if soup.is_empty() || soup.len() % 9 != 0 {
+        return Err(format!(
+            "{what} needs a triangle soup (9 floats per triangle); got {} floats",
+            soup.len()
+        ));
+    }
+    Ok(soup)
+}
+
+fn flatten_indexed_mesh(mesh: &dragonfruit_mesh_core::mesh::IndexedMesh) -> Vec<f32> {
+    let mut out = Vec::with_capacity(mesh.triangles.len() * 9);
+    for tri in &mesh.triangles {
+        for &idx in tri {
+            let p = mesh.positions[idx as usize];
+            out.push(p.x);
+            out.push(p.y);
+            out.push(p.z);
+        }
+    }
+    out
+}
+
+fn bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    if bytes.len() % 4 != 0 {
+        return Err(format!(
+            "Mesh binary length {} is not a multiple of 4 (f32 size)",
+            bytes.len()
+        ));
+    }
+
+    // Fast path on little-endian targets (Windows/macOS/Linux desktop):
+    // memcpy raw bytes into a pre-sized Vec<f32> to avoid per-float conversion overhead.
+    #[cfg(target_endian = "little")]
+    {
+        let count = bytes.len() / 4;
+        let mut floats = vec![0.0f32; count];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                floats.as_mut_ptr() as *mut u8,
+                bytes.len(),
+            );
+        }
+        return Ok(floats);
+    }
+
+    #[cfg(not(target_endian = "little"))]
+    {
+        let count = bytes.len() / 4;
+        let mut floats = Vec::with_capacity(count);
+        for chunk in bytes.chunks_exact(4) {
+            floats.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        Ok(floats)
+    }
 }
 
 /// A mesh's vertex positions as the `[x, y, z]` triples the rasterizers read.
@@ -1038,7 +1112,7 @@ struct IslandScanParams {
 }
 
 fn default_connectivity() -> u8 {
-    4
+    8
 }
 fn default_min_island_area() -> f64 {
     0.01
@@ -1160,10 +1234,10 @@ async fn run_island_scan_native(
 
         // Phase B: Island scan pipeline (sequential tracking using streaming)
         let t_scan = std::time::Instant::now();
-        let connectivity = if params.connectivity == 8 {
-            dragonfruit_islands::model::Connectivity::Eight
-        } else {
+        let connectivity = if params.connectivity == 4 {
             dragonfruit_islands::model::Connectivity::Four
+        } else {
+            dragonfruit_islands::model::Connectivity::Eight
         };
 
         let job = dragonfruit_islands::model::IslandScanJob {
@@ -1183,6 +1257,8 @@ async fn run_island_scan_native(
             min_overlap_px: params.min_overlap_px,
             overlap_neighborhood_px: params.overlap_neighborhood_px,
             candidate_only: false,
+            bbox_min_z: params.bbox_min_z,
+            plate_z: 0.0,
         };
 
         let win_scan = win.clone();
@@ -3883,6 +3959,37 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_process::init());
 
     builder
+        .register_asynchronous_uri_scheme_protocol("df-rpc", |_ctx, request, responder| {
+            let build_response = |status: u16, content_type: &str, body: Vec<u8>| {
+                tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", content_type)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "Content-Type")
+                    .header("Cache-Control", "no-store")
+                    .body(body)
+                    .unwrap()
+            };
+            if request.method() == tauri::http::Method::OPTIONS {
+                responder.respond(build_response(204, "text/plain", Vec::new()));
+                return;
+            }
+            if request.method() != tauri::http::Method::POST {
+                responder.respond(build_response(405, "text/plain", b"method not allowed".to_vec()));
+                return;
+            }
+            let command = request.uri().path().trim_start_matches('/').to_string();
+            let body = request.into_body();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = match auto_support_native::handle_rpc_protocol_request(&command, &body) {
+                    Some(Ok(bytes)) => build_response(200, "application/octet-stream", bytes),
+                    Some(Err(err)) => build_response(400, "text/plain", err.into_bytes()),
+                    None => build_response(404, "text/plain", b"unknown rpc command".to_vec()),
+                };
+                responder.respond(response);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             webview_watchdog::webview_heartbeat,
             file_writer_ipc::file_write_open,
@@ -3902,6 +4009,17 @@ fn main() {
             run_island_scan_native,
             mesh_minima::scan_mesh_minima,
             mesh_minima::scan_islands_staged,
+            mesh_minima::verify_supports_slice_islands,
+            mesh_minima::verify_supports_slice_islands_reusable,
+            mesh_minima::take_slice_verify_timings,
+            auto_support_native::auto_support_precompute,
+            auto_support_native::auto_support_precompute_read,
+            auto_support_native::auto_support_frame_solve_raw,
+            auto_support_native::auto_support_coverage_raw,
+            auto_support_native::auto_support_branch_cone_raw,
+            auto_support_native::auto_support_contact_tip_cap_raw,
+            auto_support_native::auto_support_placement_session_raw,
+            auto_support_native::auto_support_escape_joint_raw,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs_staged,

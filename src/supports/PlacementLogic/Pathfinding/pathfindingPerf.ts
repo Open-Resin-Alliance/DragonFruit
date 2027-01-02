@@ -27,6 +27,8 @@ export interface PerfPhase {
     durationMs: number;
     /** `performance.now()` when the phase started. */
     startTime: number;
+    /** Number of measurements folded into this entry (omitted when 1). */
+    calls?: number;
 }
 
 export interface PerfSpike {
@@ -103,7 +105,16 @@ const DEFAULT_CONFIG: PerfConfig = {
 
 let config: PerfConfig = { ...DEFAULT_CONFIG };
 let frameId = 0;
-let currentPhases: PerfPhase[] = [];
+interface PerfPhaseAccumulator {
+    durationMs: number;
+    startTime: number;
+    calls: number;
+}
+
+const currentPhases = new Map<string, PerfPhaseAccumulator>();
+let currentSpikes: PerfSpike[] = [];
+let currentEarliestStart = Infinity;
+let currentLatestEnd = 0;
 const currentMarks = new Map<string, number>();
 let history: PerfFrame[] = [];
 let totalFrames = 0;
@@ -127,8 +138,22 @@ export function perfMeasure(markLabel: string, phaseLabel: string): number {
         return 0;
     }
     currentMarks.delete(markLabel);
-    const durationMs = performance.now() - startTime;
-    currentPhases.push({ label: phaseLabel, durationMs, startTime });
+    const endTime = performance.now();
+    const durationMs = endTime - startTime;
+    const existing = currentPhases.get(phaseLabel);
+    if (existing === undefined) {
+        currentPhases.set(phaseLabel, { durationMs, startTime, calls: 1 });
+    } else {
+        existing.durationMs += durationMs;
+        existing.calls += 1;
+        if (startTime < existing.startTime) existing.startTime = startTime;
+    }
+    if (startTime < currentEarliestStart) currentEarliestStart = startTime;
+    if (endTime > currentLatestEnd) currentLatestEnd = endTime;
+    const threshold = config.thresholds[phaseLabel] ?? config.defaultThresholdMs;
+    if (durationMs > threshold) {
+        currentSpikes.push({ phase: phaseLabel, durationMs, thresholdMs: threshold, startTime });
+    }
     return durationMs;
 }
 
@@ -152,40 +177,31 @@ export function perfMeasureWithSpike(markLabel: string, phaseLabel: string): num
  * Call once per hover/placement frame at the end.
  */
 export function perfEndFrame(): PerfFrame | null {
-    if (currentPhases.length === 0) {
+    if (currentPhases.size === 0) {
         currentMarks.clear();
         return null;
     }
 
     frameId++;
-    const endTime = performance.now();
+    const endTime = Math.max(performance.now(), currentLatestEnd);
 
     // Compute true total: span from earliest phase start to latest phase end.
-    let earliestStart = endTime;
-    let latestEnd = 0;
-    for (const phase of currentPhases) {
-        if (phase.startTime < earliestStart) earliestStart = phase.startTime;
-        const phaseEnd = phase.startTime + phase.durationMs;
-        if (phaseEnd > latestEnd) latestEnd = phaseEnd;
-    }
-    const totalMs = Math.max(0, latestEnd - earliestStart);
+    const totalMs = Math.max(0, currentLatestEnd - currentEarliestStart);
 
-    const spikes: PerfSpike[] = [];
-    for (const phase of currentPhases) {
-        const threshold = config.thresholds[phase.label] ?? config.defaultThresholdMs;
-        if (phase.durationMs > threshold) {
-            spikes.push({
-                phase: phase.label,
-                durationMs: phase.durationMs,
-                thresholdMs: threshold,
-                startTime: phase.startTime,
-            });
-        }
+    const phases: PerfPhase[] = [];
+    for (const [label, accumulator] of currentPhases) {
+        phases.push({
+            label,
+            durationMs: accumulator.durationMs,
+            startTime: accumulator.startTime,
+            ...(accumulator.calls > 1 ? { calls: accumulator.calls } : {}),
+        });
     }
+    const spikes = currentSpikes;
 
     const frame: PerfFrame = {
         frameId,
-        phases: [...currentPhases],
+        phases,
         totalMs,
         spikes,
         endTime,
@@ -208,7 +224,10 @@ export function perfEndFrame(): PerfFrame | null {
     }
 
     // Reset for next frame
-    currentPhases = [];
+    currentPhases.clear();
+    currentSpikes = [];
+    currentEarliestStart = Infinity;
+    currentLatestEnd = 0;
     currentMarks.clear();
 
     return frame;
@@ -216,7 +235,10 @@ export function perfEndFrame(): PerfFrame | null {
 
 /** Discard the current in-progress frame without recording it. */
 export function perfCancelFrame(): void {
-    currentPhases = [];
+    currentPhases.clear();
+    currentSpikes = [];
+    currentEarliestStart = Infinity;
+    currentLatestEnd = 0;
     currentMarks.clear();
 }
 
@@ -298,7 +320,10 @@ export function configurePerf(partial: Partial<PerfConfig>): void {
 /** Reset all accumulated history and counters. */
 export function resetPerf(): void {
     frameId = 0;
-    currentPhases = [];
+    currentPhases.clear();
+    currentSpikes = [];
+    currentEarliestStart = Infinity;
+    currentLatestEnd = 0;
     currentMarks.clear();
     history = [];
     totalFrames = 0;

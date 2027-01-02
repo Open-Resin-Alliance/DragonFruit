@@ -112,7 +112,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ahash",
  "bytemuck",

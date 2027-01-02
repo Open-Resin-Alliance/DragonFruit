@@ -45,14 +45,10 @@ function notify() {
 }
 
 function clampSettings(input: MeshSmoothingSettings): MeshSmoothingSettings {
-  const raw = typeof input.highlightColor === 'string' ? input.highlightColor.trim() : '';
-  const m = raw.match(/^#?([0-9a-fA-F]{6})$/);
-  const highlightColor = m ? `#${m[1].toLowerCase()}` : DEFAULT_MESH_SMOOTHING_SETTINGS.highlightColor;
-
   return {
     brushSizeMm: clampMeshSmoothingBrushSizeMm(input.brushSizeMm),
     strength: Math.max(0, Math.min(1, input.strength)),
-    highlightColor,
+    highlightColor: DEFAULT_MESH_SMOOTHING_SETTINGS.highlightColor,
     falloff: input.falloff,
     iterations: Math.max(1, Math.min(20, Math.round(input.iterations))),
   };

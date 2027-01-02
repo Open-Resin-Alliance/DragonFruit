@@ -78,7 +78,7 @@ The file you chose isn't an auto-support preset this version can read. Pick a fi
 <details>
 <summary>More detail</summary>
 
-The message appears under the preset buttons in **Auto Supports (Beta) Settings**, after you click **Import** and choose a file. The end of the message says why:
+The message appears under the preset buttons in **Auto Supports Settings**, after you click **Import** and choose a file. The end of the message says why:
 
 | Message contains | What it means |
 | --- | --- |
@@ -98,7 +98,7 @@ Built-in presets ship with DragonFruit and are locked. Select one and click **Du
 <details>
 <summary>More detail</summary>
 
-This is the tooltip on the greyed-out **Delete** button in **Auto Supports (Beta) Settings** when a built-in preset is selected. **Rename** shows "A built-in's name is translated and cannot be renamed", and **Save** shows "A built-in preset cannot be saved over — Duplicate it to make it yours". You can delete your copy at any time.
+This is the tooltip on the greyed-out **Delete** button in **Auto Supports Settings** when a built-in preset is selected. **Rename** shows "A built-in's name is translated and cannot be renamed", and **Save** shows "A built-in preset cannot be saved over — Duplicate it to make it yours". You can delete your copy at any time.
 
 </details>
 

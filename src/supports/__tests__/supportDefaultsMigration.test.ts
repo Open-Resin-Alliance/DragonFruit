@@ -73,7 +73,7 @@ test('a shipped default moves to the new one, a chosen value does not', () => {
     const block: MigratableBlock = {
         areaPerSupportMm2: 8, // the shipped default, so it follows the migration
         leafFanMaxAngleDeg: 60, // likewise
-        enabled: false, // never a default: it is the user's, and stays
+        prioritizeIntersection: true, // never a default: it is the user's, and stays
         sizeScale: 1.2, // never a default either
     };
 
@@ -81,7 +81,7 @@ test('a shipped default moves to the new one, a chosen value does not', () => {
 
     assert.equal(migrated?.areaPerSupportMm2, 10);
     assert.equal(migrated?.leafFanMaxAngleDeg, 45);
-    assert.equal(migrated?.enabled, false);
+    assert.equal(migrated?.prioritizeIntersection, true);
     assert.equal(migrated?.sizeScale, 1.2);
 });
 

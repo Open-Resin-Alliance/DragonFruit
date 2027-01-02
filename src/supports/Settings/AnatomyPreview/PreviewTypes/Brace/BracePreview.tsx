@@ -7,7 +7,7 @@ import { ANATOMY_CONFIG } from '../../AnatomyPreviewConfig';
 import { applyInitialPattern } from '@/supports/autoBracing/initialPattern';
 import { applyRepeatingPattern } from '@/supports/autoBracing/repeatingPattern';
 import { runZigZagChain } from '@/supports/autoBracing/zigzagChain';
-import { AUTO_BRACING_HARD_RULES } from '@/supports/autoBracing/settings';
+import { AUTO_BRACING_CONSTRAINTS, AUTO_BRACING_HARD_RULES } from '@/supports/autoBracing/settings';
 import type { AutoBracingPattern } from '@/supports/autoBracing/settings';
 
 interface BracePreviewProps {
@@ -113,7 +113,7 @@ export function BracePreview({
     previewState,
 }: BracePreviewProps) {
     const autoBracing = settings.autoBracing ?? {};
-    const braceDiameter = autoBracing.braceDiameterMm ?? 1.0;
+    const braceDiameter = autoBracing.braceDiameterMm ?? AUTO_BRACING_CONSTRAINTS.braceDiameterMm.defaultValue;
     const initialPattern: string = autoBracing.initialPattern ?? 'crossDiagonal';
     const initialDistance = autoBracing.initialDistanceMm ?? 2.0;
     const repeatingPattern: string = autoBracing.repeatingPattern ?? 'crossDiagonal';

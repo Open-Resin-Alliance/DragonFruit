@@ -33,7 +33,7 @@ import {
     type TrunkPlacementInput,
     type TrunkPlacementResult,
 } from '../PlacementLogic/StandardPlacement';
-import { getSettings } from '../Settings/state';
+import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
 import { getPresetForPinnedSlot } from '../Settings/presets';
 import { perfMark, perfMeasure } from '../PlacementLogic/Pathfinding/pathfindingPerf';
 import { gridNodeKeyFromXY, gridSnappedXYFromKey } from '../PlacementLogic/Grid/gridMath';
@@ -47,6 +47,7 @@ import {
     clampConeAxisDeviationFromSurfaceNormal,
     coneKeepsContactHighest,
     MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
+    maxConeBodyDiameterForContact,
 } from '../PlacementLogic/ConeAxisPolicy';
 import { getSocketPosition } from '../SupportPrimitives/ContactCone';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
@@ -64,6 +65,10 @@ import {
     getSupportPathfindingDebugEnabled,
     setSupportPathfindingDebugSnapshot,
 } from '../PlacementLogic/Pathfinding/pathfindingDebugState';
+import {
+    routeNativeTrunksBatch,
+    type NativeTrunkRouteRequestDto,
+} from '../autoSupport/nativePlacementSession';
 
 /**
  * What one placement asks the geometry, counted. The router's cost is the
@@ -88,6 +93,10 @@ export interface RouterStats {
     rootsSamples: number;
     /** Base positions the ring search tried. */
     baseCandidates: number;
+    /** Placements whose column query found a prebuilt/installed clearance map. */
+    columnMapHits: number;
+    /** Placements that had to route without an active column-clearance map. */
+    columnMapMisses: number;
     /**
      * How the joint searches ended: `found`, `never-cleared` (no column inside
      * the envelope) or `probe-budget` (the walk ran out of probes first). Which
@@ -121,10 +130,71 @@ const routerStats: RouterStats = {
     rootsChecks: 0,
     rootsSamples: 0,
     baseCandidates: 0,
+    columnMapHits: 0,
+    columnMapMisses: 0,
     jointOutcomes: {},
     foundProbeBuckets: [0, 0, 0, 0, 0],
     maxFoundProbes: 0,
 };
+
+const nativeTrunkRouteCache = new Map<string, {
+    result: TrunkPlacementResult;
+    probes: number;
+    rootsChecks: number;
+    rootsSamples: number;
+}>();
+
+export function buildTrunkRouteCacheKey(args: {
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    tipProfile: SupportTipProfile;
+    rootsTopZ: number;
+    shaftDiameterMm: number;
+    rootsDiameterMm: number;
+    diskHeightMm: number;
+    coneHeightMm: number;
+    gridEnabled: boolean;
+    gridSpacingMm: number;
+    minRoutedTrunkAngleDeg: number;
+    coneAngleMode: string;
+    adaptiveConeAngleOffsetDeg: number;
+    ignoreGrid: boolean;
+    scopedMaxConeAxisDeviationDeg?: number;
+    scopedMinAllowedSurfaceAngleFromUpDeg?: number;
+}): string {
+    const f = (v: number | undefined) => (v === undefined ? '' : String(v));
+    const profile = args.tipProfile as SupportTipProfile & {
+        diskThicknessMm?: number;
+        maxStandoffMm?: number;
+        standoffAngleThreshold?: number;
+        sphereRadiusRatio?: number;
+    };
+    return `${f(args.tipPos.x)},${f(args.tipPos.y)},${f(args.tipPos.z)}|`
+        + `${f(args.tipNormal.x)},${f(args.tipNormal.y)},${f(args.tipNormal.z)}|`
+        + `${profile.type ?? ''}:${f(profile.contactDiameterMm)}:${f(profile.bodyDiameterMm)}:${f(profile.lengthMm)}:${f(profile.penetrationMm)}:`
+        + `${f(profile.maxContactDiameterMm)}:${f(profile.maxBodyDiameterMm)}:${f(profile.maxSafePenetrationMm)}:`
+        + `${f(profile.diskThicknessMm)}:${f(profile.maxStandoffMm)}:${f(profile.standoffAngleThreshold)}:${f(profile.sphereRadiusRatio)}|`
+        + `${f(args.rootsTopZ)}:${f(args.shaftDiameterMm)}:${f(args.rootsDiameterMm)}:${f(args.diskHeightMm)}:${f(args.coneHeightMm)}|`
+        + `${args.gridEnabled ? 1 : 0}:${args.ignoreGrid ? 1 : 0}:${f(args.gridSpacingMm)}:${f(args.minRoutedTrunkAngleDeg)}|`
+        + `${args.coneAngleMode}:${f(args.adaptiveConeAngleOffsetDeg)}|`
+        + `${f(args.scopedMaxConeAxisDeviationDeg)}:${f(args.scopedMinAllowedSurfaceAngleFromUpDeg)}`;
+}
+
+export function clearNativeTrunkRouteCache(): void {
+    nativeTrunkRouteCache.clear();
+}
+
+export function seedNativeTrunkRouteCache(
+    key: string,
+    entry: {
+        result: TrunkPlacementResult;
+        probes: number;
+        rootsChecks: number;
+        rootsSamples: number;
+    },
+): void {
+    nativeTrunkRouteCache.set(key, entry);
+}
 
 export function getRouterStats(): RouterStats {
     return { ...routerStats };
@@ -164,7 +234,7 @@ const COLLISION_AVOIDANCE_MM = 0.48;
  * One function for both the ask and the prewarm below, so a prewarmed map cannot
  * miss the clearance the hover then asks for and rebuild anyway.
  */
-function columnClearanceMm(shaftDiameterMm: number): number {
+export function columnClearanceMm(shaftDiameterMm: number): number {
     return shaftDiameterMm / 2 + COLLISION_AVOIDANCE_MM;
 }
 
@@ -409,6 +479,8 @@ function resolveConeSocketAndAxis(args: {
     };
     const hint = new THREE.Vector3(coneAxisHint.x, coneAxisHint.y, coneAxisHint.z);
 
+    const scoped = getScopedTipConeOverrides();
+    const maxDevDeg = scoped?.maxConeAxisDeviationDeg ?? MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG;
     const firstJoint = joints[0];
     if (firstJoint) {
         const alignedAxis = clampConeAxisDeviationFromSurfaceNormal(
@@ -418,9 +490,22 @@ function resolveConeSocketAndAxis(args: {
                 firstJoint.y - coneStartPos.y,
                 firstJoint.z - coneStartPos.z,
             ).normalize(),
-            MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
+            maxDevDeg,
         );
         const alignedSocket = getSocketPosition(coneStartPos, alignedAxis, tipProfile);
+        const effectiveBodyDiaMm = scoped
+            ? Math.max(
+                tipProfile.contactDiameterMm,
+                Math.min(
+                    tipProfile.bodyDiameterMm,
+                    maxConeBodyDiameterForContact({
+                        coneAxis: alignedAxis,
+                        socketPos: alignedSocket,
+                        tipPos,
+                    }) - 0.01,
+                ),
+            )
+            : tipProfile.bodyDiameterMm;
         if (!args.coneBlockedAt(alignedSocket)
             && !args.contactConeBlockedAt(coneStartPos, alignedSocket)
             && !args.segmentBlockedBetween(alignedSocket, firstJoint)
@@ -428,7 +513,7 @@ function resolveConeSocketAndAxis(args: {
                 coneAxis: alignedAxis,
                 socketPos: alignedSocket,
                 tipPos,
-                bodyDiameterMm: tipProfile.bodyDiameterMm,
+                bodyDiameterMm: effectiveBodyDiaMm,
             })) {
             return { socketPos: alignedSocket, coneAxis: alignedAxis, coneStartPos };
         }
@@ -473,10 +558,14 @@ function buildConeDeviationAxes(tipNormal: Vec3, outwardHint: Vec3): Vec3[] {
         ? { x: hint.dot(tangentX), y: hint.dot(tangentY) }
         : { x: 1, y: 0 };
 
+    const maxDevDeg = getScopedTipConeOverrides()?.maxConeAxisDeviationDeg ?? MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG;
+    const anglesDeg = maxDevDeg > MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG
+        ? [...CONE_DEVIATION_ANGLES_DEG, maxDevDeg]
+        : CONE_DEVIATION_ANGLES_DEG;
     const axes: Vec3[] = [];
-    for (const angleDeg of CONE_DEVIATION_ANGLES_DEG) {
+    for (const angleDeg of anglesDeg) {
         const angleRad = THREE.MathUtils.degToRad(
-            Math.min(angleDeg, MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG),
+            Math.min(angleDeg, maxDevDeg),
         );
         for (const direction of buildDirectionFan(preferred, CONE_DEVIATION_DIRECTION_COUNT)) {
             const tilt = tangentX.clone().multiplyScalar(direction.x).addScaledVector(tangentY, direction.y);
@@ -579,11 +668,92 @@ function chainHoldsShapeRule(points: Vec3[], clearanceMm: number): boolean {
  * that cannot reach the plate in one diagonal is not a trunk, and the caller
  * has the cavity fallback for exactly that case.
  */
+function routeNativeTrunk(
+    input: SmartPlacementV3Input,
+    context?: SmartPlacementV3Context,
+): TrunkPlacementResult | null {
+    if (getSupportPathfindingDebugEnabled()) return null;
+    const settings = getSettings();
+    const scoped = getScopedTipConeOverrides();
+    const request: NativeTrunkRouteRequestDto = {
+        tipPos: input.tipPos,
+        tipNormal: input.tipNormal,
+        tipProfile: input.tipProfile,
+        rootsTopZ: input.rootsTopZ,
+        shaftDiameterMm: settings.shaft.diameterMm,
+        rootsDiameterMm: settings.roots.diameterMm,
+        diskHeightMm: settings.roots.diskHeightMm,
+        coneHeightMm: settings.roots.coneHeightMm,
+        gridEnabled: Boolean(settings.grid.enabled),
+        gridSpacingMm: settings.grid.spacingMm,
+        minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+        coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+        adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        ignoreGrid: Boolean(context?.ignoreGrid),
+        ...(scoped?.maxConeAxisDeviationDeg !== undefined
+            ? { scopedMaxConeAxisDeviationDeg: scoped.maxConeAxisDeviationDeg }
+            : {}),
+        ...(scoped?.minAllowedSurfaceAngleFromUpDeg !== undefined
+            ? { scopedMinAllowedSurfaceAngleFromUpDeg: scoped.minAllowedSurfaceAngleFromUpDeg }
+            : {}),
+    };
+    const results = routeNativeTrunksBatch(input.mesh, [request]);
+    const r = results?.[0];
+    if (!r) return null;
+    routerStats.jointProbes += r.probes ?? 0;
+    routerStats.rootsChecks += r.rootsChecks ?? 0;
+    routerStats.rootsSamples += r.rootsSamples ?? 0;
+    return {
+        basePos: r.basePos,
+        socketPos: r.socketPos,
+        ...(r.unsnappedBottomPos ? { unsnappedBottomPos: r.unsnappedBottomPos } : {}),
+        snappedNodeKey: r.snappedNodeKey ?? null,
+        joints: r.joints ?? [],
+        constructionJoints: r.constructionJoints ?? [],
+        ...(r.error !== undefined ? { error: r.error as TrunkPlacementResult['error'] } : {}),
+        ...(r.warning !== undefined ? { warning: r.warning as TrunkPlacementResult['warning'] } : {}),
+        ...(r.angle !== undefined ? { angle: r.angle } : {}),
+        ...(r.coneAxis !== undefined ? { coneAxis: r.coneAxis } : {}),
+        gridIgnored: Boolean(r.gridIgnored),
+    };
+}
+
 export function calculateSmartPlacementV3(
     input: SmartPlacementV3Input,
     context?: SmartPlacementV3Context,
 ): TrunkPlacementResult {
     routerStats.placements++;
+    if (nativeTrunkRouteCache.size > 0 && !getSupportPathfindingDebugEnabled()) {
+        const settings = getSettings();
+        const scoped = getScopedTipConeOverrides();
+        const cacheKey = buildTrunkRouteCacheKey({
+            tipPos: input.tipPos,
+            tipNormal: input.tipNormal,
+            tipProfile: input.tipProfile,
+            rootsTopZ: input.rootsTopZ,
+            shaftDiameterMm: settings.shaft.diameterMm,
+            rootsDiameterMm: settings.roots.diameterMm,
+            diskHeightMm: settings.roots.diskHeightMm,
+            coneHeightMm: settings.roots.coneHeightMm,
+            gridEnabled: Boolean(settings.grid.enabled),
+            gridSpacingMm: settings.grid.spacingMm,
+            minRoutedTrunkAngleDeg: settings.grid.minRoutedTrunkAngleDeg,
+            coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+            ignoreGrid: Boolean(context?.ignoreGrid),
+            scopedMaxConeAxisDeviationDeg: scoped?.maxConeAxisDeviationDeg,
+            scopedMinAllowedSurfaceAngleFromUpDeg: scoped?.minAllowedSurfaceAngleFromUpDeg,
+        });
+        const cached = nativeTrunkRouteCache.get(cacheKey);
+        if (cached) {
+            routerStats.jointProbes += cached.probes;
+            routerStats.rootsChecks += cached.rootsChecks;
+            routerStats.rootsSamples += cached.rootsSamples;
+            return cached.result;
+        }
+    }
+    const nativeRouted = routeNativeTrunk(input, context);
+    if (nativeRouted) return nativeRouted;
     perfMark('router:standard');
     const standard = calculateStandardPlacement(input);
     perfMeasure('router:standard', 'router:standard');
@@ -635,6 +805,8 @@ export function calculateSmartPlacementV3(
     // A missing map is requested from the worker and the next hover finds it.
     perfMark('placement:columnMap');
     const columnMapReady = sdf.tryUseColumnMap(clearanceMm, COLUMN_MAP_CELL_MM);
+    if (columnMapReady) routerStats.columnMapHits++;
+    else routerStats.columnMapMisses++;
     perfMeasure('placement:columnMap', 'placement:columnMap');
     if (!columnMapReady && typeof Worker !== 'undefined') {
         void requestColumnClearanceMap(input.mesh, clearanceMm, COLUMN_MAP_CELL_MM).catch(() => {
@@ -647,7 +819,7 @@ export function calculateSmartPlacementV3(
         sdf.segmentBlocked(from.x, from.y, from.z, to.x, to.y, to.z, clearanceMm)
     );
     const coneBlockedAt = (socketPos: Vec3): boolean => (
-        sdf.distanceAt(socketPos.x, socketPos.y, socketPos.z) < clearanceMm
+        sdf.exactSignedDistanceAt(socketPos.x, socketPos.y, socketPos.z, clearanceMm + 0.5) < clearanceMm
     );
     /**
      * The cone body, not just the socket point: a cone can lean sideways into
@@ -691,14 +863,28 @@ export function calculateSmartPlacementV3(
      * deviation the walk around the tip tries pass through this gate, so the
      * geometry the builder renders never grows back up over its contact.
      */
-    const coneKeepsContactOnTop = (cone: { coneAxis: Vec3; socketPos: Vec3 }): boolean => (
-        coneKeepsContactHighest({
+    const coneKeepsContactOnTop = (cone: { coneAxis: Vec3; socketPos: Vec3 }): boolean => {
+        const scoped = getScopedTipConeOverrides();
+        const effectiveBodyDiaMm = scoped
+            ? Math.max(
+                input.tipProfile.contactDiameterMm,
+                Math.min(
+                    input.tipProfile.bodyDiameterMm,
+                    maxConeBodyDiameterForContact({
+                        coneAxis: cone.coneAxis,
+                        socketPos: cone.socketPos,
+                        tipPos: input.tipPos,
+                    }) - 0.01,
+                ),
+            )
+            : input.tipProfile.bodyDiameterMm;
+        return coneKeepsContactHighest({
             coneAxis: cone.coneAxis,
             socketPos: cone.socketPos,
             tipPos: input.tipPos,
-            bodyDiameterMm: input.tipProfile.bodyDiameterMm,
-        })
-    );
+            bodyDiameterMm: effectiveBodyDiaMm,
+        });
+    };
     // Built only when the cone at the nominal socket is blocked: the walk around
     // the tip is the rare case, and the common one pays nothing for it.
     let deviationAxes: Vec3[] | null = null;
@@ -753,7 +939,12 @@ export function calculateSmartPlacementV3(
         });
     };
 
-    const straightPreflightClear = !segmentBlockedBetween(socketPos, { x: socketPos.x, y: socketPos.y, z: rootTopZ });
+    // The cone occupies the last `tipProfile.lengthMm` below the socket, so the
+    // column test starts under it: sampling at the socket reads the model the
+    // tip hangs from as an obstruction and refuses a straight drop that fits.
+    const columnClearTopZ = Math.max(rootTopZ + 0.5, socketPos.z - Math.max(0, input.tipProfile.lengthMm));
+    const columnClearTop = { x: socketPos.x, y: socketPos.y, z: columnClearTopZ };
+    const straightPreflightClear = !segmentBlockedBetween(columnClearTop, { x: socketPos.x, y: socketPos.y, z: rootTopZ });
     const rootsFitStraightDown = !rootsBlockedAt(socketPos.x, socketPos.y);
 
     // 1. Straight: the column below the socket is clear and a root fits there.
@@ -777,7 +968,10 @@ export function calculateSmartPlacementV3(
         if (contactConeBlockedAt(candidate.coneStartPos, candidate.socketPos)) continue;
         if (!coneKeepsContactOnTop(candidate)) continue;
         const columnEnd = { x: candidate.socketPos.x, y: candidate.socketPos.y, z: rootTopZ };
-        if (segmentBlockedBetween(candidate.socketPos, columnEnd)) continue;
+        if (segmentBlockedBetween(
+            { x: candidate.socketPos.x, y: candidate.socketPos.y, z: Math.max(rootTopZ + 0.5, candidate.socketPos.z - Math.max(0, input.tipProfile.lengthMm)) },
+            columnEnd,
+        )) continue;
         if (rootsBlockedAt(candidate.socketPos.x, candidate.socketPos.y)) continue;
         perfMark('router:base');
         const base = resolveBase({
@@ -886,6 +1080,7 @@ export function calculateSmartPlacementV3(
         const found = gridEnabled
             ? findGridJoint(sdf, startSocket, rootTopZ, {
                 ...jointSearchShared,
+                minVerticalLegMm: 0.25,
                 spacingMm,
                 maxNodeCount: GRID_JOINT_NODE_BUDGET,
                 // Keep leaving the way the cone points: the node nearest that
@@ -899,9 +1094,21 @@ export function calculateSmartPlacementV3(
                     outward.lengthSq() > 1e-6 ? { x: outward.x, y: outward.y } : null,
                     DIRECTION_COUNT,
                 ),
+                native: {
+                    roots: {
+                        diskHeightMm: diskHeight,
+                        coneHeightMm: coneHeight,
+                        rootsRadiusMm: rootsRadius,
+                        shaftRadiusMm: shaftRadius,
+                        safetyMm: ROOTS_DISK_SAFETY_MM,
+                        perimeterSamples: ROOTS_DISK_PERIMETER_SAMPLES,
+                    },
+                },
             });
         perfMeasure('router:joint-search', 'router:joint-search');
         routerStats.jointSearches++;
+        routerStats.rootsChecks += found.rootsChecks ?? 0;
+        routerStats.rootsSamples += found.rootsSamples ?? 0;
         routerStats.jointProbes += found.probes;
         routerStats.jointOutcomes[found.outcome] = (routerStats.jointOutcomes[found.outcome] ?? 0) + 1;
         if (found.joint) {

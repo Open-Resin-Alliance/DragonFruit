@@ -1,7 +1,8 @@
+import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
 import { indexedMeshFromGeometry } from '@/utils/indexedGeometry';
-import { computeLoopsAtZ, BucketedSlicer } from '../Slice2D';
+import { computeLoopsAtZ, BucketedSlicer, polygonArea } from '../Slice2D';
 
 describe('Slicing Performance Benchmark', () => {
     it('should be significantly faster with BucketedSlicer', () => {
@@ -34,6 +35,14 @@ describe('Slicing Performance Benchmark', () => {
         console.log(`Naive: ${timeNaive.toFixed(2)}ms`);
         console.log(`Bucketed: ${timeBucketed.toFixed(2)}ms`);
         console.log(`Speedup: ${(timeNaive / timeBucketed).toFixed(1)}x`);
+
+        const eqNaive = computeLoopsAtZ(geometry, 0.5);
+        const eqBucketed = slicer.slice(0.5);
+        assert.equal(eqNaive.length, 1, 'indexed SphereGeometry slice should emit 1 loop');
+        assert.equal(eqBucketed.length, 1, 'BucketedSlicer slice should emit 1 loop');
+        assert.ok(Math.abs(polygonArea(eqNaive[0]) - polygonArea(eqBucketed[0])) < 1e-2);
+
+        geometry.dispose();
 
         if (timeBucketed > timeNaive) {
             throw new Error('Bucketed slicer is slower!');

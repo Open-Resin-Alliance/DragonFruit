@@ -5,6 +5,15 @@ use dragonfruit_mesh_core::mesh::IndexedMesh;
 
 pub use dragonfruit_slicing_engine::geometry::{build_triangles, Triangle, Vec3};
 
+#[cfg(test)]
+pub(crate) fn triangles_from_flat(flat: &[f32]) -> Vec<Triangle> {
+    let positions: Vec<[f32; 3]> = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let indices: Vec<[u32; 3]> = (0..positions.len() / 3)
+        .map(|t| [t as u32 * 3, t as u32 * 3 + 1, t as u32 * 3 + 2])
+        .collect();
+    build_triangles(&positions, &indices)
+}
+
 /// Slicer triangles for every triangle of `mesh`, in triangle order.
 pub fn mesh_triangles(mesh: &IndexedMesh) -> Vec<Triangle> {
     build_triangles(bytemuck::cast_slice(&mesh.positions), &mesh.triangles)

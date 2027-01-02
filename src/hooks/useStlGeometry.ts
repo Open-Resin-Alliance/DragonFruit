@@ -449,6 +449,12 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   let meshDefects = sanitizePositionAttribute(geometry);
   warnMeshDefects(meshDefects);
 
+  // Indexed meshes draw and raycast from their winding; a stale normal
+  // attribute (e.g. inverted by a rewinding pass) must not outlive the copy.
+  if (geometry.getAttribute('normal')) {
+    geometry.computeVertexNormals();
+  }
+
   const bakedClassification = options.bakedClassification ?? null;
   // Baked classification: restore what a native classify-only pass would have
   // produced, minus the round trip. Everything downstream reads the report

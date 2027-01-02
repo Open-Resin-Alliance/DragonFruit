@@ -222,14 +222,17 @@ export function typeHasBatchedMarqueeOverlay(typeId: SupportTypeId, simpleRender
 }
 /** Debug origin coloring (AutoSupport "Origin Colors" toggle): red = near-plate
  *  band, orange = overhang (grid infill / organic Poisson / fanned overhang),
- *  blue = island (voxel/minima), purple = standalone overhang trunks. */
-const ORIGIN_COLORS: Record<SupportOrigin, string> = {
+ *  blue = island (voxel/minima), purple = standalone overhang trunks,
+ *  teal = reinforcement, yellow = spike twigs, green = stabilizer twigs. */
+export const ORIGIN_COLORS: Record<SupportOrigin, string> = {
     // Spelled so the Record keeps checking that every origin has a colour.
     stump: '#ff3b30',
     overhang: '#ff9f0a',
     island: '#0a84ff',
     standalone: '#bf5af2',
     reinforcement: '#30d5c8',
+    spike: '#ffd60a',
+    stabilizer: '#34c759',
 };
 /** Origin coloring: gray = entity generated before origin stamping existed —
  * regenerate the supports to get colors. */

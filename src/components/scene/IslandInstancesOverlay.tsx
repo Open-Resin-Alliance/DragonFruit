@@ -5,6 +5,10 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useHoveredIslandId } from '@/volumeAnalysis/Islands/hoverStore';
 import { type IslandInstances } from '@/volumeAnalysis/Islands/islandInstances';
 import { assignFields } from '@/utils/compilerControlFlow';
+import {
+  syncIslandInstanceBuffers,
+  type IslandInstanceBuffers,
+} from '@/components/scene/islandInstanceBuffers';
 
 /**
  * Renders island contact footprints as instanced discs.
@@ -37,9 +41,10 @@ interface IslandInstancesOverlayProps {
   instances: IslandInstances;
   selectedIslandId?: number | null;
   opacity?: number;
+  layerHeightMm?: number;
 }
 
-const VERTEX_SHADER = `
+export const VERTEX_SHADER = `
   #include <clipping_planes_pars_vertex>
 
   attribute vec4 aCenterRadius; // x, y, z (world mm), disc radius (mm)
@@ -48,6 +53,9 @@ const VERTEX_SHADER = `
   uniform float uSelectedIslandId;
   uniform vec2 uViewportPx;     // drawing buffer size, device pixels
   uniform float uMinScreenRadiusPx;
+  uniform float uMinPinScreenRadiusPx;
+  uniform float uDepthBiasMm;
+  uniform float uPinExtraBiasMm;
 
   varying vec2 vDisc;
   varying float vMarkerId;
@@ -87,18 +95,33 @@ const VERTEX_SHADER = `
     vec4 probeClip = projectionMatrix * viewMatrix * modelMatrix * vec4(center + cameraRight * radius, 1.0);
     vec2 centerNdc = centerClip.xy / centerClip.w;
     vec2 probeNdc = probeClip.xy / probeClip.w;
-    float radiusPx = length(probeNdc - centerNdc) * 0.5 * uViewportPx.y;
-    float grow = max(1.0, uMinScreenRadiusPx / max(radiusPx, 1e-6));
+    float radiusPx = length((probeNdc - centerNdc) * 0.5 * uViewportPx);
+    float isSuppressed = step(7.5, vType);
+    float baseType = vType - isSuppressed * 8.0;
+    float isPin = step(1.5, baseType) * (1.0 - step(2.5, baseType));
+    float minRadiusPx = mix(uMinScreenRadiusPx, uMinPinScreenRadiusPx, isPin);
+    float grow = max(1.0, minRadiusPx / max(radiusPx, 1e-6));
 
     vec4 worldPos = modelMatrix * vec4(center + vec3(position.xy * radius * grow, 0.0), 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
-    gl_Position = projectionMatrix * mvPosition;
 
     #include <clipping_planes_vertex>
+
+    #ifdef OCCLUDED_PASS
+    gl_Position = projectionMatrix * mvPosition;
+    #else
+    float totalBiasMm = uDepthBiasMm + isPin * uPinExtraBiasMm;
+    float appliedBiasMm = projectionMatrix[2][3] != 0.0
+      ? clamp(totalBiasMm, 0.0, 0.25 * abs(mvPosition.z))
+      : totalBiasMm;
+    vec4 biasedMv = mvPosition;
+    biasedMv.z += appliedBiasMm;
+    gl_Position = projectionMatrix * biasedMv;
+    #endif
   }
 `;
 
-const FRAGMENT_SHADER = `
+export const FRAGMENT_SHADER = `
   #include <clipping_planes_pars_fragment>
 
   uniform float uOpacity;
@@ -115,7 +138,7 @@ const FRAGMENT_SHADER = `
   const vec3 COLOR_VOXEL = vec3(0.53, 0.81, 0.98);
   const vec3 COLOR_MINIMA = vec3(0.0, 1.0, 0.0);
   const vec3 COLOR_INTERSECTION = vec3(1.0, 0.0, 0.0);
-  const vec3 COLOR_CONSOLIDATED = vec3(0.53, 0.81, 0.98);
+  const vec3 COLOR_CONSOLIDATED = vec3(0.20, 0.92, 0.82);
   const vec3 COLOR_SELECTED_OCCLUDED = vec3(1.0, 0.4, 0.0);
   const vec3 COLOR_SELECTED_VISIBLE = vec3(1.0, 1.0, 0.0);
   const vec3 COLOR_HOVERED = vec3(0.0, 1.0, 1.0);
@@ -132,6 +155,8 @@ const FRAGMENT_SHADER = `
 
     bool isSelected = uSelectedIslandId >= 0.0 && abs(vMarkerId - uSelectedIslandId) < 0.5;
     bool isHovered = uHoveredIslandId >= 0.0 && abs(vMarkerId - uHoveredIslandId) < 0.5;
+    float isSuppressed = step(7.5, vType);
+    float baseType = vType - isSuppressed * 8.0;
 
     vec3 color;
     if (isSelected) {
@@ -142,17 +167,24 @@ const FRAGMENT_SHADER = `
       #endif
     } else if (isHovered) {
       color = mix(COLOR_HOVERED, vec3(1.0), (0.5 + 0.5 * sin(uTime * 12.0)) * 0.4);
-    } else if (vType > 2.5) {
+    } else if (baseType > 2.5) {
       color = COLOR_CONSOLIDATED;
-    } else if (vType > 1.5) {
-      color = COLOR_INTERSECTION;
-    } else if (vType > 0.5) {
+    } else if (baseType > 1.5) {
+      float pxWidth = clamp(length(vec2(dFdx(dist), dFdy(dist))), 0.02, 0.32);
+      float haloMix = smoothstep(1.0 - edge - pxWidth, 1.0 - edge, dist);
+      color = mix(COLOR_INTERSECTION, vec3(0.08, 0.02, 0.02), haloMix);
+    } else if (baseType > 0.5) {
       color = COLOR_MINIMA;
     } else {
       color = COLOR_VOXEL;
     }
 
-    fragColor = vec4(color, coverage * uOpacity);
+    if (!isSelected && !isHovered) {
+      color = mix(color, vec3(dot(color, vec3(0.299, 0.587, 0.114))), isSuppressed * 0.25);
+    }
+
+    float alphaScale = (isSelected || isHovered) ? 1.0 : mix(1.0, 0.40, isSuppressed);
+    fragColor = vec4(color, coverage * uOpacity * alphaScale);
   }
 `;
 
@@ -167,66 +199,56 @@ const FRAGMENT_SHADER = `
  * its own antialiasing to resolve, while staying small enough that islands keep
  * reading as their detected area where they are big enough to.
  */
-const MIN_SCREEN_RADIUS_CSS_PX = 2;
+export const MIN_SCREEN_RADIUS_CSS_PX = 2;
+export const MIN_PIN_SCREEN_RADIUS_CSS_PX = 3.5;
+export const PIN_EXTRA_DEPTH_BIAS_MM = 0.03;
+export const CONSOLIDATED_VOXEL_COLOR_RGB = [0.20, 0.92, 0.82] as const;
 
-/** World bounds of the whole instance set, so frustum culling can drop it. */
-function instanceBounds(instances: IslandInstances): THREE.Sphere {
-  const data = instances.centerRadius;
-  if (instances.count === 0) return new THREE.Sphere();
-
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  let maxRadius = 0;
-
-  for (let i = 0; i < instances.count; i++) {
-    const x = data[i * 4];
-    const y = data[i * 4 + 1];
-    const z = data[i * 4 + 2];
-    const r = data[i * 4 + 3];
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (z < minZ) minZ = z;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-    if (z > maxZ) maxZ = z;
-    if (r > maxRadius) maxRadius = r;
-  }
-
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const cz = (minZ + maxZ) / 2;
-  const dx = maxX - cx;
-  const dy = maxY - cy;
-  const dz = maxZ - cz;
-  return new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(dx * dx + dy * dy + dz * dz) + maxRadius);
+export function computeInstanceDepthBiasMm(layerHeightMm = 0.05): number {
+  const h = Number.isFinite(layerHeightMm) && layerHeightMm > 0 ? layerHeightMm : 0.05;
+  return Math.max(0.08, 1.6 * h);
 }
 
 export function IslandInstancesOverlay({
   instances,
   selectedIslandId,
   opacity = 0.9,
+  layerHeightMm,
 }: IslandInstancesOverlayProps) {
   const gl = useThree((state) => state.gl);
   const hoveredIslandId = useHoveredIslandId();
+  const effectiveLayerHeightMm = layerHeightMm ?? instances.layerHeightMm ?? 0.05;
+  const depthBiasMm = computeInstanceDepthBiasMm(effectiveLayerHeightMm);
 
   // The scene's shared planes: stable identity and length, so a scrub moves
   // their constants without recompiling these materials.
   const clippingPlanes = getSceneClipPlanes();
 
+  // One geometry for the overlay's life: only the instance attributes change.
+  // Rebuilding the geometry per `instances` identity allocated and uploaded a
+  // fresh multi-megabyte pair of buffers on every scan/settings change.
   const geometry = useMemo(() => {
     const g = new THREE.InstancedBufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
     g.setIndex([0, 1, 2, 0, 2, 3]);
-    g.setAttribute('aCenterRadius', new THREE.InstancedBufferAttribute(instances.centerRadius, 4));
-    g.setAttribute('aMeta', new THREE.InstancedBufferAttribute(instances.meta, 2));
-    g.instanceCount = instances.count;
-    // Without this the bounds come from the unit quad and the overlay is culled
-    // as soon as the origin leaves the frustum.
-    g.boundingSphere = instanceBounds(instances);
+    // Empty until the first sync below; the renderer culls on this sphere, and
+    // the unit quad's own bounds would cull the overlay whenever the origin
+    // leaves the frustum.
+    g.boundingSphere = new THREE.Sphere();
     return g;
-  }, [instances]);
+  }, []);
 
   useEffect(() => () => geometry.dispose(), [geometry]);
+
+  // Instance storage, retained for the overlay's life and grown in place. A new
+  // `instances` object rewrites these arrays and flags the attributes, so the
+  // GPU keeps its buffers instead of allocating new ones per island change.
+  const buffersRef = useRef<IslandInstanceBuffers | null>(null);
+
+  useLayoutEffect(() => {
+    buffersRef.current = syncIslandInstanceBuffers(geometry, buffersRef.current, instances);
+  }, [geometry, instances]);
+
 
   // Written in place below; one identity for the overlay's life keeps the materials compiled.
   const [uniforms] = useState(() => ({
@@ -236,6 +258,9 @@ export function IslandInstancesOverlay({
     uHoveredIslandId: { value: hoveredIslandId ?? -1 },
     uViewportPx: { value: new THREE.Vector2(1, 1) },
     uMinScreenRadiusPx: { value: MIN_SCREEN_RADIUS_CSS_PX },
+    uMinPinScreenRadiusPx: { value: MIN_PIN_SCREEN_RADIUS_CSS_PX },
+    uDepthBiasMm: { value: depthBiasMm },
+    uPinExtraBiasMm: { value: PIN_EXTRA_DEPTH_BIAS_MM },
   }));
 
   useLayoutEffect(() => {
@@ -243,6 +268,10 @@ export function IslandInstancesOverlay({
     assignFields(uniforms.uSelectedIslandId, { value: selectedIslandId ?? -1 });
     assignFields(uniforms.uHoveredIslandId, { value: hoveredIslandId ?? -1 });
   }, [uniforms, opacity, selectedIslandId, hoveredIslandId]);
+
+  useLayoutEffect(() => {
+    assignFields(uniforms.uDepthBiasMm, { value: depthBiasMm });
+  }, [uniforms, depthBiasMm]);
 
   // Device pixels, because that is what rasterization coverage is counted in.
   // The floor itself is expressed in CSS pixels so it renders the same size at
@@ -254,6 +283,7 @@ export function IslandInstancesOverlay({
     gl.getDrawingBufferSize(drawingBuffer);
     uniforms.uViewportPx.value.copy(drawingBuffer);
     assignFields(uniforms.uMinScreenRadiusPx, { value: MIN_SCREEN_RADIUS_CSS_PX * dpr });
+    assignFields(uniforms.uMinPinScreenRadiusPx, { value: MIN_PIN_SCREEN_RADIUS_CSS_PX * dpr });
   }, [gl, size, dpr, uniforms]);
 
   const timerRef = useRef(new THREE.Timer());

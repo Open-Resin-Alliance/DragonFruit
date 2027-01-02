@@ -3,6 +3,7 @@
 import React from 'react';
 import { RaftSettings } from '../../Rafts/Crenelated/RaftTypes';
 import { NumberInput } from '@/components/ui/NumberInput';
+import { Button } from '@/components/atoms';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
@@ -32,6 +33,12 @@ export function RaftSettingsCard({ settings, onChange, activeModelId, selectedMo
         };
     }, []);
 
+    const activeModeStyle: React.CSSProperties = {
+        borderColor: 'color-mix(in srgb, var(--accent), var(--border-subtle) 30%)',
+        background: 'color-mix(in srgb, var(--accent), var(--surface-1) 85%)',
+        color: 'var(--text-strong)',
+    };
+
     const ModeButton = ({
         active,
         children,
@@ -43,24 +50,15 @@ export function RaftSettingsCard({ settings, onChange, activeModelId, selectedMo
         onClick: () => void;
         className?: string;
     }) => (
-        <button
-            type="button"
+        <Button
+            variant="secondary"
+            size="auto"
             onClick={onClick}
-            className={`min-h-[36px] rounded-md border px-3 text-[12px] font-semibold uppercase tracking-wide transition-colors ${className}`}
-            style={active
-                ? {
-                    borderColor: 'color-mix(in srgb, var(--accent), white 10%)',
-                    background: 'color-mix(in srgb, var(--accent), var(--surface-1) 84%)',
-                    color: 'color-mix(in srgb, var(--accent), var(--text-strong) 25%)',
-                }
-                : {
-                    borderColor: 'var(--border-subtle)',
-                    background: 'var(--surface-1)',
-                    color: 'var(--text-muted)',
-                }}
+            className={`!h-8 whitespace-nowrap px-1.5 text-[10px] sm:text-[11px] ${className}`}
+            style={active ? activeModeStyle : { background: 'var(--surface-0)' }}
         >
             {children}
-        </button>
+        </Button>
     );
 
     const ToggleButton = ({

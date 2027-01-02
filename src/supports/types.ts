@@ -55,7 +55,7 @@ export interface Transform {
  * auto-bracing knew kickstands by an `autoBracingGenerated` flag but had no way
  * to tell a hand-drawn brace from one of its own, so it removed every brace.
  */
-export type SupportGeneratedBy = 'autoSupport' | 'autoBracing';
+export type SupportGeneratedBy = 'autoSupport' | 'autoBracing' | 'forceBudget' | 'stressReinforce';
 
 export interface SupportEntity {
     id: string;
@@ -369,6 +369,12 @@ export interface SupportState extends SupportCollections {
      * views over this, partitioned by `typeId`. Optional on input only.
      */
     supports?: Record<string, SupportEntityAny>;
+    /**
+     * Island ids the last auto-support run intentionally left uncovered, keyed by
+     * model id (placement-policy suppressions and the load-aware cull). Printability
+     * skips these islands instead of reporting them as missing supports.
+     */
+    intentionallyUncoveredIslandIdsByModel?: Record<string, string[]>;
     // Interaction State
     selectedId: string | null;
     selectedCategory?: SupportSelectionCategory | null;

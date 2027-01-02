@@ -166,6 +166,7 @@ function runSignature(gridEnabled: boolean): RunSignature {
     // Check repeatability in both grid and gridless placement modes.
     const settings = createDefaultSettings();
     settings.grid.enabled = gridEnabled;
+    settings.autoSupport.structureStyle = gridEnabled ? 'lattice' : 'tree';
     setSettings(settings);
 
     const result = runAutoPlace(

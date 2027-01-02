@@ -154,24 +154,25 @@ test('a bounds tree leaves the classified model prefix on the model triangles', 
   geometry.dispose();
 });
 
-function ringBoundsAtZ(triangles: Float32Array, z: number) {
+function ringBoundsAtZ(mesh: { positions: Float32Array; index: Uint32Array }, z: number) {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < triangles.length; i += 3) {
-    if (Math.abs(triangles[i + 2] - z) > 1e-5) continue;
-    minX = Math.min(minX, triangles[i]);
-    maxX = Math.max(maxX, triangles[i]);
-    minY = Math.min(minY, triangles[i + 1]);
-    maxY = Math.max(maxY, triangles[i + 1]);
+  for (const vertex of mesh.index) {
+    const at = vertex * 3;
+    if (Math.abs(mesh.positions[at + 2] - z) > 1e-5) continue;
+    minX = Math.min(minX, mesh.positions[at]);
+    maxX = Math.max(maxX, mesh.positions[at]);
+    minY = Math.min(minY, mesh.positions[at + 1]);
+    maxY = Math.max(maxY, mesh.positions[at + 1]);
   }
   assert.ok(Number.isFinite(minX), 'expected vertices on the contact plane');
   return { minX, maxX, minY, maxY };
 }
 
-function assertRingAt(triangles: Float32Array, z: number, diameter: number) {
-  const { minX, maxX, minY, maxY } = ringBoundsAtZ(triangles, z);
+function assertRingAt(mesh: { positions: Float32Array; index: Uint32Array }, z: number, diameter: number) {
+  const { minX, maxX, minY, maxY } = ringBoundsAtZ(mesh, z);
   for (const coordinate of [minX, minY]) assert.ok(Math.abs(coordinate + diameter / 2) < 1e-5);
   for (const coordinate of [maxX, maxY]) assert.ok(Math.abs(coordinate - diameter / 2) < 1e-5);
 }
@@ -234,9 +235,10 @@ test('twig contact disks shrink both the cylinder and round terminal without mov
       });
       assert.equal(mesh.modelTriangleCount, 2);
       // The authored 1 mm disk sets a 0.5 mm standoff, regardless of the transient radius.
-      const { positions: vertices } = mesh.mesh.toArrays();
-      assertRingAt(vertices, 10, radius * 2);
-      assertRingAt(vertices, 10.5, radius * 2);
+      const sliced = mesh.mesh.toArrays();
+      const vertices = sliced.positions;
+      assertRingAt(sliced, 10, radius * 2);
+      assertRingAt(sliced, 10.5, radius * 2);
       let terminalTop = -Infinity;
       let topX = 0;
       let topY = 0;
@@ -328,9 +330,10 @@ test('anchor contact cones shrink only the contact face, preserving socket, shaf
       });
       assert.equal(mesh.modelTriangleCount, 2);
       assert.ok(mesh.mesh.triangleCount > baseline.mesh.triangleCount);
-      const { positions: vertices } = mesh.mesh.toArrays();
-      assertRingAt(vertices, 4, diameter);
-      assertRingAt(vertices, 1.75, 1.4); // Contact cone socket/body ring.
+      const sliced = mesh.mesh.toArrays();
+      const vertices = sliced.positions;
+      assertRingAt(sliced, 4, diameter);
+      assertRingAt(sliced, 1.75, 1.4); // Contact cone socket/body ring.
       assert.strictEqual(getSnapshot(), beforeBuilds);
       assert.deepEqual(getSnapshot().stumps, storedStumps);
       meshes.push(vertices);
@@ -345,6 +348,73 @@ test('anchor contact cones shrink only the contact face, preserving socket, shaf
         assert.equal(reduced[i], authored[i], 'root, shaft and socket X remain unchanged');
         assert.equal(reduced[i + 1], authored[i + 1], 'root, shaft and socket Y remain unchanged');
       }
+    }
+  } finally {
+    setSnapshot(savedSupportState);
+    model.geometry.geometry.dispose();
+  }
+});
+
+test('disk-profile contact cones slice as a ContactDisk cylinder plus a socket-offset cone frustum', async () => {
+  const model = createMockModel('m1', 2, false);
+  const joint = { id: 'anchor-2-joint', pos: { x: 0, y: 0, z: 1.1 }, diameter: 1.5 };
+  const mockAnchor = {
+    id: 'anchor-2',
+    modelId: 'm1',
+    rootPos: { x: 0, y: 0, z: 0 },
+    rootBaseDiameter: 2,
+    rootTopDiameter: 1.5,
+    rootHeight: 1,
+    joint,
+    segments: [{
+      id: 'anchor-2-segment',
+      type: 'straight' as const,
+      diameter: 0.7,
+      bottomJoint: joint,
+      topJoint: { id: 'anchor-2-socket', pos: { x: 0, y: 0, z: 1.45 }, diameter: 1.3 },
+    }],
+    contactCone: {
+      id: 'anchor-2-cone',
+      pos: { x: 0, y: 0, z: 4 },
+      normal: { x: 0, y: 0, z: -1 },
+      surfaceNormal: { x: 0, y: 0, z: -1 },
+      // Overrides the computed 0.2 mm nib: coneStart = 4 - 0.5 = 3.5, socket = 3.5 - 2.05 = 1.45.
+      diskLengthOverride: 0.5,
+      profile: {
+        type: 'disk' as const,
+        contactDiameterMm: 0.4,
+        bodyDiameterMm: 1.4,
+        lengthMm: 2.05,
+        penetrationMm: 0.05,
+        diskThicknessMm: 0.1,
+        maxStandoffMm: 0.2,
+        standoffAngleThreshold: Math.PI / 4,
+      },
+    },
+  };
+  const emptyState = {
+    ...createEmptySupportCollections(),
+    selectedId: null,
+    hoveredId: null,
+    selectedCategory: null,
+    hoveredCategory: 'none' as const,
+    interactionWarning: null,
+  };
+  const savedSupportState = getSnapshot();
+  try {
+    setSnapshot({ ...emptyState, stumps: { 'anchor-2': mockAnchor } });
+    for (const [percent, diameter] of [[0, 0.4], [25, 0.3]]) {
+      const mesh = await buildSolidSliceMeshForWasm({
+        models: [model],
+        printerProfile: mockPrinterProfile,
+        materialProfile: mockMaterialProfile,
+        filenameBase: 'test_disk_cone_parity',
+        supportTipShrinkPercent: percent,
+      });
+      const sliced = mesh.mesh.toArrays();
+      assertRingAt(sliced, 4, diameter); // Tip-scaled disk contact face.
+      assertRingAt(sliced, 3.5, 0.4); // Disk top == cone start seam keeps the authored radius.
+      assertRingAt(sliced, 1.45, 1.4); // Cone body ends at the socket.
     }
   } finally {
     setSnapshot(savedSupportState);

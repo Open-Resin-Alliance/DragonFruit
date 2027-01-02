@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-islands"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "dragonfruit-mesh-core",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "aes",
  "base64",

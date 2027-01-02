@@ -17,14 +17,18 @@
  */
 
 import * as THREE from 'three';
+import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { quantizeToCell } from '@/utils/math';
 import { ColumnClearanceMap } from './ColumnClearanceMap';
+import type { NativeSdfGridSnapshot } from '@/supports/autoSupport/nativePrecomputeTypes';
 
 // ---------- Types ----------
 
 export interface SDFCacheOptions {
     /** Grid cell size in mm. Smaller = more precise but more lookups. Default 0.5. */
     cellSize?: number;
+    /** Initial power-of-two slot capacity for the open-addressed cell table. */
+    initialTableSlots?: number;
 }
 
 export interface SDFQuery {
@@ -99,7 +103,8 @@ const MARCH_DISTANCE_BOUND_MM = 8;
  * 16 MB of values, and holds ~2.8M cells before it fills; past that the cache
  * falls back to a `Map` (correct, just slower).
  */
-const CELL_TABLE_SLOTS = 1 << 22;
+const DEFAULT_INITIAL_TABLE_SLOTS = 1 << 21;
+const MAX_CELL_TABLE_SLOTS = 1 << 25;
 /**
  * How much the reused column maps may hold, in bytes. A map is one float per XY
  * cell of the mesh, so a plate at 0.2 mm is a few megabytes; this holds several
@@ -112,13 +117,14 @@ const COLUMN_MAP_CACHE_BYTES = 32 * 1024 * 1024;
 
 export class SDFCache {
     readonly cellSize: number;
+    readonly geometry: THREE.BufferGeometry;
 
     private readonly mesh: THREE.Mesh;
     /** BVH instance from three-mesh-bvh (geometry.boundsTree) */
     private readonly bvh: MeshBVHLike;
     private inverseMatrix = new THREE.Matrix4();
     private readonly worldBounds = new THREE.Box3();
-    private worldScale = 1;
+    private invScaleMax = 1;
     /** Fallback store, used only once the table is full. */
     private readonly cache = new Map<number, number>();
     /**
@@ -129,7 +135,10 @@ export class SDFCache {
      * could never equal the probed one and every lookup would walk the whole
      * table (measured: 26 us a lookup against 62 ns for a `Map`).
      */
-    private readonly cellKeys = new Float64Array(CELL_TABLE_SLOTS).fill(-1);
+    private tableSlots: number;
+    private tableMask: number;
+    private growThreshold: number;
+    private cellKeys: Float64Array;
     /**
      * Slot the last miss found empty, so the write that follows the BVH query
      * reuses it instead of probing the table a second time. Set by `_readCell`
@@ -137,11 +146,15 @@ export class SDFCache {
      * between them (`_computeSignedDistanceAtQuantizedCell` never reads cells).
      */
     private _lastEmptySlot = -1;
-    private readonly cellValues = new Float32Array(CELL_TABLE_SLOTS);
+    private cellValues: Float32Array;
     private cellCount = 0;
     /** Opt-in exact fast path for vertical segments; see `enableColumnMap`. */
     private _columnMap: ColumnClearanceMap | null = null;
     private _columnMapClearance = 0;
+    /** Optional native-precomputed quantized signed distance grid for this pose. */
+    private _nativeGrid: NativeSdfGridSnapshot | null = null;
+    /** Native precompute cache key for geometry-query RPCs at this pose. */
+    private _nativeQueryContext: { cacheKey: string } | null = null;
 
     /**
      * Column maps built earlier, most recently used first.
@@ -186,7 +199,25 @@ export class SDFCache {
         this.cellSize = opts?.cellSize ?? 0.5;
         this.mesh = mesh;
 
-        const geom = mesh.geometry as THREE.BufferGeometry & { boundsTree?: MeshBVHLike };
+        const requestedSlots = opts?.initialTableSlots ?? DEFAULT_INITIAL_TABLE_SLOTS;
+        let slots = 1024;
+        while (slots < requestedSlots && slots < MAX_CELL_TABLE_SLOTS) {
+            slots <<= 1;
+        }
+        this.tableSlots = slots;
+        this.tableMask = slots - 1;
+        this.growThreshold = (slots >>> 1) + (slots >>> 3);
+        this.cellKeys = new Float64Array(slots).fill(-1);
+        this.cellValues = new Float32Array(slots);
+
+        const geom = mesh.geometry as THREE.BufferGeometry & { boundsTree?: MeshBVHLike; computeBoundsTree?: unknown };
+        this.geometry = geom;
+        if (!geom.boundsTree && (geom.getAttribute('position')?.count ?? 0) > 0) {
+            if (typeof geom.computeBoundsTree !== 'function') {
+                initializeBVH();
+            }
+            accelerateGeometry(geom);
+        }
         const bvh = geom.boundsTree;
         if (!bvh) {
             throw new Error('SDFCache: mesh geometry has no boundsTree (BVH). Ensure BVH is computed before constructing the cache.');
@@ -235,11 +266,20 @@ export class SDFCache {
 
     /** `boundedDistanceAt` for a cell already quantized by the caller. */
     private _boundedDistanceAtQuantized(qx: number, qy: number, qz: number, boundMm: number): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue > boundMm ? boundMm : nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         if (cached !== undefined) return cached;
         const dist = this._computeSignedDistanceAtQuantizedCell(qx, qy, qz, boundMm);
         const capped = dist === Infinity ? boundMm : Math.min(dist, boundMm);
-        this._writeCellAfterMiss(qx, qy, qz, capped);
+        if (dist !== Infinity && dist < boundMm) {
+            this._writeCellAfterMiss(qx, qy, qz, dist);
+        } else if (boundMm >= MARCH_DISTANCE_BOUND_MM) {
+            this._writeCellAfterMiss(qx, qy, qz, MARCH_DISTANCE_BOUND_MM);
+        }
         return capped;
     }
 
@@ -259,12 +299,67 @@ export class SDFCache {
      * is taken. It is also the only store: one code path, no cliff.
      */
     private _tableIndex(key: number): number {
-        // Mix *all* of the key's bits: it is ~42 bits wide, and `Math.imul`
-        // sees only the low 32, so hashing it directly would collide every pair
-        // of cells that differ only in x or y. Split, mix, then fold.
         const low = key >>> 0;
-        const high = Math.floor(key / 0x100000000);
-        return (Math.imul(low ^ Math.imul(high, 2654435761), 2654435761) >>> 0) & (CELL_TABLE_SLOTS - 1);
+        const high = Math.floor(key / 0x100000000) >>> 0;
+        let h = (low ^ Math.imul(high, 0x9e3779b1)) >>> 0;
+        h ^= h >>> 16;
+        h = Math.imul(h, 0x85ebca6b) >>> 0;
+        h ^= h >>> 13;
+        h = Math.imul(h, 0xc2b2ae35) >>> 0;
+        h ^= h >>> 16;
+        return h & this.tableMask;
+    }
+
+    private _growTable(): void {
+        const nextSlots = this.tableSlots << 1;
+        if (nextSlots > MAX_CELL_TABLE_SLOTS) return;
+        const nextMask = nextSlots - 1;
+        const nextKeys = new Float64Array(nextSlots).fill(-1);
+        const nextValues = new Float32Array(nextSlots);
+        const oldKeys = this.cellKeys;
+        const oldValues = this.cellValues;
+        for (let i = 0; i < oldKeys.length; i++) {
+            const k = oldKeys[i];
+            if (k === -1) continue;
+            const low = k >>> 0;
+            const high = Math.floor(k / 0x100000000) >>> 0;
+            let h = (low ^ Math.imul(high, 0x9e3779b1)) >>> 0;
+            h ^= h >>> 16;
+            h = Math.imul(h, 0x85ebca6b) >>> 0;
+            h ^= h >>> 13;
+            h = Math.imul(h, 0xc2b2ae35) >>> 0;
+            h ^= h >>> 16;
+            let idx = h & nextMask;
+            while (nextKeys[idx] !== -1) {
+                idx = (idx + 1) & nextMask;
+            }
+            nextKeys[idx] = k;
+            nextValues[idx] = oldValues[i];
+        }
+        this.tableSlots = nextSlots;
+        this.tableMask = nextMask;
+        this.growThreshold = (nextSlots >>> 1) + (nextSlots >>> 3);
+        this.cellKeys = nextKeys;
+        this.cellValues = nextValues;
+        this._lastEmptySlot = -1;
+    }
+
+    getTableDiagnostics(): { tableSlots: number; cellCount: number; loadFactor: number; avgProbeLength: number } {
+        let totalProbes = 0;
+        let occupied = 0;
+        for (let i = 0; i < this.tableSlots; i++) {
+            const k = this.cellKeys[i];
+            if (k === -1) continue;
+            const home = this._tableIndex(k);
+            totalProbes += ((i - home) & this.tableMask) + 1;
+            occupied++;
+        }
+        return {
+            tableSlots: this.tableSlots,
+            cellCount: this.cellCount,
+            loadFactor: this.cellCount / this.tableSlots,
+            avgProbeLength: occupied > 0 ? totalProbes / occupied : 0,
+        };
     }
 
     /** Cached distance for a cell, or undefined when it has not been computed. */
@@ -274,12 +369,12 @@ export class SDFCache {
         // no valid insertion point.
         this._lastEmptySlot = -1;
         const key = cellKey(qx, qy, qz);
-        for (let index = this._tableIndex(key); ; index = (index + 1) & (CELL_TABLE_SLOTS - 1)) {
+        for (let index = this._tableIndex(key); ; index = (index + 1) & this.tableMask) {
             const stored = this.cellKeys[index];
             if (stored === key) return this.cellValues[index];
             if (stored === -1) {
                 this._lastEmptySlot = index;
-                return this.cache.get(key);
+                return this.cache.size > 0 ? this.cache.get(key) : undefined;
             }
         }
     }
@@ -292,7 +387,7 @@ export class SDFCache {
     private _writeCellAfterMiss(qx: number, qy: number, qz: number, value: number): void {
         const index = this._lastEmptySlot;
         this._lastEmptySlot = -1;
-        if (index < 0 || this.cellCount >= CELL_TABLE_SLOTS - 1 || this.cellKeys[index] !== -1) {
+        if (index < 0 || this.cellCount >= this.growThreshold || this.cellKeys[index] !== -1) {
             this._writeCell(qx, qy, qz, value);
             return;
         }
@@ -302,16 +397,18 @@ export class SDFCache {
     }
 
     private _writeCell(qx: number, qy: number, qz: number, value: number): void {
+        if (this.cellCount >= this.growThreshold && this.tableSlots < MAX_CELL_TABLE_SLOTS) {
+            this._growTable();
+        }
         const key = cellKey(qx, qy, qz);
-        for (let index = this._tableIndex(key); ; index = (index + 1) & (CELL_TABLE_SLOTS - 1)) {
+        for (let index = this._tableIndex(key); ; index = (index + 1) & this.tableMask) {
             const stored = this.cellKeys[index];
             if (stored === key) {
                 this.cellValues[index] = value;
                 return;
             }
             if (stored === -1) {
-                if (this.cellCount >= CELL_TABLE_SLOTS - 1) {
-                    // Full: keep the answer, just on the slower path.
+                if (this.cellCount >= this.growThreshold) {
                     this.cache.set(key, value);
                     return;
                 }
@@ -327,6 +424,39 @@ export class SDFCache {
         this.cellKeys.fill(-1);
         this.cellCount = 0;
         this.cache.clear();
+        this._nativeGrid = null;
+        this._nativeQueryContext = null;
+    }
+
+    installNativeQueryContext(cacheKey: string): void {
+        this._nativeQueryContext = { cacheKey };
+    }
+
+    getNativeQueryContext(): { cacheKey: string } | null {
+        return this._nativeQueryContext;
+    }
+
+    invalidateNativeQueryContext(cacheKey: string): void {
+        if (this._nativeQueryContext?.cacheKey === cacheKey) {
+            this._nativeQueryContext = null;
+        }
+    }
+
+    hasNativeDistanceGrid(): boolean {
+        return this._nativeGrid !== null;
+    }
+
+    /**
+     * Install a native grid of signed distances sampled at this cache's
+     * cell centers. Queries outside the grid still fall back to the BVH, so a
+     * bounded precompute changes speed, not answers.
+     */
+    installNativeDistanceGrid(grid: NativeSdfGridSnapshot): boolean {
+        if (Math.abs(grid.cellSizeMm - this.cellSize) > 1e-9) return false;
+        if (grid.nx <= 0 || grid.ny <= 0 || grid.nz <= 0) return false;
+        if (grid.values.length !== grid.nx * grid.ny * grid.nz) return false;
+        this._nativeGrid = grid;
+        return true;
     }
 
     /**
@@ -341,14 +471,24 @@ export class SDFCache {
         this._columnMapClearance = 0;
         this._columnMapCache.length = 0;
         this._columnMapCacheBytes = 0;
+        this._nativeQueryContext = null;
     }
 
     private _snapshotMatrix(): void {
         this._lastMatrix.copy(this.mesh.matrixWorld);
         this.inverseMatrix.copy(this.mesh.matrixWorld).invert();
-        const scale = new THREE.Vector3();
-        this.mesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
-        this.worldScale = (scale.x + scale.y + scale.z) / 3;
+        const inv = this.inverseMatrix.elements;
+        const n0Sq = inv[0] * inv[0] + inv[1] * inv[1] + inv[2] * inv[2];
+        const n1Sq = inv[4] * inv[4] + inv[5] * inv[5] + inv[6] * inv[6];
+        const n2Sq = inv[8] * inv[8] + inv[9] * inv[9] + inv[10] * inv[10];
+        const dot01 = Math.abs(inv[0] * inv[4] + inv[1] * inv[5] + inv[2] * inv[6]);
+        const dot02 = Math.abs(inv[0] * inv[8] + inv[1] * inv[9] + inv[2] * inv[10]);
+        const dot12 = Math.abs(inv[4] * inv[8] + inv[5] * inv[9] + inv[6] * inv[10]);
+        const normSum = n0Sq + n1Sq + n2Sq;
+        const rawInvScaleMax = (dot01 + dot02 + dot12) <= 1e-6 * normSum
+            ? Math.sqrt(Math.max(n0Sq, n1Sq, n2Sq))
+            : Math.sqrt(normSum);
+        this.invScaleMax = Math.max(1e-6, Number.isFinite(rawInvScaleMax) ? rawInvScaleMax : 1);
 
         const geom = this.mesh.geometry;
         if (!geom.boundingBox) {
@@ -405,6 +545,11 @@ export class SDFCache {
         const qx = quantizeToCell(wx, cs);
         const qy = quantizeToCell(wy, cs);
         const qz = quantizeToCell(wz, cs);
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         // A value at or beyond the march's bound may be capped rather than
         // exact (see `boundedDistanceAt`), so it cannot answer an unbounded
@@ -417,8 +562,14 @@ export class SDFCache {
     }
 
     private _getOrCreateQuantizedDistance(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            if (maxDistance !== Infinity && nativeValue > maxDistance) return Infinity;
+            return nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined && cached < MARCH_DISTANCE_BOUND_MM) return cached;
 
         const cs = this.cellSize;
         const cX = qx * cs;
@@ -586,6 +737,11 @@ export class SDFCache {
         const qx = quantizeToCell(wx, cs);
         const qy = quantizeToCell(wy, cs);
         const qz = quantizeToCell(wz, cs);
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            this.stats.cellReads++;
+            return nativeValue > maxDistance ? Infinity : nativeValue;
+        }
         const cached = this._readCell(qx, qy, qz);
         if (cached !== undefined) return cached;
 
@@ -649,12 +805,60 @@ export class SDFCache {
      * (~0.43mm at 0.5mm cells) — fatal for checks with sub-0.1mm margins like
      * the contact-cone gate.
      */
-    exactSignedDistanceAt(wx: number, wy: number, wz: number): number {
+    exactSignedDistanceAt(wx: number, wy: number, wz: number, maxDistance = Infinity): number {
         this._localPoint.set(wx, wy, wz).applyMatrix4(this.inverseMatrix);
-        return this._signedDistanceAtLocalPoint(Infinity);
+        return this._signedDistanceAtLocalPoint(maxDistance);
+    }
+
+    /**
+     * Cheap rigorous lower bound on unsigned distance to the mesh at a world
+     * point from the nearest native grid sample. Unsigned distance is
+     * 1-Lipschitz even on mixed-winding meshes where signed distance jumps
+     * across medial axes.
+     */
+    nativeUnsignedDistanceLowerBound(wx: number, wy: number, wz: number): number {
+        const grid = this._nativeGrid;
+        if (!grid) return -Infinity;
+        const cs = grid.cellSizeMm;
+        const inv = 1 / cs;
+        const qx = Math.round(wx * inv);
+        const qy = Math.round(wy * inv);
+        const qz = Math.round(wz * inv);
+        const ix = qx - grid.minQx;
+        const iy = qy - grid.minQy;
+        const iz = qz - grid.minQz;
+        if (ix < 0 || ix >= grid.nx || iy < 0 || iy >= grid.ny || iz < 0 || iz >= grid.nz) {
+            return -Infinity;
+        }
+        const value = grid.values[((iz * grid.ny + iy) * grid.nx) + ix];
+        const dx = wx - qx * cs;
+        const dy = wy - qy * cs;
+        const dz = wz - qz * cs;
+        return Math.abs(value) - Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private _readNativeGrid(qx: number, qy: number, qz: number): number | undefined {
+        const grid = this._nativeGrid;
+        if (!grid) return undefined;
+        const ix = qx - grid.minQx;
+        const iy = qy - grid.minQy;
+        const iz = qz - grid.minQz;
+        if (
+            ix < 0 || ix >= grid.nx
+            || iy < 0 || iy >= grid.ny
+            || iz < 0 || iz >= grid.nz
+        ) {
+            return undefined;
+        }
+        return grid.values[(iz * grid.ny + iy) * grid.nx + ix];
     }
 
     private _computeSignedDistanceAtQuantizedCell(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
+        const nativeValue = this._readNativeGrid(qx, qy, qz);
+        if (nativeValue !== undefined) {
+            if (maxDistance !== Infinity && nativeValue > maxDistance) return Infinity;
+            return nativeValue;
+        }
         const cs = this.cellSize;
         // Compute via BVH (local space)
         const cX = qx * cs;
@@ -668,14 +872,25 @@ export class SDFCache {
     /** Signed distance for the point currently in `_localPoint`. */
     private _signedDistanceAtLocalPoint(maxDistance: number): number {
         this.stats.bvhQueries++;
-        const localMaxDistance = maxDistance === Infinity ? Infinity : maxDistance / Math.max(0.000001, this.worldScale);
+        const localMaxDistance = maxDistance === Infinity ? Infinity : maxDistance * this.invScaleMax;
         const result = this.bvh.closestPointToPoint(this._localPoint, this._resultTarget, 0, localMaxDistance);
 
         if (!result) {
             return Infinity;
         }
 
-        let dist = (result.distance as number) * this.worldScale;
+        const rp = this._resultTarget.point;
+        const dx = rp.x - this._localPoint.x;
+        const dy = rp.y - this._localPoint.y;
+        const dz = rp.z - this._localPoint.z;
+        const m = this._lastMatrix.elements;
+        const wx = m[0] * dx + m[4] * dy + m[8] * dz;
+        const wy = m[1] * dx + m[5] * dy + m[9] * dz;
+        const wz = m[2] * dx + m[6] * dy + m[10] * dz;
+        let dist = Math.sqrt(wx * wx + wy * wy + wz * wz);
+        if (maxDistance !== Infinity && dist > maxDistance) {
+            return Infinity;
+        }
 
         // Sign the distance using the face normal of the nearest triangle.
         //
@@ -916,7 +1131,7 @@ export class SDFCache {
         const gap = Math.sqrt(lx * lx + ly * ly + lz * lz);
         if (base + gap < clearance) return -1;
         if (base - gap >= clearance) return base - gap - clearance;
-        const exact = this._exactBoundedDistanceAt(px, py, pz, clearance + 0.001);
+        const exact = this._exactBoundedDistanceAt(px, py, pz, Math.max(clearance, gap - base) + 0.001);
         return exact < clearance ? -1 : exact - clearance;
     }
 
@@ -1036,7 +1251,7 @@ export class SDFCache {
             if (base - gap >= clearance) {
                 advance = base - gap - clearance;
             } else {
-                const exact = this._exactBoundedDistanceAt(x, y, z, clearance + 0.001);
+                const exact = this._exactBoundedDistanceAt(x, y, z, Math.max(clearance, gap - base) + 0.001);
                 if (exact < clearance) return true;
                 advance = exact - clearance;
             }
@@ -1056,7 +1271,7 @@ export class SDFCache {
         return {
             kind: this.cache.size > 0 ? 'table+map' : 'table',
             cells: this.cellCount,
-            slots: CELL_TABLE_SLOTS,
+            slots: this.tableSlots,
         };
     }
 

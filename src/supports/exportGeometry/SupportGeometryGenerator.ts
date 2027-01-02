@@ -31,9 +31,75 @@ import { taperWidthAlong } from '@/supports/SupportPrimitives/Shaft/shaftTaperGe
  */
 export class SupportGeometryGenerator {
   private static readonly NON_SELECTED_JOINT_BLEND_MM = JOINT_DIAMETER_OFFSET_MM * 0.75;
+  private static descriptorOnlyDepth = 0;
+
+  /**
+   * Run `fn` returning lightweight descriptor-only geometries carrying only
+   * `type` and `parameters` so primitive extractors skip triangle tessellation.
+   */
+  public static withDescriptorOnlyMode<T>(fn: () => T): T {
+    this.descriptorOnlyDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.descriptorOnlyDepth -= 1;
+    }
+  }
+
+  public static createCylinderGeometry(
+    radiusTop: number,
+    radiusBottom: number,
+    height: number,
+    radialSegments: number,
+  ): THREE.BufferGeometry {
+    if (this.descriptorOnlyDepth > 0) {
+      const stub = new THREE.BufferGeometry() as THREE.BufferGeometry & {
+        type: string;
+        parameters: Record<string, number | boolean>;
+      };
+      stub.type = 'CylinderGeometry';
+      stub.parameters = {
+        radiusTop,
+        radiusBottom,
+        height,
+        radialSegments,
+        heightSegments: 1,
+        openEnded: false,
+        thetaStart: 0,
+        thetaLength: Math.PI * 2,
+      };
+      return stub;
+    }
+    return new THREE.CylinderGeometry(radiusTop, radiusBottom, height, radialSegments);
+  }
+
+  public static createSphereGeometry(
+    radius: number,
+    widthSegments: number,
+    heightSegments: number,
+  ): THREE.BufferGeometry {
+    if (this.descriptorOnlyDepth > 0) {
+      const stub = new THREE.BufferGeometry() as THREE.BufferGeometry & {
+        type: string;
+        parameters: Record<string, number>;
+      };
+      stub.type = 'SphereGeometry';
+      stub.parameters = {
+        radius,
+        widthSegments,
+        heightSegments,
+        phiStart: 0,
+        phiLength: Math.PI * 2,
+        thetaStart: 0,
+        thetaLength: Math.PI,
+      };
+      return stub;
+    }
+    return new THREE.SphereGeometry(radius, widthSegments, heightSegments);
+  }
 
   private static buildSphereMesh(pos: { x: number; y: number; z: number }, diameter: number, widthSegments = 16, heightSegments = 16): THREE.Mesh {
-    const geometry = new THREE.SphereGeometry(Math.max(0.001, diameter) / 2, widthSegments, heightSegments);
+    const geometry = this.createSphereGeometry(Math.max(0.001, diameter) / 2, widthSegments, heightSegments);
     const mesh = new THREE.Mesh(geometry);
     mesh.position.set(pos.x, pos.y, pos.z);
     return mesh;
@@ -171,7 +237,7 @@ export class SupportGeometryGenerator {
     const quaternion = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
 
     // Base Disk
-    const diskGeom = new THREE.CylinderGeometry(root.diameter / 2, root.diameter / 2, diskHeight, 32);
+    const diskGeom = this.createCylinderGeometry(root.diameter / 2, root.diameter / 2, diskHeight, 32);
     
     // Mesh 1: Disk
     const diskMesh = new THREE.Mesh(diskGeom);
@@ -184,7 +250,7 @@ export class SupportGeometryGenerator {
     const topRadius = shaftDiameter / 2; // Matches trunk shaft
     const bottomRadius = root.diameter / 2;
     
-    const coneGeom = new THREE.CylinderGeometry(topRadius, bottomRadius, coneHeight, 32);
+    const coneGeom = this.createCylinderGeometry(topRadius, bottomRadius, coneHeight, 32);
     const coneMesh = new THREE.Mesh(coneGeom);
     coneMesh.setRotationFromQuaternion(quaternion);
     coneMesh.position.set(0, 0, diskHeight + coneHeight / 2);
@@ -192,7 +258,7 @@ export class SupportGeometryGenerator {
 
     // Sphere Top
     const sphereRadius = topRadius;
-    const sphereGeom = new THREE.SphereGeometry(sphereRadius, 16, 12);
+    const sphereGeom = this.createSphereGeometry(sphereRadius, 16, 12);
     const sphereMesh = new THREE.Mesh(sphereGeom);
     sphereMesh.position.set(0, 0, diskHeight + coneHeight);
     group.add(sphereMesh);
@@ -240,7 +306,7 @@ export class SupportGeometryGenerator {
     const radius = diameter / 2;
     // The cylinder's +Y is aligned to `end` below, so the top radius is the end.
     const radiusEnd = Math.max(0.0005, (diameterEnd ?? diameter) / 2);
-    const geometry = new THREE.CylinderGeometry(radiusEnd, radius, length, 8);
+    const geometry = this.createCylinderGeometry(radiusEnd, radius, length, 8);
     
     // Orient the cylinder
     const midpoint = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
@@ -300,7 +366,7 @@ export class SupportGeometryGenerator {
 
     // 2. Cone Body
     // Standard Cylinder: Top radius = contact, Bottom radius = body
-    const geometry = new THREE.CylinderGeometry(contactRadius, bodyRadius, length, 16);
+    const geometry = this.createCylinderGeometry(contactRadius, bodyRadius, length, 16);
 
     const coneMesh = new THREE.Mesh(geometry);
     coneMesh.position.set(center.x, center.y, center.z);
@@ -308,7 +374,7 @@ export class SupportGeometryGenerator {
     group.add(coneMesh);
 
     // 3. Cone-start sphere (matches the live ContactConeRenderer)
-    const sphereGeom = new THREE.SphereGeometry(contactRadius, 16, 12);
+    const sphereGeom = this.createSphereGeometry(contactRadius, 16, 12);
     const sphereMesh = new THREE.Mesh(sphereGeom);
     sphereMesh.position.set(coneStartPos.x, coneStartPos.y, coneStartPos.z);
     group.add(sphereMesh);
@@ -347,12 +413,12 @@ export class SupportGeometryGenerator {
     
     // Create the contact disk geometry (cylinder shaft + spherical tip)
     // Shaft: From Surface to Tip Center
-    const shaftGeometry = new THREE.CylinderGeometry(radius, radius, thickness + penetrationMm, 16);
+    const shaftGeometry = this.createCylinderGeometry(radius, radius, thickness + penetrationMm, 16);
     const shaftMesh = new THREE.Mesh(shaftGeometry);
     shaftMesh.position.set(0, -penetrationMm / 2, 0); // Local origin in group
     
     // Round Tip: Centered at the top of the shaft
-    const tipGeometry = new THREE.SphereGeometry(radius, 16, 16);
+    const tipGeometry = this.createSphereGeometry(radius, 16, 16);
     const tipMesh = new THREE.Mesh(tipGeometry);
     tipMesh.position.set(0, thickness / 2, 0); // Position at top of shaft
     

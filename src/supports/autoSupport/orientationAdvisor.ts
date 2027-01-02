@@ -91,6 +91,10 @@ export interface AdvisorOptions {
      *  bad pose when every candidate is unstable. Set 0 to rank on contact
      *  area alone, as before. */
     stabilityWeight?: number;
+    /** Whether a raft is enabled for this model (`bottomMode !== 'off'`).
+     *  When true, the raft provides plate anchorage so static instability
+     *  penalty is waived. Default false. */
+    hasRaft?: boolean;
     /** Fibonacci-sphere candidate count. Default 120. */
     candidateCount?: number;
     /** Max convex-hull resting poses folded into the sweep. Default 12. */
@@ -106,6 +110,65 @@ export interface OrientationSuggestion {
     suggested: OrientationCost;
     /** Predicted contact-area change vs current orientation (negative = better). */
     deltaPercent: number;
+}
+
+export type OrientationPreviewMetric =
+    | 'overhangAreaMm2'
+    | 'cupAreaMm2'
+    | 'heightMm'
+    | 'footprintMm2'
+    | 'scarAreaMm2'
+    | 'blockedAreaMm2';
+
+export interface OrientationPreviewValue {
+    metric: OrientationPreviewMetric;
+    before: number;
+    after: number;
+    delta: number;
+    unit: 'mm' | 'mm2';
+}
+
+export interface OrientationPreview {
+    primary: OrientationPreviewValue;
+    /** Largest estimated regression against the current orientation, if any. */
+    tradeoff?: OrientationPreviewValue;
+}
+
+/**
+ * Describe the selected objective's estimated improvement beside its largest
+ * estimated trade-off. These are geometry proxies, not a generated support count.
+ */
+export function summarizeOrientationSuggestion(
+    suggestion: Pick<OrientationSuggestion, 'baseline' | 'suggested'>,
+    objective: OrientationObjective,
+): OrientationPreview {
+    const metricOf = (metric: OrientationPreviewMetric): OrientationPreviewValue => ({
+        metric,
+        before: suggestion.baseline[metric],
+        after: suggestion.suggested[metric],
+        delta: suggestion.suggested[metric] - suggestion.baseline[metric],
+        unit: metric === 'heightMm' ? 'mm' : 'mm2',
+    });
+    const primaryMetric: OrientationPreviewMetric =
+        objective === 'height' ? 'heightMm' : objective === 'scarring' ? 'scarAreaMm2' : 'overhangAreaMm2';
+    const metrics: OrientationPreviewMetric[] = [
+        'overhangAreaMm2',
+        'scarAreaMm2',
+        'cupAreaMm2',
+        'blockedAreaMm2',
+        'heightMm',
+        'footprintMm2',
+    ];
+    const regressions = metrics
+        .filter((metric) => metric !== primaryMetric)
+        .map(metricOf)
+        .filter((value) => value.delta > 1e-6)
+        .sort((a, b) => (
+            b.delta / Math.max(1e-6, b.before) - a.delta / Math.max(1e-6, a.before)
+            || b.delta - a.delta
+            || a.metric.localeCompare(b.metric)
+        ));
+    return { primary: metricOf(primaryMetric), ...(regressions[0] ? { tradeoff: regressions[0] } : {}) };
 }
 
 /** One sweep candidate: tilt (rotX) and turntable (rotY) in radians. */
@@ -390,7 +453,8 @@ export function evaluateOrientationCost(
         cupCos: CUP_FLAT_COS,
     });
     const net = netSupportAreas({ overhang, cup, scarArea, blockedArea }, stability.restingContact);
-    const stabilityPenaltyMm2 = isStaticallyUnstable(stability) ? stabilityWeight * footprintMm2 : 0;
+    const hasRaft = opts.hasRaft ?? false;
+    const stabilityPenaltyMm2 = !hasRaft && isStaticallyUnstable(stability) ? stabilityWeight * footprintMm2 : 0;
     const scar = net.overhang + scarWeight * net.scarArea;
     const base =
         objective === 'scarring' ? scar + cupWeight * net.cup : net.overhang + cupWeight * net.cup;
@@ -475,7 +539,8 @@ export function restingPoseCandidates(mesh: AdvisorMesh, maxPoses: number): Orie
     const cell = Math.max(maxDim / 50, 1e-6);
     const seen = new Set<string>();
     const points: THREE.Vector3[] = [];
-    for (let i = 0; i < vertCount && points.length < HULL_POINT_CAP; i++) {
+    const stride = Math.max(1, Math.ceil(vertCount / HULL_POINT_CAP));
+    for (let i = 0; i < vertCount && points.length < HULL_POINT_CAP; i += stride) {
         const x = positions[i * 3];
         const y = positions[i * 3 + 1];
         const z = positions[i * 3 + 2];
@@ -618,6 +683,7 @@ export function suggestOrientation(mesh: AdvisorMesh, opts: AdvisorOptions = {})
     const scarWeight = opts.scarWeight ?? DEFAULT_SCAR_WEIGHT;
     const blockedWeight = opts.blockedWeight ?? DEFAULT_BLOCKED_WEIGHT;
     const stabilityWeight = opts.stabilityWeight ?? DEFAULT_STABILITY_WEIGHT;
+    const hasRaft = opts.hasRaft ?? false;
     const objective = opts.objective ?? 'supports';
     const blocked = toBlockedSet(opts.blockedTriangleIndices);
     const prep = prepareTriangles(mesh);
@@ -639,7 +705,7 @@ export function suggestOrientation(mesh: AdvisorMesh, opts: AdvisorOptions = {})
             cupCos: CUP_FLAT_COS,
         });
         const net = netSupportAreas({ overhang, cup, scarArea, blockedArea }, stability.restingContact);
-        const stabilityPenalty = isStaticallyUnstable(stability) ? stabilityWeight * footprintMm2 : 0;
+        const stabilityPenalty = !hasRaft && isStaticallyUnstable(stability) ? stabilityWeight * footprintMm2 : 0;
         const scar = net.overhang + scarWeight * net.scarArea;
         const primary =
             (objective === 'scarring' ? scar + cupWeight * net.cup : net.overhang + cupWeight * net.cup) +
@@ -650,15 +716,21 @@ export function suggestOrientation(mesh: AdvisorMesh, opts: AdvisorOptions = {})
     const descend = (start: ScoredOrientation, eps: RankEps, obj: OrientationObjective, preferFootprint: boolean): ScoredOrientation => {
         let cur = start;
         for (const step of REFINEMENT_STEPS_RAD) {
-            const neighbors = [
-                { rotXRad: wrapAngle(cur.rotXRad + step), rotYRad: cur.rotYRad },
-                { rotXRad: wrapAngle(cur.rotXRad - step), rotYRad: cur.rotYRad },
-                { rotXRad: cur.rotXRad, rotYRad: wrapAngle(cur.rotYRad + step) },
-                { rotXRad: cur.rotXRad, rotYRad: wrapAngle(cur.rotYRad - step) },
-            ];
-            for (const n of neighbors) {
-                const s = scoreFull(n);
-                if (compareScored(s, cur, eps, obj, preferFootprint) < 0) cur = s;
+            for (let iter = 0; iter < 8; iter++) {
+                const center = cur;
+                const neighbors = [
+                    { rotXRad: wrapAngle(center.rotXRad + step), rotYRad: center.rotYRad },
+                    { rotXRad: wrapAngle(center.rotXRad - step), rotYRad: center.rotYRad },
+                    { rotXRad: center.rotXRad, rotYRad: wrapAngle(center.rotYRad + step) },
+                    { rotXRad: center.rotXRad, rotYRad: wrapAngle(center.rotYRad - step) },
+                ];
+                let bestNeighbor = center;
+                for (const n of neighbors) {
+                    const s = scoreFull(n);
+                    if (compareScored(s, bestNeighbor, eps, obj, preferFootprint) < 0) bestNeighbor = s;
+                }
+                if (bestNeighbor === center) break;
+                cur = bestNeighbor;
             }
         }
         return cur;

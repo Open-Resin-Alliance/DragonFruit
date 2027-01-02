@@ -4,10 +4,16 @@
  * Built-in presets + dynamically created custom presets.
  */
 
-import { SupportPreset, PresetCollection, SupportSettings, createDefaultSettings } from './types';
+import {
+    SupportPreset,
+    PresetCollection,
+    SupportSettings,
+    createDefaultSettings,
+    normalizeDevToolsSettings,
+} from './types';
 import { getSettings, setSettings, saveSettingsToLocalStorage } from './state';
 import { createDefaultAutoBracingSettings } from '../autoBracing/settings';
-import { createDefaultAutoSupportSettings, migrateLegacySizingPreset } from '../autoSupport/settings';
+import { createDefaultAutoSupportSettings, migrateLegacySizingPreset, SIZING_BANDS } from '../autoSupport/settings';
 import type { AutoSupportSettings } from '../autoSupport/settings';
 import {
     CURRENT_AUTO_SUPPORT_DEFAULTS_VERSION,
@@ -76,6 +82,10 @@ function normalizePresetSettings(
             // comparison below compares like with like).
             ...migrateLegacySizingPreset(source.autoSupport ?? {}),
         },
+        devTools: normalizeDevToolsSettings(
+            source.devTools,
+            normalizeDevToolsSettings(fallback.devTools, defaults.devTools),
+        ),
     };
 }
 
@@ -114,7 +124,9 @@ function designedAutoSupportKeysOf(presetSettings: SupportSettings): Set<string>
     const keys = new Set<string>();
 
     for (const key of Object.keys(presetSettings.autoSupport) as Array<keyof AutoSupportSettings>) {
-        if (presetSettings.autoSupport[key] !== defaults.autoSupport[key]) keys.add(key);
+        if (JSON.stringify(presetSettings.autoSupport[key]) !== JSON.stringify(defaults.autoSupport[key])) {
+            keys.add(key);
+        }
     }
     return keys;
 }
@@ -199,7 +211,17 @@ const DETAIL_PRESET: SupportPreset = {
             stickVsTwigCutoffMm: 5.0,
         },
         autoBracing: createDefaultAutoBracingSettings(),
-        autoSupport: { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 16, sizingPreset: 'detail' },
+        autoSupport: {
+            ...createDefaultAutoSupportSettings(),
+            areaPerSupportMm2: 16,
+            sizingBand: { ...SIZING_BANDS.detail },
+            structureStyle: 'tree',
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
+        },
         devToolsEnabled: false,
         devTools: createDefaultSettings().devTools,
         debugSimpleSupportRender: false,
@@ -232,6 +254,14 @@ const STRUCTURE_PRESET: SupportPreset = {
             diameterMm: 2.0,
             diskHeightMm: 0.5,
             coneHeightMm: 1.0,
+        },
+        autoSupport: {
+            ...createDefaultAutoSupportSettings(),
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
         },
     },
 };
@@ -292,7 +322,17 @@ const ANCHOR_PRESET: SupportPreset = {
             stickVsTwigCutoffMm: 5.0,
         },
         autoBracing: createDefaultAutoBracingSettings(),
-        autoSupport: { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 5, sizingPreset: 'anchor' },
+        autoSupport: {
+            ...createDefaultAutoSupportSettings(),
+            areaPerSupportMm2: 5,
+            sizingBand: { ...SIZING_BANDS.anchor },
+            structureStyle: 'tree',
+            bracing: { ...createDefaultAutoSupportSettings().bracing, maxBraceLengthMm: 6.5 },
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
+        },
         devToolsEnabled: false,
         devTools: createDefaultSettings().devTools,
         debugSimpleSupportRender: false,
@@ -482,7 +522,11 @@ function savePresetsToStorage() {
 type PresetListener = () => void;
 const listeners = new Set<PresetListener>();
 
+let presetListSnapshot: SupportPreset[] = presets.allIds.map((id) => presets.byId[id]).filter(Boolean);
+const SERVER_PRESET_LIST_SNAPSHOT: SupportPreset[] = [DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET];
+
 function notify() {
+    presetListSnapshot = presets.allIds.map((id) => presets.byId[id]).filter(Boolean);
     listeners.forEach((listener) => {
         try {
             listener();
@@ -493,6 +537,14 @@ function notify() {
 }
 
 // --- Getters ---
+
+export function getPresetListSnapshot(): SupportPreset[] {
+    return presetListSnapshot;
+}
+
+export function getPresetListServerSnapshot(): SupportPreset[] {
+    return SERVER_PRESET_LIST_SNAPSHOT;
+}
 
 export function getActivePreset(): SupportPreset | null {
     if (!presets.activePresetId) return null;
@@ -652,6 +704,48 @@ export function checkPresetDrift(current: SupportSettings): void {
     }
 }
 
+export function applyPresetToSettings(
+    presetSettings: SupportSettings,
+    current: SupportSettings,
+): SupportSettings {
+    return {
+        ...presetSettings,
+        tip: {
+            ...presetSettings.tip,
+            coneAngleMode: current.tip.coneAngleMode,
+            adaptiveConeAngleOffsetDeg: current.tip.adaptiveConeAngleOffsetDeg,
+            coneAngleDeg: current.tip.coneAngleDeg,
+        },
+        // Preserve current Grid settings
+        grid: {
+            ...current.grid, // Use current, ignore preset
+        },
+        meshToMesh: {
+            ...current.meshToMesh,
+        },
+        // Preserve current Auto Bracing settings
+        autoBracing: {
+            ...current.autoBracing,
+        },
+        // Preserve current Auto Supports settings. Trunk presets are sizing/
+        // geometry profiles; auto-support density is owned by the Auto
+        // Support panel (whose light/medium/heavy quick-select writes it via
+        // updateAutoSupportSettings before calling this), never by the
+        // trunk-preset dropdown.
+        autoSupport: {
+            ...current.autoSupport,
+        },
+        devToolsEnabled: current.devToolsEnabled,
+        devTools: {
+            ...current.devTools,
+        },
+        // Preserve the navigation view across trunk preset switches (dropdown
+        // clicks and hotkeys 1/2/3).
+        navigationDiscsOnly: current.navigationDiscsOnly,
+        debugSimpleSupportRender: current.debugSimpleSupportRender,
+    };
+}
+
 export function setActivePreset(id: string | null): void {
     if (id === null) {
         presets.activePresetId = 'structure';
@@ -671,29 +765,7 @@ export function setActivePreset(id: string | null): void {
     const preset = presets.byId[id];
     const current = getSettings();
 
-    setSettings({
-        ...preset.settings,
-        // Preserve current Grid settings
-        grid: {
-            ...current.grid, // Use current, ignore preset
-        },
-        // Preserve current Auto Bracing settings
-        autoBracing: {
-            ...current.autoBracing,
-        },
-        // Preserve current Auto Supports settings. Trunk presets are sizing/
-        // geometry profiles; auto-support density is owned by the Auto
-        // Support panel (whose light/medium/heavy quick-select writes it via
-        // updateAutoSupportSettings before calling this), never by the
-        // trunk-preset dropdown.
-        autoSupport: {
-            ...current.autoSupport,
-        },
-        // Preserve the navigation view. It is how the user is looking at the
-        // forest, not part of a sizing profile, so switching presets must not
-        // flip it (and the stored flag a preset carries is never applied).
-        navigationDiscsOnly: current.navigationDiscsOnly,
-    });
+    setSettings(applyPresetToSettings(preset.settings, current));
 
     // Keep selected preset + persisted settings in sync across app restarts.
     // Without this, active preset can persist while support-settings storage

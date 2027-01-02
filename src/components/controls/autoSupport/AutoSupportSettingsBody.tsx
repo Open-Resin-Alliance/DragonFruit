@@ -1,70 +1,65 @@
 "use client";
 
-/**
- * The body of the Auto Support settings dialog: one scrolling surface of field
- * cards, the preset strip above them, and the dialog's footer.
- *
- * It is deliberately presentational — the draft it edits plus the last run's
- * diagnostics arrive as props and it owns no settings state — so the panel shell
- * can keep the dialog, the draft and the reports where they already were. Which
- * control belongs to which section is the catalogue in `autoSupportPanelTabs.ts`,
- * not this file.
- *
- * Two layout rules are load-bearing:
- *
- * - There is no tab row and no rail. With every knob a compact field instead of
- *   a slider the whole policy fits in one scroll, so navigation between sections
- *   would be a second way to reach something already on screen. The sections
- *   still order the cards, which is what keeps the dialog readable.
- * - Debug & Advanced is a closed `<details>`, last. It holds every debug switch,
- *   every diagnostic and the calibration constants, so a user changing how
- *   supports are made never scrolls past any of it.
- */
 import React from 'react';
+import { Bug, Compass, GitBranch, Grid2x2, Layers, Ruler, ScanSearch, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { CSSProperties } from 'react';
 import { LabeledNumberInput, LabeledToggleInput } from '@/components/settings/profileFormAtoms';
 import type { AutoSupportSettings, AutoSupportDiagnosticKey } from '@/supports/autoSupport';
 import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './AutoSupportPresets';
-import { AutoSupportSizingTierField } from './AutoSupportSizingTierField';
+import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
+import { AutoSupportStructureStyleField } from './AutoSupportStructureStyleField';
+import { AutoSupportGeometrySection, CopyFromManualPresetControl } from './AutoSupportGeometrySection';
+import { AutoSupportBracingSection } from './AutoSupportBracingSection';
+import {
+  BranchingLoadSvg,
+  FanEnvelopeSvg,
+  IslandDetectionSvg,
+  IslandMergeRadiusSvg,
+  MinimaReinforcementSvg,
+  OverhangAngleSvg,
+  StabilizationAnchorsSvg,
+  SupportDensityGridSvg,
+} from './AutoSupportDiagrams';
+import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { Tooltip } from '@/components/ui/Tooltip';
 import {
   ADVANCED_CALIBRATION_KNOBS,
   ADVANCED_CALIBRATION_TOGGLE,
   AUTO_SUPPORT_ADVANCED_SECTION,
+  AUTO_SUPPORT_FIELD_GROUPS,
   AUTO_SUPPORT_POLICY_SECTIONS,
+  AUTO_SUPPORT_TABS,
+  KNOB_BY_KEY,
+  TOGGLE_BY_KEY,
   DEBUG_DIAGNOSTICS_HEADING,
   DIAGNOSTIC_TOGGLES,
-  KNOBS_BY_SECTION,
   LOCKED_PROFILE_HINT,
-  TOGGLES_BY_SECTION,
+  type AutoSupportFieldRef,
   type AutoSupportSectionDef,
+  type AutoSupportTabKey,
   type KnobDef,
   type ToggleDef,
 } from './autoSupportPanelTabs';
 
-/** The dialog's card, the material editor's shape: uppercase header, fields under it. */
 const FIELD_CARD_STYLE: CSSProperties = {
   borderColor: 'var(--border-subtle)',
-  background: 'var(--surface-2)',
+  background: 'var(--surface-1)',
 };
 
-/** The number of decimals a knob's step implies. */
+const VISUAL_FRAME_STYLE: CSSProperties = {
+  borderColor: 'var(--border-subtle)',
+  background: 'var(--surface-0)',
+};
+
 const decimalsForStep = (step: number) => (step < 0.1 ? 2 : step < 1 ? 1 : 0);
 
-/**
- * A field's value as the dialog will store it: inside the range the field offers,
- * rounded to the decimals its step implies. The settings store clamps to
- * `AUTO_SUPPORT_CONSTRAINTS` on write; this keeps a typed number from showing as
- * one value and landing as another.
- */
 function normalizeFieldValue(min: number, max: number, step: number, raw: number): number {
   const clamped = Math.min(max, Math.max(min, raw));
   return Number(clamped.toFixed(decimalsForStep(step)));
 }
 
-/** One numeric knob: a labelled field with the stepper, never a slider. */
 function NumberField({
   knob,
   draft,
@@ -74,22 +69,16 @@ function NumberField({
   knob: KnobDef;
   draft: AutoSupportSettings;
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
-  /** The active preset is a built-in, so this field cannot be edited. */
   locked?: boolean;
 }) {
   const { _ } = useLingui();
   const hint = _(knob.hint);
   const label = _(knob.label);
-  // Locked, the field's help *is* the lock's: the ⓘ carries it for assistive tech,
-  // the hover popover carries it for the pointer, and the browser's own `title` is
-  // left off so there is one tooltip rather than two.
   const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
   const field = (
     <LabeledNumberInput
       label={label}
-      // The unit rides inside the field (Support Studio's convention), so the label
-      // is the name alone. A knob with no unit passes none, rather than an empty box.
       unit={knob.unit || undefined}
       helpText={help}
       title={locked ? undefined : hint}
@@ -104,15 +93,9 @@ function NumberField({
   );
 
   if (!locked) return <div className="space-y-1">{field}</div>;
-  // The app's own tooltip, on the whole field: a locked control is dead to the
-  // pointer (hence `disabled:pointer-events-none` on it), so the wrapper is what
-  // receives the hover. `[&>*]:w-full` is load-bearing: the wrapper is a flex
-  // container, so without it the field's label would be a content-sized flex item and
-  // the input would shrink to its intrinsic width.
   return <Tooltip content={help} fullWidth wrapperClassName="w-full [&>*]:w-full">{field}</Tooltip>;
 }
 
-/** One boolean knob, as the pill the material editor's switches use. */
 function ToggleField({
   toggle,
   draft,
@@ -122,10 +105,10 @@ function ToggleField({
   toggle: ToggleDef;
   draft: AutoSupportSettings;
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
-  /** The active preset is a built-in, so this field cannot be edited. */
   locked?: boolean;
 }) {
   const { _ } = useLingui();
+  const disabled = Boolean(locked);
   const hint = _(toggle.hint);
   const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
@@ -133,40 +116,77 @@ function ToggleField({
     <LabeledToggleInput
       label={_(toggle.label)}
       helpText={help}
-      title={locked ? undefined : hint}
-      disabled={locked}
+      title={locked ? undefined : help}
+      disabled={disabled}
       checked={draft[toggle.key]}
       onChange={(next) => setDraft((current) => ({ ...current, [toggle.key]: next }))}
     />
   );
 
   if (!locked) return <div className="space-y-1">{field}</div>;
-  // Same wrapper, same reason as the number field above: the tooltip's wrapper is a
-  // flex container, so the child has to be told to fill it.
   return <Tooltip content={help} fullWidth wrapperClassName="w-full [&>*]:w-full">{field}</Tooltip>;
 }
 
-/** A card of fields: the section's uppercase header, its one-liner, and a 2-column grid. */
-function FieldCard({ section, children }: { section: AutoSupportSectionDef; children: React.ReactNode }) {
+function renderSectionIcon(key: AutoSupportSectionDef['key']) {
+  const iconProps = { className: 'h-4 w-4', style: { color: 'var(--accent)' }, 'aria-hidden': true as const };
+  switch (key) {
+    case 'structure':
+      return <Layers {...iconProps} />;
+    case 'geometry':
+      return <Ruler {...iconProps} />;
+    case 'bracing':
+      return <Grid2x2 {...iconProps} />;
+    case 'overhangs':
+      return <Compass {...iconProps} />;
+    case 'detection':
+      return <ScanSearch {...iconProps} />;
+    case 'distribution':
+      return <GitBranch {...iconProps} />;
+    case 'stability':
+      return <ShieldCheck {...iconProps} />;
+    case 'debug':
+      return <SlidersHorizontal {...iconProps} />;
+  }
+}
+
+function FieldCard({
+  section,
+  headerAction,
+  children,
+}: {
+  section: AutoSupportSectionDef;
+  headerAction?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   const { _ } = useLingui();
 
   return (
-    <section className="rounded-xl border p-3" style={FIELD_CARD_STYLE}>
-      <div className="ui-meta font-semibold uppercase tracking-wide" title={_(section.hint)}>
-        {_(section.label)}
+    <section className="rounded-md border p-3" style={FIELD_CARD_STYLE}>
+      <div className="flex items-start gap-2">
+        <span
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            background: 'color-mix(in srgb, var(--surface-2), transparent 8%)',
+          }}
+        >
+          {renderSectionIcon(section.key)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
+            {_(section.label)}
+          </h3>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            {_(section.hint)}
+          </p>
+        </div>
+        {headerAction && <div className="shrink-0">{headerAction}</div>}
       </div>
-      {section.subtitle && (
-        <p className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
-          {_(section.subtitle)}
-        </p>
-      )}
-      <div className="mt-2 grid grid-cols-2 gap-2">{children}</div>
+      <div className="mt-3">{children}</div>
     </section>
   );
 }
 
-/** The diagnostics card: the debug switches, and the switch that puts the last
- *  run's report on the panel. */
 function DiagnosticsCard({
   debugSimpleRender,
   onToggleDebugSimpleRender,
@@ -177,8 +197,6 @@ function DiagnosticsCard({
 }: {
   debugSimpleRender: boolean;
   onToggleDebugSimpleRender: () => void;
-  /** The diagnostic switches' current state, from the store: they are applied
-   *  at once, so the draft is not their home. */
   diagnostics: Record<AutoSupportDiagnosticKey, boolean>;
   onToggleDiagnostic: (key: AutoSupportDiagnosticKey, enabled: boolean) => void;
   debugMode: boolean;
@@ -189,10 +207,28 @@ function DiagnosticsCard({
   const debugModeHint = _(msg`Debug: show the last run's sizing factors and forest report in the panel`);
 
   return (
-    <section className="rounded-xl border p-3" style={FIELD_CARD_STYLE}>
-      <div className="ui-meta font-semibold uppercase tracking-wide">{_(DEBUG_DIAGNOSTICS_HEADING)}</div>
+    <section className="rounded-md border p-3" style={FIELD_CARD_STYLE}>
+      <div className="flex items-start gap-2">
+        <span
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            background: 'color-mix(in srgb, var(--surface-2), transparent 8%)',
+          }}
+        >
+          <Bug className="h-4 w-4" style={{ color: 'var(--accent-secondary)' }} aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
+            {_(DEBUG_DIAGNOSTICS_HEADING)}
+          </h3>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            {_(msg`Instant view switches that apply immediately without modifying the active preset.`)}
+          </p>
+        </div>
+      </div>
 
-      <div className="mt-2 grid grid-cols-2 gap-2">
+      <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {DIAGNOSTIC_TOGGLES.map((toggle) => (
           <LabeledToggleInput
             key={toggle.key}
@@ -203,7 +239,6 @@ function DiagnosticsCard({
             onChange={(next) => onToggleDiagnostic(toggle.key, next)}
           />
         ))}
-        {/* Not an `autoSupport` key: a top-level render switch with its own updater. */}
         <LabeledToggleInput
           label={_(msg`Simplified`)}
           helpText={simplifiedHint}
@@ -211,10 +246,6 @@ function DiagnosticsCard({
           checked={debugSimpleRender}
           onChange={onToggleDebugSimpleRender}
         />
-        {/* The report's own switch, beside the switches it belongs with. The
-            report itself is read on the panel, where a run is started, so this
-            toggle is all the dialog carries of it. Session state, not a setting:
-            a view switch the panel owns, like the Debug button it replaces. */}
         <LabeledToggleInput
           label={_(msg`Debug Mode`)}
           helpText={debugModeHint}
@@ -227,7 +258,6 @@ function DiagnosticsCard({
   );
 }
 
-/** The six calibration fields plus their master switch, as one grid. */
 function CalibrationFields({
   draft,
   setDraft,
@@ -238,7 +268,7 @@ function CalibrationFields({
   locked?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
       <ToggleField toggle={ADVANCED_CALIBRATION_TOGGLE} draft={draft} setDraft={setDraft} locked={locked} />
       {ADVANCED_CALIBRATION_KNOBS.map((knob) => (
         <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={locked} />
@@ -247,30 +277,31 @@ function CalibrationFields({
   );
 }
 
+function tabIcon(key: AutoSupportTabKey) {
+  switch (key) {
+    case 'structure':
+      return Layers;
+    case 'detection':
+      return Compass;
+    case 'stability':
+      return GitBranch;
+    case 'advanced':
+      return Bug;
+  }
+}
+
 export type AutoSupportSettingsBodyProps = {
   draft: AutoSupportSettings;
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
   debugSimpleRender: boolean;
   onToggleDebugSimpleRender: () => void;
-  /** The diagnostic switches (`Origin Colors`, `No Brace`), from the store: they
-   *  apply the moment they are toggled and never mark the dialog dirty. */
   diagnostics: Record<AutoSupportDiagnosticKey, boolean>;
   onToggleDiagnostic: (key: AutoSupportDiagnosticKey, enabled: boolean) => void;
-  /** Whether the panel shows the last run's diagnostics. Session state the panel owns. */
   debugMode: boolean;
   onToggleDebugMode: () => void;
-  /**
-   * The active preset is a built-in, whose block the store refuses to save over.
-   * Every policy field is then disabled and says why on hover: an edit made here
-   * could never be kept, so the dialog does not collect one — `Duplicate` is the
-   * way out, and it selects the copy it makes.
-   *
-   * The diagnostics stay live: they are view switches rather than run policy, they
-   * are excluded from the preset's dirtiness, and needing one to read the scene has
-   * nothing to do with which preset is selected.
-   */
   presetLocked: boolean;
-}
+  initialTab?: AutoSupportTabKey;
+};
 
 export function AutoSupportSettingsBody({
   draft,
@@ -282,74 +313,502 @@ export function AutoSupportSettingsBody({
   debugMode,
   onToggleDebugMode,
   presetLocked,
+  initialTab = 'structure',
 }: AutoSupportSettingsBodyProps) {
   const { _ } = useLingui();
+  const fmt = useLocaleFormat();
+  const [activeTab, setActiveTab] = React.useState<AutoSupportTabKey>(initialTab);
+  const activeTabDef = AUTO_SUPPORT_TABS.find((tab) => tab.key === activeTab) ?? AUTO_SUPPORT_TABS[0];
+
+  const latticeKnob = KNOB_BY_KEY.get('latticeSpacingMm');
+  const sizeScaleKnob = KNOB_BY_KEY.get('sizeScale');
+
+  const renderField = (field: AutoSupportFieldRef) => {
+    switch (field.kind) {
+      case 'islandCoverage':
+        return (
+          <AutoSupportIslandCoverageField
+            key="islandCoverage"
+            draft={draft}
+            setDraft={setDraft}
+            presetLocked={presetLocked}
+          />
+        );
+      case 'structureStyle':
+        return (
+          <AutoSupportStructureStyleField
+            key="structureStyle"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+            latticeSpacingControl={latticeKnob ? (
+              <NumberField knob={latticeKnob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+            ) : undefined}
+          />
+        );
+      case 'sizingGeometry':
+        return (
+          <AutoSupportGeometrySection
+            key="sizingGeometry"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+            sizeScaleControl={sizeScaleKnob ? (
+              <NumberField knob={sizeScaleKnob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+            ) : undefined}
+          />
+        );
+      case 'bracingSection':
+        return (
+          <AutoSupportBracingSection
+            key="bracingSection"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+          />
+        );
+      case 'toggle': {
+        const toggle = TOGGLE_BY_KEY.get(field.key);
+        return toggle ? (
+          <ToggleField key={field.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+        ) : null;
+      }
+      case 'knob': {
+        const knob = KNOB_BY_KEY.get(field.key);
+        return knob ? (
+          <NumberField key={field.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+        ) : null;
+      }
+    }
+  };
+
+  const renderSection = (section: AutoSupportSectionDef) => {
+    if (section.key === 'structure') {
+      return (
+        <FieldCard key={section.key} section={section}>
+          {renderField({ kind: 'structureStyle' })}
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'geometry') {
+      return (
+        <FieldCard
+          key={section.key}
+          section={section}
+          headerAction={<CopyFromManualPresetControl setDraft={setDraft} disabled={presetLocked} />}
+        >
+          {renderField({ kind: 'sizingGeometry' })}
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'bracing') {
+      return (
+        <FieldCard key={section.key} section={section}>
+          {renderField({ kind: 'bracingSection' })}
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'overhangs') {
+      const fields = AUTO_SUPPORT_FIELD_GROUPS.overhangs.flatMap((group) => group.fields);
+      return (
+        <FieldCard key={section.key} section={section}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <OverhangAngleSvg overhangAngleDeg={draft.overhangSelfSupportAngleDeg} />
+                <div
+                  className="flex items-center justify-between border-t px-3 py-1.5"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {_(msg`Self-Support Angle`)}
+                  </span>
+                  <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                    {fmt.quantity(draft.overhangSelfSupportAngleDeg, 0, 'degree')}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <SupportDensityGridSvg
+                  areaPerSupportMm2={draft.areaPerSupportMm2}
+                  flatDensityBoost={draft.flatDensityBoost}
+                  slopeRelaxFactor={draft.slopeRelaxFactor}
+                  overhangAngleDeg={draft.overhangSelfSupportAngleDeg}
+                />
+                <div
+                  className="grid grid-cols-2 divide-x border-t text-center"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Flat`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(Math.sqrt(Math.max(1, draft.areaPerSupportMm2)) * draft.flatDensityBoost, 1, 'mm')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Slope`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(Math.sqrt(Math.max(1, draft.areaPerSupportMm2)) * draft.slopeRelaxFactor, 1, 'mm')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {fields.map(renderField)}
+            </div>
+          </div>
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'distribution') {
+      const fields = AUTO_SUPPORT_FIELD_GROUPS.distribution.flatMap((group) => group.fields);
+      return (
+        <FieldCard key={section.key} section={section}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <FanEnvelopeSvg
+                  leafFanRadiusMm={draft.leafFanRadiusMm}
+                  leafFanMaxAngleDeg={draft.leafFanMaxAngleDeg}
+                />
+                <div
+                  className="grid grid-cols-2 divide-x border-t text-center"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Reach`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(draft.leafFanRadiusMm, 1, 'mm')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Max Angle`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(draft.leafFanMaxAngleDeg, 0, 'degree')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <BranchingLoadSvg
+                  maxAttachmentsPerTrunk={draft.maxAttachmentsPerTrunk}
+                  knotWeightedLeafNormals={draft.knotWeightedLeafNormals}
+                />
+                <div
+                  className="grid grid-cols-2 divide-x border-t text-center"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Max Branches`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.fixed(draft.maxAttachmentsPerTrunk, 0)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Cap Orbiting`)}
+                    </span>
+                    <span className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
+                      {draft.knotWeightedLeafNormals ? _(msg`On`) : _(msg`Off`)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {fields.map(renderField)}
+            </div>
+          </div>
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'stability') {
+      const stabToggle = TOGGLE_BY_KEY.get('stabilizationEnabled');
+      const minimaToggle = TOGGLE_BY_KEY.get('minimaReinforcementEnabled');
+      return (
+        <FieldCard key={section.key} section={section}>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+              <StabilizationAnchorsSvg enabled={draft.stabilizationEnabled} />
+              <div
+                className="border-t p-3"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+              >
+                {stabToggle && (
+                  <ToggleField toggle={stabToggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                )}
+              </div>
+            </div>
+            <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+              <MinimaReinforcementSvg enabled={draft.minimaReinforcementEnabled} />
+              <div
+                className="border-t p-3"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+              >
+                {minimaToggle && (
+                  <ToggleField toggle={minimaToggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                )}
+              </div>
+            </div>
+          </div>
+        </FieldCard>
+      );
+    }
+
+    if (section.key === 'detection') {
+      const numericKeys = ['minIslandAreaMm2', 'tipInfluenceRadiusMm', 'coverageTargetPercent'] as const;
+      const filterFields = AUTO_SUPPORT_FIELD_GROUPS.detection[1]?.fields ?? [];
+      const effectiveCoveragePct = draft.supportAllIslands ? 100 : Math.round(draft.islandCoverageSlider * 100);
+      return (
+        <FieldCard key={section.key} section={section}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <IslandDetectionSvg
+                  islandCoverageSlider={draft.islandCoverageSlider}
+                  minIslandAreaMm2={draft.minIslandAreaMm2}
+                  supportAllIslands={draft.supportAllIslands}
+                  supportAllMinimaIslands={draft.supportAllMinimaIslands}
+                  suppressTrivialOverhangLedges={draft.suppressTrivialOverhangLedges}
+                />
+                <div
+                  className="grid grid-cols-2 divide-x border-t text-center"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Coverage`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(effectiveCoveragePct, 0, 'percent')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Min Size`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(draft.minIslandAreaMm2, 2, 'mm2')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-md border overflow-hidden" style={VISUAL_FRAME_STYLE}>
+                <IslandMergeRadiusSvg
+                  tipInfluenceRadiusMm={draft.tipInfluenceRadiusMm}
+                  coverageTargetPercent={draft.coverageTargetPercent}
+                />
+                <div
+                  className="grid grid-cols-2 divide-x border-t text-center"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}
+                >
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Merge Radius`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(draft.tipInfluenceRadiusMm, 1, 'mm')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {_(msg`Target`)}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-strong)' }}>
+                      {fmt.quantity(draft.coverageTargetPercent, 0, 'percent')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {renderField({ kind: 'islandCoverage' })}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {numericKeys.map((key) => renderField({ kind: 'knob', key }))}
+              </div>
+            </div>
+            <div
+              className="col-span-full border-t"
+              style={{ borderColor: 'var(--border-subtle)' }}
+              aria-hidden="true"
+            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {filterFields.map(renderField)}
+            </div>
+          </div>
+        </FieldCard>
+      );
+    }
+
+    return (
+      <FieldCard key={section.key} section={section}>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {AUTO_SUPPORT_FIELD_GROUPS[section.key].map((group, groupIndex) => (
+            <React.Fragment key={group.key}>
+              {groupIndex > 0 && (
+                <div
+                  className="col-span-full border-t"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                  aria-hidden="true"
+                />
+              )}
+              {group.fields.map(renderField)}
+            </React.Fragment>
+          ))}
+        </div>
+      </FieldCard>
+    );
+  };
+
+  const primaryTabs = AUTO_SUPPORT_TABS.filter((tab) => tab.key !== 'advanced');
+  const secondaryTabs = AUTO_SUPPORT_TABS.filter((tab) => tab.key === 'advanced');
+
+  const renderTabButton = (tab: (typeof AUTO_SUPPORT_TABS)[number]) => {
+    const active = tab.key === activeTab;
+    const Icon = tabIcon(tab.key);
+    const tabColor = tab.key === 'advanced' ? 'var(--accent-secondary)' : 'var(--accent)';
+    return (
+      <button
+        key={tab.key}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        title={_(tab.title)}
+        onClick={() => setActiveTab(tab.key)}
+        className="w-full rounded-sm border px-2.5 py-1.5 text-left transition-all duration-150"
+        style={active
+          ? {
+              borderColor: `color-mix(in srgb, ${tabColor}, var(--border-subtle) 35%)`,
+              background: `color-mix(in srgb, ${tabColor}, var(--surface-0) 84%)`,
+              boxShadow: `0 0 0 1px color-mix(in srgb, ${tabColor}, transparent 76%) inset`,
+            }
+          : {
+              borderColor: 'var(--border-subtle)',
+              background: 'var(--surface-1)',
+            }}
+      >
+        <div className="flex items-center gap-2.5">
+          <Icon
+            className="h-5 w-5 shrink-0"
+            style={{ color: active ? tabColor : 'var(--text-muted)' }}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 flex-1">
+            <span
+              className="block text-[15px] font-semibold leading-tight"
+              style={{ color: 'var(--text-strong)' }}
+            >
+              {_(tab.label)}
+            </span>
+            <span
+              className="block min-w-0 flex-1 truncate text-xs leading-tight"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {_(tab.description)}
+            </span>
+          </span>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar p-4 space-y-3">
-        <AutoSupportPresetSelector draft={draft} setDraft={setDraft} />
+      <AutoSupportPresetSelector draft={draft} setDraft={setDraft} />
 
-        {/* The cards stretch to their row's height — the anti-aliasing section's
-            idiom (`profileFormAtoms.tsx`): a plain grid, whose items stretch by
-            default, so a short card leaves no dead space beside a tall one. Six
-            cards fill three rows exactly; the disclosure below spans both columns. */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {AUTO_SUPPORT_POLICY_SECTIONS.map((section) => (
-            <FieldCard key={section.key} section={section}>
-              {TOGGLES_BY_SECTION[section.key].map((toggle) => (
-                <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
-              ))}
-              {section.key === 'density' && (
-                <AutoSupportSizingTierField draft={draft} setDraft={setDraft} disabled={presetLocked} />
-              )}
-              {KNOBS_BY_SECTION[section.key].map((knob) => (
-                <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
-              ))}
-            </FieldCard>
-          ))}
-
-          {/* Diagnostics is a card like the others: the switches are always on
-              screen, not behind a disclosure. */}
-          <DiagnosticsCard
-            debugSimpleRender={debugSimpleRender}
-            onToggleDebugSimpleRender={onToggleDebugSimpleRender}
-            diagnostics={diagnostics}
-            onToggleDiagnostic={onToggleDiagnostic}
-            debugMode={debugMode}
-            onToggleDebugMode={onToggleDebugMode}
-          />
-
-          {/* Advanced (calibration) is always visible too, but framed in the
-              app's warning tone (the material modal's official-profile banner:
-              `#d97706` mixed into the border and the surface) so it reads as the
-              tuning constants rather than another preference. No callout text: the
-              fields' tooltips carry it. */}
-          <section
-            className="lg:col-span-2 rounded-xl border p-3"
-            style={{
-              borderColor: 'color-mix(in srgb, #d97706, var(--border-subtle) 36%)',
-              background: 'color-mix(in srgb, #d97706, var(--surface-1) 92%)',
-            }}
+      <div className="flex-1 min-h-0 flex">
+        <div
+          className="w-72 shrink-0 min-h-0 p-2.5"
+          style={{
+            borderRight: '1px solid var(--border-subtle)',
+            background: 'linear-gradient(180deg, color-mix(in srgb, var(--surface-1), transparent 6%), color-mix(in srgb, var(--accent-secondary), var(--surface-1) 96%))',
+          }}
+        >
+          <div
+            className="h-full min-h-0 overflow-y-auto custom-scrollbar flex flex-col"
+            role="tablist"
+            aria-label={_(msg`Auto-support settings sections`)}
           >
-            <div className="ui-meta font-semibold uppercase tracking-wide" title={_(AUTO_SUPPORT_ADVANCED_SECTION.hint)}>
-              {_(AUTO_SUPPORT_ADVANCED_SECTION.label)}
+            <div className="space-y-1">
+              {primaryTabs.map(renderTabButton)}
             </div>
-            <div className="mt-2">
-              <CalibrationFields draft={draft} setDraft={setDraft} locked={presetLocked} />
+            <div className="mt-auto space-y-1 pt-3">
+              {secondaryTabs.map(renderTabButton)}
             </div>
-          </section>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar p-4">
+          <div key={activeTab} className="animate-[settingsTabIn_180ms_ease-out] space-y-3">
+            {activeTabDef.key !== 'advanced' && activeTabDef.sections.map((sectionKey) => {
+              const section = AUTO_SUPPORT_POLICY_SECTIONS.find((candidate) => candidate.key === sectionKey);
+              return section ? renderSection(section) : null;
+            })}
+
+            {activeTabDef.key === 'advanced' && (
+              <>
+                <DiagnosticsCard
+                  debugSimpleRender={debugSimpleRender}
+                  onToggleDebugSimpleRender={onToggleDebugSimpleRender}
+                  diagnostics={diagnostics}
+                  onToggleDiagnostic={onToggleDiagnostic}
+                  debugMode={debugMode}
+                  onToggleDebugMode={onToggleDebugMode}
+                />
+
+                <section
+                  className="rounded-md border p-3"
+                  style={{
+                    borderColor: 'color-mix(in srgb, #d97706, var(--border-subtle) 36%)',
+                    background: 'color-mix(in srgb, #d97706, var(--surface-1) 92%)',
+                  }}
+                >
+                  <div className="flex items-start gap-2">
+                    <span
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border"
+                      style={{
+                        borderColor: 'color-mix(in srgb, #d97706, var(--border-subtle) 45%)',
+                        background: 'color-mix(in srgb, #d97706, var(--surface-1) 86%)',
+                      }}
+                    >
+                      <SlidersHorizontal className="h-4 w-4" style={{ color: '#d97706' }} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
+                        {_(AUTO_SUPPORT_ADVANCED_SECTION.label)}
+                      </h3>
+                      <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {_(AUTO_SUPPORT_ADVANCED_SECTION.hint)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <CalibrationFields draft={draft} setDraft={setDraft} locked={presetLocked} />
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* The footer's actions are the preset's, in the reference's arrangement:
-          Delete alone on the left, Reset and Save on the right. Save is the
-          dialog's commit, so there is no separate Apply, and it leaves the dialog
-          open — the preset list behind it is where the result shows. */}
-      <AutoSupportSettingsFooterActions
-        draft={draft}
-        setDraft={setDraft}
-      />
+      <AutoSupportSettingsFooterActions draft={draft} setDraft={setDraft} />
     </div>
   );
 }

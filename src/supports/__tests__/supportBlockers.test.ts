@@ -10,6 +10,7 @@ import {
     getSupportBlockedTriangles,
     isSupportBlocked,
     isSupportBlockedContact,
+    isSupportBlockedContactPoint,
     setSupportBlockedTriangles,
     beginSupportBlockerStroke,
     finishSupportBlockerStroke,
@@ -111,6 +112,13 @@ test('contact resolution hits the underside face and honors the mask', () => {
     // A top contact is unblocked.
     assert.equal(isSupportBlockedContact(id, mesh, 0, 0, 5), false);
     deleteSupportBlockers(id);
+
+    // Conservative helper: an unpainted model is never blocked; a painted
+    // model without a mesh cannot resolve the face and refuses the contact.
+    assert.equal(isSupportBlockedContactPoint('missing-mask', mesh, 0, 0, -5), false);
+    setSupportBlockedTriangles('masked-no-mesh', [0]);
+    assert.equal(isSupportBlockedContactPoint('masked-no-mesh', undefined, 0, 0, -5), true);
+    deleteSupportBlockers('masked-no-mesh');
 });
 
 test('brush size clamps to its range', async () => {

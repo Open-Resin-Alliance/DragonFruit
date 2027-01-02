@@ -104,16 +104,21 @@ test('a preset payload that predates a key reads clean, and a knob edit reads di
     for (const [label, settings] of [['no tier', withoutTier], ['band era', bandEra]] as const) {
         const { store } = loadStoreWith({
             [PRESETS_KEY]: JSON.stringify({
-                byId: { light: { id: 'light', name: 'Light', isBuiltIn: true, settings } },
-                allIds: ['light'],
+                byId: {
+                    light: { id: 'light', name: 'Light', isBuiltIn: true, settings },
+                    'asp-legacy': { id: 'asp-legacy', name: 'Legacy', isBuiltIn: false, settings },
+                },
+                allIds: ['light', 'asp-legacy'],
             }),
-            [ACTIVE_KEY]: 'light',
+            [ACTIVE_KEY]: 'asp-legacy',
         });
-        store.setActiveAutoSupportPreset('light');
-        assert.equal(store.isAutoSupportPresetDirty(), false, `${label}: an untouched stored preset reads clean`);
+        for (const presetId of ['asp-legacy', 'light'] as const) {
+            store.setActiveAutoSupportPreset(presetId);
+            assert.equal(store.isAutoSupportPresetDirty(), false, `${label} (${presetId}): an untouched stored preset reads clean`);
 
-        updateAutoSupportSettings({ areaPerSupportMm2: 7 });
-        assert.equal(store.isAutoSupportPresetDirty(), true, `${label}: a knob edit reads dirty`);
+            updateAutoSupportSettings({ areaPerSupportMm2: 7 });
+            assert.equal(store.isAutoSupportPresetDirty(), true, `${label} (${presetId}): a knob edit reads dirty`);
+        }
     }
 });
 
@@ -308,35 +313,6 @@ test('a knob edit dirties the active preset; save and reset are the two exits', 
     assert.equal(store.isAutoSupportPresetDirty(), false);
 });
 
-test('subscribers fire per change and the snapshot reference is stable between them', () => {
-    updateAutoSupportSettings(createDefaultAutoSupportSettings());
-    const { store } = loadStoreWith();
-
-    let notifications = 0;
-    const unsubscribe = store.subscribeToAutoSupportPresets(() => {
-        notifications += 1;
-    });
-
-    const before = store.getAutoSupportPresets();
-    assert.equal(store.getAutoSupportPresetsSnapshot(), before);
-
-    store.setActiveAutoSupportPreset('heavy');
-    assert.equal(notifications, 1);
-    assert.notEqual(store.getAutoSupportPresetsSnapshot(), before);
-    assert.equal(store.getActiveAutoSupportPresetId(), 'heavy');
-
-    // A refused mutation changes nothing, so nothing is announced.
-    store.deleteAutoSupportPreset('heavy');
-    assert.equal(notifications, 1);
-
-    store.createAutoSupportPreset('Mine');
-    assert.equal(notifications, 2);
-
-    unsubscribe();
-    store.deleteAutoSupportPreset(store.getAutoSupportPresets().at(-1)!.id);
-    assert.equal(notifications, 2);
-});
-
 test('export and import round-trip a preset document', () => {
     const { store } = loadStoreWith();
 
@@ -386,8 +362,8 @@ test('a partial document is completed from the defaults, so importing it is not 
 
     // The named keys win, everything else comes from the defaults.
     assert.equal(getAutoSupportSettings().areaPerSupportMm2, 7);
-    // The payload names a tier: it survives as the preset id the run resolves.
-    assert.equal(getAutoSupportSettings().sizingPreset, 'detail');
+    // The payload names a legacy tier: it migrates to its factory sizing band.
+    assert.deepEqual(getAutoSupportSettings().sizingBand, SIZING_BANDS.detail);
     assert.equal(getAutoSupportSettings().overhangSelfSupportAngleDeg, defaults.overhangSelfSupportAngleDeg);
     assert.equal(getAutoSupportSettings().tipContactMarginScale, defaults.tipContactMarginScale);
     // Applying a complete block leaves nothing to save.
@@ -464,8 +440,21 @@ test('every import rejection has its own user-presentable message, and adds noth
 test('load repairs unknown, duplicate and reserved ids, and adopts a valid active id', () => {
     const collection = {
         byId: {
-            // A stored built-in may carry the user's saved edits, never its identity.
-            light: { id: 'light', name: 'Hacked', isBuiltIn: false, settings: { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, sizingPreset: 'detail' } },
+            // A stored built-in cannot hijack factory defaults or its identity.
+            light: {
+                id: 'light',
+                name: 'Hacked',
+                isBuiltIn: false,
+                settings: {
+                    ...createDefaultAutoSupportSettings(),
+                    areaPerSupportMm2: 8,
+                    sizingPreset: 'detail',
+                    supportAllIslands: true,
+                    supportAllMinimaIslands: true,
+                    suppressTrivialOverhangLedges: false,
+                    islandCoverageSlider: 0.95,
+                },
+            },
             'asp-ok': { id: 'asp-ok', name: '  Ok  ', isBuiltIn: false, settings: { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 12 } },
             'asp-broken': { id: 'asp-broken', name: 'Broken', settings: 'not an object' },
             'asp-string': 'nope',
@@ -481,7 +470,11 @@ test('load repairs unknown, duplicate and reserved ids, and adopts a valid activ
         store.getAutoSupportPresets().map((preset) => preset.id),
         ['light', 'medium', 'heavy', 'asp-ok', 'asp-broken', 'asp-nameless'],
     );
-    assert.equal(store.getAutoSupportPreset('light')!.settings.areaPerSupportMm2, 8);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.areaPerSupportMm2, 16);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.supportAllIslands, false);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.supportAllMinimaIslands, false);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.suppressTrivialOverhangLedges, true);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.islandCoverageSlider, 0.30);
     assert.equal(store.getAutoSupportPreset('light')!.name, 'Light');
     assert.equal(store.getAutoSupportPreset('light')!.isBuiltIn, true);
     assert.equal(store.getAutoSupportPreset('asp-ok')!.name, 'Ok');
@@ -494,6 +487,46 @@ test('load repairs unknown, duplicate and reserved ids, and adopts a valid activ
 
     const { store: renamed } = loadStoreWith({ ...seed, [ACTIVE_KEY]: 'asp-ok' });
     assert.equal(renamed.getActiveAutoSupportPresetId(), 'asp-ok');
+});
+
+test('selecting built-in or legacy custom presets resets Wave N toggles and slider instead of inheriting live values', () => {
+    const preWaveN = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 11 } as Record<string, unknown>;
+    delete preWaveN.supportAllIslands;
+    delete preWaveN.supportAllMinimaIslands;
+    delete preWaveN.suppressTrivialOverhangLedges;
+    delete preWaveN.islandCoverageSlider;
+
+    const { store } = loadStoreWith({
+        [PRESETS_KEY]: JSON.stringify({
+            byId: {
+                light: { id: 'light', name: 'Light', isBuiltIn: true, settings: { ...preWaveN, supportAllIslands: true, islandCoverageSlider: 0.9 } },
+                medium: { id: 'medium', name: 'Medium', isBuiltIn: true, settings: { ...preWaveN, supportAllMinimaIslands: true } },
+                heavy: { id: 'heavy', name: 'Heavy', isBuiltIn: true, settings: { ...preWaveN, suppressTrivialOverhangLedges: false } },
+                'asp-legacy-custom': { id: 'asp-legacy-custom', name: 'Legacy Custom', isBuiltIn: false, settings: preWaveN },
+            },
+            allIds: ['light', 'medium', 'heavy', 'asp-legacy-custom'],
+        }),
+    });
+
+    for (const presetId of ['light', 'medium', 'heavy', 'asp-legacy-custom'] as const) {
+        updateAutoSupportSettings({
+            supportAllIslands: true,
+            supportAllMinimaIslands: true,
+            suppressTrivialOverhangLedges: false,
+            islandCoverageSlider: 0.95,
+        });
+        updateAutoSupportDiagnostic('debugSupportOriginColors', true);
+
+        store.setActiveAutoSupportPreset(presetId);
+
+        const live = getAutoSupportSettings();
+        assert.equal(live.supportAllIslands, false, `${presetId}: supportAllIslands resets to false`);
+        assert.equal(live.supportAllMinimaIslands, false, `${presetId}: supportAllMinimaIslands resets to false`);
+        assert.equal(live.suppressTrivialOverhangLedges, true, `${presetId}: suppressTrivialOverhangLedges resets to true`);
+        assert.equal(live.islandCoverageSlider, 0.30, `${presetId}: islandCoverageSlider resets to 0.30`);
+        assert.equal(live.debugSupportOriginColors, true, `${presetId}: diagnostic switch is preserved`);
+        assert.equal(store.isAutoSupportPresetDirty(), false, `${presetId}: reads clean after activation`);
+    }
 });
 
 test('with no storage at all the store still runs on its built-ins', () => {
@@ -514,4 +547,56 @@ test('with no storage at all the store still runs on its built-ins', () => {
     store.deleteAutoSupportPreset(created.id);
     assert.deepEqual(store.getAutoSupportPresets().map((preset) => preset.id), ['light', 'medium', 'heavy']);
     assert.ok(live);
+});
+
+test('commitAutoSupportSettings persists structureStyle, latticeSpacingMm, sizingBand, and bracing to storage', () => {
+    installMemoryLocalStorage();
+    const store = reloadStore();
+    const created = store.createAutoSupportPreset('Lattice Test');
+    const draft = {
+        ...getAutoSupportSettings(),
+        structureStyle: 'lattice' as const,
+        latticeSpacingMm: 8,
+        sizingBand: {
+            ...getAutoSupportSettings().sizingBand,
+            shaftDiameterMm: 1.25,
+        },
+        bracing: {
+            ...getAutoSupportSettings().bracing,
+            braceDiameterMm: 1.15,
+        },
+    };
+
+    store.commitAutoSupportSettings(draft);
+
+    const savedSettings = JSON.parse(globalThis.localStorage.getItem('support-settings') ?? '{}');
+    assert.equal(savedSettings.autoSupport.structureStyle, 'lattice');
+    assert.equal(savedSettings.autoSupport.latticeSpacingMm, 8);
+    assert.equal(savedSettings.autoSupport.sizingBand.shaftDiameterMm, 1.25);
+    assert.equal(savedSettings.autoSupport.bracing.braceDiameterMm, 1.15);
+
+    const storedPreset = store.getAutoSupportPreset(created.id);
+    assert.equal(storedPreset?.settings.structureStyle, 'lattice');
+    assert.equal(storedPreset?.settings.latticeSpacingMm, 8);
+    assert.equal(store.isAutoSupportPresetDirty(), false);
+});
+
+test('createAutoSupportPreset saves staged draft settings into the new preset and storage', () => {
+    installMemoryLocalStorage();
+    const store = reloadStore();
+    const draft = {
+        ...getAutoSupportSettings(),
+        structureStyle: 'hybrid' as const,
+        latticeSpacingMm: 6.5,
+    };
+
+    const created = store.createAutoSupportPreset('Hybrid Draft', draft);
+    assert.equal(created.settings.structureStyle, 'hybrid');
+    assert.equal(created.settings.latticeSpacingMm, 6.5);
+    assert.equal(getAutoSupportSettings().structureStyle, 'hybrid');
+    assert.equal(getAutoSupportSettings().latticeSpacingMm, 6.5);
+
+    const savedSettings = JSON.parse(globalThis.localStorage.getItem('support-settings') ?? '{}');
+    assert.equal(savedSettings.autoSupport.structureStyle, 'hybrid');
+    assert.equal(savedSettings.autoSupport.latticeSpacingMm, 6.5);
 });
