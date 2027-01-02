@@ -817,11 +817,224 @@ fn build_faer_llt_with_diag(
     (llt, stats)
 }
 
+const WOODBURY_MAX_MODES_SMALL_COMP: usize = 32;
+const WOODBURY_MAX_MODES_FULL: usize = 16;
+
+/// Dense symmetric positive-definite Cholesky solve `A X = B` in place.
+/// `a` is row-major `m × m` (only lower triangle read), `b` is row-major `m × nrhs`.
+fn dense_cholesky_solve(a: &mut [f64], m: usize, b: &mut [f64], nrhs: usize) -> bool {
+    for i in 0..m {
+        for j in 0..=i {
+            let mut sum = a[i * m + j];
+            for k in 0..j {
+                sum -= a[i * m + k] * a[j * m + k];
+            }
+            if i == j {
+                if !sum.is_finite() || sum <= 1e-18 {
+                    return false;
+                }
+                a[i * m + j] = sum.sqrt();
+            } else {
+                a[i * m + j] = sum / a[j * m + j];
+            }
+        }
+    }
+    // Forward substitution: L Y = B
+    for i in 0..m {
+        let diag = a[i * m + i];
+        for c in 0..nrhs {
+            let mut sum = b[i * nrhs + c];
+            for k in 0..i {
+                sum -= a[i * m + k] * b[k * nrhs + c];
+            }
+            b[i * nrhs + c] = sum / diag;
+        }
+    }
+    // Back substitution: L^T X = Y
+    for i in (0..m).rev() {
+        let diag = a[i * m + i];
+        for c in 0..nrhs {
+            let mut sum = b[i * nrhs + c];
+            for k in (i + 1)..m {
+                sum -= a[k * m + i] * b[k * nrhs + c];
+            }
+            b[i * nrhs + c] = sum / diag;
+        }
+    }
+    true
+}
+
+/// Exact Sherman-Morrison-Woodbury solve for `(K + diag(d)) U = B` where `d`
+/// is strictly positive at `active_idx` and zero elsewhere.
+/// `solve_base` solves `K X = X` in place for column-major `dof × ncols`.
+fn woodbury_solve_diag(
+    dof: usize,
+    active_idx: &[usize],
+    diag_add: &[f64],
+    rhs_all: &[f64],
+    rhs_count: usize,
+    mut solve_base: impl FnMut(&mut [f64], usize),
+) -> Option<Vec<f64>> {
+    let m = active_idx.len();
+    let total_cols = rhs_count + m;
+    let mut work = vec![0.0f64; dof * total_cols];
+    work[..dof * rhs_count].copy_from_slice(&rhs_all[..dof * rhs_count]);
+    for (k, &idx) in active_idx.iter().enumerate() {
+        work[(rhs_count + k) * dof + idx] = 1.0;
+    }
+    solve_base(&mut work, total_cols);
+
+    let w_offset = rhs_count * dof;
+    let mut s = vec![0.0f64; m * m];
+    for r in 0..m {
+        let ir = active_idx[r];
+        let d_val = diag_add[ir];
+        if !d_val.is_finite() || d_val <= 0.0 {
+            return None;
+        }
+        for c in 0..=r {
+            let val = work[w_offset + c * dof + ir];
+            s[r * m + c] = if r == c { val + 1.0 / d_val } else { val };
+        }
+    }
+
+    let mut y = vec![0.0f64; m * rhs_count];
+    for r in 0..m {
+        let ir = active_idx[r];
+        for c in 0..rhs_count {
+            y[r * rhs_count + c] = work[c * dof + ir];
+        }
+    }
+    if !dense_cholesky_solve(&mut s, m, &mut y, rhs_count) {
+        return None;
+    }
+
+    let mut out = vec![0.0f64; dof * rhs_count];
+    out.copy_from_slice(&work[..dof * rhs_count]);
+    for c in 0..rhs_count {
+        let out_col = &mut out[c * dof..(c + 1) * dof];
+        for k in 0..m {
+            let coeff = y[k * rhs_count + c];
+            if coeff == 0.0 {
+                continue;
+            }
+            let w_col = &work[w_offset + k * dof..w_offset + (k + 1) * dof];
+            for i in 0..dof {
+                out_col[i] -= coeff * w_col[i];
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Cached assembled lower-triangular sparse matrix and symbolic Cholesky factor
+/// so repeated `solve_diag_batch` calls only copy values and add diagonal entries.
+struct CachedFaerBase {
+    mat: SparseColMat<usize, f64>,
+    symbolic: SymbolicLlt<usize>,
+    diag_val_pos: Vec<usize>,
+}
+
+fn build_cached_faer_base(system: &FrameSystem) -> Option<CachedFaerBase> {
+    let dof = system.free_count.checked_mul(6)?;
+    if dof == 0 || system.element_count == 0 {
+        return None;
+    }
+    let mut triplets: Vec<Triplet<usize, usize, f64>> =
+        Vec::with_capacity(system.element_count * 78 + dof);
+    let mut push_sym = |a: usize, b: usize, v: f64| {
+        if v == 0.0 {
+            return;
+        }
+        let (r, c) = if a >= b { (a, b) } else { (b, a) };
+        triplets.push(Triplet::new(r, c, v));
+    };
+    for e in 0..system.element_count {
+        let fa = system.free_a[e];
+        let fb = system.free_b[e];
+        let k12 = element_global_k12(system, e);
+        if fa >= 0 {
+            let base = fa as usize * 6;
+            for r in 0..6 {
+                for c in r..6 {
+                    push_sym(base + r, base + c, k12[r * 12 + c]);
+                }
+            }
+        }
+        if fb >= 0 {
+            let base = fb as usize * 6;
+            for r in 0..6 {
+                for c in r..6 {
+                    push_sym(base + r, base + c, k12[(6 + r) * 12 + (6 + c)]);
+                }
+            }
+        }
+        if fa >= 0 && fb >= 0 {
+            let ba = fa as usize * 6;
+            let bb = fb as usize * 6;
+            for r in 0..6 {
+                for c in 0..6 {
+                    push_sym(ba + r, bb + c, k12[r * 12 + (6 + c)]);
+                }
+            }
+        }
+    }
+    // Guarantee every diagonal entry exists so updates only index `diag_val_pos`.
+    for i in 0..dof {
+        triplets.push(Triplet::new(i, i, 0.0));
+    }
+    let mat = SparseColMat::<usize, f64>::try_new_from_triplets(dof, dof, &triplets).ok()?;
+    let col_ptr = mat.symbolic().col_ptr();
+    let row_idx = mat.symbolic().row_idx();
+    let mut diag_val_pos = vec![0usize; dof];
+    for col in 0..dof {
+        let start = col_ptr[col];
+        let end = col_ptr[col + 1];
+        let pos = row_idx[start..end]
+            .iter()
+            .position(|&r| r == col)
+            .map(|rel| start + rel)?;
+        diag_val_pos[col] = pos;
+    }
+
+    let hash = topology_hash(&system.free_a, &system.free_b);
+    let cached = {
+        let guard = FAER_SYMBOLIC_CACHE.lock().unwrap();
+        if let Some((cached_hash, cached_col, cached_row, cached_sym)) = guard.as_ref() {
+            if *cached_hash == hash
+                && cached_col.as_slice() == col_ptr
+                && cached_row.as_slice() == row_idx
+            {
+                Some(cached_sym.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let symbolic = if let Some(sym) = cached {
+        sym
+    } else {
+        let sym = SymbolicLlt::try_new(mat.symbolic(), Side::Lower).ok()?;
+        let mut guard = FAER_SYMBOLIC_CACHE.lock().unwrap();
+        *guard = Some((hash, col_ptr.to_vec(), row_idx.to_vec(), sym.clone()));
+        sym
+    };
+
+    Some(CachedFaerBase {
+        mat,
+        symbolic,
+        diag_val_pos,
+    })
+}
+
 /// Pre-factored frame solver cached alongside a support graph across layers.
 pub struct PreparedFrameSystem {
     pub system: FrameSystem,
     direct_components: Option<Vec<SparseLdl>>,
     faer_llt: Option<Llt<usize, f64>>,
+    cached_faer_base: Mutex<Option<Option<CachedFaerBase>>>,
     pub faer_build_stats: Option<FaerBuildStats>,
     inv_diag: Vec<f64>,
 }
@@ -848,9 +1061,73 @@ impl PreparedFrameSystem {
             system,
             direct_components,
             faer_llt,
+            cached_faer_base: Mutex::new(None),
             faer_build_stats,
             inv_diag,
         }
+    }
+
+    fn verify_diag_batch(
+        &self,
+        diag_add: &[f64],
+        rhs_all: &[f64],
+        rhs_count: usize,
+        max_iter: usize,
+        u: &mut [f64],
+    ) -> Vec<bool> {
+        let dof = self.system.free_count * 6;
+        let mut conv = Vec::with_capacity(rhs_count);
+        let mut ku = vec![0.0; dof];
+        for col in 0..rhs_count {
+            let b = &rhs_all[col * dof..(col + 1) * dof];
+            let x = &mut u[col * dof..(col + 1) * dof];
+            let mut rhs_norm_sq = 0.0;
+            for &v in b {
+                rhs_norm_sq += v * v;
+            }
+            if rhs_norm_sq <= 1e-20 {
+                x.fill(0.0);
+                conv.push(true);
+                continue;
+            }
+            apply_k(&self.system, x, &mut ku);
+            let mut res_norm_sq = 0.0;
+            for i in 0..dof {
+                let ri = b[i] - (ku[i] + diag_add[i] * x[i]);
+                res_norm_sq += ri * ri;
+            }
+            if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
+                conv.push(true);
+            } else {
+                let (c, polished) = solve_frame_cg_diag_from(
+                    &self.system,
+                    diag_add,
+                    b,
+                    max_iter,
+                    Some(x.to_vec()),
+                );
+                x.copy_from_slice(&polished);
+                conv.push(c);
+            }
+        }
+        conv
+    }
+
+    fn factor_with_cached_base(&self, diag_add: &[f64]) -> Option<Llt<usize, f64>> {
+        let mut guard = self.cached_faer_base.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(build_cached_faer_base(&self.system));
+        }
+        let base = guard.as_ref()?.as_ref()?;
+        let mut vals = base.mat.val().to_vec();
+        for (i, &d) in diag_add.iter().enumerate() {
+            if d != 0.0 {
+                vals[base.diag_val_pos[i]] += d;
+            }
+        }
+        let mat =
+            faer::sparse::SparseColMatRef::new(base.mat.symbolic(), vals.as_slice());
+        Llt::try_new_with_symbolic(base.symbolic.clone(), mat, Side::Lower).ok()
     }
 
     pub fn has_direct_factor(&self) -> bool {
@@ -1055,40 +1332,175 @@ impl PreparedFrameSystem {
         if diag_add.len() != dof || diag_add.iter().all(|&v| v == 0.0) {
             return self.solve_batch(rhs_all, rhs_count, max_iter);
         }
-        let (llt_opt, _) = build_faer_llt_with_diag(&self.system, diag_add);
+
+        // Fast path 1: per-component dispatch using cached SparseLdl factors.
+        // Inactive components are skipped, unmodified components solve directly,
+        // and components with few diagonal additions use exact Woodbury.
+        if let Some(components) = &self.direct_components {
+            let mut u = vec![0.0f64; dof * rhs_count];
+            let mut all_handled = true;
+            for comp in components {
+                let c_dof = comp.global_nodes.len() * 6;
+                let mut has_rhs = false;
+                let mut local_active: Vec<usize> = Vec::new();
+                let mut local_diag_ok = true;
+                for (li, &gn) in comp.global_nodes.iter().enumerate() {
+                    let g_base = gn * 6;
+                    for d in 0..6 {
+                        let gi = g_base + d;
+                        let dv = diag_add[gi];
+                        if dv != 0.0 {
+                            if dv > 0.0 && dv.is_finite() {
+                                local_active.push(li * 6 + d);
+                            } else {
+                                local_diag_ok = false;
+                            }
+                        }
+                        if !has_rhs {
+                            for col in 0..rhs_count {
+                                if rhs_all[col * dof + gi] != 0.0 {
+                                    has_rhs = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !has_rhs {
+                    continue;
+                }
+                if local_active.is_empty() && local_diag_ok {
+                    for col in 0..rhs_count {
+                        let src = &rhs_all[col * dof..(col + 1) * dof];
+                        let dst = &mut u[col * dof..(col + 1) * dof];
+                        comp.solve_into(src, dst);
+                    }
+                    continue;
+                }
+                let max_modes = if components.len() > 1 && c_dof * 2 <= dof {
+                    WOODBURY_MAX_MODES_SMALL_COMP
+                } else {
+                    WOODBURY_MAX_MODES_FULL
+                };
+                if !local_diag_ok || local_active.len() > max_modes {
+                    all_handled = false;
+                    break;
+                }
+                let mut local_rhs = vec![0.0f64; c_dof * rhs_count];
+                let mut local_diag = vec![0.0f64; c_dof];
+                for (li, &gn) in comp.global_nodes.iter().enumerate() {
+                    let g_base = gn * 6;
+                    let l_base = li * 6;
+                    local_diag[l_base..l_base + 6].copy_from_slice(&diag_add[g_base..g_base + 6]);
+                    for col in 0..rhs_count {
+                        local_rhs[col * c_dof + l_base..col * c_dof + l_base + 6]
+                            .copy_from_slice(&rhs_all[col * dof + g_base..col * dof + g_base + 6]);
+                    }
+                }
+                let Some(local_u) = woodbury_solve_diag(
+                    c_dof,
+                    &local_active,
+                    &local_diag,
+                    &local_rhs,
+                    rhs_count,
+                    |work, ncols| {
+                        // Reuse component's LDL^T in place across all columns.
+                        let mut x = vec![0.0f64; c_dof];
+                        for col in 0..ncols {
+                            let c_slice = &mut work[col * c_dof..(col + 1) * c_dof];
+                            for (new_node, &old_local) in comp.perm.iter().enumerate() {
+                                let src = old_local * 6;
+                                let dst = new_node * 6;
+                                x[dst..dst + 6].copy_from_slice(&c_slice[src..src + 6]);
+                            }
+                            for k in 0..c_dof {
+                                let xk = x[k];
+                                if xk == 0.0 {
+                                    continue;
+                                }
+                                for p in comp.lp[k]..comp.lp[k + 1] {
+                                    x[comp.li[p]] -= comp.lx[p] * xk;
+                                }
+                            }
+                            for k in 0..c_dof {
+                                x[k] /= comp.d[k];
+                            }
+                            for k in (0..c_dof).rev() {
+                                let mut s = x[k];
+                                for p in comp.lp[k]..comp.lp[k + 1] {
+                                    s -= comp.lx[p] * x[comp.li[p]];
+                                }
+                                x[k] = s;
+                            }
+                            for (new_node, &old_local) in comp.perm.iter().enumerate() {
+                                let dst = old_local * 6;
+                                let src = new_node * 6;
+                                c_slice[dst..dst + 6].copy_from_slice(&x[src..src + 6]);
+                            }
+                        }
+                    },
+                ) else {
+                    all_handled = false;
+                    break;
+                };
+                for (li, &gn) in comp.global_nodes.iter().enumerate() {
+                    let g_base = gn * 6;
+                    let l_base = li * 6;
+                    for col in 0..rhs_count {
+                        u[col * dof + g_base..col * dof + g_base + 6]
+                            .copy_from_slice(&local_u[col * c_dof + l_base..col * c_dof + l_base + 6]);
+                    }
+                }
+            }
+            if all_handled {
+                let conv = self.verify_diag_batch(diag_add, rhs_all, rhs_count, max_iter, &mut u);
+                return (conv, u);
+            }
+        }
+
+        // Fast path 2: exact Woodbury using the cached faer Cholesky factor.
+        if let Some(llt) = &self.faer_llt {
+            let mut active_idx = Vec::new();
+            let mut all_pos = true;
+            for (i, &dv) in diag_add.iter().enumerate() {
+                if dv != 0.0 {
+                    if dv > 0.0 && dv.is_finite() {
+                        active_idx.push(i);
+                        if active_idx.len() > WOODBURY_MAX_MODES_FULL {
+                            break;
+                        }
+                    } else {
+                        all_pos = false;
+                        break;
+                    }
+                }
+            }
+            if all_pos && active_idx.len() <= WOODBURY_MAX_MODES_FULL {
+                if let Some(mut u) = woodbury_solve_diag(
+                    dof,
+                    &active_idx,
+                    diag_add,
+                    rhs_all,
+                    rhs_count,
+                    |work, ncols| {
+                        let mat = MatMut::from_column_major_slice_mut(work, dof, ncols);
+                        llt.solve_in_place_with_conj(Conj::No, mat);
+                    },
+                ) {
+                    let conv =
+                        self.verify_diag_batch(diag_add, rhs_all, rhs_count, max_iter, &mut u);
+                    return (conv, u);
+                }
+            }
+        }
+
+        // Fallback: numeric Cholesky over cached base matrix values (no triplet rebuild).
+        let llt_opt = self.factor_with_cached_base(diag_add);
         if let Some(llt) = llt_opt {
             let mut u = rhs_all.to_vec();
             let rhs_mat = MatMut::from_column_major_slice_mut(&mut u, dof, rhs_count);
             llt.solve_in_place_with_conj(Conj::No, rhs_mat);
-            let mut conv = Vec::with_capacity(rhs_count);
-            let mut ku = vec![0.0; dof];
-            for col in 0..rhs_count {
-                let b = &rhs_all[col * dof..(col + 1) * dof];
-                let x = &mut u[col * dof..(col + 1) * dof];
-                let mut rhs_norm_sq = 0.0;
-                for &v in b {
-                    rhs_norm_sq += v * v;
-                }
-                if rhs_norm_sq <= 1e-20 {
-                    x.fill(0.0);
-                    conv.push(true);
-                    continue;
-                }
-                apply_k(&self.system, x, &mut ku);
-                let mut res_norm_sq = 0.0;
-                for i in 0..dof {
-                    let ri = b[i] - (ku[i] + diag_add[i] * x[i]);
-                    res_norm_sq += ri * ri;
-                }
-                if res_norm_sq.is_finite() && res_norm_sq <= 1e-10 * rhs_norm_sq {
-                    conv.push(true);
-                } else {
-                    let (c, polished) =
-                        solve_frame_cg_diag_from(&self.system, diag_add, b, max_iter, Some(x.to_vec()));
-                    x.copy_from_slice(&polished);
-                    conv.push(c);
-                }
-            }
+            let conv = self.verify_diag_batch(diag_add, rhs_all, rhs_count, max_iter, &mut u);
             return (conv, u);
         }
 
