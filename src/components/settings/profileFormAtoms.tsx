@@ -297,6 +297,8 @@ type LabeledNumberInputProps = {
     value: number;
     step?: number;
     precision?: number;
+    /** Draw the amber wash used for a value that overrides its inherited default. */
+    highlight?: boolean;
     /** Lower bound, applied to typing, blur and the stepper carets. Defaults to 0. */
     min?: number;
     /** Upper bound, same treatment. Defaults to no cap. */
@@ -313,7 +315,7 @@ type LabeledNumberInputProps = {
     onChange: (value: number) => void;
 };
 
-export function LabeledNumberInput({ label, helpText, tag, color, disabled = false, value, step: propStep, precision, min: propMin, max: propMax, title, unit, onChange }: LabeledNumberInputProps) {
+export function LabeledNumberInput({ label, helpText, tag, color, disabled = false, value, step: propStep, precision, highlight = false, min: propMin, max: propMax, title, unit, onChange }: LabeledNumberInputProps) {
     const min = propMin ?? 0;
     const max = propMax ?? Number.POSITIVE_INFINITY;
     const clampToRange = React.useCallback((input: number) => Math.min(max, Math.max(min, input)), [min, max]);
@@ -407,7 +409,7 @@ export function LabeledNumberInput({ label, helpText, tag, color, disabled = fal
                     style={accent ? {
                         background: `color-mix(in srgb, ${accent} 7%, var(--surface-1))`,
                         borderColor: `color-mix(in srgb, ${accent} 24%, var(--border-subtle))`,
-                    } : undefined}
+                    } : highlight ? MODIFIED_FIELD_STYLE : undefined}
                 />
 
                 <FieldTagChip tag={tag} color={color} />

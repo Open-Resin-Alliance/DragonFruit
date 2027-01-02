@@ -30,7 +30,7 @@ const BUILT_IN_DESCRIPTIONS: Record<string, MessageDescriptor> = {
   anchor: msg`Heavy supports for large overhangs`,
 };
 
-export function translatePresetName(preset: SupportPreset, translate: Translate): string {
+export function translatePresetName(preset: Pick<SupportPreset, 'id' | 'name'>, translate: Translate): string {
   const descriptor = BUILT_IN_NAMES[preset.id];
   return descriptor ? translate(descriptor) : preset.name;
 }

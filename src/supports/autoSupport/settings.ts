@@ -1,4 +1,8 @@
-import { MIN_LEAF_FAN_RADIUS_MM } from './constants';
+import {
+    INITIAL_ISLAND_RING_RADIUS_MM,
+    MIN_LEAF_FAN_RADIUS_MM,
+    MINIMA_RING_COUNT,
+} from './constants';
 import type { PlacementNormalSynthesisMode } from './types';
 import type { DetectedIsland, PlacementSuppressionReason } from '@/volumeAnalysis/Islands/types';
 import {
@@ -38,6 +42,30 @@ export interface SizingBand {
 }
 
 export type SizingBandFieldKey = keyof SizingBand;
+
+/** The four support needs a category preset can tune independently. */
+export const AUTO_SUPPORT_SIZING_CATEGORIES = ['island', 'reinforcement', 'overhang', 'stabilization'] as const;
+export type AutoSupportSizingCategory = typeof AUTO_SUPPORT_SIZING_CATEGORIES[number];
+
+/** Optional category overrides; missing fields inherit the global autoSupport block. */
+export interface AutoSupportCategoryPreset {
+    /** Support Studio preset id for this category's tip, shaft and roots. */
+    sizingPreset?: string;
+    /**
+     * Per-field sizing overrides for this category. Missing fields inherit the
+     * category's Support Studio preset, then the global sizingBand.
+     */
+    sizingBand?: Partial<SizingBand>;
+    /** Per-field shaft and contact diameter bounds for this category. */
+    sizingBounds?: SizingBounds;
+    islandCoverageSlider?: number;
+    areaPerSupportMm2?: number;
+    overhangSelfSupportAngleDeg?: number;
+    reinforcementRingRadiusMm?: number;
+    reinforcementRingCount?: number;
+    stabilizationSpacingMm?: number;
+    stabilizationButtressSpacingMm?: number;
+}
 
 export type AutoSupportStructureStyle = 'tree' | 'hybrid' | 'lattice';
 
@@ -148,6 +176,15 @@ export interface AutoSupportSettings {
      *  contact/length/penetration and root pad). Independent of Support Studio
      *  manual presets. */
     sizingBand: SizingBand;
+    /** Optional global shaft and contact diameter bounds; absent fields fall back to band-derived defaults. */
+    sizingBounds: SizingBounds;
+    /** Optional per-category Support Studio geometry presets and density overrides. */
+    categoryPresets: Partial<Record<AutoSupportSizingCategory, AutoSupportCategoryPreset>>;
+    /** Optional spacing overrides; absent values keep the engine constants. */
+    reinforcementRingRadiusMm?: number;
+    reinforcementRingCount?: number;
+    stabilizationSpacingMm?: number;
+    stabilizationButtressSpacingMm?: number;
     /** Support structure topology for auto-support generation. */
     structureStyle: AutoSupportStructureStyle;
     /** Column spacing (mm) for Full Lattice and Hybrid Lattice modes. */
@@ -291,6 +328,39 @@ export const SIZING_BAND_CONSTRAINTS: Record<SizingBandFieldKey, NumericConstrai
     rootConeHeightMm: { min: 0.2, max: 3.0, step: 0.1, defaultValue: 1.0 },
 };
 
+export interface SizingBounds {
+    minShaftDiameterMm?: number;
+    maxShaftDiameterMm?: number;
+    minTipContactDiameterMm?: number;
+    maxTipContactDiameterMm?: number;
+}
+
+export type SizingBoundsFieldKey = keyof SizingBounds;
+
+export const SIZING_BOUNDS_KEYS = [
+    'minShaftDiameterMm',
+    'maxShaftDiameterMm',
+    'minTipContactDiameterMm',
+    'maxTipContactDiameterMm',
+] as const satisfies readonly SizingBoundsFieldKey[];
+
+export const SIZING_BOUNDS_CONSTRAINTS: Record<SizingBoundsFieldKey, NumericConstraint> = {
+    minShaftDiameterMm: { min: 0.35, max: 3.0, step: 0.05, defaultValue: 0.72 },
+    maxShaftDiameterMm: { min: 0.4, max: 3.0, step: 0.05, defaultValue: 1.3 },
+    minTipContactDiameterMm: { min: 0.18, max: 1.5, step: 0.02, defaultValue: MIN_CONTACT_TIP_DIAMETER_MM },
+    maxTipContactDiameterMm: { min: 0.26, max: 1.5, step: 0.02, defaultValue: MAX_AUTO_CONTACT_TIP_DIAMETER_MM },
+};
+
+export const AUTO_SUPPORT_CATEGORY_CONSTRAINTS = {
+    reinforcementRingRadiusMm: { min: 0.5, max: 10, step: 0.25, defaultValue: INITIAL_ISLAND_RING_RADIUS_MM },
+    reinforcementRingCount: { min: 1, max: 12, step: 1, defaultValue: MINIMA_RING_COUNT, integer: true },
+    stabilizationSpacingMm: { min: 0.5, max: 20, step: 0.5, defaultValue: 2.5 },
+    stabilizationButtressSpacingMm: { min: 1, max: 30, step: 0.5, defaultValue: 8 },
+} satisfies Record<
+    'reinforcementRingRadiusMm' | 'reinforcementRingCount' | 'stabilizationSpacingMm' | 'stabilizationButtressSpacingMm',
+    NumericConstraint
+>;
+
 export const AUTO_SUPPORT_CONSTRAINTS = {
     minIslandAreaMm2: { min: 0.01, max: 10, step: 0.01, defaultValue: 0.02 },
     tipInfluenceRadiusMm: { min: 0.1, max: 10, step: 0.1, defaultValue: 0.5 },
@@ -362,6 +432,8 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         suctionAreaExponent: AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent.defaultValue,
         coverageTargetPercent: AUTO_SUPPORT_CONSTRAINTS.coverageTargetPercent.defaultValue,
         sizingBand: { ...SIZING_BANDS.structure },
+        sizingBounds: {},
+        categoryPresets: {},
         structureStyle: 'tree',
         latticeSpacingMm: AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm.defaultValue,
         bracing: createDefaultAutoSupportBracingSettings(),
@@ -420,6 +492,8 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         suctionAreaExponent: clampNumeric(source.suctionAreaExponent, AUTO_SUPPORT_CONSTRAINTS.suctionAreaExponent),
         coverageTargetPercent: clampNumeric(source.coverageTargetPercent, AUTO_SUPPORT_CONSTRAINTS.coverageTargetPercent),
         sizingBand: normalizeSizingBand(source.sizingBand, defaults.sizingBand),
+        sizingBounds: normalizeSizingBounds(source.sizingBounds) ?? {},
+        categoryPresets: normalizeCategoryPresets(source.categoryPresets),
         structureStyle: normalizeStructureStyle(source.structureStyle, defaults.structureStyle),
         latticeSpacingMm: clampNumeric(source.latticeSpacingMm, AUTO_SUPPORT_CONSTRAINTS.latticeSpacingMm),
         bracing: normalizeAutoSupportBracingSettings(source.bracing, defaults.bracing),
@@ -470,7 +544,50 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         ...(cliLeafCapOrbit !== undefined ? { leafCapOrbit: cliLeafCapOrbit } : {}),
         ...(cliRimSlack !== undefined ? { leafRimSlackDeg: cliRimSlack } : {}),
         ...(cliEdgeSafeguards !== undefined ? { edgeSafeguards: cliEdgeSafeguards } : {}),
+        ...(source.reinforcementRingRadiusMm !== undefined ? {
+            reinforcementRingRadiusMm: clampNumeric(source.reinforcementRingRadiusMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.reinforcementRingRadiusMm),
+        } : {}),
+        ...(source.reinforcementRingCount !== undefined ? {
+            reinforcementRingCount: clampNumeric(source.reinforcementRingCount, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.reinforcementRingCount),
+        } : {}),
+        ...(source.stabilizationSpacingMm !== undefined ? {
+            stabilizationSpacingMm: clampNumeric(source.stabilizationSpacingMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.stabilizationSpacingMm),
+        } : {}),
+        ...(source.stabilizationButtressSpacingMm !== undefined ? {
+            stabilizationButtressSpacingMm: clampNumeric(source.stabilizationButtressSpacingMm, AUTO_SUPPORT_CATEGORY_CONSTRAINTS.stabilizationButtressSpacingMm),
+        } : {}),
     };
+}
+
+/** Effective density settings for one support category; geometry preset ids stay out of the density patch. */
+export function settingsForSizingCategory(
+    category: AutoSupportSizingCategory,
+    settings: AutoSupportSettings,
+): AutoSupportSettings {
+    const preset = settings.categoryPresets[category];
+    if (!preset) return settings;
+    const density = { ...preset };
+    delete density.sizingPreset;
+    delete density.sizingBand;
+    delete density.sizingBounds;
+    return normalizeAutoSupportSettings({
+        ...settings,
+        ...density,
+        sizingBand: settings.sizingBand,
+        sizingBounds: settings.sizingBounds,
+        categoryPresets: settings.categoryPresets,
+    });
+}
+
+/** Effective overhang self-support angle (deg), honoring the overhang category override when set. */
+export function effectiveOverhangSelfSupportAngleDeg(
+    settings?: Partial<AutoSupportSettings> | null,
+): number {
+    const categoryAngle = settings?.categoryPresets?.overhang?.overhangSelfSupportAngleDeg;
+    if (typeof categoryAngle === 'number' && Number.isFinite(categoryAngle)) {
+        return clampNumeric(categoryAngle, AUTO_SUPPORT_CONSTRAINTS.overhangSelfSupportAngleDeg);
+    }
+    return clampNumeric(settings?.overhangSelfSupportAngleDeg, AUTO_SUPPORT_CONSTRAINTS.overhangSelfSupportAngleDeg);
 }
 
 /**
@@ -510,12 +627,128 @@ export function applyAutoSupportSettingsPatch(
     current: AutoSupportSettings,
     patch: Partial<AutoSupportSettings>,
 ): AutoSupportSettings {
+    const categoryPresets = patch.categoryPresets
+        ? mergeCategoryPresets(current.categoryPresets, patch.categoryPresets)
+        : current.categoryPresets;
     return normalizeAutoSupportSettings({
         ...current,
         ...patch,
+        categoryPresets,
         ...(patch.sizingBand ? { sizingBand: { ...current.sizingBand, ...patch.sizingBand } } : {}),
+        ...(patch.sizingBounds
+            ? {
+                sizingBounds: Object.keys(patch.sizingBounds).length === 0
+                    ? {}
+                    : { ...current.sizingBounds, ...patch.sizingBounds },
+            }
+            : {}),
         ...(patch.bracing ? { bracing: { ...current.bracing, ...patch.bracing } } : {}),
     });
+}
+
+/** Merge category entries without disturbing categories the patch did not mention. */
+function mergeCategoryPresets(
+    current: AutoSupportSettings['categoryPresets'],
+    patch: AutoSupportSettings['categoryPresets'],
+): AutoSupportSettings['categoryPresets'] {
+    const merged = { ...current };
+    for (const category of AUTO_SUPPORT_SIZING_CATEGORIES) {
+        const next = patch[category];
+        if (next === undefined) continue;
+        if (Object.keys(next).length === 0) {
+            delete merged[category];
+            continue;
+        }
+        const currentCategory = merged[category] ?? {};
+        const mergedCategory: AutoSupportCategoryPreset = { ...currentCategory, ...next };
+        if (next.sizingBand !== undefined) {
+            const sizingBand = { ...currentCategory.sizingBand, ...next.sizingBand };
+            if (Object.keys(sizingBand).length > 0) mergedCategory.sizingBand = sizingBand;
+            else delete mergedCategory.sizingBand;
+        }
+        if (next.sizingBounds !== undefined) {
+            if (Object.keys(next.sizingBounds).length === 0) {
+                delete mergedCategory.sizingBounds;
+            } else {
+                mergedCategory.sizingBounds = { ...currentCategory.sizingBounds, ...next.sizingBounds };
+            }
+        }
+        merged[category] = mergedCategory;
+    }
+    return merged;
+}
+
+/** Normalize only known category keys; absent or invalid optional values inherit the global block. */
+function normalizeCategoryPresets(
+    input: unknown,
+): AutoSupportSettings['categoryPresets'] {
+    const normalized: AutoSupportSettings['categoryPresets'] = {};
+    if (!isPlainBandRecord(input)) return normalized;
+    const numericKeys = [
+        'islandCoverageSlider',
+        'areaPerSupportMm2',
+        'overhangSelfSupportAngleDeg',
+        'reinforcementRingRadiusMm',
+        'reinforcementRingCount',
+        'stabilizationSpacingMm',
+        'stabilizationButtressSpacingMm',
+    ] as const;
+    for (const category of AUTO_SUPPORT_SIZING_CATEGORIES) {
+        const raw = (input as Record<string, unknown>)[category];
+        if (!isPlainBandRecord(raw)) continue;
+        const preset: AutoSupportCategoryPreset = {};
+        if (typeof raw.sizingPreset === 'string' && raw.sizingPreset.length > 0) {
+            preset.sizingPreset = raw.sizingPreset;
+        }
+        const sizingBand = normalizeCategorySizingBand(raw.sizingBand);
+        if (sizingBand) preset.sizingBand = sizingBand;
+        const sizingBounds = normalizeSizingBounds(raw.sizingBounds);
+        if (sizingBounds) preset.sizingBounds = sizingBounds;
+        for (const key of numericKeys) {
+            const value = raw[key];
+            if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+            const constraint = key === 'islandCoverageSlider'
+                ? AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider
+                : key === 'areaPerSupportMm2'
+                    ? AUTO_SUPPORT_CONSTRAINTS.areaPerSupportMm2
+                    : key === 'overhangSelfSupportAngleDeg'
+                        ? AUTO_SUPPORT_CONSTRAINTS.overhangSelfSupportAngleDeg
+                        : AUTO_SUPPORT_CATEGORY_CONSTRAINTS[key];
+            Object.assign(preset, { [key]: clampNumeric(value, constraint) });
+        }
+        if (Object.keys(preset).length > 0) normalized[category] = preset;
+    }
+    return normalized;
+}
+
+/** Normalize only present bounds, clamping each to its constraint and keeping min <= max. */
+export function normalizeSizingBounds(input: unknown): SizingBounds | undefined {
+    if (!isPlainBandRecord(input)) return undefined;
+    const bounds: SizingBounds = {};
+    for (const key of SIZING_BOUNDS_KEYS) {
+        const value = input[key];
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+        bounds[key] = clampNumeric(value, SIZING_BOUNDS_CONSTRAINTS[key]);
+    }
+    if (bounds.minShaftDiameterMm !== undefined && bounds.maxShaftDiameterMm !== undefined) {
+        bounds.maxShaftDiameterMm = Math.max(bounds.minShaftDiameterMm, bounds.maxShaftDiameterMm);
+    }
+    if (bounds.minTipContactDiameterMm !== undefined && bounds.maxTipContactDiameterMm !== undefined) {
+        bounds.maxTipContactDiameterMm = Math.max(bounds.minTipContactDiameterMm, bounds.maxTipContactDiameterMm);
+    }
+    return Object.keys(bounds).length > 0 ? bounds : undefined;
+}
+
+/** Normalize only the explicitly overridden sizing fields; absent fields stay absent. */
+function normalizeCategorySizingBand(input: unknown): Partial<SizingBand> | undefined {
+    if (!isPlainBandRecord(input)) return undefined;
+    const band: Partial<SizingBand> = {};
+    for (const key of SIZING_BAND_KEYS) {
+        const value = input[key];
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+        band[key] = clampNumeric(value, SIZING_BAND_CONSTRAINTS[key]);
+    }
+    return Object.keys(band).length > 0 ? band : undefined;
 }
 
 function normalizeBracingPattern(value: unknown, fallback: AutoBracingPattern): AutoBracingPattern {

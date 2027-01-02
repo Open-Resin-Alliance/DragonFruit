@@ -83,6 +83,97 @@ export function greenSectionModulusMpa(
     return bulk * (0.40 + 0.60 * clamp01((dMinMm - 0.25) / 2.25));
 }
 
+/** Resin families the green modulus scale reads. */
+export type ResinFamilyKind = 'standard' | 'abs-like' | 'tough' | 'flexible' | 'engineering' | 'other';
+
+/** Hardware and material terms the sizing helpers may read; every field is optional. */
+export interface HardwareMaterialSizingContext {
+    pixelPitchMm?: number;
+    supportTipShrinkPercent?: number;
+    supportHaloRadiusMm?: number;
+    aaOnSupports?: boolean;
+    tensileStrengthMpa?: number;
+    resinFamily?: ResinFamilyKind;
+    liftSpeedMmMin?: number;
+    layerHeightMm?: number;
+}
+
+/** Green-modulus scale per resin family, relative to standard resin. */
+export const RESIN_FAMILY_MODULUS_SCALE: Record<ResinFamilyKind, number> = {
+    engineering: 1.2,
+    standard: 1.0,
+    'abs-like': 0.88,
+    tough: 0.8,
+    flexible: 0.45,
+    other: 1.0,
+};
+
+/** Bulk green modulus scaled by the resin family's relative stiffness. */
+export function effectiveBulkGreenModulusMpa(ctx?: HardwareMaterialSizingContext | null): number {
+    const scale = RESIN_FAMILY_MODULUS_SCALE[ctx?.resinFamily ?? 'standard'] ?? 1.0;
+    return GREEN_RESIN_BULK_MODULUS_MPA * scale;
+}
+
+/**
+ * Peel force growth with lift speed: the Stefan term rises sub-linearly, so the
+ * demand factor is ×1 at 60 mm/min and bounded to [0.8, 1.3].
+ */
+export function peelLiftSpeedFactor(liftSpeedMmMin?: number): number {
+    if (!(liftSpeedMmMin && Number.isFinite(liftSpeedMmMin) && liftSpeedMmMin > 0)) return 1;
+    return clampRange(Math.pow(liftSpeedMmMin / 60, 0.2), 0.8, 1.3);
+}
+
+/**
+ * Optical floor on contact tip diameter (mm): the polymerized core a masked
+ * pixel can hold, widened by AA tip shrink and narrowed by light bleed from the
+ * halo. Falls back to `fallbackMinMm` without a usable pixel pitch.
+ */
+export function opticalMinTipDiameterMm(
+    ctx?: HardwareMaterialSizingContext | null,
+    fallbackMinMm = 0.26,
+): number {
+    const pitchMm = ctx?.pixelPitchMm;
+    if (!pitchMm || !(pitchMm > 0) || !Number.isFinite(pitchMm)) return fallbackMinMm;
+    let coreMm = 5.0 * pitchMm;
+    if (ctx?.aaOnSupports === true) {
+        const shrinkPct = ctx.supportTipShrinkPercent ?? 0;
+        if (shrinkPct > 0) coreMm /= Math.max(0.5, 1 - shrinkPct / 100);
+    }
+    coreMm -= Math.min(0.04, 0.5 * Math.max(0, ctx.supportHaloRadiusMm ?? 0));
+    return Number(clampRange(coreMm, 0.18, 0.36).toFixed(3));
+}
+
+/** Peel load a contact of `tipDiameterMm` holds before the green section breaks (N). */
+export function contactBreakLoadN(
+    tipDiameterMm: number,
+    datasheetTensileMpa: number = DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+): number {
+    const d = Math.max(0.05, tipDiameterMm);
+    const areaMm2 = Math.PI * 0.25 * d * d;
+    return greenSectionStrengthMpa(d, datasheetTensileMpa) * areaMm2;
+}
+
+/**
+ * Diameter whose break load (times the utilization target) meets `demandN`.
+ * Monotone bisection over the printable contact range, rounded to 0.001 mm.
+ */
+export function requiredTipDiameterForLoadMm(
+    demandN: number,
+    datasheetTensileMpa: number = DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+    utilizationTarget = 0.78,
+): number {
+    if (!(demandN > 0)) return 0;
+    const utilization = Math.max(0.1, utilizationTarget);
+    let lo = 0.18;
+    let hi = 1.50;
+    for (let i = 0; i < 16; i++) {
+        const mid = (lo + hi) / 2;
+        if (contactBreakLoadN(mid, datasheetTensileMpa) * utilization >= demandN) hi = mid;
+        else lo = mid;
+    }
+    return Number(hi.toFixed(3));
+}
+
 /** The 10 mm² disc the nominal peel pressure is defined at. */
 export const NOMINAL_PEEL_REFERENCE_AREA_MM2 = 10;
 

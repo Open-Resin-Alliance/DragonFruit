@@ -22,7 +22,7 @@ import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool'
 import { getSettings } from '../Settings/state';
 import type { SupportSettings } from '../Settings/types';
 import { callNativeSyncRpc, canUseNativeRpc, isSingleItemNativeRpcEnabled } from './nativeRpcClient';
-import { activeSizingBand, smallIslandTipDiameterMm } from './parameterSizing';
+import { activeSizingBand, activeSizingBandForCandidate, smallIslandTipDiameterMm } from './parameterSizing';
 import { AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
 import type { AutoSupportSettings } from './settings';
 import { getSupportBlockedCount, getSupportBlockersVersion, snapshotSupportBlockers } from './supportBlockers';
@@ -341,8 +341,9 @@ function buildSynthesisPayload(options?: NativePreflightSynthesisOptions): Recor
 function buildCapPayload(
     auto: Partial<AutoSupportSettings>,
     appSettings: SupportSettings,
+    candidate?: Pick<NativePreflightCandidate, 'source'>,
 ): Record<string, unknown> {
-    const band = activeSizingBand(auto);
+    const band = candidate ? activeSizingBandForCandidate(candidate, auto) : activeSizingBand(auto);
     const marginScale = auto.tipContactMarginScale
         ?? appSettings.autoSupport?.tipContactMarginScale
         ?? AUTO_SUPPORT_CONSTRAINTS.tipContactMarginScale.defaultValue;
@@ -446,7 +447,7 @@ export function preflightPlaceCandidateNative(
     const auto: Partial<AutoSupportSettings> = input.autoSettings ?? appSettings.autoSupport ?? {};
     const candidatePayload = buildCandidatePayload(input.candidate);
     const synthesisPayload = buildSynthesisPayload(input.synthesisOptions);
-    const capPayload = buildCapPayload(auto, appSettings);
+    const capPayload = buildCapPayload(auto, appSettings, input.candidate);
     const settings = buildSettingsPayload(appSettings, input.modelId, input.blockedTriangleIndices);
 
     if (cacheContext) {
@@ -513,9 +514,13 @@ export function preflightPlaceCandidatesNative(
         const synthesisPayload = item.synthesisOptions !== undefined
             ? buildSynthesisPayload(item.synthesisOptions)
             : batchSynthesis;
-        const capPayload = item.autoSettings !== undefined
-            ? buildCapPayload(item.autoSettings ?? appSettings.autoSupport ?? {}, appSettings)
-            : batchCap;
+        const itemAuto = item.autoSettings !== undefined
+            ? (item.autoSettings ?? appSettings.autoSupport ?? {})
+            : batchAuto;
+        const candidateCap = buildCapPayload(itemAuto, appSettings, item.candidate);
+        const capDiffers = item.autoSettings !== undefined
+            || candidateCap.bandTipContactDiameterMm !== batchCap.bandTipContactDiameterMm;
+        const capPayload = capDiffers ? candidateCap : batchCap;
         const settings = item.blockedTriangleIndices !== undefined
             ? buildSettingsPayload(appSettings, input.modelId, item.blockedTriangleIndices)
             : batchSettings;
@@ -523,7 +528,7 @@ export function preflightPlaceCandidatesNative(
             candidate: candidatePayload,
             preResolved: item.preResolved,
             ...(item.synthesisOptions !== undefined ? { synthesis: synthesisPayload } : {}),
-            ...(item.autoSettings !== undefined ? { cap: capPayload } : {}),
+            ...(capDiffers ? { cap: capPayload } : {}),
             ...(item.blockedTriangleIndices !== undefined ? { settings: settings.payload } : {}),
         };
         return { item, candidatePayload, synthesisPayload, capPayload, settings, requestEntry };

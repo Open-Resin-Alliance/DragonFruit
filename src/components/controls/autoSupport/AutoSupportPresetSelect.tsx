@@ -22,6 +22,7 @@ import type { MessageDescriptor } from '@lingui/core';
 import { CENTERED_SELECT_PADDING, SelectDropdown } from '@/components/ui/SelectDropdown';
 import { translateAutoSupportPresetName, NO_ACTIVE_PRESET_LABEL } from '@/supports/Settings/autoSupportPresetMessages';
 import type { AutoSupportPreset } from '@/supports/Settings/autoSupportPresets';
+import { colorForAutoSupportPresetId } from '@/supports/autoSupport/categoryColors';
 
 type Translate = (descriptor: MessageDescriptor) => string;
 
@@ -29,6 +30,7 @@ export type AutoSupportPresetOption = {
   value: string;
   label: string;
   disabled?: boolean;
+  icon?: React.ReactNode;
   rightContent: string;
 };
 
@@ -54,6 +56,13 @@ export function autoSupportPresetOptions(
   const rows = presets.map((preset) => ({
     value: preset.id,
     label: translateAutoSupportPresetName(preset, translate),
+    icon: (
+      <span
+        aria-hidden="true"
+        className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+        style={{ backgroundColor: colorForAutoSupportPresetId(preset.id, preset.isBuiltIn), boxShadow: '0 0 0 1px rgba(255,255,255,0.16) inset' }}
+      />
+    ),
     rightContent: preset.isBuiltIn ? translate(msg`Built-in`) : translate(msg`Custom`),
   }));
 

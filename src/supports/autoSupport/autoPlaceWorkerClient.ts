@@ -47,7 +47,12 @@ import {
 } from './speedDiagnostics';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh, modelCavityGeometryOf } from './meshStore';
-import { resolvedSizingBandsForRun } from './parameterSizing';
+import {
+    getActiveHardwareSizingContext,
+    resolvedSizingBandsForRun,
+    setActiveHardwareSizingContext,
+} from './parameterSizing';
+import type { HardwareMaterialSizingContext } from './greenMaterialCalibration';
 import { getSupportBlockedTriangles } from './supportBlockers';
 import type { AutoSupportSettings } from './settings';
 import type { AutoPlaceResult, AutoSupportPlan } from './types';
@@ -477,6 +482,44 @@ const collectActiveSiblingModelIds = (
     return [...siblingIds].sort();
 };
 
+/**
+ * The printer/material terms sizing reads, resolved on this thread: a worker
+ * has no profile store, so the pixel pitch, AA tip shrink, resin family, lift
+ * speed and layer height travel with the request.
+ */
+export function buildActiveHardwareSizingContext(): HardwareMaterialSizingContext | undefined {
+    const printer = getActivePrinterProfile();
+    const material = getActiveMaterialProfile();
+    const buildVolume = printer?.buildVolumeMm;
+    const display = printer?.display;
+    let pixelPitchMm: number | undefined;
+    if (printer?.pixelSize && printer.pixelSize.x > 0 && printer.pixelSize.y > 0) {
+        pixelPitchMm = Math.max(printer.pixelSize.x, printer.pixelSize.y);
+    } else if (buildVolume && display && buildVolume.width > 0 && display.resolutionX > 0) {
+        pixelPitchMm = Math.max(
+            buildVolume.width / display.resolutionX,
+            buildVolume.depth / Math.max(1, display.resolutionY),
+        );
+    }
+
+    const aa = material?.antiAliasingSettings;
+    const context: HardwareMaterialSizingContext = {
+        ...(pixelPitchMm !== undefined && Number.isFinite(pixelPitchMm) ? { pixelPitchMm } : {}),
+        ...(material?.tensileStrengthMpa !== undefined ? { tensileStrengthMpa: material.tensileStrengthMpa } : {}),
+        ...(material?.resinFamily !== undefined ? { resinFamily: material.resinFamily } : {}),
+        ...(material?.liftSpeedMmMin !== undefined ? { liftSpeedMmMin: material.liftSpeedMmMin } : {}),
+        ...(material?.layerHeightMm !== undefined ? { layerHeightMm: material.layerHeightMm } : {}),
+        ...(aa
+            ? {
+                aaOnSupports: Boolean(aa.aaOnSupports && aa.mode !== 'Off'),
+                supportTipShrinkPercent: aa.supportTipShrinkPercent,
+                supportHaloRadiusMm: aa.supportHaloEnabled ? aa.supportHaloRadiusMm : 0,
+            }
+            : {}),
+    };
+    return Object.keys(context).length > 0 ? context : undefined;
+}
+
 export function buildAutoPlaceWorkerPayload(
     islands: readonly DetectedIsland[],
     modelId: string,
@@ -492,6 +535,7 @@ export function buildAutoPlaceWorkerPayload(
     const encodedCavity = encodeCavityForWorker(modelId, primaryMesh, cavityGeometry);
 
     const encodedIslands = encodeIslandsForWorker(modelId, islands);
+    const hardwareContext = buildActiveHardwareSizingContext();
     const blockedTriangles = getSupportBlockedTriangles(modelId);
     const registeredAutoBraceMeshes = getRegisteredMeshesForAutoBrace();
     const siblingMeshes: AutoPlaceWorkerSiblingMesh[] = [];
@@ -521,10 +565,11 @@ export function buildAutoPlaceWorkerPayload(
         // slicer's ~1 mm grid and the peel graph reads coarse.
         layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
         tensileStrengthMpa: getActiveMaterialProfile()?.tensileStrengthMpa,
+        ...(hardwareContext ? { hardwareContext } : {}),
         // The worker has no storage, so it cannot resolve a Support Studio preset
         // the user made: every band the run can name is resolved here, where the
         // preset table is, and handed over with the request.
-        sizingBands: resolvedSizingBandsForRun(),
+        sizingBands: resolvedSizingBandsForRun(settingsOverride),
         appSettings,
         raftState,
         baseState,
@@ -723,6 +768,7 @@ export function buildSupportAnalysisPayload(
     );
     const encodedIslands = encodeIslandsForWorker(modelId, islands);
     const material = getActiveMaterialProfile();
+    const hardwareContext = buildActiveHardwareSizingContext();
     return {
         modelId,
         ...(encodedIslands.islands !== undefined ? { islands: encodedIslands.islands } : {}),
@@ -732,6 +778,7 @@ export function buildSupportAnalysisPayload(
         raftState,
         layerHeightMm: material?.layerHeightMm,
         tensileStrengthMpa: material?.tensileStrengthMpa,
+        ...(hardwareContext ? { hardwareContext } : {}),
         ...(encoded.mesh ? { mesh: encoded.mesh } : {}),
         ...(encoded.meshKey ? { meshKey: encoded.meshKey } : {}),
         ...(encoded.meshGeometryKey ? { meshGeometryKey: encoded.meshGeometryKey } : {}),
@@ -847,6 +894,7 @@ async function runInProcessWithVerification(
     plannedCollections: ReturnType<typeof getSupportCollectionsSnapshot>,
     token: ActiveRunToken,
     speedContext: SpeedRunContext = beginSpeedRunContext(),
+    options?: { recordHistory?: boolean },
 ): Promise<AutoPlaceResult> {
     if (token.cancelled) return cancelledAutoPlaceResult();
     resetNativeRunDiagnostics();
@@ -864,18 +912,27 @@ async function runInProcessWithVerification(
         }
     }
     const material = getActiveMaterialProfile();
-    const plan = computeAutoSupportPlan(
-        islands,
-        modelId,
-        settingsOverride,
-        undefined,
-        undefined,
-        undefined,
-        cavityMesh,
-        material?.layerHeightMm,
-        material?.tensileStrengthMpa,
-        subVolumeBranches,
-    );
+    // The in-process path has no worker seeding pass, so the sizing context is
+    // installed for the plan only and the previous one restored afterwards.
+    const previousHardwareContext = getActiveHardwareSizingContext();
+    setActiveHardwareSizingContext(buildActiveHardwareSizingContext() ?? null);
+    let plan: AutoSupportPlan | null;
+    try {
+        plan = computeAutoSupportPlan(
+            islands,
+            modelId,
+            settingsOverride,
+            undefined,
+            undefined,
+            undefined,
+            cavityMesh,
+            material?.layerHeightMm,
+            material?.tensileStrengthMpa,
+            subVolumeBranches,
+        );
+    } finally {
+        setActiveHardwareSizingContext(previousHardwareContext);
+    }
     const verifyStartedAt = performance.now();
     const verifiedPlan = await verifyPlanBeforeCommit(plan, modelId, settingsOverride, token);
     const verificationMs = performance.now() - verifyStartedAt;
@@ -896,7 +953,7 @@ async function runInProcessWithVerification(
             ),
         )
         : verifiedPlan;
-    const result = commitAutoPlacePlan(planWithSpeed, beforeOverride);
+    const result = commitAutoPlacePlan(planWithSpeed, beforeOverride, options);
     const sv = planWithSpeed?.analytics.forestReport?.sliceVerification;
     if (sv) {
         const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;
@@ -927,6 +984,7 @@ export async function runAutoPlaceInWorker(
     cavityGeometry?: THREE.BufferGeometry | null,
     beforeOverride?: SupportState,
     subVolumeBranches?: SubVolumeBranch[],
+    options?: { recordHistory?: boolean },
 ): Promise<AutoPlaceResult> {
     // The planning snapshot. If any support collection changes before the plan
     // commits (an undo, an edit, a delete), the plan describes a stale forest.
@@ -953,6 +1011,7 @@ export async function runAutoPlaceInWorker(
             plannedCollections,
             token,
             speedContext,
+            options,
         );
     }
 
@@ -1024,6 +1083,7 @@ export async function runAutoPlaceInWorker(
             plannedCollections,
             token,
             speedContext,
+            options,
         );
     }
 
@@ -1054,7 +1114,7 @@ export async function runAutoPlaceInWorker(
         );
     }
 
-    const result = commitAutoPlacePlan(plan, beforeOverride);
+    const result = commitAutoPlacePlan(plan, beforeOverride, options);
     const sv = plan?.analytics.forestReport?.sliceVerification;
     if (sv) {
         const collections = getSupportCollectionsSnapshot() as unknown as Record<string, unknown>;

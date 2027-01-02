@@ -56,6 +56,8 @@ export function computeMinimaReinforcementPoints(
         settings.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
     const selfSupportTan = Math.tan((selfSupportAngleDeg * Math.PI) / 180);
     const dedupSq = REINFORCEMENT_DEDUP_RADIUS_MM * REINFORCEMENT_DEDUP_RADIUS_MM;
+    const ringRadiusOverride = settings.reinforcementRingRadiusMm;
+    const ringCountOverride = settings.reinforcementRingCount;
 
     let lowestStartZ = options?.lowestZMm !== undefined && Number.isFinite(options.lowestZMm)
         ? options.lowestZMm
@@ -120,19 +122,22 @@ export function computeMinimaReinforcementPoints(
                 if (
                     island.lateralWallDistMm !== undefined
                     && Number.isFinite(island.lateralWallDistMm)
-                    && island.lateralWallDistMm < INITIAL_ISLAND_RING_RADIUS_MM
+                    && island.lateralWallDistMm < (ringRadiusOverride ?? INITIAL_ISLAND_RING_RADIUS_MM)
                 ) {
                     continue;
                 }
             } else if (!isPrimaryInitial && !shouldReinforceStartRoot(island)) {
                 continue;
             }
-            const ringCount = isStart ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT;
-            const radii = isPrimaryInitial
-                ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
-                : isStart
-                    ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
-                    : [INITIAL_ISLAND_RING_RADIUS_MM, MINIMA_RING_RADIUS_MM];
+            const ringCount = ringCountOverride
+                ?? (isStart ? INITIAL_ISLAND_RING_COUNT : MINIMA_RING_COUNT);
+            const radii = ringRadiusOverride !== undefined
+                ? [ringRadiusOverride]
+                : isPrimaryInitial
+                    ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM]
+                    : isStart
+                        ? [INITIAL_ISLAND_RING_RADIUS_MM, INITIAL_ISLAND_RING_FALLBACK_RADIUS_MM, MINIMA_RING_RADIUS_MM]
+                        : [INITIAL_ISLAND_RING_RADIUS_MM, MINIMA_RING_RADIUS_MM];
             const islandDedupSq = isStart
                 ? INITIAL_ISLAND_DEDUP_RADIUS_MM * INITIAL_ISLAND_DEDUP_RADIUS_MM
                 : dedupSq;

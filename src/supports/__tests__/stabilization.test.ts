@@ -169,3 +169,11 @@ test('HIGH-06: symmetric X-aligned V-wedge aligns pushDirDeg normal to X-edge an
         `symmetric X-wedge buttresses must not bias -X (-X: ${negX}, +X: ${posX})`,
     );
 });
+
+test('category stabilization spacing options change the tooth field and cache key', () => {
+    const mesh = edgeDownBox();
+    const dense = computeStabilizationAnchors(mesh, { spacingMm: 1, buttressSpacingMm: 1 });
+    const sparse = computeStabilizationAnchors(mesh, { spacingMm: 20, buttressSpacingMm: 20 });
+    assert.ok(dense.length > sparse.length, `dense spacing must emit more teeth (${dense.length} vs ${sparse.length})`);
+    assert.notDeepEqual(dense, sparse, 'spacing options must not reuse the default cache entry');
+});

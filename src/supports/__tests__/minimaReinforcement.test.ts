@@ -257,3 +257,21 @@ test('reinforcement ring rays reject non-downward surfaces (walls and upward fac
     const pts = computeMinimaReinforcementPoints([minimaIsland('m-up', 0, 0, 20.0)], plateMesh, settings);
     assert.deepEqual(pts, [], 'hits on upward-facing top faces (normal.z >= -0.15) are ignored');
 });
+
+test('category reinforcement spacing overrides ring radius and count', () => {
+    const mesh = makeDownConeMesh(60, 20);
+    const custom = {
+        ...settings,
+        reinforcementRingRadiusMm: 1,
+        reinforcementRingCount: 2,
+    };
+    const points = computeMinimaReinforcementPoints([minimaIsland('m0', 0, 0, 20)], mesh, custom);
+    assert.equal(points.length, 2, 'the category ring count override is honored');
+    for (const p of points) {
+        const distance = Math.hypot(p.x, p.y);
+        assert.ok(
+            Math.abs(distance - 1) < 0.05,
+            `ring radius override must place contacts at 1mm, got ${distance.toFixed(3)}mm`,
+        );
+    }
+});

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hotkeyStore, isKeyPressedSync, isActionActiveSync } from '../hotkeyStore';
+import { DEFAULT_KEYBINDINGS } from '../hotkeyConfig';
 import { resumeHotkeyDispatch, setupHotkeyListeners, suspendHotkeyDispatch } from '../HotkeyRegistryManager';
 import { OPEN_SETTINGS_MODAL_EVENT } from '@/components/settings/settingsModalEvents';
 
@@ -452,6 +453,29 @@ test('Newly migrated configurations: GLOBAL, DEBUG, SUPPORTS, NAVIGATION, PRESET
 
     hotkeyStore.getState().pressKey('6');
     assert.equal(isActionActiveSync('PRESETS', 'SLOT_6'), true);
+    hotkeyStore.getState().clearKeys();
+});
+
+test('SUPPORTS.TOGGLE_SINGLE_OBJECT_FOCUS defaults to F and coexists with CAMERA.FOCUS_PICK', () => {
+    assert.equal(
+        DEFAULT_KEYBINDINGS.SUPPORTS.TOGGLE_SINGLE_OBJECT_FOCUS?.key,
+        'f',
+        'TOGGLE_SINGLE_OBJECT_FOCUS must default to F',
+    );
+    hotkeyStore.getState().clearKeys();
+
+    hotkeyStore.getState().pressKey('f');
+    assert.equal(
+        isActionActiveSync('SUPPORTS', 'TOGGLE_SINGLE_OBJECT_FOCUS'),
+        true,
+        'F must toggle single-object focus in Support mode',
+    );
+    assert.equal(
+        isActionActiveSync('CAMERA', 'FOCUS_PICK'),
+        true,
+        'F must still activate camera focus outside Support mode',
+    );
+
     hotkeyStore.getState().clearKeys();
 });
 

@@ -36,6 +36,7 @@ export type PreparePanelStackProps = {
   handleRepairModel: React.ComponentProps<typeof ModelManagerPanel>['onRepairModel'];
   handleOpenModelSupportsInfo: React.ComponentProps<typeof ModelManagerPanel>['onOpenSupportsInfo'];
   handleAddModels: React.ComponentProps<typeof ModelsPanel>['handleAddModels'];
+  handleSelectAllModels?: React.ComponentProps<typeof ModelsPanel>['handleSelectAllModels'];
   showEmptySceneDialog: boolean;
   importOverlayState: { active: boolean };
   modelStatsBottomClearancePx: number;
@@ -102,6 +103,7 @@ export function PreparePanelStack({
   handleRepairModel,
   handleOpenModelSupportsInfo,
   handleAddModels,
+  handleSelectAllModels,
   showEmptySceneDialog,
   importOverlayState,
   modelStatsBottomClearancePx,
@@ -212,6 +214,7 @@ export function PreparePanelStack({
         handleRepairModel={handleRepairModel}
         handleOpenModelSupportsInfo={handleOpenModelSupportsInfo}
         handleAddModels={handleAddModels}
+        handleSelectAllModels={handleSelectAllModels}
         dimmed={showEmptySceneDialog || importOverlayState.active}
         hidden={!modelsPanelVisible}
         collapsible={modelsPanelCollapsible}

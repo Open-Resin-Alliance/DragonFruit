@@ -31,7 +31,8 @@ import {
 } from '../autoBracing/meshGeometryStore';
 import { runSupportAnalysis, type SupportAnalysisResult } from './supportAnalysis';
 import { computeAutoSupportPlan, reinforcePostClosureStressTips, warmAutoSupportPlannerForMesh } from './autoPlace';
-import { setResolvedSizingBands } from './parameterSizing';
+import { setActiveHardwareSizingContext, setResolvedSizingBands } from './parameterSizing';
+import type { HardwareMaterialSizingContext } from './greenMaterialCalibration';
 import type { SizingBand } from './settings';
 import { setModelMesh } from './meshStore';
 import type { AutoSupportSettings } from './settings';
@@ -102,6 +103,9 @@ export type AutoPlaceWorkerPayload = {
     /** Green tensile strength from the active material (MPa); the worker has no
      *  profile store, so it travels with the request. */
     tensileStrengthMpa?: number;
+    /** Hardware and material terms the sizing reads (pixel pitch, AA, resin
+     *  family, lift speed); a worker realm has no profile store. */
+    hardwareContext?: HardwareMaterialSizingContext;
     /** The app's full settings, which the plan reads through `getSettings()`. */
     appSettings: SupportSettings;
     /** Global and per-model raft settings snapshot from the main thread. */
@@ -418,6 +422,7 @@ export function seedAutoPlaceEnvironment(
     // user made: the main thread resolves every band the run can name and the
     // worker sizes with those numbers verbatim.
     setResolvedSizingBands(payload.sizingBands ?? null);
+    setActiveHardwareSizingContext(payload.hardwareContext ?? null);
     // A worker realm has its own support-blocker module state; reset it from
     // the payload on every run so a mask (or its absence) is authoritative.
     setSupportBlockedTriangles(payload.modelId, payload.blockedTriangleIndices ?? []);
@@ -513,6 +518,7 @@ function autoPlacePayloadCacheKey(payload: AutoPlaceWorkerPayload): string | nul
         const materialPart = [
             payload.layerHeightMm ?? '',
             payload.tensileStrengthMpa ?? '',
+            JSON.stringify(payload.hardwareContext ?? null),
             JSON.stringify(payload.settingsOverride ?? null),
             JSON.stringify(payload.sizingBands ?? null),
             JSON.stringify(payload.appSettings),

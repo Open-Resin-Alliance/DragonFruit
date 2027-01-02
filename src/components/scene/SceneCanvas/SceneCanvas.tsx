@@ -107,6 +107,11 @@ import {
   writeCornerOnlyWireframePositions,
 } from './SceneCanvasGeometry';
 import { ModelAttachedSupportLayer } from './ModelAttachedSupportLayer';
+import {
+  getSupportSingleObjectFocus,
+  getSupportSingleObjectFocusServerSnapshot,
+  subscribeSupportSingleObjectFocus,
+} from '@/supports/Settings/supportFocusState';
 import { usePrepareMergedSupportCache } from '@/supports/prepare/mergedSupportCache';
 import { PrepareMergedSupportMesh } from '@/supports/prepare/PrepareMergedSupportMesh';
 import { SupportShaderWarmup } from '@/supports/instanced/SupportShaderWarmup';
@@ -589,6 +594,7 @@ export function SceneCanvas({
   activePlateId,
   onActivatePlate,
   plateViewRunId,
+  focusActiveModelRunId = 0,
   onAddPlate,
   onRenamePlate,
   resolveModelPlateId,
@@ -613,6 +619,7 @@ export function SceneCanvas({
   islandMarkers,
   islandInstances,
   overhangIslands,
+  overhangOverlayByModelId,
   slenderPaintTriangleIds,
   toppleCoverage,
   dragTotalMm3,
@@ -731,6 +738,8 @@ export function SceneCanvas({
    * pans to that plate: a bed picked out of the cascade may be half off screen.
    */
   plateViewRunId?: number;
+  /** Bumped when Support single-object focus switches on, to frame the focused model. */
+  focusActiveModelRunId?: number;
   onAddPlate?: () => void;
   onRenamePlate?: (plateId: string, name: string) => void;
   /** The plate a model stands on, resolved by the scene. */
@@ -768,6 +777,12 @@ export function SceneCanvas({
   /** World-space contact footprints to draw as instanced discs. */
   islandInstances?: IslandInstances | null;
   overhangIslands?: DetectedIsland[];
+  overhangOverlayByModelId?: ReadonlyMap<string, {
+    regions: DetectedIsland[];
+    toppleCoverage: boolean;
+    dragTotalMm3: number;
+    slenderPaintTriangleIds?: Uint32Array;
+  }>;
   slenderPaintTriangleIds?: Uint32Array | null;
   /** False when the scan's pose needs no anti-topple contact, so the overlay
    *  mutes the steep-flat patches it will not cover. */
@@ -984,6 +999,11 @@ export function SceneCanvas({
   // The cross-section clip lives outside React so a slider drag does not
   // re-render the page (and with it every panel) once per tick.
   const sceneClip = React.useSyncExternalStore(subscribeSceneClip, getSceneClip, getSceneClip);
+  const supportSingleObjectFocus = React.useSyncExternalStore(
+    subscribeSupportSingleObjectFocus,
+    getSupportSingleObjectFocus,
+    getSupportSingleObjectFocusServerSnapshot,
+  );
   const clipLower = sceneClip.lower;
   const clipUpper = sceneClip.upper;
   const DROP_ANIMATION_DURATION_MS = 760;
@@ -6963,7 +6983,7 @@ export function SceneCanvas({
                 const answersPointer = modelAnswersPointer(modelPlateState?.scope ?? 'active', isSelectedModel);
                 const suppressModelInteraction = !answersPointer || !modelPickerEnabled || !cameraInteractionCycleEnabled || isGizmoDragging || isPostGizmoInteractionGuardActive || supportGizmoInteractionActive || isOrbitInteracting || isWheelZoomInteracting;
                 const interactionLodEnabled = (isOrbitInteracting || isWheelZoomInteracting || spaceMouseNavigationActive) && !isActive;
-                const supportNonSelectedOpacity = mode === 'support' && !!activeModelId && !isActive ? 0.5 : undefined;
+                const supportNonSelectedOpacity = mode === 'support' && !!activeModelId && supportSingleObjectFocus && !isActive ? 0.5 : undefined;
                 const shouldHideDuplicateSourceModel = Boolean(
                   hideDuplicateSourceDuringApply
                   && duplicatePreviewModel
@@ -7206,20 +7226,71 @@ export function SceneCanvas({
                         />
                       )}
 
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && visibleOverhangIslands.length > 0 && (
-                        <IslandOverhangOverlay
-                          geometry={model.geometry.geometry}
-                          regions={visibleOverhangIslands}
-                          toppleCoverage={toppleCoverage !== false}
-                          dragTotalMm3={dragTotalMm3}
-                        />
-                      )}
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
-                        <SlenderProtrusionOverlay
-                          geometry={model.geometry.geometry}
-                          triangleIds={slenderPaintTriangleIds}
-                        />
-                      )}
+                      {(() => {
+                        if (stressOverlayActive || (mode !== 'support' && mode !== 'analysis') || !showOverhangs) return null;
+                        if (mode === 'support' && overhangOverlayByModelId) {
+                          if (interiorView) {
+                            if (!isActive) return null;
+                            return (
+                              <>
+                                {visibleOverhangIslands.length > 0 && (
+                                  <IslandOverhangOverlay
+                                    geometry={model.geometry.geometry}
+                                    regions={visibleOverhangIslands}
+                                    toppleCoverage={toppleCoverage !== false}
+                                    dragTotalMm3={dragTotalMm3}
+                                  />
+                                )}
+                                {slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                                  <SlenderProtrusionOverlay
+                                    geometry={model.geometry.geometry}
+                                    triangleIds={slenderPaintTriangleIds}
+                                  />
+                                )}
+                              </>
+                            );
+                          }
+                          const modelOverhang = overhangOverlayByModelId.get(model.id);
+                          if (!modelOverhang) return null;
+                          return (
+                            <>
+                              {modelOverhang.regions.length > 0 && (
+                                <IslandOverhangOverlay
+                                  geometry={model.geometry.geometry}
+                                  regions={modelOverhang.regions}
+                                  toppleCoverage={modelOverhang.toppleCoverage}
+                                  dragTotalMm3={modelOverhang.dragTotalMm3}
+                                />
+                              )}
+                              {modelOverhang.slenderPaintTriangleIds && modelOverhang.slenderPaintTriangleIds.length > 0 && (
+                                <SlenderProtrusionOverlay
+                                  geometry={model.geometry.geometry}
+                                  triangleIds={modelOverhang.slenderPaintTriangleIds}
+                                />
+                              )}
+                            </>
+                          );
+                        }
+                        if (!isActive) return null;
+                        return (
+                          <>
+                            {visibleOverhangIslands.length > 0 && (
+                              <IslandOverhangOverlay
+                                geometry={model.geometry.geometry}
+                                regions={visibleOverhangIslands}
+                                toppleCoverage={toppleCoverage !== false}
+                                dragTotalMm3={dragTotalMm3}
+                              />
+                            )}
+                            {slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                              <SlenderProtrusionOverlay
+                                geometry={model.geometry.geometry}
+                                triangleIds={slenderPaintTriangleIds}
+                              />
+                            )}
+                          </>
+                        );
+                      })()}
                       <SupportBlockerOverlay
                         geometry={model.geometry.geometry}
                         modelId={model.id}
@@ -7501,9 +7572,10 @@ export function SceneCanvas({
                   excludeModelId={duplicateSourceSupportPreviewModelId}
                   excludeModelIds={supportBaseExcludeModelIds}
                   supportExcludeModelIds={prepareMergedSupportProxyExcludeModelIds}
+                  showAllModelSupportsInSupportMode={mode === 'support' && !supportSingleObjectFocus}
                   hideSupports={stressOverlayActive}
                   hideRaftPrimitives={hideRaftPrimitives || stressOverlayActive}
-                  hideRaftPrimitivesForInactiveModels={mode === 'support' && !!activeModelId}
+                  hideRaftPrimitivesForInactiveModels={mode === 'support' && supportSingleObjectFocus && !!activeModelId}
                   hidePlateContactPrimitives={hidePlateContactPrimitives}
                   supportColorsByModelId={supportColorsByModelId}
                   hoverTintColor={supportHoverTintColor}
@@ -8468,6 +8540,8 @@ export function SceneCanvas({
             orbitControlsRef={orbitControlsRef as React.MutableRefObject<{ target: THREE.Vector3; update: () => void } | null>}
             perspectiveFov={perspectiveFov}
             plateFocus={plateFocus}
+            hotkeyEnabled={mode !== 'support'}
+            focusRequestRunId={focusActiveModelRunId}
             onTransitionActiveChange={setCameraFocusTransitionActive}
           />
         )}
@@ -8823,7 +8897,7 @@ export function SceneCanvas({
 
       {activeBuildVolumeSettings?.enabled && activeBuildVolumeSettings.showViolationWarning && outOfBoundsModels.length > 0 && (
         <div
-          className="absolute bottom-5 left-1/2 z-40 -translate-x-1/2 animate-pulse rounded-full border px-5 py-2 text-sm font-semibold shadow-lg flex items-center gap-2"
+          className={`absolute ${mode === 'support' && models.length > 0 ? 'bottom-14' : 'bottom-5'} left-1/2 z-40 -translate-x-1/2 animate-pulse rounded-full border px-5 py-2 text-sm font-semibold shadow-lg flex items-center gap-2`}
           style={{
             pointerEvents: 'none',
             borderColor: 'color-mix(in srgb, #ff5b6f, var(--border-subtle) 42%)',

@@ -63,7 +63,7 @@ type Entry =
   | { status: 'pending' }
   | { status: 'ready'; value: CachedIslandScan };
 
-const MAX_ENTRIES = 16;
+const MAX_ENTRIES = 64;
 const entries = new Map<string, Entry>();
 const physicsEntries = new Map<string, {
   origin: RigidHorizontalTransform;

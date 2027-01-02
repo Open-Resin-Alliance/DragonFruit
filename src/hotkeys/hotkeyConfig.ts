@@ -60,6 +60,10 @@ export const DEFAULT_KEYBINDINGS: HotkeyConfig = {
         TOGGLE_CONE_KNOT_SELECTION: {
             key: 'e',
             description: 'Press to toggle selection between support cone and parent base knot'
+        },
+        TOGGLE_SINGLE_OBJECT_FOCUS: {
+            key: 'f',
+            description: 'Press to toggle single-object focus in Support mode'
         }
     },
     CAMERA: {

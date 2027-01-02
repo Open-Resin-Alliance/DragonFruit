@@ -49,6 +49,13 @@ type CameraFocusHotkeyControllerProps = {
    * No radius, so this is a pan — the view keeps its angle and its distance.
    */
   plateFocus?: { runId: number; center: THREE.Vector3 };
+  /** False in Support mode, where F toggles single-object focus instead. */
+  hotkeyEnabled?: boolean;
+  /**
+   * A request to frame the active model, bumped when Support focus is switched
+   * back on. The id guard means only a new request moves the camera.
+   */
+  focusRequestRunId?: number;
   /**
    * Notifies the scene while a camera transition owns the view. The Prepare
    * merged-support queue pauses during it: one merge slice is longer than a
@@ -103,6 +110,8 @@ function computeModelWorldBoundingSphere(model: LoadedModel): THREE.Sphere {
 
 export function CameraFocusHotkeyController({
   plateFocus,
+  hotkeyEnabled = true,
+  focusRequestRunId = 0,
   onTransitionActiveChange,
   hoverPointRef,
   setOrbitTargetFromPoint,
@@ -356,7 +365,14 @@ export function CameraFocusHotkeyController({
     snapCameraToPoint(bestSphere.center, bestSphere.radius);
   }, [activeModelId, hoverPointRef, hoveredModelId, isModelFocusable, models, orbitTarget, selectedModelIds, snapCameraToPoint]);
 
-  useCameraFocusHotkey(runFocus);
+  const lastFocusRequestRunIdRef = React.useRef(focusRequestRunId);
+  React.useEffect(() => {
+    if (focusRequestRunId === lastFocusRequestRunIdRef.current) return;
+    lastFocusRequestRunIdRef.current = focusRequestRunId;
+    runFocus();
+  }, [focusRequestRunId, runFocus]);
+
+  useCameraFocusHotkey(runFocus, hotkeyEnabled);
 
   // The SpaceMouse's Fit button is delivered through navlib, whose fit distance is
   // sized for a perspective projection and lands too close in ortho. Run the same

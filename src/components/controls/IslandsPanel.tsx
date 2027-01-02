@@ -4,6 +4,7 @@ import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Download, Settings, RotateCcw } from 'lucide-react';
+import type { MessageDescriptor } from '@lingui/core';
 import { Button, Card, CardHeader, IconButton, Spinner } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { NumberInput } from '@/components/ui/NumberInput';
@@ -60,15 +61,36 @@ function ToggleBtn({ label, checked, color, hint, onChange }: {
   );
 }
 
+type Translate = (descriptor: MessageDescriptor) => string;
+
+function formatMultiScanButtonLabel(translate: Translate, count: number): string {
+  return translate(msg`Scan Islands (${count})`);
+}
+
+function formatMultiScannedProgressLabel(translate: Translate, scannedCount: number, totalCount: number): string {
+  return translate(msg`${scannedCount} of ${totalCount} models scanned`);
+}
+
 interface IslandsPanelProps {
   islands: UseIslandsReturn;
   hasGeometry: boolean;
   /** Suggested file stem for the island JSON export. */
   modelName?: string;
   bottomClearancePx?: number;
+  targetModelCount?: number;
+  scannedModelCount?: number;
+  selectedIslandModelName?: string | null;
 }
 
-export function IslandsPanel({ islands, hasGeometry, modelName, bottomClearancePx = 88 }: IslandsPanelProps) {
+export function IslandsPanel({
+  islands,
+  hasGeometry,
+  modelName,
+  bottomClearancePx = 88,
+  targetModelCount = 1,
+  scannedModelCount,
+  selectedIslandModelName,
+}: IslandsPanelProps) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
@@ -193,8 +215,18 @@ export function IslandsPanel({ islands, hasGeometry, modelName, bottomClearanceP
                 color: 'var(--accent)',
               }}
             >
-              {scanning ? <Trans>Scanning…</Trans> : <Trans>Scan Islands</Trans>}
+              {scanning
+                ? <Trans>Scanning…</Trans>
+                : targetModelCount > 1
+                  ? formatMultiScanButtonLabel(_, targetModelCount)
+                  : <Trans>Scan Islands</Trans>}
             </Button>
+
+            {!scanning && targetModelCount > 1 && scannedModelCount != null && scannedModelCount > 0 && scannedModelCount < targetModelCount && (
+              <div className="text-center text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {formatMultiScannedProgressLabel(_, scannedModelCount, targetModelCount)}
+              </div>
+            )}
 
 
             {/* --- Post-scan content --- */}
@@ -266,6 +298,15 @@ export function IslandsPanel({ islands, hasGeometry, modelName, bottomClearanceP
                       </svg>
                     </button>
                   </div>
+                  {targetModelCount > 1 && selectedIndex >= 0 && selectedIslandModelName && (
+                    <div
+                      className="mt-1.5 text-center text-[10px] truncate"
+                      style={{ color: 'var(--text-muted)' }}
+                      title={selectedIslandModelName}
+                    >
+                      {selectedIslandModelName}
+                    </div>
+                  )}
                 </div>
                 {/* Display toggles (advanced only — the chips are self-explanatory) */}
                 {advancedMode && (
@@ -294,7 +335,9 @@ export function IslandsPanel({ islands, hasGeometry, modelName, bottomClearanceP
                   background: 'color-mix(in srgb, var(--surface-1), transparent 8%)',
                 }}
               >
-                {_(msg`Scan the model to detect unsupported islands`)}
+                {targetModelCount > 1
+                  ? _(msg`Scan the selected models to detect unsupported islands`)
+                  : _(msg`Scan the model to detect unsupported islands`)}
               </div>
             )}
           </div>

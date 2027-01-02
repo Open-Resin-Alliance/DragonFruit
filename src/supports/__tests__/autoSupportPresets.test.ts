@@ -4,7 +4,13 @@ import { createRequire } from 'node:module';
 
 import { ANCHOR_PRESET, DETAIL_PRESET, STRUCTURE_PRESET } from '../Settings/presets';
 import { createDefaultAutoSupportSettings, SIZING_BANDS } from '../autoSupport/settings';
-import { getAutoSupportSettings, updateAutoSupportDiagnostic, updateAutoSupportSettings } from '../Settings/state';
+import {
+    getAutoSupportSettings,
+    getSettings,
+    setSettings,
+    updateAutoSupportDiagnostic,
+    updateAutoSupportSettings,
+} from '../Settings/state';
 import type * as AutoSupportPresetStore from '../Settings/autoSupportPresets';
 
 type Store = typeof AutoSupportPresetStore;
@@ -565,6 +571,11 @@ test('commitAutoSupportSettings persists structureStyle, latticeSpacingMm, sizin
             ...getAutoSupportSettings().bracing,
             braceDiameterMm: 1.15,
         },
+        categoryPresets: {
+            overhang: {
+                sizingBand: { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+            },
+        },
     };
 
     store.commitAutoSupportSettings(draft);
@@ -574,11 +585,31 @@ test('commitAutoSupportSettings persists structureStyle, latticeSpacingMm, sizin
     assert.equal(savedSettings.autoSupport.latticeSpacingMm, 8);
     assert.equal(savedSettings.autoSupport.sizingBand.shaftDiameterMm, 1.25);
     assert.equal(savedSettings.autoSupport.bracing.braceDiameterMm, 1.15);
+    assert.deepEqual(
+        savedSettings.autoSupport.categoryPresets.overhang.sizingBand,
+        { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+    );
 
     const storedPreset = store.getAutoSupportPreset(created.id);
     assert.equal(storedPreset?.settings.structureStyle, 'lattice');
     assert.equal(storedPreset?.settings.latticeSpacingMm, 8);
+    assert.deepEqual(
+        storedPreset?.settings.categoryPresets.overhang?.sizingBand,
+        { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+    );
     assert.equal(store.isAutoSupportPresetDirty(), false);
+
+    const exported = JSON.parse(store.exportAutoSupportPresetToJson(created.id));
+    assert.deepEqual(
+        exported.preset.settings.categoryPresets.overhang.sizingBand,
+        { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+    );
+    const imported = store.importAutoSupportPresetFromJson(JSON.stringify(exported));
+    assert.deepEqual(
+        getAutoSupportSettings().categoryPresets.overhang?.sizingBand,
+        { shaftDiameterMm: 0.75, tipLengthMm: 4.5 },
+    );
+    assert.equal(imported.name, 'Lattice Test (2)');
 });
 
 test('createAutoSupportPreset saves staged draft settings into the new preset and storage', () => {
@@ -599,4 +630,45 @@ test('createAutoSupportPreset saves staged draft settings into the new preset an
     const savedSettings = JSON.parse(globalThis.localStorage.getItem('support-settings') ?? '{}');
     assert.equal(savedSettings.autoSupport.structureStyle, 'hybrid');
     assert.equal(savedSettings.autoSupport.latticeSpacingMm, 6.5);
+});
+
+test('sizing bounds edits dirty the active preset and round-trip through save and export/import', () => {
+    setSettings({ ...getSettings(), autoSupport: createDefaultAutoSupportSettings() });
+    const { store } = loadStoreWith();
+    store.setActiveAutoSupportPreset('light');
+    assert.equal(store.isAutoSupportPresetDirty(), false, 'an untouched factory preset reads clean');
+
+    updateAutoSupportSettings({ sizingBounds: { minShaftDiameterMm: 0.6, maxTipContactDiameterMm: 0.8 } });
+    assert.equal(store.isAutoSupportPresetDirty(), true, 'a global sizing bounds edit dirties the active preset');
+
+    store.setActiveAutoSupportPreset('medium');
+    assert.equal(store.isAutoSupportPresetDirty(), false, 'the untouched preset reads clean again');
+    updateAutoSupportSettings({
+        categoryPresets: { overhang: { sizingBounds: { minTipContactDiameterMm: 0.22, maxShaftDiameterMm: 2.4 } } },
+    });
+    assert.equal(store.isAutoSupportPresetDirty(), true, 'a category sizing bounds edit dirties the active preset');
+
+    const created = store.createAutoSupportPreset('Bounds Test');
+    const globalBounds = { minShaftDiameterMm: 0.6, maxTipContactDiameterMm: 0.8 };
+    const categoryBounds = { minTipContactDiameterMm: 0.22, maxShaftDiameterMm: 2.4 };
+    updateAutoSupportSettings({ sizingBounds: globalBounds });
+    updateAutoSupportSettings({ categoryPresets: { overhang: { sizingBounds: categoryBounds } } });
+    store.saveAutoSupportPreset(created.id);
+    assert.equal(store.isAutoSupportPresetDirty(), false, 'saving clears the dirty flag');
+    assert.deepEqual(store.getAutoSupportPreset(created.id)?.settings.sizingBounds, globalBounds);
+    assert.deepEqual(
+        store.getAutoSupportPreset(created.id)?.settings.categoryPresets.overhang?.sizingBounds,
+        categoryBounds,
+    );
+
+    const exported = store.exportAutoSupportPresetToJson(created.id);
+    const imported = store.importAutoSupportPresetFromJson(exported);
+    assert.equal(imported.name, 'Bounds Test (2)');
+    assert.deepEqual(getAutoSupportSettings().sizingBounds, globalBounds, 'global bounds survive export/import');
+    assert.deepEqual(
+        getAutoSupportSettings().categoryPresets.overhang?.sizingBounds,
+        categoryBounds,
+        'category bounds survive export/import',
+    );
+    assert.equal(store.isAutoSupportPresetDirty(), false, 'round-tripped bounds read clean');
 });

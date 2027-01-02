@@ -57,7 +57,7 @@ const POLICY_SECTIONS: ReadonlyArray<AutoSupportSectionDef> = [
   {
     key: 'geometry',
     label: msg`Support Geometry`,
-    hint: msg`Self-contained tip, shaft, and root dimensions stored on this auto-support preset`,
+    hint: msg`Per-category tip, shaft, and root overrides, plus the fallback band used when a category has none`,
   },
   {
     key: 'bracing',
@@ -264,6 +264,7 @@ export type AutoSupportFieldRef =
   | { kind: 'knob'; key: NumericAutoSupportSettingKey }
   | { kind: 'islandCoverage' }
   | { kind: 'structureStyle' }
+  | { kind: 'categoryPresets' }
   | { kind: 'sizingGeometry' }
   | { kind: 'bracingSection' };
 
@@ -292,6 +293,7 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
     {
       key: 'geometry',
       fields: [
+        { kind: 'categoryPresets' },
         { kind: 'sizingGeometry' },
         { kind: 'knob', key: 'sizeScale' },
       ],
@@ -465,7 +467,7 @@ export const STRUCTURE_STYLE_FIELD = {
 
 export const SIZING_GEOMETRY_FIELD = {
   label: msg`Support Geometry`,
-  hint: msg`Self-contained tip, shaft, and root dimensions stored on this auto-support preset.`,
+  hint: msg`Per-category tip, shaft, and root overrides, plus the fallback band used when a category has none.`,
 } as const;
 
 /** The Island Coverage continuous placement slider's own label and tooltip. */

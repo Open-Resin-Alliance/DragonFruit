@@ -4,13 +4,24 @@ import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { hasSolidSurfaceBridge } from './coverage';
 import type { CandidatePoint } from './types';
-import type { AutoSupportSettings } from './settings';
+import type { AutoSupportSettings, AutoSupportSizingCategory } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
-import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
+import {
+    contactBreakLoadN,
+    DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+    DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
+    peelLiftSpeedFactor,
+} from './greenMaterialCalibration';
 import { erodeFootprint } from './gridPlacement';
-import { activeSizingBand } from './parameterSizing';
+import {
+    activeSizingBandForCandidate,
+    getActiveHardwareSizingContext,
+    resolveEffectiveSizingBoundsForCandidate,
+    sizingCategoryForCandidate,
+} from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
+import { round } from '@/utils/math';
 
 /** Coarse occupancy cell size (mm) for cross-sectional layer IoU clustering. */
 const LAYER_IOU_CELL_MM = 2.0;
@@ -1813,6 +1824,10 @@ export function optimizeContactsByTraction(
         cavityMesh?: THREE.Mesh;
         /** Support break strength (MPa), already derated from the datasheet. */
         supportStrengthMpa?: number;
+        /** Green tensile strength from the material profile (MPa). */
+        datasheetTensileMpa?: number;
+        /** Resin lift speed (mm/min), whose Stefan demand factor scales the budget. */
+        liftSpeedMmMin?: number;
         /** Active world lattice config; protects on-lattice nodes in Pass B. */
         gridConfig?: { enabled: boolean; spacingMm: number };
     },
@@ -1821,19 +1836,46 @@ export function optimizeContactsByTraction(
         layerHeightMm: options?.layerHeightMm,
         cavityMesh: options?.cavityMesh,
     });
-    const supportStrengthMpa = Math.max(
-        0.01,
-        options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
-    );
-    const bandTipDiameterMm = Math.max(0.1, activeSizingBand(settings).tipContactDiameterMm);
+    // Capacity is the green section's break load at the contact's own diameter,
+    // so a 0.26 mm tip carries its real thin-section load and a 0.7 mm one its
+    // thicker load. An explicitly derated strength scales the datasheet tensile
+    // it was derived from; hardware/material context supplies it directly.
+    const strengthScale = options?.supportStrengthMpa !== undefined
+        ? Math.max(0.01, options.supportStrengthMpa) / DEFAULT_SUPPORT_BREAK_STRENGTH_MPA
+        : 1;
+    const hwCtx = getActiveHardwareSizingContext();
+    const datasheetTensileMpa = options?.datasheetTensileMpa
+        ?? hwCtx?.tensileStrengthMpa
+        ?? (DEFAULT_RESIN_TENSILE_STRENGTH_MPA * strengthScale);
+    const liftSpeedMmMin = options?.liftSpeedMmMin ?? hwCtx?.liftSpeedMmMin;
+    const bandTipByCategory = new Map<AutoSupportSizingCategory, number>();
+    const bandTipForCandidate = (candidate: CandidatePoint): number => {
+        const category = sizingCategoryForCandidate(candidate);
+        const cached = bandTipByCategory.get(category);
+        if (cached !== undefined) return cached;
+        const diameter = Math.max(0.1, activeSizingBandForCandidate(candidate, settings).tipContactDiameterMm);
+        bandTipByCategory.set(category, diameter);
+        return diameter;
+    };
+    const maxTipByCandidate = new Map<CandidatePoint, number>();
+    const maxTipForCandidate = (candidate: CandidatePoint): number => {
+        const cached = maxTipByCandidate.get(candidate);
+        if (cached !== undefined) return cached;
+        const maxTipMm = resolveEffectiveSizingBoundsForCandidate(candidate, settings).maxTipContactDiameterMm;
+        maxTipByCandidate.set(candidate, maxTipMm);
+        return maxTipMm;
+    };
     const capacityByCandidate = new Map<CandidatePoint, number>();
     /** A contact's break load in the demand units above: N / (N/mm²). */
     const capacityDemandFor = (candidate: CandidatePoint): number => {
         const cached = capacityByCandidate.get(candidate);
         if (cached !== undefined) return cached;
-        const diameterMm = Math.max(0.1, candidate.tipDiameterMm ?? bandTipDiameterMm);
-        const capacityN = supportStrengthMpa * Math.PI * 0.25 * diameterMm * diameterMm;
-        const demand = capacityN / NOMINAL_PEEL_PRESSURE_MPA;
+        const diameterMm = Math.max(0.1, Math.min(
+            maxTipForCandidate(candidate),
+            candidate.tipDiameterMm ?? bandTipForCandidate(candidate),
+        ));
+        const capacityN = contactBreakLoadN(diameterMm, datasheetTensileMpa);
+        const demand = capacityN / (NOMINAL_PEEL_PRESSURE_MPA * peelLiftSpeedFactor(liftSpeedMmMin));
         capacityByCandidate.set(candidate, demand);
         return demand;
     };
@@ -1854,6 +1896,7 @@ export function optimizeContactsByTraction(
     const addedCandidates: CandidatePoint[] = [];
     const cvtMovedCandidates = new Set<CandidatePoint>();
     const effectiveAreaByCandidate = new Map<CandidatePoint, number>();
+    const voronoiDemandByCandidate = new Map<CandidatePoint, number>();
     const largeRegionOwnerByCandidate = new Map<CandidatePoint, string>();
     const downwardLoadProtected = computeDownwardLoadProtected(
         profile,
@@ -1861,6 +1904,34 @@ export function optimizeContactsByTraction(
         settings.areaPerSupportMm2,
     );
     const growthProtected = computeGrowthProtected(profile, candidates, overhangRegions);
+
+    /** Demand a support carried out of the Voronoi passes (N): the peel load it
+     *  must hold, which sizing lifts its contact diameter to meet. */
+    const stampPeelDemand = (candidate: CandidatePoint, demandUnits: number): void => {
+        if (!(demandUnits > 0)) return;
+        candidate.peelDemandN = round(demandUnits * NOMINAL_PEEL_PRESSURE_MPA, 4);
+    };
+    /** Discrete non-overhang starts and islands carry an estimated peel demand
+     *  from their own area and the Stefan factor at their contact. */
+    const stampDiscretePeelDemand = (list: readonly CandidatePoint[]): void => {
+        if (profile.layers.length === 0) return;
+        for (const c of list) {
+            if (c.peelDemandN !== undefined) continue;
+            const isDiscrete = c.isStart === true
+                || c.source === 'voxel'
+                || c.source === 'minima'
+                || c.source === 'intersection';
+            if (!isDiscrete) continue;
+            const baseArea = Math.max(
+                c.islandAreaMm2 ?? 0,
+                c.isStart ? (c.peakAreaMm2 ?? 0) * 0.35 : 0,
+            );
+            if (!(baseArea > 0)) continue;
+            const demandUnits = Math.min(settings.areaPerSupportMm2 * 1.5, baseArea)
+                * stefanTractionFactorAt(profile, c.tipPos.x, c.tipPos.y, c.tipPos.z, settings.areaPerSupportMm2);
+            stampPeelDemand(c, demandUnits);
+        }
+    };
 
     for (const region of overhangRegions) {
         if (region.interior || region.steepFlat) continue;
@@ -2310,6 +2381,10 @@ export function optimizeContactsByTraction(
             const c = seeds[j].candidate;
             const prev = effectiveAreaByCandidate.get(c) ?? 0;
             effectiveAreaByCandidate.set(c, Math.max(prev, cellStats[j].areaMm2));
+            if (cellStats[j].tractionDemandMm2 > 0) {
+                const prevDemand = voronoiDemandByCandidate.get(c) ?? 0;
+                voronoiDemandByCandidate.set(c, prevDemand + cellStats[j].tractionDemandMm2);
+            }
             if (isProtected2DSheet) largeRegionOwnerByCandidate.set(c, region.id);
         }
     }
@@ -2334,6 +2409,7 @@ export function optimizeContactsByTraction(
         const kept = new Uint8Array(n);
         kept.fill(1);
         const isAnchor = new Uint8Array(n);
+        const carriesMeasuredDemand = new Uint8Array(n);
         const accumArea = new Float64Array(n);
         const accumDemand = new Float64Array(n);
         const normX = new Float64Array(n);
@@ -2361,8 +2437,14 @@ export function optimizeContactsByTraction(
             } else {
                 accumArea[i] = Math.max(0.1, Math.min(c.islandAreaMm2, 4.0));
             }
-            accumDemand[i] = accumArea[i]
-                * stefanTractionFactorAt(profile, c.tipPos.x, c.tipPos.y, c.tipPos.z, settings.areaPerSupportMm2);
+            const measuredDemand = voronoiDemandByCandidate.get(c);
+            if (measuredDemand !== undefined) {
+                carriesMeasuredDemand[i] = 1;
+                accumDemand[i] = measuredDemand;
+            } else {
+                accumDemand[i] = accumArea[i]
+                    * stefanTractionFactorAt(profile, c.tipPos.x, c.tipPos.y, c.tipPos.z, settings.areaPerSupportMm2);
+            }
 
             const tn = c.tipNormal ?? { x: 0, y: 0, z: -1 };
             const nLen = Math.hypot(tn.x, tn.y, tn.z) || 1;
@@ -2520,6 +2602,7 @@ export function optimizeContactsByTraction(
                 isAnchor[bestHost] = 1;
                 accumArea[bestHost] += accumArea[i];
                 accumDemand[bestHost] += accumDemand[i];
+                if (carriesMeasuredDemand[i] === 1) carriesMeasuredDemand[bestHost] = 1;
                 globalPruned++;
                 return true;
             }
@@ -2569,8 +2652,12 @@ export function optimizeContactsByTraction(
         if (globalPruned > 0) {
             const finalCandidates: CandidatePoint[] = [];
             for (let i = 0; i < n; i++) {
-                if (kept[i]) finalCandidates.push(working[i]);
+                if (!kept[i]) continue;
+                const c = working[i];
+                if (carriesMeasuredDemand[i] === 1) stampPeelDemand(c, accumDemand[i]);
+                finalCandidates.push(c);
             }
+            stampDiscretePeelDemand(finalCandidates);
             return {
                 candidates: finalCandidates,
                 stats: {
@@ -2586,6 +2673,11 @@ export function optimizeContactsByTraction(
     }
 
     if (prunedSet.size === 0 && addedCandidates.length === 0) {
+        for (const c of candidates) {
+            const units = voronoiDemandByCandidate.get(c);
+            if (units !== undefined) stampPeelDemand(c, units);
+        }
+        stampDiscretePeelDemand(candidates);
         return {
             candidates,
             stats: {
@@ -2599,6 +2691,11 @@ export function optimizeContactsByTraction(
         };
     }
 
+    for (const c of working) {
+        const units = voronoiDemandByCandidate.get(c);
+        if (units !== undefined) stampPeelDemand(c, units);
+    }
+    stampDiscretePeelDemand(working);
     return {
         candidates: working,
         stats: {

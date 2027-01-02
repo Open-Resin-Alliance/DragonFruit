@@ -132,25 +132,34 @@ export function animateFocusToIsland({
   // Calculate island center position
   const islandCenter = new THREE.Vector3(marker.centerX, marker.centerY, marker.baseZ);
   
-  // Find target model mesh dynamically and compute world-space bounding box
-  const modelBox = new THREE.Box3();
-  let hasModelMesh = false;
+  // Collect model meshes once; frame to the owning model when marker.modelId is set,
+  // while testing occlusion against all model meshes so neighbors never hide the island.
+  const modelMeshes: THREE.Mesh[] = [];
   scene.traverse((obj) => {
     if (obj instanceof THREE.Mesh && obj.userData?.thumbnailTintTarget === 'modelMesh') {
-      if (obj.geometry) {
-        if (!obj.geometry.boundingBox) {
-          obj.geometry.computeBoundingBox();
-        }
-        const meshBox = obj.geometry.boundingBox!.clone().applyMatrix4(obj.matrixWorld);
-        if (!hasModelMesh) {
-          modelBox.copy(meshBox);
-          hasModelMesh = true;
-        } else {
-          modelBox.union(meshBox);
-        }
-      }
+      modelMeshes.push(obj);
     }
   });
+  const ownedMeshes = marker.modelId
+    ? modelMeshes.filter((obj) => obj.userData?.modelId === marker.modelId)
+    : [];
+  const boxMeshes = ownedMeshes.length > 0 ? ownedMeshes : modelMeshes;
+
+  const modelBox = new THREE.Box3();
+  let hasModelMesh = false;
+  for (const obj of boxMeshes) {
+    if (!obj.geometry) continue;
+    if (!obj.geometry.boundingBox) {
+      obj.geometry.computeBoundingBox();
+    }
+    const meshBox = obj.geometry.boundingBox!.clone().applyMatrix4(obj.matrixWorld);
+    if (!hasModelMesh) {
+      modelBox.copy(meshBox);
+      hasModelMesh = true;
+    } else {
+      modelBox.union(meshBox);
+    }
+  }
 
   const modelSize = new THREE.Vector3();
   modelBox.getSize(modelSize);

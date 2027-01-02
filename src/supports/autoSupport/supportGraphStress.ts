@@ -11,8 +11,14 @@ import {
     type StefanPressureField,
 } from './tractionOptimization';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
-import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
-import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
+import {
+    DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+    DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
+    effectiveBulkGreenModulusMpa,
+    greenSectionStrengthMpa,
+    peelLiftSpeedFactor,
+} from './greenMaterialCalibration';
+import { RESIN_DENSITY_G_PER_MM3, getActiveHardwareSizingContext } from './parameterSizing';
 import { TOPPLE_ADHESION_THRESHOLD_MPA } from './toppleRisk';
 import {
     canUseNativeFrameSolver,
@@ -1195,7 +1201,11 @@ function applyLocalEulerBernoulliK(
     out[10] = -ei6 * duz + ei2 * u[4] + ei4 * u[10];
 }
 
-function buildElementStiffness(graph: SupportGraph, memberIdx: number): ElementBasisAndLocalK {
+function buildElementStiffness(
+    graph: SupportGraph,
+    memberIdx: number,
+    modulusMpa: number = GREEN_RESIN_MODULUS_MPA,
+): ElementBasisAndLocalK {
     const m = graph.members[memberIdx];
     const a = graph.nodes[m.nodeA].pos;
     const b = graph.nodes[m.nodeB].pos;
@@ -1224,7 +1234,7 @@ function buildElementStiffness(graph: SupportGraph, memberIdx: number): ElementB
     const areaMm2 = Math.PI * radiusMm * radiusMm;
     const inertiaMm4 = (Math.PI * (d ** 4)) / 64;
     const polarJ = 2 * inertiaMm4;
-    const E = GREEN_RESIN_MODULUS_MPA;
+    const E = modulusMpa;
     const G = E / (2 * (1 + GREEN_RESIN_POISSON));
 
     const kAx = (E * areaMm2) / L;
@@ -1823,12 +1833,33 @@ export function solveSupportFrameStress(
          *  intermediate feedback passes. Peak peel metadata still scans all
          *  selected critical layers. */
         onlyLayerZs?: ReadonlySet<number>;
+        /** Green Young's modulus (MPa) for beam stiffness and Euler buckling.
+         *  Defaults to the active hardware context's effective bulk modulus. */
+        resinModulusMpa?: number;
+        /** Lift speed (mm/min); layer peel force scales by the Stefan factor. */
+        liftSpeedMmMin?: number;
+        /** Evaluate each contact against its own diameter's green break strength
+         *  instead of the flat support break strength. */
+        useThinSectionTipStrength?: boolean;
     },
 ): SupportFrameStressReport {
     const maxCriticalLayers = Math.max(1, options?.maxCriticalLayers ?? 3);
     const areaPerSupportMm2 = Math.max(1.0, options?.areaPerSupportMm2 ?? 10.0);
     const supportStrengthMpa = Math.max(0.01, options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA);
     const memberStrengthMpa = Math.max(0.01, options?.memberStrengthMpa ?? supportStrengthMpa);
+    const hardwareCtx = getActiveHardwareSizingContext();
+    const resinModulusMpa = Math.max(
+        1,
+        options?.resinModulusMpa ?? effectiveBulkGreenModulusMpa(hardwareCtx),
+    );
+    const liftSpeedFactor = peelLiftSpeedFactor(options?.liftSpeedMmMin ?? hardwareCtx?.liftSpeedMmMin);
+    const useThinSectionTipStrength = options?.useThinSectionTipStrength === true;
+    const tipStrengthMpa = (tipDiameterMm: number): number => useThinSectionTipStrength
+        ? greenSectionStrengthMpa(
+            tipDiameterMm,
+            options?.memberStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+        )
+        : supportStrengthMpa;
     const taperedConeStress = options?.taperedConeStress === true;
     const coupledRigidBody = options?.coupledRigidBody !== false;
     const plateContacts = (options?.plateContacts ?? []).filter((contact) => contact.areaMm2 > 0);
@@ -1926,7 +1957,7 @@ export function solveSupportFrameStress(
         for (let mi = 0; mi < graph.members.length; mi++) {
             const m = graph.members[mi];
             if (!grounded[m.nodeA] || !grounded[m.nodeB]) continue;
-            elements.push(buildElementStiffness(graph, mi));
+            elements.push(buildElementStiffness(graph, mi, resinModulusMpa));
         }
         if (nativeWillRun && options?.maxCgIterations === undefined) {
             invDiagBlocks = new Float64Array(0);
@@ -2134,7 +2165,7 @@ export function solveSupportFrameStress(
     };
 
     const CONTACT_NECK_LENGTH_MM = 0.5;
-    const shearModulusMpa = GREEN_RESIN_MODULUS_MPA / (2 * (1 + GREEN_RESIN_POISSON));
+    const shearModulusMpa = resinModulusMpa / (2 * (1 + GREEN_RESIN_POISSON));
     const solve3x3Sym = (
         a00: number, a01: number, a02: number,
         a11: number, a12: number, a22: number,
@@ -2302,7 +2333,7 @@ export function solveSupportFrameStress(
             const dia = Math.max(0.1, node.tipContactDiameterMm ?? 0.28);
             const area = Math.PI * 0.25 * dia * dia;
             const neckLenMm = CONTACT_NECK_LENGTH_MM + (node.modelBaseZMm ?? 0);
-            kTip[i] = (GREEN_RESIN_MODULUS_MPA * area) / neckLenMm;
+            kTip[i] = (resinModulusMpa * area) / neckLenMm;
             tipFree[i] = freeMap[activeTips[i]];
             tipDx[i] = node.pos.x - copX;
             tipDy[i] = node.pos.y - copY;
@@ -2311,7 +2342,7 @@ export function solveSupportFrameStress(
         const plateDx = new Float64Array(nPlates);
         const plateDy = new Float64Array(nPlates);
         for (let p = 0; p < nPlates; p++) {
-            kPlate[p] = (GREEN_RESIN_MODULUS_MPA * plates[p].areaMm2) / CONTACT_NECK_LENGTH_MM;
+            kPlate[p] = (resinModulusMpa * plates[p].areaMm2) / CONTACT_NECK_LENGTH_MM;
             plateDx[p] = plates[p].x - copX;
             plateDy[p] = plates[p].y - copY;
         }
@@ -2334,7 +2365,7 @@ export function solveSupportFrameStress(
             for (let i = 0; i < nTips; i++) {
                 if (!activeTip[i] || tipFree[i] < 0) continue;
                 const k = kTip[i];
-                const kLat = k * (shearModulusMpa / GREEN_RESIN_MODULUS_MPA);
+                const kLat = k * (shearModulusMpa / resinModulusMpa);
                 const base = tipFree[i] * 6;
                 const zDof = base + 2;
                 // Restrain active tips laterally via the contact shear spring so
@@ -2671,6 +2702,9 @@ export function solveSupportFrameStress(
     const criticalLayers = explicitLoads
         ? [{ zMm: 0, areaMm2: 0, peelForceN: 0, copX: 0, copY: 0, repIndex: -1 }]
         : selectCriticalLayers(graph, profile, areaPerSupportMm2, maxCriticalLayers);
+    if (!explicitLoads && liftSpeedFactor !== 1) {
+        for (const layer of criticalLayers) layer.peelForceN *= liftSpeedFactor;
+    }
     const tipTolMm = tipActivationToleranceMm(profile);
 
     let peakLayerZMm = 0;
@@ -2970,7 +3004,7 @@ export function solveSupportFrameStress(
                 const lateralN = Math.hypot(dragLoads.fx[ti], dragLoads.fy[ti]);
                 layerLateralForceByNode.set(ni, lateralN);
                 const tipStressMpa = biaxialContactStressMpa(fz, lateralN, tipDia);
-                const tipUtilPct = (100 * tipStressMpa) / supportStrengthMpa;
+                const tipUtilPct = (100 * tipStressMpa) / tipStrengthMpa(tipDia);
 
                 if (tipUtilPct > layerMaxTipUtilPct) layerMaxTipUtilPct = tipUtilPct;
                 if (tipUtilPct > maxTipUtilizationPct) maxTipUtilizationPct = tipUtilPct;
@@ -3291,7 +3325,8 @@ export function solveSupportFrameStress(
                         for (let ti = 0; ti < activeRigidTips.length; ti++) {
                             const tipDia = activeRigidTips[ti].contactDiameterMm;
                             const lateralN = Math.hypot(unitDrag.fx[ti], unitDrag.fy[ti]);
-                            const util = (100 * biaxialContactStressMpa(unitForces[ti], lateralN, tipDia)) / supportStrengthMpa;
+                            const util = (100 * biaxialContactStressMpa(unitForces[ti], lateralN, tipDia))
+                                / tipStrengthMpa(tipDia);
                             if (util > maxUnit) maxUnit = util;
                         }
                         cachedActiveCount = activeRigidTips.length;
@@ -3311,7 +3346,8 @@ export function solveSupportFrameStress(
                     for (let ti = 0; ti < activeRigidTips.length; ti++) {
                         const tipDia = activeRigidTips[ti].contactDiameterMm;
                         const lateralN = Math.hypot(dragLoads.fx[ti], dragLoads.fy[ti]);
-                        const util = (100 * biaxialContactStressMpa(tipForces[ti], lateralN, tipDia)) / supportStrengthMpa;
+                        const util = (100 * biaxialContactStressMpa(tipForces[ti], lateralN, tipDia))
+                            / tipStrengthMpa(tipDia);
                         if (util > maxTipUtil) maxTipUtil = util;
                     }
                 }
@@ -3783,11 +3819,11 @@ export function reinforceOverloadedFrameMembers(
         const curBodyDia = leaf.contactCone.profile.bodyDiameterMm ?? 0.9;
         const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
 
-        const leafCap = capOverrides?.get(leafId)
-            ?? Math.min(
-                MAX_REINFORCED_LEAF_BODY_DIA_MM,
-                leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
-            );
+        const profileMaxBody = leaf.contactCone.profile.maxBodyDiameterMm;
+        const overrideCap = capOverrides?.get(leafId);
+        const leafCap = profileMaxBody !== undefined && (overrideCap === undefined || profileMaxBody < 1.0)
+            ? Math.min(overrideCap ?? MAX_REINFORCED_LEAF_BODY_DIA_MM, profileMaxBody)
+            : (overrideCap ?? Math.min(MAX_REINFORCED_LEAF_BODY_DIA_MM, profileMaxBody ?? MAX_REINFORCED_LEAF_BODY_DIA_MM));
         const computeTargetBodyDia = (scale: number) =>
             Math.min(
                 leafCap,

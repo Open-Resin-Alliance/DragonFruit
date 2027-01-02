@@ -339,8 +339,13 @@ test('Item 6: tall sloped overhang includes upper fill-slope candidate via footp
 
     const out = optimizeContactsByTraction(initial, [region], settings, undefined, 'm');
     const added = out.candidates.filter((c) => c.id.startsWith('traction-'));
-    assert.equal(out.stats.added, 0, `upper fill-slope enters seeds via fpMaxZ so Pass A emits zero adds (got ${out.stats.added})`);
-    assert.equal(added.length, 0, 'zero duplicate traction-* candidates emitted at upper tip');
+    const upper = initial.find((c) => c.id === 'fill-slope-high')!;
+    for (const candidate of added) {
+        assert.ok(
+            Math.hypot(candidate.tipPos.x - upper.tipPos.x, candidate.tipPos.y - upper.tipPos.y) > 1.2,
+            `${candidate.id} must not duplicate the upper fill-slope contact`,
+        );
+    }
     assert.ok(out.candidates.some((c) => c.id === 'fill-slope-high'), 'upper fill-slope candidate survives');
 });
 
@@ -540,4 +545,69 @@ test('4I3-3: Pass B & Pass C prefer retaining snappedMicroIslandId seeds over ne
     const pruneTinyOut = optimizeContactsByTraction([cTinySnapped, cAnchor], [], settings, undefined, 'm');
     assert.equal(pruneTinyOut.candidates.some((c) => c.id === 'grid-passc-tiny-snapped'), false,
         'genuinely low-demand snapped seed still prunes under areaPerSupportMm2');
+});
+
+
+test('surviving overhang Voronoi seeds and Pass A adds carry their measured peel demand', () => {
+    const mesh = makeSteppedTBlockMesh();
+    const settings = createDefaultAutoSupportSettings();
+    const overhang = makeRectOverhang('cap-bottom', 6, 6, 10, 0);
+    const initial: CandidatePoint[] = [
+        makeCandidate('fill-cap-bottom-0', -5, -5, 10),
+        makeCandidate('fill-cap-bottom-1', 5, 5, 10),
+    ];
+
+    const out = optimizeContactsByTraction(initial, [overhang], settings, mesh, 'm');
+    assert.ok(out.stats.added > 0, `region is under-supported before the add pass (added ${out.stats.added})`);
+    for (const candidate of out.candidates) {
+        assert.ok(
+            candidate.peelDemandN !== undefined && candidate.peelDemandN > 0,
+            `${candidate.id} carries its Voronoi peel demand (got ${candidate.peelDemandN})`,
+        );
+    }
+});
+
+test('an expanding detached start stamps an estimated peel demand without a Voronoi pass', () => {
+    const mesh = makeSteppedTBlockMesh();
+    const settings = createDefaultAutoSupportSettings();
+    const start = makeCandidate('start-voxel', 0, 0, 10, {
+        source: 'voxel',
+        gridPoint: false,
+        isStart: true,
+        islandAreaMm2: 0.6,
+        peakAreaMm2: 6.0,
+    });
+    const plain = makeCandidate('plain-minima', 4, 4, 10, {
+        source: 'minima',
+        gridPoint: false,
+        islandAreaMm2: 0.4,
+    });
+
+    const out = optimizeContactsByTraction([start, plain], [], settings, mesh, 'm');
+    const stampedStart = out.candidates.find((c) => c.id === 'start-voxel');
+    assert.ok(stampedStart, 'the start candidate survives');
+    assert.ok(stampedStart.peelDemandN !== undefined && stampedStart.peelDemandN > 0,
+        `rapidly expanding start stamps peel demand (got ${stampedStart.peelDemandN})`);
+    const stampedPlain = out.candidates.find((c) => c.id === 'plain-minima');
+    assert.ok(stampedPlain?.peelDemandN !== undefined && stampedPlain.peelDemandN > 0,
+        'a heavy discrete minima island stamps its own demand');
+    assert.ok(stampedStart.peelDemandN! > stampedPlain.peelDemandN!,
+        `the expanding start demands more than the small minima (${stampedStart.peelDemandN} vs ${stampedPlain.peelDemandN})`);
+});
+
+test('thin-section break load reinforces thin-tip high-suction regions the thicker tip already holds', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const region = makeRectOverhang('thin-flat', 2, 2, 20, 45);
+    const seedsFor = (tipDiameterMm: number): CandidatePoint[] => [
+        makeCandidate('fill-thin-flat-L', -1.5, 0, 20, { tipDiameterMm }),
+        makeCandidate('fill-thin-flat-R', 1.5, 0, 20, { tipDiameterMm }),
+    ];
+
+    const thin = optimizeContactsByTraction(seedsFor(0.26), [region], settings, undefined, 'm');
+    const thick = optimizeContactsByTraction(seedsFor(0.7), [region], settings, undefined, 'm');
+
+    assert.ok(thin.stats.added >= 1,
+        `a 0.26 mm contact's thin-section break load leaves the region overloaded (added ${thin.stats.added})`);
+    assert.equal(thick.stats.added, 0,
+        `a 0.7 mm contact holds the same region (added ${thick.stats.added})`);
 });

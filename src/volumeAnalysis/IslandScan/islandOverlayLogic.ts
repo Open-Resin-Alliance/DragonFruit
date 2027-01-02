@@ -11,6 +11,8 @@ export type IslandMarker = {
   radius?: number; // Optional radius for geometry-independent rendering
   /** Numeric marker id the overlay matches against the selection. Defaults to `id`. */
   islandId?: number;
+  /** Owning scene model id when markers are aggregated across multiple models. */
+  modelId?: string;
   /** Render type: 0 voxel, 1 minima, 2 intersection, 3 consolidated voxel. */
   type?: number;
 };

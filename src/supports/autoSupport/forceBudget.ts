@@ -41,7 +41,13 @@ import {
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import type { Vec3 } from '../types';
 import { MAX_SIDE_WALL_CONTACT_LEAN_DEG } from '@/supports/PlacementLogic/ConeAxisPolicy';
-import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
+import {
+    DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+    DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
+    greenSectionStrengthMpa,
+    peelLiftSpeedFactor,
+} from './greenMaterialCalibration';
+import { getActiveHardwareSizingContext } from './parameterSizing';
 import {
     computeCuredDeadWeightN,
     computeLayerPeelForceAndCop,
@@ -97,6 +103,11 @@ export interface ForceBudgetInput {
     islands: readonly DetectedIsland[];
     /** Support break strength (MPa), already derated from the datasheet. */
     strengthMpa?: number;
+    /** Evaluate the tip's break load with the green section's thickness
+     *  dependence instead of a constant strength. */
+    useThinSectionStrength?: boolean;
+    /** Resin lift speed (mm/min), whose Stefan factor scales each layer's peel force. */
+    liftSpeedMmMin?: number;
     maxLayers?: number;
 }
 
@@ -508,11 +519,24 @@ function nearestCausalSurfacePoint(
 }
 
 /** Break load of one placed tip: the weaker of its contact and its own shaft. */
-function tipCapacityN(tip: ForceBudgetTipInput, strengthMpa: number): number {
+function tipCapacityN(
+    tip: ForceBudgetTipInput,
+    strengthMpa: number,
+    thinSection: boolean,
+    datasheetTensileMpa: number,
+): number {
     const contactDiameter = Math.max(MIN_CONTACT_DIAMETER_MM, tip.contactDiameterMm);
+    const memberDiameter = tip.memberDiameterMm !== undefined && tip.memberDiameterMm > 0
+        ? tip.memberDiameterMm
+        : Infinity;
+    if (thinSection) {
+        const effDiameter = Math.min(contactDiameter, memberDiameter);
+        const sectionStrength = greenSectionStrengthMpa(effDiameter, datasheetTensileMpa);
+        return sectionStrength * Math.PI * 0.25 * effDiameter * effDiameter;
+    }
     const contactArea = Math.PI * 0.25 * contactDiameter * contactDiameter;
-    const memberArea = tip.memberDiameterMm !== undefined && tip.memberDiameterMm > 0
-        ? Math.PI * 0.25 * tip.memberDiameterMm ** 2
+    const memberArea = Number.isFinite(memberDiameter)
+        ? Math.PI * 0.25 * memberDiameter ** 2
         : Infinity;
     return strengthMpa * Math.min(contactArea, memberArea);
 }
@@ -524,7 +548,14 @@ function tipCapacityN(tip: ForceBudgetTipInput, strengthMpa: number): number {
  */
 export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
     const tips = input.tips;
+    const hwCtx = getActiveHardwareSizingContext();
     const strengthMpa = Math.max(0.01, input.strengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA);
+    const thinSection = input.useThinSectionStrength === true
+        || (input.useThinSectionStrength !== false && input.strengthMpa === undefined && hwCtx !== null);
+    const datasheetTensileMpa = input.strengthMpa !== undefined
+        ? input.strengthMpa / 0.2
+        : (hwCtx?.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA);
+    const liftSpeedFactor = peelLiftSpeedFactor(input.liftSpeedMmMin ?? hwCtx?.liftSpeedMmMin);
     const maxLayers = Math.max(1, input.maxLayers ?? FORCE_BUDGET_MAX_LAYERS);
     const layers = input.profile?.layers ?? [];
     const tipTolMm = tipActivationToleranceMm(input.profile);
@@ -542,6 +573,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
             layerIdx,
             forceN: layer.stefanField && layer.stefanField.maskAreaMm2 > 0
                 ? computeLayerPeelForceAndCop(layer, layer.areaMm2, computeCuredDeadWeightN(input.profile, layer.zMm)).forceN
+                    * liftSpeedFactor
                 : 0,
         }))
         .filter((entry) => entry.forceN > 0)
@@ -719,7 +751,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
 
     for (let index = 0; index < tips.length; index++) {
         const tip = tips[index];
-        const capacityN = tipCapacityN(tip, strengthMpa);
+        const capacityN = tipCapacityN(tip, strengthMpa, thinSection, datasheetTensileMpa);
         const demandN = peakDemandN[index];
         const targetCapN = (capacityN / VON_MISES_SHEAR_FACTOR) * FORCE_BUDGET_UTILIZATION_TARGET;
         const deficitN = Math.max(0, demandN - targetCapN);
@@ -965,7 +997,7 @@ export function computeCausalComponentDeficits(
                 if (tip.pos.z > layer.zMm + tipTolMm) continue;
                 if (filterByAncestry && !pointBelongsToAncestry(layers, ancestry, tip.pos)) continue;
                 if (tip.entityId) tipEntityIds.push(tip.entityId);
-                capacityN += tipCapacityN(tip, safeStrength) / VON_MISES_SHEAR_FACTOR;
+                capacityN += tipCapacityN(tip, safeStrength, false, 0) / VON_MISES_SHEAR_FACTOR;
             }
 
             const targetCapacityN = demandN / FORCE_BUDGET_UTILIZATION_TARGET;

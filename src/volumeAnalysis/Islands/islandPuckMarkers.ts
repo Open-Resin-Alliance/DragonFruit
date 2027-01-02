@@ -54,6 +54,9 @@ const OVERHANG_ID_OFFSET = 2_000_000;
  * Intersection markers reuse their underlying voxel island's id by design.
  */
 export function markerIdFor(island: DetectedIsland): number {
+  if (typeof island.markerId === 'number' && Number.isFinite(island.markerId)) {
+    return island.markerId;
+  }
   const digits = island.id.replace(/^\D+/, '');
   const n = digits.length ? parseInt(digits, 10) : 0;
   const offset =

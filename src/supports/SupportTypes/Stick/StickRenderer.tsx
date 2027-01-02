@@ -32,6 +32,7 @@ interface StickRendererProps {
   baseColor?: string;
   hoverColor?: string;
   selectedColor?: string;
+  tipColor?: string;
   onContactDiskHudHoverChange?: (hovered: boolean) => void;
 }
 
@@ -49,6 +50,7 @@ export const StickRenderer = React.memo(function StickRenderer({
   baseColor = '#ff8800',
   hoverColor,
   selectedColor = '#80fffd',
+  tipColor,
   onContactDiskHudHoverChange,
 }: StickRendererProps) {
   // The entity names its own type; the store stamps it on every write.
@@ -175,7 +177,7 @@ export const StickRenderer = React.memo(function StickRenderer({
       surfaceNormal={effectiveConeA.surfaceNormal}
       diskLengthOverride={effectiveConeA.diskLengthOverride}
       profile={effectiveConeA.profile}
-      color={visuals.color}
+      color={tipColor ?? visuals.color}
       emissive={visuals.emissive}
       emissiveIntensity={visuals.emissiveIntensity}
       radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}
@@ -198,7 +200,7 @@ export const StickRenderer = React.memo(function StickRenderer({
       surfaceNormal={effectiveConeB.surfaceNormal}
       diskLengthOverride={effectiveConeB.diskLengthOverride}
       profile={effectiveConeB.profile}
-      color={visuals.color}
+      color={tipColor ?? visuals.color}
       emissive={visuals.emissive}
       emissiveIntensity={visuals.emissiveIntensity}
       radialSegments={useLowDetailPrimitives ? lowDetailPrimitiveSegments : highDetailPrimitiveSegments}

@@ -524,3 +524,35 @@ test('computeForestDiameterProfile and syncContactConeDiameters re-encode settin
     assert.equal(decodedLeaf.tip.contactDiameterMm, 0.26);
 });
 
+
+test('maxDiameterByTrunkId caps attachment-driven thickening and keeps canopy segments placed', () => {
+    const s = createEmptySnapshot();
+    s.roots['r1'] = createRoot('r1', 'm', 0);
+    s.trunks['t1'] = createTrunk('t1', 'm', 'r1', 'seg-1', 0, 0, 10, 0.8);
+    s.knots['k1'] = { id: 'k1', parentShaftId: 'seg-1', t: 0.5, pos: { x: 0, y: 0, z: 5.5 }, diameter: 1.0 };
+    for (let i = 0; i < 4; i++) {
+        s.branches[`b${i}`] = createBranch(`b${i}`, 'm', 'k1', 1.6);
+    }
+
+    const capped = computeForestDiameterProfile(s, undefined, {
+        maxDiameterByTrunkId: new Map([['t1', 1.2]]),
+    });
+    const segments = capped.trunks['t1'].segments;
+    assert.ok(segments.length >= 2, `shaft split at the branch knot (${segments.length} segments)`);
+    assert.equal(segments[0].diameter, 1.2, 'attachment thickening stops at the category ceiling');
+    assert.equal(segments[segments.length - 1].diameter, 0.8, 'segment above the highest hosted knot stays as placed');
+});
+
+test('maxDiameterByTrunkId never thins a placed segment already above the ceiling', () => {
+    const s = createEmptySnapshot();
+    s.roots['r1'] = createRoot('r1', 'm', 0);
+    s.trunks['t1'] = createTrunk('t1', 'm', 'r1', 'seg-1', 0, 0, 10, 1.5);
+    s.knots['k1'] = { id: 'k1', parentShaftId: 'seg-1', t: 0.5, pos: { x: 0, y: 0, z: 5.5 }, diameter: 1.4 };
+    s.branches['b1'] = createBranch('b1', 'm', 'k1', 1.8);
+
+    const capped = computeForestDiameterProfile(s, undefined, {
+        maxDiameterByTrunkId: new Map([['t1', 1.0]]),
+    });
+    assert.equal(capped.trunks['t1'].segments[0].diameter, 1.5,
+        'a placed segment thicker than the category ceiling keeps its diameter');
+});

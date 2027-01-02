@@ -48,6 +48,10 @@ export interface CandidatePoint {
      *  undefined = active band default (full contact for grid/overhang points),
      *  which is also what a candidate with room keeps. */
     tipDiameterMm?: number;
+    /** Measured local free span width on the landing feature (mm) from SDF tangent probe. */
+    freeWidthMm?: number;
+    /** Integrated Voronoi Screened-Stefan peel demand for this candidate seed (N). */
+    peelDemandN?: number;
     /** Density-grid point: must become its own standalone trunk (never merged
      *  into a nearby host) so flat regions get independent supports. */
     gridPoint?: boolean;
